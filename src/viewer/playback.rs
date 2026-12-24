@@ -1079,15 +1079,27 @@ pub(super) fn station_at<'a>(
     })
 }
 
-/// Everyone a process waits for, as `who` calls them.
+/// Whom a process waits for, as `who` calls them, or who fell and leaves it
+/// standing still.
 pub(super) fn missing_hands(
     job: &crate::traffic::Station,
     t: &crate::traffic::Traffic,
     who: impl Fn(&PersonId) -> String,
 ) -> Option<String> {
-    let names = (t.waits_for(job).into_iter())
-        .map(|i| (t.agents[i].person.as_ref()).map_or_else(|| t.agents[i].who(i), &who));
-    Some(names.collect::<Vec<_>>().join(", ")).filter(|names| !names.is_empty())
+    let names = |seats: &[usize]| {
+        let name = |&i: &usize| {
+            let a = &t.agents[i];
+            a.person.as_ref().map_or_else(|| a.who(i), &who)
+        };
+        seats.iter().map(name).collect::<Vec<_>>().join(", ")
+    };
+    let missing = t.waits_for(job);
+    let fallen = |i: &usize| t.agents[*i].fallen.is_some();
+    let fallen: Vec<_> = missing.iter().copied().filter(fallen).collect();
+    if !fallen.is_empty() {
+        return Some(format!("stands still · {} fell", names(&fallen)));
+    }
+    (!missing.is_empty()).then(|| format!("waits for {}", names(&missing)))
 }
 
 /// What a station is doing, in the words every text about it uses.
@@ -1097,8 +1109,8 @@ pub(super) fn activity(
     t: &crate::traffic::Traffic,
     who: impl Fn(&PersonId) -> String,
 ) -> String {
-    if let Some(names) = missing_hands(job, t, who) {
-        format!("waits for {names}")
+    if let Some(missing) = missing_hands(job, t, who) {
+        missing
     } else if job.batch.is_some() {
         "working".into()
     } else if let Some(item) = job.missing(&board.stock) {

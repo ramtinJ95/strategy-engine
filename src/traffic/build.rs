@@ -288,6 +288,25 @@ impl Traffic {
             && (self.builds().iter()).any(|b| b.house.is_some() && b.worker == a.person)
     }
 
+    /// Whether they are at a piece of work, or on their way to it.
+    pub(super) fn builds_now(&self, a: &Agent) -> bool {
+        let work = a.person.as_ref().and_then(|p| self.builds_on(p));
+        work.is_some_and(|build| !self.builds()[build].resting)
+    }
+
+    /// Somebody will build no more, nor go home. Their work looks for
+    /// somebody else at once.
+    pub(super) fn drop_work(&mut self, person: &PersonId) {
+        let tick = self.tick;
+        let works = self.supply.iter_mut().flat_map(|board| &mut board.works);
+        for b in works.filter(|b| b.worker.as_ref() == Some(person)) {
+            b.house = None;
+            if b.open() {
+                (b.worker, b.resting, b.look) = (None, false, tick);
+            }
+        }
+    }
+
     /// Whoever left a house for a piece of work goes back to the one they
     /// have now. Who has none any more is out on the ground like anybody
     /// else there, and where.
@@ -378,6 +397,7 @@ impl Traffic {
                 return Err("Take them off the job first".into());
             }
             self.head_for(seat, Some(place), spot, ways)?;
+            self.hold(seat);
             // Whoever left their house for the work before goes back there.
             let before = (self.builds().iter()).filter(|b| b.worker.as_ref() == Some(&person));
             house = { before }.find_map(|b| b.house.clone());

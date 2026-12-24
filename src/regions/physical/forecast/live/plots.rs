@@ -123,8 +123,13 @@ pub(super) fn keeps_clear(
         None if site.gate() && !site.gate_closed() => Vec::new(),
         None => vec![site.padded(0.)],
     };
+    let falls = was.is_some_and(|was| site.broken.len() > was.broken.len());
     for area in blocked {
-        t.check_retained_paths(area)?;
+        if falls {
+            t.check_ways(area)?;
+        } else {
+            t.check_retained_paths(area)?;
+        }
     }
     if damaged {
         t.check_fall(site.parcel(0.).bounds())?;

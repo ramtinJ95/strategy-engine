@@ -50,7 +50,10 @@ impl Cache {
     /// rule ordered in its log.
     fn next_awaited(&mut self) -> Result<Option<Awaited>, String> {
         let Some(Trial::Traffic(t)) = self.prepared.as_ref().map(|p| &p.trial) else {
-            self.unheard = None;
+            // With no delivery there is still somebody to tell.
+            if std::mem::take(&mut self.untold) {
+                self.tell()?;
+            }
             return Ok(None);
         };
         let through = t.due_build();
@@ -62,9 +65,11 @@ impl Cache {
             let mut prepared = self.prepared.clone().expect("a delivery");
             prepared.hired = Some(Box::new(self.people.clone()));
             What::Stood(edit, self.worker.stand(self.revision, build, prepared)?)
-        } else if let Some(told) = self.unheard.take()
-            && let Some(hearing) = self.hearing(told)?
-        {
+        } else if std::mem::take(&mut self.untold) {
+            let told = self.tell()?;
+            let Some(hearing) = self.hearing(told)? else {
+                return Ok(None);
+            };
             What::Heard(self.worker.hear(hearing)?)
         } else {
             return Ok(None);
@@ -113,10 +118,14 @@ impl Cache {
         }))
     }
 
-    /// Go on from what the delivery stands still for, if that is through.
+    /// Go on from what the delivery stands still for, if that is through: a
+    /// way for whoever follows somebody first.
     /// Whether nothing is left of it. Each part of it is waited for this long
     /// at most, or until it is there.
     pub(crate) fn hear_out(&mut self, patience: Option<Duration>) -> Result<bool, String> {
+        if !self.follow_out(patience)? {
+            return Ok(false);
+        }
         loop {
             if self.awaited.is_none() {
                 self.awaited = self.next_awaited()?;
@@ -151,12 +160,7 @@ impl Cache {
                     };
                     let edit = edit.clone();
                     self.awaited = None;
-                    // A look that is still being worked out keeps its place.
-                    let look = self.requested.replace(edit);
-                    self.by_clock = true;
-                    let stood = stood.map(|update| self.apply_live(update));
-                    self.by_clock = false;
-                    self.requested = look;
+                    let stood = stood.map(|update| self.follow_from(edit, update));
                     self.stood.extend(stood?);
                 }
             }
@@ -165,13 +169,19 @@ impl Cache {
 
     /// Whether the delivery stands still at its tick for something.
     pub(crate) fn waits(&self) -> bool {
-        self.awaited.is_some()
+        self.awaited.is_some() || self.untold || self.follows()
     }
 
     /// Leave nothing half done on the land: a part that is being put up
     /// stands first.
     pub(super) fn let_stand(&mut self) -> Result<(), String> {
-        if matches!(&self.awaited, Some(a) if matches!(a.what, What::Stood(..))) {
+        self.follow_out(None)?;
+        let due = match (&self.awaited, self.prepared.as_ref().map(|p| &p.trial)) {
+            (Some(a), _) => matches!(a.what, What::Stood(..)),
+            (None, Some(Trial::Traffic(t))) => self.untold && t.due_build().is_some(),
+            _ => false,
+        };
+        if due {
             self.hear_out(None)?;
         }
         Ok(())
@@ -201,6 +211,7 @@ impl Cache {
                     | Action::Group { .. }
                     | Action::PutPerson { .. }
                     | Action::RemovePerson { .. }
+                    | Action::Strike { .. }
             )
         })
     }
@@ -231,6 +242,9 @@ impl Cache {
         }
         trace.orders = (self.orders().rev()).take(limit.unwrap_or(64)).collect();
         trace.orders.reverse();
+        let blows = self.harm().blows();
+        trace.blows = (blows.iter().rev()).take(limit.unwrap_or(64)).collect();
+        trace.blows.reverse();
         Ok(trace)
     }
 }

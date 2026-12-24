@@ -221,10 +221,59 @@ impl Rig {
         self.parts(cap, 1.);
     }
 
+    /// A body flat on its back, in metres: its head to -Z, on the ground.
+    pub(super) fn lying(kind: Kind) -> Vec<BodyVertex> {
+        let kit = &*VILLAGERS;
+        let boot = Block {
+            at: [0., -0.136, 0.],
+            size: [0.23, 0.088, 2. * crate::motion::BOOT_HALF as f32],
+            paint: Swatch::Leather,
+            hangs: false,
+        };
+        let mut rig = Self::default();
+        for side in [-1., 1.] {
+            rig.block(Socket::Leg(side), &boot);
+            rig.block(Socket::Leg(side), &kit.leg);
+            rig.block(Socket::Sleeve(side), &kit.sleeve);
+            rig.block(Socket::Hand(side), &kit.hand);
+        }
+        for parts in kind.clothes() {
+            rig.parts(parts, 1.);
+        }
+        grounded(rig.vertices, true)
+    }
+
+    /// A load by itself on the ground, as it lies in a vehicle's bed.
+    pub(super) fn dropped(recipe: &Recipe) -> Vec<BodyVertex> {
+        let mut rig = Self::default();
+        rig.parts(&recipe.parts, 1.);
+        grounded(rig.vertices, recipe.lie)
+    }
+
     fn pack(&mut self, recipe: &Recipe) {
         self.parts(&recipe.parts, 1.);
         self.parts(&VILLAGERS.harness, 1.);
     }
+}
+
+/// What was made to stand on a body as one still thing on the ground, laid on
+/// its back or not, about its own middle.
+fn grounded(mut vertices: Vec<BodyVertex>, lie: bool) -> Vec<BodyVertex> {
+    let body = crate::traffic::BODY.as_vec3();
+    let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    for v in &mut vertices {
+        let p = Vec3::from(v.vertex.position) * body;
+        let p = if lie { Vec3::new(p.x, p.z, -p.y) } else { p };
+        (lo, hi) = (lo.min(p), hi.max(p));
+        v.vertex.position = p.to_array();
+        // Nothing of it swings, steps or hangs.
+        (v.ankle, v.arm, v.hub) = (0., 0., [0.; 2]);
+    }
+    let base = Vec3::new((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5);
+    for v in &mut vertices {
+        v.vertex.position = (Vec3::from(v.vertex.position) - base).to_array();
+    }
+    vertices
 }
 
 #[cfg(test)]

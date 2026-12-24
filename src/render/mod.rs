@@ -24,7 +24,6 @@ mod water;
 use crate::{
     Part, World,
     environment::{Air, Light},
-    kit::vehicles::VEHICLES,
     kit::villagers::Kind,
 };
 pub use atlas::{AtlasStats, finish_code};
@@ -299,7 +298,7 @@ impl Default for Frame {
             walkers: Vec::new(),
             counts: vec![0; Kind::all().count() * Load::worn()],
             carts: Vec::new(),
-            cart_counts: vec![0; VEHICLES.len() * Load::count()],
+            cart_counts: vec![0; Rigid::runs()],
         }
     }
 }
@@ -365,6 +364,26 @@ impl Frame {
     /// A towed vehicle, by its kit index, carrying a load.
     pub fn push_towed(&mut self, pose: Rigid, vehicle: usize, load: Load) {
         let run = Load(vehicle * Load::count() + load.0);
+        insert_run(&mut self.carts, &mut self.cart_counts, pose, run);
+    }
+
+    /// A load by itself, on the ground here.
+    pub fn push_dropped(&mut self, at: glam::DVec3, facing: glam::DVec3, load: Load) {
+        let pose = Rigid::pose(at, facing, 0., 0);
+        let run = Rigid::dropped(load);
+        insert_run(&mut self.carts, &mut self.cart_counts, pose, run);
+    }
+
+    /// A fresh break in the face of something, which looks this way.
+    pub fn push_gash(&mut self, at: glam::DVec3, out: glam::DVec3) {
+        let pose = Rigid::pose(at, out, 0., 0);
+        insert_run(&mut self.carts, &mut self.cart_counts, pose, Rigid::gash());
+    }
+
+    /// Somebody who fell, with their feet the way they faced.
+    pub fn push_fallen(&mut self, kind: Kind, look: usize, at: glam::DVec3, facing: glam::DVec3) {
+        let pose = Rigid::pose(at, facing, 0., kind.roll_outfit(look));
+        let run = Rigid::lying(kind);
         insert_run(&mut self.carts, &mut self.cart_counts, pose, run);
     }
 

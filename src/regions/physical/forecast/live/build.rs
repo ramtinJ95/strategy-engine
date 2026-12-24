@@ -139,9 +139,9 @@ fn lot(
         takes.add(&match &planned.broken {
             Some(b) => {
                 let parts = std::iter::once(&b.part).chain(&b.dropped);
-                site.takes(parts.map(String::as_str))?
+                site.costs(parts.map(String::as_str))?
             }
-            None => site.takes(site.standing_parts())?,
+            None => site.costs(site.standing_parts())?,
         })?;
     }
     plots::preview(stage, &planned, None, sim, store, &mut Vec::new())?;
@@ -277,6 +277,9 @@ fn hire(
             .ok_or_else(|| format!("nobody here is {id}"))?;
         if !person.kind.works() {
             return Err(format!("{} cannot do such work", person.name));
+        }
+        if person.fallen() {
+            return Err(format!("{} has fallen", person.name));
         }
         if t.builds_on(&id).is_some() {
             return Err(format!("{} has something to build already", person.name));

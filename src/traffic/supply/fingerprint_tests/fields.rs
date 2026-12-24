@@ -31,13 +31,14 @@ fn fingerprint_tracks_each_delivery_field() {
             custody ["custody"] => *v = None,
             distance ["lanes"] => *v = None,
             work ["work"] => *v = Some(Work::default()),
-            ; skip districts, pool, workers_last_tick, task_workers_last_tick
+            ; skip districts, pool, workers_last_tick, task_workers_last_tick, strikes
         }),
     );
     p.check(
         |t| &mut t.agents[1],
         fields!(Agent(v) {
             kind ["residents"] => *v = "stranger".parse().unwrap(),
+            ready ["residents"] => *v = u64::MAX,
             lane ["residents"] => *v = Some(1),
             release ["residents"] => *v += 1,
             state ["residents"] => *v = State::Waiting,
@@ -55,7 +56,7 @@ fn fingerprint_tracks_each_delivery_field() {
                 left: None,
                 was_off: false,
             })),
-            ; skip tail, walk, person
+            ; skip tail, walk, person, strike, fallen
         }),
     );
     p.check(
@@ -200,7 +201,7 @@ fn fingerprint_tracks_each_supply_field() {
             wake ["supply"] => *v = !*v,
             total ["supply"] => *v += 1,
             ; skip refuse_crew, scripted, rule_failures, rule_refusals, arrived,
-                needs, works, next_need, misses, misses_dropped
+                needs, works, next_need, misses, misses_dropped, lost
         }),
     );
     p.check(

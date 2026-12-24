@@ -47,6 +47,9 @@ pub(super) struct Played {
     /// Everyone registered when it began, before its crews were hired.
     #[serde(skip)]
     people: People,
+    /// The parts that had been hit when it began.
+    #[serde(skip)]
+    harm: super::harm::Harm,
     start: Action,
     orders: Vec<(u64, Action)>,
     /// Who gave an order, by its place in `orders`, unless the player did.
@@ -59,10 +62,16 @@ pub(super) struct Played {
 }
 
 impl Played {
-    pub fn new(layout: &[(Action, Moved)], people: &People, start: Action) -> Self {
+    pub fn new(
+        layout: &[(Action, Moved)],
+        people: &People,
+        harm: &super::harm::Harm,
+        start: Action,
+    ) -> Self {
         Self {
             layout: layout.to_vec(),
             people: people.clone(),
+            harm: harm.clone(),
             start,
             orders: Vec::new(),
             givers: BTreeMap::new(),
@@ -190,6 +199,7 @@ fn play<S: Retake>(
     next: &mut S,
     layout: Vec<(Action, Moved)>,
     people: Option<People>,
+    harm: super::harm::Harm,
     delivery: Option<Delivery>,
 ) -> Result<(), String> {
     retake(next, layout.iter().map(|(edit, _)| edit))?;
@@ -198,6 +208,7 @@ fn play<S: Retake>(
     if let Some(people) = people {
         next.as_mut().populate(people, layout)?;
     }
+    next.as_mut().harm = harm;
     if let Some(Delivery { tick, played }) = delivery {
         next.take(played.start)?;
         for (n, (at, order)) in played.orders.into_iter().enumerate() {
@@ -283,6 +294,10 @@ impl Cache {
         if !nav.props.is_empty() {
             layout.blob(&serde_json::to_vec(&nav.props).map_err(|e| e.to_string())?);
         }
+        let harm = self.harm.saved();
+        if !harm.is_empty() {
+            layout.blob(&serde_json::to_vec(&harm).map_err(|e| e.to_string())?);
+        }
         for (id, door) in &nav.paths {
             let road = serde_json::to_vec(&door.road).map_err(|e| e.to_string())?;
             id.feed(&mut layout);
@@ -329,7 +344,9 @@ impl Cache {
 
     pub(crate) fn save_slot(&mut self, slot: &str) -> Result<SlotReport, String> {
         let dir = self.slots()?.to_owned();
-        self.let_stand()?;
+        // A replay does not stop between a tick and what follows from it, nor
+        // before it is told what was seen by then.
+        self.hear_out(None)?;
         if (self.edits.iter()).any(|(edit, _)| matches!(edit, Action::Save { .. })) {
             return Err(
                 "This session has written changes into its package; open it again to save".into(),
@@ -358,6 +375,10 @@ impl Cache {
         let plan = self.plan()?;
         let layout = delivery.as_ref().map_or(&self.edits, |d| &d.played.layout);
         let people = delivery.as_ref().map_or(&self.people, |d| &d.played.people);
+        let harm = delivery
+            .as_ref()
+            .map_or(&self.harm, |d| &d.played.harm)
+            .saved();
         let mut sections = serde_json::json!({
             "people": section(people)?,
             "names": section(self.people.names())?,
@@ -367,6 +388,10 @@ impl Cache {
             "sightings": sightings,
             "outcome": section(self.outcome(&plan.plan)?)?,
         });
+        // Nothing was hit in most, and an older game reads those.
+        if !harm.is_empty() {
+            sections["harm"] = section(harm)?;
+        }
         // What is played again starts after a delivery that took them out.
         if !self.parted.is_empty() {
             sections["parted"] = section(&self.parted)?;
@@ -423,6 +448,10 @@ impl Cache {
             .then(|| read(&mut sections, "names"))
             .transpose()?
             .unwrap_or_default();
+        let harm: Vec<_> = (sections.contains_key("harm"))
+            .then(|| read(&mut sections, "harm"))
+            .transpose()?
+            .unwrap_or_default();
         let parted = (sections.contains_key("parted"))
             .then(|| read(&mut sections, "parted"))
             .transpose()?
@@ -469,7 +498,8 @@ impl Cache {
             // What people saw comes from the save, whatever they would see now.
             cache.sightings.asleep = true;
             let mut next = S::over(cache);
-            play(&mut next, layout, people, delivery).map_err(|e| {
+            let harm = super::harm::Harm::restored(harm);
+            play(&mut next, layout, people, harm, delivery).map_err(|e| {
                 if older {
                     OLDER.into()
                 } else {

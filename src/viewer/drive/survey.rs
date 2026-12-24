@@ -1843,6 +1843,55 @@ fn live_actor_kinds_walk_their_own_ways_and_outlast_every_delivery() {
 }
 
 #[test]
+#[ignore = "strikes on a wall and on a carrier; requires a wgpu adapter"]
+fn live_harm_opens_a_wall_and_outlasts_a_load_and_a_delivery() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shots, mut left, mut ways) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut census, mut lost, mut last) = (Vec::new(), false, None);
+    for line in include_str!("../../../tests/traces/live-harm.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        if let Some(aim) = f.view.roads.as_ref().and_then(|r| r.send_preview.as_ref()) {
+            // Only the wall across the tongue of land keeps anybody out.
+            ways.extend(aim.found.then(|| aim.way.refusal.is_none()));
+        } else {
+            assert!(f.view.editor_error.is_none(), "{line}");
+        }
+        let valley = serde_json::to_value(&f.view.valley).unwrap();
+        let harm = valley["harm"].as_array().cloned().unwrap_or_default();
+        let t = f.traffic.as_ref().unwrap();
+        if let Some(people) = &f.view.people {
+            left.push(harm.first().map(|h| h["condition"]["left"].clone()));
+            let struck = people.iter().filter(|p| p.condition.is_some());
+            census.push(struck.cloned().collect::<Vec<_>>());
+        }
+        if f.view.png_base64.is_some() {
+            let lies = (t.agents.iter()).filter_map(|a| a.fallen.as_ref());
+            shots.push((harm.len(), lies.map(|b| b.at).collect::<Vec<_>>()));
+            lost |= (f.view.labels.iter()).any(|l| l.0.contains("resident → lost"));
+            last = t
+                .agents
+                .last()
+                .and_then(|a| Some((a.person.clone()?, a.at()?.x)));
+        }
+    }
+    let harmed: Vec<_> = shots.iter().map(|s| s.0).collect();
+    assert_eq!(harmed, [0, 1, 1, 0, 0, 0, 0, 0, 0]);
+    // Loaded between two blows, it is as it was, and comes down once more.
+    assert!(left[0].is_some() && left[0] == left[1]);
+    // The carrier lies where they fell, their job and the lost load on record.
+    let [.., struck] = &census[..] else {
+        panic!("nobody was asked for")
+    };
+    assert!(struck.len() == 1 && struck[0].work.is_some() && lost);
+    assert!(shots[2].1.is_empty() && shots[3].1.len() == 1);
+    assert!(shots[4..].iter().all(|s| s.1 == shots[3].1));
+    assert!(ways.first() == Some(&true) && ways.last() == Some(&false));
+    // Through the breach, to where there was no way.
+    let (who, x) = last.unwrap();
+    assert!(who.to_string() == "stranger#5" && x < 100., "{who} {x}");
+}
+
+#[test]
 #[ignore = "what a carrier and a tower see, laid on the valley; requires a wgpu adapter"]
 fn live_sight_follows_a_walk_a_breach_the_night_and_a_load() {
     let mut driver = Driver::at_rate(None, 10).unwrap();

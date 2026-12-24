@@ -103,11 +103,11 @@ impl Survey {
             let line = format!("{come} of {} {good} there · {why}", a.units);
             let sign = match row.cause {
                 Cause::NothingComing => Sign::Short(good.clone()),
-                Cause::NoCarrier if t.nobody_takes(r) => Sign::Waits("a carrier".into()),
+                Cause::NoCarrier if t.nobody_takes(r) => Sign::Waits("waits for a carrier".into()),
                 Cause::NoCarrier => Sign::Goes(format!("{good} waits for a carrier")),
                 Cause::OnTheWay => Sign::Goes(format!("{good} on the way")),
                 Cause::Making => Sign::Goes(format!("{good} being made")),
-                Cause::NoWorker => Sign::Waits(format!("someone to make {good}")),
+                Cause::NoWorker => Sign::Waits(format!("waits for someone to make {good}")),
             };
             Some(Lack { line, sign })
         })
@@ -216,8 +216,8 @@ impl Survey {
         let place = |b: &Build| {
             let sign = match b.worker.as_ref().map(|id| self.person_name(id)) {
                 _ if matches!(b.phase, Phase::Held { .. }) => Sign::Blocked,
-                None => Sign::Waits("a builder".into()),
-                Some(who) if b.resting || self.barred(b) => Sign::Waits(who),
+                None => Sign::Waits("waits for a builder".into()),
+                Some(who) if b.resting || self.barred(b) => Sign::Waits(format!("waits for {who}")),
                 Some(who) => match self.lacks(b) {
                     Some(lack) => lack.sign,
                     None if matches!(b.phase, Phase::Runs { .. }) => {

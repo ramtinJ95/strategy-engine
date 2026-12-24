@@ -954,7 +954,9 @@ colours, a gait (the steepest slope and the price of open ground) and what it
 `can` do. `carry` is asked before someone joins a crew, `work` before they make
 something at a building, `home` before they get a house and `see` before anyone
 asks what they see. Who can `tell` reports what they saw, and it is those who
-cannot that they report. Nothing asks `strike` yet. The first entry is the villager.
+cannot that they report. `strike` says how far someone reaches, how hard a blow
+is and how many ticks lie between two; `null` is a kind that cannot. `takes` is
+the harm a body of the kind can take. The first entry is the villager.
 
 Under **Scenario**, **Put on the ground** and a click put one there. Before the
 click a ring shows where they would stand, or a cross and why not; Escape or
@@ -979,6 +981,41 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-actor-kinds.jsonl > targ
 jq -c '.traffic.agents[]? | select(.kind) | [.person, .walk.phase, .walk.position]' target/actor-kinds.jsonl | uniq
 ```
 
+### Strike a person or a part
+
+**Strike** on the card of someone whose kind can, then a click on a person, a
+wall, a building or what stands by it. They walk to where they reach it and
+strike until it comes down or they fall, or until **Stop**, **Send** or **Back
+to work**. As many as fit in reach take a place; the others wait close by and
+move up. Whoever only stands in such a place is sent aside. Whoever strikes
+somebody who goes indoors waits until they come out. A part takes what the kit
+says of the rubble it falls as (`takes`). One that can take no more breaks as by
+`break`, and Undo makes it whole. Undo takes no blow back from a part that
+stands, or from a person. Whoever takes no more falls: they lie there with their
+load, keep their name, house and work, and take no orders, in this delivery and
+after it.
+
+```json
+{"op":"control","control":"strike","carrier":"stranger#1","target":{"part":{"site":"watch2-b3","part":"stakes"}}}
+{"op":"control","control":"strike","carrier":"stranger#1","target":{"person":"plot12.1"}}
+{"op":"control","control":"strike","carrier":"stranger#1","target":null}
+```
+
+In the reply an agent's `strike` holds the order, with `waits` (`room` or `way`)
+for whoever has no place in reach, `ready` the tick before which no blow of
+theirs lands, whatever they are told, and `fallen` where they lie. `valley.harm`
+lists every hit part that stands, what is left of it, who struck it last and
+why it has not come down. The census has everyone's `condition`. The engine's
+`custody_trace` adds the `lost` loads and the latest `blows`. A trace waits with
+`{"state":"harmed","id":…}`, `{"state":"broken","id":…,"part":…}` and
+`{"state":"fallen","agent":…}`. Looking for a way to whom somebody follows holds
+the clock, never the picture, once `window_pace` is on as in a window.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-harm.jsonl > target/harm.jsonl
+jq -c 'select(.png_base64) | [.traffic.tick, .valley.harm, [.traffic.agents[]? | select(.fallen) | .person]]' target/harm.jsonl
+```
+
 ### Give several people one order in the streamed valley
 
 Drag a box over the ground to choose everyone in it, also those indoors.
@@ -990,7 +1027,10 @@ red one that no way leads on. If one of them cannot follow an order, nobody
 does, and the list gives each who cannot the reason. Standing down puts everyone back to
 their work, or to where they stood; Undo covers the layout, not this. Whoever is
 ordered alone leaves the group. So does a crew when its delivery ends or another
-starts, and a notice names them.
+starts, and a notice names them. Whoever falls stays on the list as fallen and
+follows no order: Shift-click them out of the choice and the others do. An order
+to a group ends what any of them strikes, and nobody who strikes asks one of a
+group to make room.
 
 ```json
 {"op":"control","control":"choose_people","people":["plot12.1","plot5.1"]}
@@ -1819,7 +1859,8 @@ return {
   those of the event's tick, so it is the same at any speed. It is answered
   within the event. Someone whose kind does not `tell` in
   `assets/villagers.json` is refused, which stops the script: what they see,
-  and where from, is nothing the valley was told.
+  and where from, is nothing the valley was told. Whoever has fallen sees
+  nobody.
 - **Orders** are the player's commands and go into the same log. The orders
   given on one event are taken together or not at all, and hold from the next
   tick. What is heard later on the same tick finds them given already. `duty`
@@ -1856,7 +1897,9 @@ three strangers, and two carriers leave their work for the gate until the news
 is two hours old. While it is younger they also go in a delivery that begins
 later. It puts back whomever a script took off, wherever they stand, also after
 an edit, and leaves alone whomever the player told last in this delivery, at
-work or off it. The trace loads and plays it again with a gate closed on the
+work or off it. An order to strike counts as telling. Whoever has fallen is
+skipped: they follow no order, and one refused order drops all that were given
+with it. The trace loads and plays it again with a gate closed on the
 scout's way, and a third time without the script.
 
 ```sh

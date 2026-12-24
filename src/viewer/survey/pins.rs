@@ -8,6 +8,7 @@ use super::{
     egui,
     map::{Place, Sign, Thing, apart},
 };
+use crate::harm::Target;
 use crate::viewer::hud::{ACCENT, MARGIN, SMALL};
 use egui::{Color32, Pos2, Stroke, Vec2};
 use glam::Vec3Swizzles;
@@ -91,6 +92,10 @@ impl Survey {
                 id: Some(id.clone()),
             },
             Thing::Road(id) => Control::SelectRoad { id: id.clone() },
+            Thing::Carrier(id) if self.striking => Control::Strike {
+                carrier: self.sending.clone().expect("whoever is to strike"),
+                target: Some(Target::Person(id.clone())),
+            },
             Thing::Carrier(id) => Control::SelectCarrier { id: id.clone() },
             _ => Control::GoTo {
                 place: place.name.clone(),

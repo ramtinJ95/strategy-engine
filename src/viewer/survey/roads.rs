@@ -642,7 +642,13 @@ impl Survey {
         let mut subject = Rect::NOTHING;
         let send = (self.sending().map(|id| self.carrier_name(id)))
             .or_else(|| (self.group.sending).then(|| self.chosen_called()))
-            .map(|who| format!("Click to send {who} here"));
+            .map(|who| {
+                if self.striking {
+                    format!("Click what {who} is to strike")
+                } else {
+                    format!("Click to send {who} here")
+                }
+            });
         if let Some(camera) = self.displayed {
             if let Some(preview) = &roads.preview
                 && let Some(site) = &preview.plan

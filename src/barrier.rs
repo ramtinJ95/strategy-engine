@@ -145,6 +145,9 @@ pub(crate) struct Kit {
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Rubble {
+    /// How much harm a part of this takes before it breaks, on the scale of
+    /// the force of a strike.
+    pub takes: std::num::NonZeroU32,
     /// Length, height and depth of a common chunk.
     pub chunk: [f32; 3],
     /// The share of the fallen volume that lies there.
@@ -165,7 +168,7 @@ pub(crate) struct Rubble {
     /// What it takes to put up a part that falls as this. Without it such a
     /// part cannot be ordered.
     #[serde(default)]
-    pub takes: Option<Takes>,
+    pub costs: Option<Takes>,
 }
 
 /// The goods and the ticks of one person's work that something takes to stand.
@@ -547,8 +550,8 @@ pub(crate) fn check_rubble(parts: &Parts, rubble: &BTreeMap<String, Rubble>) -> 
         if !sizes || !room || r.most > 160 {
             return Err(format!("rubble {name} is out of range"));
         }
-        if let Some(takes) = &r.takes {
-            takes.check().map_err(|e| format!("rubble {name}: {e}"))?;
+        if let Some(costs) = &r.costs {
+            costs.check().map_err(|e| format!("rubble {name}: {e}"))?;
         }
     }
     Ok(())

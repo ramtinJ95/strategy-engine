@@ -105,7 +105,7 @@ fn same_piece(a: &crate::Site, b: &crate::Site) -> bool {
 
 impl Map<'_> {
     /// Any site as it is now, from its region page.
-    fn site(&mut self, id: &str) -> Result<Option<crate::Site>, String> {
+    pub(super) fn site(&mut self, id: &str) -> Result<Option<crate::Site>, String> {
         let Some(key) = self.store.site_owner(id).map_err(|e| e.to_string())? else {
             return Ok(None);
         };
@@ -344,7 +344,7 @@ impl Map<'_> {
     }
 
     /// A prop where the layout puts it, if it does.
-    fn prop(&mut self, id: &str) -> Result<Option<crate::Site>, String> {
+    pub(super) fn prop(&mut self, id: &str) -> Result<Option<crate::Site>, String> {
         let keys = match crate::dressing::host(id) {
             Some(host) => Vec::from_iter(self.store.site_owner(host).map_err(|e| e.to_string())?),
             None => {

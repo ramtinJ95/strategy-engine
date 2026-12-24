@@ -459,6 +459,23 @@ impl Worker {
         self.request_setup(|nav, tx| Job::Stand(revision, build, nav, prepared, tx))
     }
 
+    /// The answer to what follows from a tick, after all that was asked
+    /// before it: a preview that is still out must not change what happens.
+    pub fn follow_up(
+        &self,
+        revision: i64,
+        action: super::Action,
+        prepared: Option<&Prepared>,
+    ) -> Result<Receiver<LiveResult>, String> {
+        let nav = (self.navigation.clone()).ok_or("package has no navigation section")?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        let prepared = prepared.cloned().map(Box::new);
+        (self.jobs)
+            .send(Job::Live(revision, action, nav, prepared, tx))
+            .map_err(|e| e.to_string())?;
+        Ok(rx)
+    }
+
     /// Do this where the land is.
     #[cfg(test)]
     pub fn run<T: Send + 'static>(

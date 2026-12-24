@@ -97,6 +97,19 @@ pub enum Milestone {
         order: String,
         phase: String,
     },
+    /// They fell, and lie there.
+    Fallen {
+        agent: PersonId,
+    },
+    /// A part of the site was hit and stands.
+    Harmed {
+        id: String,
+    },
+    /// Such a part of it does not stand any more.
+    Broken {
+        id: String,
+        part: String,
+    },
 }
 
 impl Milestone {
@@ -179,6 +192,12 @@ impl Milestone {
                     .phase
                     .name()
                     == phase
+            }
+            Self::Fallen { agent: i } => t.agents[seat(i)?].fallen.is_some(),
+            Self::Harmed { id } => cache.harmed().any(|h| h.site == id),
+            Self::Broken { id, part } => {
+                // Its region is read anew once something breaks there.
+                (cache.loaded_site(id)).is_some_and(|s| !s.standing_parts().contains(&&**part))
             }
         })
     }

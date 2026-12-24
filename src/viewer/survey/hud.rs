@@ -158,8 +158,19 @@ impl Survey {
         };
         // Not whoever is only on the way there.
         let mut missing = Vec::new();
-        // The notice of a group says what waits for its people.
-        let alone = |seat: &usize| t.agents[*seat].called.is_none();
+        let lacks = |site: String, seat: usize| {
+            if t.agents[seat].fallen.is_some() {
+                format!("{site} stands still · Fallen:")
+            } else {
+                format!("{site} waits for")
+            }
+        };
+        // The notice of a group says what waits for its people, but not
+        // that nobody can bring one of them back.
+        let alone = |seat: &usize| {
+            let a = &t.agents[*seat];
+            a.called.is_none() || a.fallen.is_some()
+        };
         let waits = t
             .unstaffed()
             .filter(|(.., off)| off.is_empty() || off.iter().any(alone));
@@ -167,7 +178,7 @@ impl Survey {
             let from = self.site_name(&order.from);
             for seat in off {
                 if let Some(who) = t.agents[seat].person.clone().filter(|_| alone(&seat)) {
-                    missing.push((format!("{from} waits for"), self.carrier_name(seat), who));
+                    missing.push((lacks(from.clone(), seat), self.carrier_name(seat), who));
                 }
             }
             format!("{units} {} at {from} waits for a carrier", order.good)
@@ -177,7 +188,7 @@ impl Survey {
                 let a = &t.agents[seat];
                 if let Some(who) = (a.person.clone()).filter(|_| a.off && alone(&seat)) {
                     let site = self.site_name(&job.process.site);
-                    missing.push((format!("{site} waits for"), self.carrier_name(seat), who));
+                    missing.push((lacks(site, seat), self.carrier_name(seat), who));
                 }
             }
         }

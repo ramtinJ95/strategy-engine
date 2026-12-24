@@ -252,10 +252,13 @@ impl Survey {
         } else {
             Vec::new()
         };
+        let t = self.live.cache.delivery();
+        let up = |seat: usize| t.is_some_and(|t| t.agents[seat].fallen.is_none());
         for (seat, at, _) in self.whereabouts() {
             let at = camera.project((at + DVec3::Y * (BODY.y * 0.5)).as_vec3());
             let at = response.rect.min + egui::vec2(at.x, at.y) * scale;
             if area.contains(at)
+                && up(seat)
                 && let Some(id) = self.person(seat)
                 && !people.contains(id)
             {
@@ -391,7 +394,7 @@ impl Survey {
                 let color = if refused { BLOCKED } else { Color32::WHITE };
                 ring(foot, (0.8 * metre).max(8.), color);
             }
-            if agent.called.is_none() {
+            if agent.called.is_none() || agent.fallen.is_some() {
                 continue;
             }
             let holds = t.holds_there(seat);
@@ -656,9 +659,11 @@ impl Survey {
         let groups = self.live.cache.groups();
         let news = self.parted_unread();
         let chosen = &self.group.chosen;
-        // The card of the chosen says it all of them.
+        // The card of the chosen says it all of them, and nobody orders a
+        // group of whom all have fallen.
         let shown = |g: &&crate::traffic::group::Group| {
-            !g.people.is_empty() && !g.people.iter().all(|p| chosen.contains(&p.resident))
+            g.people.iter().any(|p| !p.fallen)
+                && !g.people.iter().all(|p| chosen.contains(&p.resident))
         };
         let rows: Vec<_> = groups.iter().filter(shown).collect();
         if rows.is_empty() && !news {
@@ -796,6 +801,7 @@ fn camera_right(camera: Camera) -> DVec3 {
 
 fn state(who: &Mustered, ordered: bool, off: bool) -> &'static str {
     match who.doing {
+        _ if who.fallen => "Fallen",
         Doing::Carrying if who.stopped => "Sees to the load first · No way there",
         Doing::Working if who.stopped => "Finishes up first · No way there",
         _ if who.stopped => "Stopped · No way there",
@@ -812,16 +818,23 @@ fn state(who: &Mustered, ordered: bool, off: bool) -> &'static str {
 
 /// How many hold, come and have not been ordered.
 fn tally<'a>(people: impl Iterator<Item = (&'a Mustered, bool)>) -> String {
-    let mut n = [0; 4];
+    let mut n = [0; 5];
     for (who, ordered) in people {
         n[match who.doing {
+            _ if who.fallen => 4,
             _ if !ordered => 3,
             _ if who.stopped => 2,
             _ if who.holds => 0,
             _ => 1,
         }] += 1;
     }
-    let words = ["hold", "on the way", "stopped", "without an order"];
+    let words = [
+        "hold",
+        "on the way",
+        "stopped",
+        "without an order",
+        "fallen",
+    ];
     let said = n.iter().zip(words).filter(|(n, _)| **n > 0);
     let said: Vec<_> = said.map(|(n, word)| format!("{n} {word}")).collect();
     said.join(" · ")
