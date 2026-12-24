@@ -3,11 +3,9 @@
 //! every so many ticks while they do. What a blow does to the condition of
 //! its target is for the valley to say, which has the land and the register.
 use super::{
-    Agent, SPEED, State, Traffic, TrafficStatus, custody, priority,
-    stand::Stand,
-    walk::{Phase, Walk},
+    Agent, SPEED, State, Traffic, TrafficStatus, custody, priority, stand::Stand, walk::Phase,
 };
-use crate::{harm::Target, motion::End, people::PersonId, state::state};
+use crate::{harm::Target, people::PersonId, state::state};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -392,7 +390,7 @@ impl Traffic {
             look: a.look(id),
             load: None,
         }));
-        (a.off, a.strike, a.walk) = (true, None, None);
+        (a.off, a.strike, a.walk, a.moves) = (true, None, None, None);
         if let Some(person) = a.person.clone() {
             self.drop_work(&person);
         }
@@ -459,10 +457,7 @@ impl Traffic {
         fallen: Fallen,
         called: Option<super::group::Called>,
     ) {
-        let at = fallen.at;
-        let end = End::Here(at.xz());
-        let mut a = Agent::loose(kind, Walk::standing(at, end, self.tick));
-        a.walk = None;
+        let mut a = Agent::loose(kind, None);
         a.fallen = Some(Box::new(fallen));
         a.person = Some(id);
         a.called = called.map(Box::new);

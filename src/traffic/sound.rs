@@ -33,6 +33,9 @@ impl Traffic {
         check(people.iter().all(|a| a.lane.is_none()), || {
             "someone is on a crew that is not there".into()
         })?;
+        check(self.changes_fit(), || {
+            "someone is to have a job that is not free".into()
+        })?;
         match (&self.supply, &self.custody) {
             (Some(board), Some(custody)) => {
                 board.sound(&self.lanes)?;
