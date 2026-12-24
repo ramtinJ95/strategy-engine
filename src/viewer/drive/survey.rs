@@ -2056,6 +2056,81 @@ fn live_harm_opens_a_wall_and_outlasts_a_load_and_a_delivery() {
 }
 
 #[test]
+#[ignore = "a gate struck open, a load taken up and somebody healed; requires a wgpu adapter"]
+fn live_harm_opens_a_shut_gate_and_a_load_and_the_hurt_come_right() {
+    use crate::traffic::haul::Now;
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shut, mut struck, mut ways) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut loads, mut hurt, mut through) = (Vec::new(), Vec::new(), None);
+    let mut refusals = 0;
+    for line in include_str!("../../../tests/traces/live-harm-rest.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        // Whoever cannot carry is told to take the load, and it stays.
+        let refused = f.view.editor_error.is_some();
+        refusals += usize::from(refused && line.contains("take_load"));
+        assert!(!refused || loads == [Now::Lies], "{line}");
+        let roads = f.view.roads.as_ref().unwrap();
+        let t = f.traffic.as_ref().unwrap();
+        t.sound().unwrap();
+        if let Some(aim) = roads.send_preview.as_ref().filter(|aim| aim.found) {
+            ways.push(
+                aim.way
+                    .points
+                    .windows(2)
+                    .map(|p| p[0].distance(p[1]))
+                    .sum::<f64>(),
+            );
+        }
+        let Some(people) = &f.view.people else {
+            continue;
+        };
+        shut.push(roads.gates["watch-gate1"]);
+        let harm = serde_json::to_value(&f.view.valley).unwrap()["harm"].clone();
+        struck.push(harm.as_array().map_or(0, Vec::len));
+        if let Some(seat) = t.seat(&"stranger#1".parse().unwrap()) {
+            through = through.or(t.agents[seat].at().filter(|p| p.z > -20.));
+        }
+        if let Some(loss) = t.losses().first()
+            && loads.last() != Some(&loss.now)
+        {
+            loads.push(loss.now.clone());
+        }
+        let of = |id: &str| {
+            let person = people.iter().find(|p| p.id.to_string() == id)?;
+            Some(person.condition.map_or(100, |c| c.left))
+        };
+        hurt.push((of("villager#2"), of("plot12.2")));
+    }
+    // A leaf was struck from either side, open and then shut, and the way
+    // through is shorter than the way round.
+    assert!(
+        !shut[0] && shut[1] && struck[0] > 0 && struck[1] > 0,
+        "{shut:?} {struck:?}"
+    );
+    assert!(ways.last() < ways.first(), "{ways:?}");
+    assert!(through.is_some());
+    // Both leaves were mended as work, and it shuts again.
+    assert!(shut.last() == Some(&true) && struck.last() == Some(&0));
+    // The load goes where its order wants it, once somebody can carry it.
+    assert!(refusals > 0);
+    let [
+        Now::Lies,
+        Now::Awaits { .. },
+        Now::Carried { .. },
+        Now::Brought { to, .. },
+    ] = &loads[..]
+    else {
+        panic!("{loads:?}")
+    };
+    assert_eq!(to, "plot2");
+    // Whoever was hurt is whole again. Whoever fell is not.
+    let [.., (Some(then), _), (Some(now), Some(fell))] = hurt[..] else {
+        panic!("{hurt:?}")
+    };
+    assert!(then < 100 && now == 100 && fell == 0);
+}
+
+#[test]
 #[ignore = "what a carrier and a tower see, laid on the valley; requires a wgpu adapter"]
 fn live_sight_follows_a_walk_a_breach_the_night_and_a_load() {
     let mut driver = Driver::at_rate(None, 10).unwrap();

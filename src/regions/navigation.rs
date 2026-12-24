@@ -8,6 +8,7 @@ use crate::{
     PlacedSite, Road, Side, Site, Snapshot,
     admission::WalkedLeg,
     network::{EPS, Inputs, Network},
+    state::state,
     terrain::{Deck, Field, GROUND},
 };
 use glam::DVec2;
@@ -41,11 +42,17 @@ fn budget(roads: i64, paths: i64, points: i64, sites: i64) -> Result<usize> {
 // Compiled once from the same streamed samples as the physical sweep.
 // No dependence on which terrain pages are still on camera.
 pub(super) struct Approach {
+    /// The rest is made from this and the ground, see `Map::steps`.
     pub base: crate::geometry::Foundation,
     pub walk: Box<[glam::DVec3]>,
     pub landing: usize,
     pub paint: Box<[[glam::Vec3; 3]]>,
 }
+
+state!(Approach {
+    kept: base;
+    made: walk = Box::default(), landing = 0, paint = Box::default();
+});
 
 #[derive(Clone)]
 pub(super) struct Entrance {
@@ -60,6 +67,8 @@ pub(super) struct Entrance {
     // The building belongs to its centre cell, not necessarily its threshold.
     pub owner: super::Key,
 }
+
+state!(Entrance { kept: role, side, disconnected, road, approach, line, center, owner; });
 
 impl Entrance {
     /// A building's door as its plot has it, with its path if it has one.
@@ -83,14 +92,20 @@ impl Entrance {
 #[derive(Default)]
 pub(super) struct Laid {
     pub ground: Option<Arc<Field>>,
+    /// The decks on that ground.
+    pub decks: Arc<Vec<Deck>>,
     pub legs: Vec<([DVec2; 2], f64)>,
     pub roads: Vec<Road>,
 }
+
+// The ground itself is the package's, see `Town::stand`.
+state!(Laid { kept: decks, legs, roads; made: ground = None; });
 
 impl Laid {
     pub fn new(ground: Arc<Field>, walked: &[WalkedLeg], roads: Vec<Road>) -> Self {
         let widest = |r| crate::traffic::bodies(r).fold(0., f64::max);
         Self {
+            decks: ground.decks.clone(),
             ground: Some(ground),
             legs: walked.iter().map(|&(leg, r)| (leg, widest(r))).collect(),
             roads,
@@ -105,7 +120,7 @@ impl Laid {
     }
 
     pub fn decks(&self) -> &[Deck] {
-        self.ground.as_ref().map_or(&[], |f| &f.decks)
+        &self.decks
     }
 
     /// The decks in only one of these two.
@@ -167,6 +182,67 @@ pub struct Navigation {
     pub(super) paths: BTreeMap<String, Entrance>,
     /// Roads that keep their line whatever is built beside them.
     pub(super) pinned: BTreeSet<String>,
+}
+
+// Streamed roads have no terrace and no spans.
+state!(Inputs { kept: roads; made: terrace = None, spans = Vec::new(); });
+state!(Navigation {
+    kept: laid, inputs, road_ids, bench, closed, passages, props, paths, pinned;
+    made: graph, junctions by {
+        let made = Graphs::new(&inputs, &road_ids, closed.as_deref(), &passages, BUDGET)?;
+        let (graph, junctions) = (made.open.unwrap_or(made.full), made.junctions);
+        Ok(Self {
+            laid, graph, junctions, inputs, road_ids, bench, closed, passages, props, paths, pinned,
+        })
+    };
+});
+
+/// What the roads of a layout make, whether or not they would be let in now.
+struct Graphs {
+    junctions: Vec<DVec2>,
+    /// With every road that nothing bars.
+    full: Network<'static>,
+    /// The same without the closed one, if there is one.
+    open: Option<Network<'static>>,
+}
+
+impl Graphs {
+    fn new(
+        inputs: &Inputs,
+        road_ids: &[String],
+        closed: Option<&str>,
+        passages: &BTreeMap<String, Arc<Site>>,
+        limit: usize,
+    ) -> std::result::Result<Self, String> {
+        let laid = Network::build_bounded(inputs, |_| GROUND, limit).map_err(|e| e.to_string())?;
+        let junctions = laid.junctions();
+        let build = |roads| {
+            let mut active = Inputs {
+                roads,
+                terrace: None,
+                spans: Vec::new(),
+            };
+            active.cut_barred(passages.values().map(|g| g.as_ref()));
+            Network::build_bounded(&active, |_| GROUND, limit).map_err(|e| e.to_string())
+        };
+        let full = if passages.is_empty() {
+            laid
+        } else {
+            build(inputs.roads.clone())?
+        };
+        let without = |id: &str| {
+            let at = road_ids.binary_search_by(|known| known.as_str().cmp(id));
+            let at = at.map_err(|_| format!("closed road {id} is not there"))?;
+            let mut active = inputs.roads.clone();
+            active.remove(at);
+            build(active)
+        };
+        Ok(Self {
+            junctions,
+            full,
+            open: closed.map(without).transpose()?,
+        })
+    }
 }
 
 impl crate::network::Routing<'static> for Navigation {
@@ -326,32 +402,11 @@ impl Navigation {
             terrace: None,
             spans: Vec::new(),
         };
-        let laid = Network::build_bounded(&inputs, |_| GROUND, limit).map_err(|e| e.to_string())?;
-        let junctions = laid.junctions();
-        let build = |roads| {
-            let mut active = Inputs {
-                roads,
-                terrace: None,
-                spans: Vec::new(),
-            };
-            active.cut_barred(passages.values().map(|g| g.as_ref()));
-            Network::build_bounded(&active, |_| GROUND, limit).map_err(|e| e.to_string())
-        };
-        let full = if passages.is_empty() {
-            laid
-        } else {
-            build(inputs.roads.clone())?
-        };
+        let made = Graphs::new(&inputs, &road_ids, closed.as_deref(), &passages, limit)?;
         if closed.is_some() || !passages.is_empty() {
-            self.check_refits(&full, &paths)?;
+            self.check_refits(&made.full, &paths)?;
         }
-        let graph = if let Some(id) = &closed {
-            let mut active = inputs.roads.clone();
-            active.remove(road_ids.binary_search(id).expect("known road"));
-            build(active)?
-        } else {
-            full
-        };
+        let (graph, junctions) = (made.open.unwrap_or(made.full), made.junctions);
         // A building's damage goes with the building, and its yard's too.
         passages.retain(|id, site| site.defence() || paths.contains_key(id));
         let mut props = self.props.clone();
