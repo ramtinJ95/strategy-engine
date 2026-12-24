@@ -214,11 +214,17 @@ impl Survey {
     /// Where open orders are, for a pin over the scene.
     pub(super) fn work_places(&self) -> Vec<Place> {
         let place = |b: &Build| {
-            let sign = match b.worker.as_ref().map(|id| self.person_name(id)) {
-                _ if matches!(b.phase, Phase::Held { .. }) => Sign::Blocked,
-                None => Sign::Waits("waits for a builder".into()),
-                Some(who) if b.resting || self.barred(b) => Sign::Waits(format!("waits for {who}")),
-                Some(who) => match self.lacks(b) {
+            let who = b.worker.as_ref().map(|id| self.person_name(id));
+            let sign = match (&b.phase, who) {
+                (Phase::Held { why, .. }, _) => {
+                    let people = super::barriers::person_refusal(why).is_some();
+                    Sign::Blocked(["cannot stand yet", "people in the way"][usize::from(people)])
+                }
+                (_, None) => Sign::Waits("waits for a builder".into()),
+                (_, Some(who)) if b.resting || self.barred(b) => {
+                    Sign::Waits(format!("waits for {who}"))
+                }
+                (_, Some(who)) => match self.lacks(b) {
                     Some(lack) => lack.sign,
                     None if matches!(b.phase, Phase::Runs { .. }) => {
                         Sign::Goes(format!("{who} at work"))
@@ -241,11 +247,12 @@ impl Survey {
         self.live.works().map(place).collect()
     }
 
-    /// Everyone at an open order, whoever works there or stands in the way.
-    pub(super) fn by_works(&self) -> impl Iterator<Item = glam::DVec3> {
+    /// Everyone at an open order, whoever works there or stands in the way,
+    /// and whether a group's mark is over them.
+    pub(super) fn by_works(&self) -> impl Iterator<Item = (glam::DVec3, bool)> {
         let agents = self.live.cache.delivery().map_or(&[][..], |t| &t.agents);
-        let at = agents.iter().filter_map(|a| a.at());
-        at.filter(|at| (self.live.works()).any(|b| b.spot.distance(at.xz()) < BY))
+        let at = (agents.iter()).filter_map(|a| Some((a.at()?, a.called.is_some())));
+        at.filter(|(at, _)| (self.live.works()).any(|b| b.spot.distance(at.xz()) < BY))
     }
 
     /// Draw every open order: the outline of what will stand, filled from the
