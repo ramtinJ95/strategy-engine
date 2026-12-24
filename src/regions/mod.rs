@@ -1334,6 +1334,8 @@ pub(crate) struct Cache {
     source: (Recipe, Vec<crate::Command>),
     /// The relief and river under the package, when it has a river.
     pub(crate) land: Option<(crate::Relief, crate::Hydrology)>,
+    /// That land with its trees and rocks, by what it is.
+    digest: Option<String>,
     /// Committed session edits in order, taken again by new land, each with
     /// what it changed in the register.
     edits: Vec<(Action, Moved)>,
@@ -1359,16 +1361,16 @@ struct Turned {
 
 state!(Turned { kept: since, by; });
 
-// The root of a save. What is made is the land under the package, the layout
-// as its edits were taken again, and the view.
+// The root of a save. What is made is the package, open, and the view.
 state!(over Cache {
     kept: prepared, people, harm, played, parted, environment, sightings, edits,
         slot = Default::default(), turned = Default::default();
-    made: worker, baked, navigation_enabled, patience, saves, stood,
+    held: town by worker;
+    made: baked, navigation_enabled, patience, saves, stood,
         #[cfg(feature = "viewer")] overview, #[cfg(feature = "viewer")] reserved_ids,
         #[cfg(feature = "viewer")] spillway, window, side, revision, focus, pins, wanted,
         published, evicted, discarded, layout, #[cfg(feature = "viewer")] id, source, land,
-        persisted, scratch;
+        digest, persisted, scratch;
     passing: derives, awaited, following, untold, giver, requested;
 });
 
@@ -1490,6 +1492,7 @@ impl Cache {
             },
             source: (header.recipe, header.scene.clone()),
             land: header.land,
+            digest: header.digest.clone(),
             edits: Vec::new(),
             turned: BTreeMap::new(),
             requested: None,
@@ -2107,10 +2110,10 @@ impl Cache {
                 prepared,
                 dirty,
                 removed,
+                rebuilt,
                 remaining,
             } => {
-                self.commit(navigation, prepared, action);
-                self.mend(|site, _| removed.iter().any(|id| id == site));
+                self.commit(navigation, prepared, action, &rebuilt);
                 self.retain(|key| !dirty.contains(key));
                 self.layout += 1;
                 Reply::LayoutUndone {
@@ -2124,6 +2127,7 @@ impl Cache {
                 prepared,
                 id,
                 change,
+                rebuilt,
                 plot_reach,
                 dry,
             } => {
@@ -2208,7 +2212,7 @@ impl Cache {
                         }),
                     ),
                 };
-                self.commit(navigation, prepared, action);
+                self.commit(navigation, prepared, action, &rebuilt);
                 self.retain(|k| *k != key && Some(*k) != previous);
                 // Region reach already pads for eaves; keep it conservative
                 // for attachments projecting beyond a session building.
@@ -2225,7 +2229,7 @@ impl Cache {
             } => {
                 let gate = navigation.passages.contains_key(&report.id);
                 if report.stranded.is_empty() {
-                    self.commit(navigation, prepared, action);
+                    self.commit(navigation, prepared, action, &[]);
                     if !dirty.is_empty() {
                         self.retain(|k| !dirty.contains(k));
                         self.layout += 1;
@@ -2251,13 +2255,17 @@ impl Cache {
                 dirty,
                 plot_reach,
             } => {
-                self.commit(navigation, prepared, action);
+                // A break or a repair leaves the rest of it as it was.
+                let rebuilt: Vec<_> = (added.iter().chain(&removed))
+                    .filter(|_| broken.is_none())
+                    .cloned()
+                    .collect();
+                self.commit(navigation, prepared, action, &rebuilt);
                 self.retain(|key| !dirty.contains(key));
                 self.window.plot = self.window.plot.max(2. * plot_reach);
                 self.layout += 1;
-                match &broken {
-                    Some(broken) => self.mend_broken(&report.id, broken),
-                    None => self.mend(|site, _| added.iter().chain(&removed).any(|id| id == site)),
+                if let Some(broken) = &broken {
+                    self.mend_broken(&report.id, broken);
                 }
                 match broken {
                     Some(b) if b.mended => Reply::Repaired(Repaired {
@@ -2279,14 +2287,17 @@ impl Cache {
     }
 
     /// Publish a layout edit, or the undo of the last one, with what it
-    /// made of the delivery.
+    /// made of the delivery. `rebuilt` names every building and piece that no
+    /// longer stands or stands anew.
     fn commit(
         &mut self,
         navigation: std::sync::Arc<Navigation>,
         prepared: Option<physical::Prepared>,
         action: Action,
+        rebuilt: &[String],
     ) {
         let seed = self.source.0.seed;
+        let undo = matches!(action, Action::UndoLayout {});
         let housing = Self::housing(&navigation, seed);
         let before = self.worker.navigation.as_deref();
         let refitted: Vec<_> = (navigation.paths.iter())
@@ -2299,8 +2310,9 @@ impl Cache {
         self.prepared = prepared;
         self.ordered(&action);
         let now = self.now().minutes();
-        if let Action::UndoLayout {} = action {
+        if undo {
             let (undone, moved) = self.edits.pop().expect("undo of a published layout");
+            self.worker.undos -= 1;
             if let Some(id) = undone.closes() {
                 let turned = self.turned.entry(id.clone()).or_default();
                 turned.by.pop();
@@ -2320,6 +2332,7 @@ impl Cache {
             }
             let moved = self.people.edit(&housing, &refitted, seed);
             self.edits.push((action, moved));
+            self.worker.undos = (self.worker.undos + 1).min(LAYOUT_HISTORY);
         }
         if let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) {
             let left = t.rehouse(|id| self.people.get(id)?.home.clone());
@@ -2327,6 +2340,7 @@ impl Cache {
                 .for_each(|(id, at)| self.people.note(&id, at));
         }
         self.worker.navigation = Some(navigation);
+        self.rebuilt(rebuilt, self.edits.len() + usize::from(undo), undo);
         self.strike();
     }
 
