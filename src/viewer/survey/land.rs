@@ -142,6 +142,7 @@ impl Survey {
         self.live.roads.as_work = previous.roads.as_work;
         self.live.entrances_changed = true;
         self.scene_dirty = true;
+        self.hud.looked.clear();
         self.catch_up();
         super::controls::Stage::set_selected(self, None);
         previous

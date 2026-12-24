@@ -1190,6 +1190,7 @@ impl Survey {
             }
             self.hud.panels.push(card);
         }
+        self.look_at_breaches();
         self.outcome_toast(ui, rect);
         self.group_notice(ui, rect);
         self.pins(ui, rect, subject);

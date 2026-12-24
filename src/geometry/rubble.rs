@@ -1087,6 +1087,12 @@ fn every_kit_drops_what_it_carried_and_leaves_the_way_its_rubble_says() {
                 let dropped = hit.break_part(part).unwrap();
                 hit.validate_damage().unwrap();
                 let lies = rubble(&Model::build("", &hit, 0., 0.));
+                #[cfg(feature = "viewer")]
+                assert_eq!(
+                    hit.breached(),
+                    !bars(&hit) && !hit.can_close(),
+                    "{id} {part}"
+                );
                 assert!(!lies.is_empty(), "{kit} {id}: {part} vanishes");
                 match (site.piece().unwrap(), part) {
                     // The arch needs both of its sides; the far side stands.

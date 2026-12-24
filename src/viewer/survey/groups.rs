@@ -3,16 +3,19 @@
 //! the list of who left which work.
 use super::{
     Camera, GOLD, INK, MUTED, Rect, Survey, Ui,
+    carriers::capital,
     controls::{Control, Stage},
     egui,
     preview::{BLOCKED, CLEAR},
 };
 use crate::{
-    PersonId,
+    Kind, PersonId,
+    harm::Target,
     regions::Doing,
     traffic::{
-        BODY,
+        BODY, Traffic,
         group::{CANNOT, GroupOrder, Mustered, NEXT_REASON, Parted, Refused, Waits},
+        strike::Closing,
         walk::Place,
     },
     viewer::hud::{self, REPEAT},
@@ -23,8 +26,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// What a click on somebody does.
 pub(super) const PICK: &str = "Click for details · Shift-click for a group";
-/// Over whoever follows a group order.
-const BANNER: Color32 = Color32::from_rgb(120, 190, 255);
 /// How many a line names before it only counts them.
 const NAMED: usize = 3;
 
@@ -113,12 +114,173 @@ fn refusals(text: &str) -> Vec<Refused> {
     refused
 }
 
-/// What the mark of whoever is in a group covers, over their head.
-pub(super) fn mark(head: Pos2) -> Rect {
-    Rect::from_center_size(head - egui::vec2(0., 14.), egui::Vec2::splat(19.))
+/// What stands over whoever follows an order: the shape and color of their
+/// kind, and what holds them.
+#[derive(Clone, Copy)]
+pub(super) struct Mark {
+    kind: Kind,
+    strikes: bool,
+    /// Where they were ordered to be, or at whom they strike.
+    there: bool,
+    /// They have no way there.
+    stopped: bool,
+}
+
+impl Mark {
+    /// The one answer to who has a mark and what it says.
+    pub fn of(t: &Traffic, seat: usize) -> Option<Self> {
+        let a = &t.agents[seat];
+        let strikes = a.strikes();
+        if a.fallen.is_some() || !strikes && a.called.is_none() {
+            return None;
+        }
+        Some(Self {
+            kind: a.kind,
+            strikes,
+            there: match strikes {
+                true => matches!(t.closing(seat), Closing::Strikes),
+                false => t.holds_there(seat),
+            },
+            stopped: t.no_way_there(seat),
+        })
+    }
+
+    /// What it covers over a head.
+    pub fn over(head: Pos2) -> Rect {
+        Rect::from_center_size(head - egui::vec2(0., 16.), egui::Vec2::splat(24.))
+    }
+
+    /// Filled for whoever is there, hollow for whoever comes, with a red core
+    /// for whoever cannot, and before two blades for whoever strikes.
+    pub fn paint(self, p: &Painter, at: Pos2) {
+        let crate::kit::villagers::Mark { color, corners } = self.kind.mark();
+        let [r, g, b] = color;
+        let color = Color32::from_rgb(r, g, b);
+        if self.strikes {
+            let blades = [-1., 1.].map(|x| egui::vec2(12. * x, -12.));
+            for (width, color) in [(5.5, INK), (2.5, Color32::WHITE)] {
+                for up in blades {
+                    p.line_segment([at - 0.8 * up, at + up], Stroke::new(width, color));
+                }
+            }
+        }
+        let shape = |r: f32, color| {
+            let turn = std::f32::consts::TAU / f32::from(corners);
+            // The first corner is the lowest.
+            let corner =
+                |i| at + r * egui::Vec2::angled(0.25 * std::f32::consts::TAU + turn * i as f32);
+            let points = (0..corners).map(corner).collect();
+            p.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+        };
+        shape(11., INK);
+        shape(8., color);
+        if !self.there || self.stopped {
+            shape(4.2, if self.stopped { BLOCKED } else { INK });
+        }
+    }
+
+    /// The same in a line of text.
+    fn show(self, ui: &mut Ui) {
+        let (_, room) = ui.allocate_space(egui::Vec2::splat(24.));
+        self.paint(ui.painter(), room.center());
+    }
+}
+
+/// A line of the notice that stays for as long as what it says does.
+pub(super) struct Pressing {
+    pub marks: Vec<Mark>,
+    pub place: String,
+    pub text: String,
+    /// What a click on the place runs.
+    pub go: Vec<Control>,
+}
+
+impl Pressing {
+    /// Its row, and whether the place was clicked.
+    pub fn show(&self, ui: &mut Ui) -> bool {
+        ui.horizontal(|ui| {
+            for mark in &self.marks {
+                mark.show(ui);
+            }
+            let clicked = ui.button(&self.place).clicked();
+            ui.colored_label(BLOCKED, &self.text);
+            clicked
+        })
+        .inner
+    }
+}
+
+/// So many of each of these kinds, in the order of the kit.
+fn counted(kinds: impl IntoIterator<Item = Kind>) -> String {
+    let mut n = BTreeMap::new();
+    for kind in kinds {
+        *n.entry(kind).or_insert(0) += 1;
+    }
+    let said = n
+        .into_iter()
+        .map(|(kind, n)| format!("{n} {}", capital(kind.called(n))));
+    said.collect::<Vec<_>>().join(", ")
 }
 
 impl Survey {
+    /// Who strikes what now or is on the way to it, a line for each target.
+    pub(super) fn strikes(&self) -> Vec<Pressing> {
+        let Some(t) = self.live.cache.delivery() else {
+            return Vec::new();
+        };
+        let mut at: Vec<(&Target, Vec<Mark>)> = Vec::new();
+        for (seat, a) in t.agents.iter().enumerate() {
+            let (Some(target), Some(mark)) = (a.strikes_at(), Mark::of(t, seat)) else {
+                continue;
+            };
+            let same = |of: &&mut (&Target, _)| match (of.0, target) {
+                (Target::Part { site, .. }, Target::Part { site: s, .. }) => site == s,
+                (a, b) => a == b,
+            };
+            match at.iter_mut().find(same) {
+                Some((_, by)) => by.push(mark),
+                None => at.push((target, vec![mark])),
+            }
+        }
+        let line = |(target, by): (&Target, Vec<Mark>)| {
+            let there = by.iter().any(|m| m.there);
+            let word = match (there, by.len()) {
+                (true, 1) => "strikes",
+                (true, _) => "strike",
+                (false, 1) => "comes to strike",
+                (false, _) => "come to strike",
+            };
+            let mut marks: Vec<Mark> = Vec::new();
+            for mark in &by {
+                if !marks.iter().any(|m| m.kind == mark.kind) {
+                    let (there, stopped) = (there, false);
+                    marks.push(Mark {
+                        there,
+                        stopped,
+                        ..*mark
+                    });
+                }
+            }
+            let (place, go) = match target {
+                Target::Person(who) => {
+                    let id = who.clone();
+                    (
+                        self.carrier_called(who),
+                        vec![Control::SelectCarrier { id }],
+                    )
+                }
+                Target::Part { site, .. } => (self.struck_name(site), self.show_site(site)),
+            };
+            Pressing {
+                marks,
+                place,
+                text: format!("{} {word}", counted(by.iter().map(|m| m.kind))),
+                go,
+            }
+        };
+        at.into_iter().map(line).collect()
+    }
+
     pub fn chosen(&self) -> &[PersonId] {
         &self.group.chosen
     }
@@ -385,7 +547,8 @@ impl Survey {
             let agent = &t.agents[seat];
             let Some(id) = &agent.person else { continue };
             let chosen = self.group.chosen.contains(id);
-            if !chosen && agent.called.is_none() {
+            let mark = Mark::of(t, seat);
+            if !chosen && mark.is_none() {
                 continue;
             }
             let mut foot = pixel(at);
@@ -401,28 +564,12 @@ impl Survey {
                 let color = if refused { BLOCKED } else { Color32::WHITE };
                 ring(foot, (0.8 * metre).max(8.), color);
             }
-            if agent.called.is_none() || agent.fallen.is_some() {
-                continue;
-            }
-            let holds = t.holds_there(seat);
-            let stopped = t.no_way_there(seat);
-            if chosen && !holds && !stopped && aim.is_none() {
+            let Some(mark) = mark else { continue };
+            if chosen && !mark.there && !mark.stopped && aim.is_none() {
                 let line = profile(&t.line_ahead(seat));
                 stroke(&line, Stroke::new(3., CLEAR.gamma_multiply(0.6)));
             }
-            // Filled for whoever is there, hollow for whoever comes.
-            let at = mark(head).center();
-            let diamond = |r: f32| {
-                let to = [(0., -r), (r, 0.), (0., r), (-r, 0.)];
-                to.map(|(x, y)| at + egui::vec2(x, y)).to_vec()
-            };
-            let shape = egui::Shape::convex_polygon;
-            let color = if stopped { BLOCKED } else { BANNER };
-            p.add(shape(diamond(9.5), INK, Stroke::NONE));
-            p.add(shape(diamond(7.), color, Stroke::NONE));
-            if !holds {
-                p.add(shape(diamond(3.8), INK, Stroke::NONE));
-            }
+            mark.paint(p, Mark::over(head).center());
         }
         let aim = aim?;
         let color = match (aim.look.refused.is_empty(), aim.found) {
@@ -672,7 +819,9 @@ impl Survey {
             g.people.iter().any(|p| !p.fallen)
                 && !g.people.iter().all(|p| chosen.contains(&p.resident))
         };
-        let rows: Vec<_> = groups.iter().filter(shown).collect();
+        let mut rows: Vec<_> = groups.iter().filter(shown).collect();
+        // By who is in them: the numbers follow the order they were made in.
+        rows.sort_by_key(|g| g.people.iter().map(|p| (p.kind, &p.resident)).min());
         let (left, coming) = (self.left_unread(), self.coming_lines());
         if rows.is_empty() && !news && left.is_empty() && coming.is_empty() {
             return;
@@ -692,6 +841,17 @@ impl Survey {
                         ui.horizontal(|ui| {
                             if ui.button(title(g.group)).clicked() {
                                 control = Some(self.all_of(g.group));
+                            }
+                            let up = || g.people.iter().filter(|p| !p.fallen);
+                            for kind in up().map(|p| p.kind).collect::<BTreeSet<_>>() {
+                                let of = || up().filter(|p| p.kind == kind);
+                                let mark = Mark {
+                                    kind,
+                                    strikes: of().any(|p| p.strikes),
+                                    there: of().any(|p| p.holds),
+                                    stopped: of().all(|p| p.stopped),
+                                };
+                                mark.show(ui);
                             }
                             let tally = tally(g.people.iter().map(|p| (p, true)));
                             ui.colored_label(Color32::WHITE, tally);
@@ -834,28 +994,34 @@ fn state(who: &Mustered, ordered: bool, off: bool) -> &'static str {
     }
 }
 
-/// How many hold, come and have not been ordered.
+/// How many of each kind strike, hold, come and have not been ordered.
 fn tally<'a>(people: impl Iterator<Item = (&'a Mustered, bool)>) -> String {
-    let mut n = [0; 5];
-    for (who, ordered) in people {
-        n[match who.doing {
-            _ if who.fallen => 4,
-            _ if !ordered => 3,
-            _ if who.stopped => 2,
-            _ if who.holds => 0,
-            _ => 1,
-        }] += 1;
-    }
     let words = [
-        "hold",
-        "on the way",
-        "stopped",
-        "without an order",
-        "fallen",
+        ["strikes", "strike"],
+        ["holds", "hold"],
+        ["on the way"; 2],
+        ["stopped"; 2],
+        ["without an order"; 2],
+        ["fallen"; 2],
     ];
-    let said = n.iter().zip(words).filter(|(n, _)| **n > 0);
-    let said: Vec<_> = said.map(|(n, word)| format!("{n} {word}")).collect();
-    said.join(" · ")
+    let mut by = words.map(|_| Vec::new());
+    for (who, ordered) in people {
+        by[match who.doing {
+            _ if who.fallen => 5,
+            _ if !ordered => 4,
+            _ if who.stopped => 3,
+            _ if !who.holds => 2,
+            _ if who.strikes => 0,
+            _ => 1,
+        }]
+        .push(who.kind);
+    }
+    let said = by.into_iter().zip(words).filter(|(who, _)| !who.is_empty());
+    let line = |(who, [one, many]): (Vec<Kind>, [&str; 2])| {
+        let word = if who.len() == 1 { one } else { many };
+        format!("{} {word}", counted(who))
+    };
+    said.map(line).collect::<Vec<_>>().join(" · ")
 }
 
 #[cfg(test)]

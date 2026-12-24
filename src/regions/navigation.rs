@@ -396,6 +396,13 @@ impl Navigation {
         self.passages.iter().filter(|(_, site)| site.gate())
     }
 
+    /// Every piece of a wall that somebody can pass where it broke.
+    #[cfg(feature = "viewer")]
+    pub(super) fn breaches(&self) -> impl Iterator<Item = (&String, DVec2)> {
+        let open = self.passages.iter().filter(|(_, site)| site.breached());
+        open.map(|(id, site)| (id, site.center))
+    }
+
     /// Whether later edits may move this road.
     pub(super) fn movable(&self, id: &str, road: &Road) -> bool {
         !self.pinned.contains(id) && !matches!(road, Road::Native { .. }) && road.level() == GROUND

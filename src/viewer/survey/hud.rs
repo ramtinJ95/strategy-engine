@@ -6,6 +6,7 @@ use super::{
     GOLD, INK, MUTED, Rect, Survey, Ui,
     controls::{self, Stage},
     egui,
+    groups::Pressing,
 };
 use crate::{
     environment::hour,
@@ -71,6 +72,8 @@ pub(super) struct Hud {
     pub(super) pins: Vec<super::pins::Pin>,
     /// Only the scene is drawn, and only the camera answers.
     pub(super) hidden: bool,
+    /// The breaches the player has looked at, by having them selected.
+    pub(super) looked: std::collections::BTreeSet<String>,
     /// When the hint that says how to bring the interface back came up.
     pub(super) hint_start: Option<f64>,
 }
@@ -100,6 +103,9 @@ const NOTICE: [egui::Align2; 3] = [
     egui::Align2::CENTER_TOP,
     egui::Align2::LEFT_TOP,
 ];
+
+/// How many pressing lines a notice has room for.
+const PRESSING: usize = 4;
 
 /// Where a panel of `size` goes in `rect`: `keep` while nothing in `avoid`
 /// is under it, otherwise the first spot that covers the least of `avoid`.
@@ -145,18 +151,87 @@ pub(super) fn notice(ui: &Ui, id: egui::Id, rect: Rect, panels: &[Rect]) -> egui
         .fade_in(false)
 }
 
+/// What the delivery waits for, and who has to go back for it: why, their
+/// name and id.
+struct Waits {
+    text: String,
+    color: egui::Color32,
+    missing: Vec<(String, String, crate::PersonId)>,
+}
+
 impl Survey {
+    /// What stands first in the notice, whatever else it says: who strikes,
+    /// then which breaches the player has not looked at. Below them stands
+    /// what just happened, for a moment, and then what the delivery waits for.
+    pub(super) fn pressing(&self) -> Vec<Pressing> {
+        let mut lines = self.strikes();
+        lines.extend(self.unseen_breaches());
+        lines
+    }
+
+    /// Whoever has a breach selected has looked at it.
+    pub(super) fn look_at_breaches(&mut self) {
+        let breached = &self.live.roads.breached;
+        self.hud.looked.retain(|id| breached.contains_key(id));
+        let looks = self.selected.iter().filter(|id| breached.contains_key(*id));
+        self.hud.looked.extend(looks.cloned());
+    }
+
+    /// What brings a piece of a wall into view, with its card.
+    pub(super) fn show_site(&self, id: &str) -> Vec<Control> {
+        if self.site(id).is_some() {
+            let id = id.to_owned();
+            return vec![
+                Control::Focus { id: id.clone() },
+                Control::Select { id: Some(id) },
+            ];
+        }
+        // Its land is not loaded before the view is there.
+        let mut places = self.places().into_iter();
+        let is = |p: &super::map::Place| matches!(&p.thing, super::map::Thing::Site(s) if s == id);
+        let there = places.find(is).map(|p| Control::GoTo { place: p.name });
+        there.into_iter().collect()
+    }
+
+    /// The panel of the notice: the pressing lines, and `rest` below them.
+    pub(super) fn notice_panel(
+        &mut self,
+        ui: &Ui,
+        id: &str,
+        rect: Rect,
+        lines: Vec<Pressing>,
+        rest: impl FnOnce(&mut Self, &mut Ui),
+    ) {
+        let area = notice(ui, egui::Id::unique(id), rect, &self.hud.panels);
+        let shown = area.show(ui.ctx(), |ui| {
+            hud::style(ui);
+            let frame = egui::Frame::NONE.fill(INK).corner_radius(6);
+            frame.inner_margin(10).show(ui, |ui| {
+                let mut go = Vec::new();
+                for line in lines.iter().take(PRESSING) {
+                    if line.show(ui) {
+                        go.clone_from(&line.go);
+                    }
+                }
+                if lines.len() > PRESSING {
+                    let more = format!("{} more", lines.len() - PRESSING);
+                    ui.colored_label(super::preview::BLOCKED, more);
+                }
+                rest(self, ui);
+                for control in go {
+                    self.control(control);
+                }
+            });
+        });
+        self.hud.panels.push(shown.response.rect);
+    }
+
     /// Running deliveries need no extra HUD. One that is done, short or
     /// stuck, an order whose carriers are all off the job, or someone left
     /// off it by a script that no longer runs, should say why, even when the camera is nowhere near.
-    pub(super) fn delivery_notice(&mut self, ui: &Ui, rect: Rect) {
+    fn waits(&self) -> Option<Waits> {
         use crate::traffic::TrafficStatus;
-        if self.hud.drawer.is_some() {
-            return;
-        }
-        let Some(t) = self.live.cache.delivery() else {
-            return;
-        };
+        let t = self.live.cache.delivery()?;
         // Not whoever is only on the way there.
         let mut missing = Vec::new();
         let lacks = |site: String, seat: usize| {
@@ -209,14 +284,14 @@ impl Survey {
             }
             _ if let Some(waits) = waits => waits,
             // Nothing else is wrong while nobody carries.
-            _ if self.live.cache.hauling().is_none() => return,
+            _ if self.live.cache.hauling().is_none() => return None,
             TrafficStatus::Running | TrafficStatus::Complete
                 if let Some(short) = self.shortfall() =>
             {
                 short
             }
             _ if !missing.is_empty() => String::new(),
-            TrafficStatus::Running => return,
+            TrafficStatus::Running => return None,
             TrafficStatus::Shortage => t
                 .supply
                 .as_ref()
@@ -241,7 +316,7 @@ impl Survey {
             TrafficStatus::Stalled => "Delivery blocked".into(),
             TrafficStatus::Complete if let Some(unserved) = self.unserved() => unserved,
             // Time runs on after it, so this one goes once the player knows.
-            TrafficStatus::Complete if self.live.result_seen => return,
+            TrafficStatus::Complete if self.live.result_seen => return None,
             TrafficStatus::Complete => "Delivery complete".into(),
         };
         let well = self.shortfall().is_none() && self.unserved().is_none();
@@ -250,41 +325,47 @@ impl Survey {
         } else {
             GOLD
         };
-        let area = notice(
-            ui,
-            egui::Id::unique("delivery status"),
-            rect,
-            &self.hud.panels,
-        );
-        let shown = area.show(ui.ctx(), |ui| {
-            hud::style(ui);
-            egui::Frame::NONE
-                .fill(INK)
-                .corner_radius(6)
-                .inner_margin(10)
-                .show(ui, |ui| {
-                    // Beside a selection card as tall as the scene.
-                    ui.set_max_width(rect.width() - CARD_WIDTH - 3. * MARGIN - 20.);
-                    if !text.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.colored_label(color, text);
-                            if ui.button("Orders").clicked() {
-                                self.toggle(Drawer::Scenario);
-                            }
-                        });
-                    }
-                    // Their card has the way back to work.
-                    for (site, name, id) in missing.into_iter().filter(|_| !held_up) {
-                        ui.horizontal(|ui| {
-                            ui.colored_label(GOLD, site);
-                            if ui.button(name).clicked() {
-                                self.control(Control::SelectCarrier { id });
-                            }
-                        });
+        if held_up {
+            missing.clear();
+        }
+        Some(Waits {
+            text,
+            color,
+            missing,
+        })
+    }
+
+    /// The notice while nothing has just happened.
+    pub(super) fn delivery_notice(&mut self, ui: &Ui, rect: Rect) {
+        if self.hud.drawer.is_some() {
+            return;
+        }
+        let (pressing, waits) = (self.pressing(), self.waits());
+        if pressing.is_empty() && waits.is_none() {
+            return;
+        }
+        self.notice_panel(ui, "delivery status", rect, pressing, |s, ui| {
+            // Beside a selection card as tall as the scene.
+            ui.set_max_width(rect.width() - CARD_WIDTH - 3. * MARGIN - 20.);
+            let Some(waits) = waits else { return };
+            if !waits.text.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(waits.color, waits.text);
+                    if ui.button("Orders").clicked() {
+                        s.toggle(Drawer::Scenario);
                     }
                 });
+            }
+            // Their card has the way back to work.
+            for (site, name, id) in waits.missing {
+                ui.horizontal(|ui| {
+                    ui.colored_label(GOLD, site);
+                    if ui.button(name).clicked() {
+                        s.control(Control::SelectCarrier { id });
+                    }
+                });
+            }
         });
-        self.hud.panels.push(shown.response.rect);
     }
 
     /// With the interface hidden, say for a moment how to bring it back.

@@ -434,7 +434,7 @@ impl Survey {
     }
 
     /// What somebody strikes is called.
-    fn struck_name(&self, site: &str) -> String {
+    pub(super) fn struck_name(&self, site: &str) -> String {
         if self.is_barrier(site) {
             self.barrier_name(site)
         } else {

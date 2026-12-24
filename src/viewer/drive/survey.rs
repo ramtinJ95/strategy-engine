@@ -1869,11 +1869,55 @@ fn live_group_musters_from_work_and_goes_back_to_it() {
                 assert!(people.len() == 12 && people.iter().all(|p| p.holds));
             }
             // One of the group is left out for somebody who is of none.
-            14 => assert!(says("12 people chosen") && says("11 hold · 1 without an order")),
+            14 => {
+                let kind = crate::Kind::all().nth(1).unwrap();
+                assert!(groups[0].people.iter().all(|p| p.kind == kind));
+                assert!(says("12 people chosen") && says("1 Stranger without an order"));
+            }
             _ => unreachable!(),
         }
     }
     assert_eq!(shot, 14);
+}
+
+#[test]
+#[ignore = "a night with a breach, by its marks and lines; requires a wgpu adapter"]
+fn live_night_says_who_is_who_who_strikes_and_where_the_wall_is_open() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/live-night.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let open = &f.view.roads.as_ref().unwrap().breached;
+        let strikes = f.traffic.as_ref().unwrap().agents.iter();
+        let strikes = strikes.filter(|a| a.strikes()).count();
+        // The line of the notice has the wall as its button, the pin more.
+        let told = f.view.labels.iter().any(|l| l.0 == "Watch 2 wall");
+        let kinds = |group: usize| {
+            let people = f.view.groups[group].people.iter();
+            people.map(|p| p.kind.name()).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(0), ["villager"; 3]);
+        match shot {
+            1 | 2 => assert!(strikes == 3 && open.is_empty() && told, "{shot}"),
+            3 | 4 => {
+                assert!(
+                    strikes == 0 && open.contains_key("watch2-b3") && told,
+                    "{shot}"
+                );
+                assert_eq!(kinds(1), ["stranger"; 3]);
+            }
+            // Looked at, and after a load not yet.
+            5 | 6 => assert!(open.len() == 1 && told == (shot == 6), "{shot}"),
+            7 => assert!(open.is_empty() && !told),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 7);
 }
 
 #[test]
@@ -2344,6 +2388,17 @@ fn live_layout_previews_and_applies_each_change_by_its_label() {
     for line in include_str!("../../../tests/traces/live-layout.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert!(f.view.editor_error.is_none(), "{line}");
+        if line.contains("\"home\"") {
+            // The town, though its street is bent by now.
+            let roads = f.view.roads.as_ref().unwrap();
+            let street = &roads.lines[crate::generate::PASS];
+            let at = glam::Vec2::from(f.view.regions.as_ref().unwrap().requested);
+            let near = crate::routes::closest(at.as_dvec2(), street).distance(at.as_dvec2());
+            assert!(
+                street.len() > 2 && near < 10.,
+                "{at} is {near} m off the street"
+            );
+        }
         if f.view.png_base64.is_none() {
             continue;
         }

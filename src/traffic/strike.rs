@@ -132,6 +132,11 @@ impl Agent {
     pub(crate) fn strikes(&self) -> bool {
         self.strike.is_some()
     }
+
+    #[cfg(feature = "viewer")]
+    pub(crate) fn strikes_at(&self) -> Option<&Target> {
+        self.strike.as_ref().map(|s| &s.target)
+    }
 }
 
 impl Fallen {

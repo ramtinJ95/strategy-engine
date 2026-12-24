@@ -561,6 +561,27 @@ impl Site {
         self.obstructs(road, ROAD_RADIUS)
     }
 
+    /// Whether what broke of a wall piece lets a body straight through the
+    /// line it stood in. An open gate that still closes is no breach.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn breached(&self) -> bool {
+        let Some(left) = self.wreckage().filter(|_| !self.can_close()) else {
+            return false;
+        };
+        let axis = self.line_axis();
+        let mut bars: Vec<[f64; 2]> = (left.iter()).map(|b| [b.min[axis], b.max[axis]]).collect();
+        bars.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let half = 0.5 * self.size[axis];
+        let mut free = self.center[axis] - half;
+        for [from, to] in bars {
+            if from - free >= crate::traffic::WIDTH {
+                return true;
+            }
+            free = free.max(to);
+        }
+        self.center[axis] + half - free >= crate::traffic::WIDTH
+    }
+
     // A damaged piece stands in the way only where something of it does.
     pub(super) fn obstructs(&self, road: &[DVec2], clearance: f64) -> bool {
         let blocks = |b: Rect| road.windows(2).any(|p| b.cuts(p[0], p[1]));
