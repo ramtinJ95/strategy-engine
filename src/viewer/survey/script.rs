@@ -525,7 +525,8 @@ impl Survey {
             Action::OrderWork { work, .. } => format!("{} ordered", self.job_name(work)),
             Action::CancelWork { order } => {
                 let work = self.work_name(order);
-                format!("{} called off", work.as_deref().unwrap_or(order))
+                let lost = self.lost_with(order);
+                format!("{} called off{lost}", work.as_deref().unwrap_or(order))
             }
             Action::GateClosure { id, action } | Action::RoadClosure { id, action } => {
                 let now = match action {

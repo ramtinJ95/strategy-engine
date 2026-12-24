@@ -747,6 +747,29 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
     {
         return Some(format!("{} cannot close · A leaf is down", name(id)));
     }
+    for (before, after, says) in [
+        (
+            "gate ",
+            " is already in that position",
+            " stands that way already",
+        ),
+        ("road ", " is already closed", " is closed already"),
+        (
+            "",
+            " takes no more than it needs",
+            " takes no more than it needs",
+        ),
+    ] {
+        let id = (reason.strip_prefix(before)).and_then(|rest| rest.strip_suffix(after));
+        if let Some(id) = id {
+            return Some(name(id) + says);
+        }
+    }
+    if let Some(id) = (reason.strip_prefix("unknown authored road "))
+        .or_else(|| reason.strip_prefix("unknown gate "))
+    {
+        return Some(format!("There is no {id} here"));
+    }
     if let Some((_, id)) = reason.split_once(" would block the approach to ") {
         return Some(format!("Blocks the path to the {}", name(id)));
     }

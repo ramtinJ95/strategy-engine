@@ -5576,8 +5576,17 @@ fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() 
     // when it is done.
     let timber = s.cache.traffic().unwrap().builds()[2].requests[0];
     assert!(run(&mut s, json!({"op":"reorder","request":timber,"units":1})).is_err());
-    let put = json!({"op":"restock","stock":{"site":"wall3","good":"timber","units":1}});
-    assert!(run(&mut s, put).unwrap_err().contains("no more"));
+    let there = |s: &mut Stream| {
+        let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+        let to = &board.requests[timber].demand;
+        let mut bins = board.stock.iter();
+        let bin = bins.find(|bin| bin.site == to.to && bin.good == to.good);
+        bin.expect("where its timber goes").clone()
+    };
+    let bin = there(&mut s);
+    let put = json!({"op":"restock","stock":{"site":bin.site,"good":bin.good,"units":1}});
+    assert!(run(&mut s, put).is_err());
+    assert_eq!(there(&mut s).units, bin.units);
     let by = striker(&mut s, [148., -30.]);
     run(&mut s, json!({"op":"save_slot","slot":"ordered"})).unwrap();
     let saved = told(&mut s);

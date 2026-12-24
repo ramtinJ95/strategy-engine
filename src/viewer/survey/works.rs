@@ -23,6 +23,7 @@ const LOG: Color32 = Color32::from_rgb(196, 146, 88);
 const PLAN: Color32 = Color32::from_rgb(226, 238, 240);
 /// How near to where an order is worked on somebody is there.
 const BY: f64 = 5.;
+const LOST: &str = "What came for it is lost";
 /// Units drawn at a site before the rest is only counted.
 const LOGS: u32 = 8;
 
@@ -88,6 +89,18 @@ impl Survey {
     fn build(&self, order: &str) -> Option<&Build> {
         let t = self.live.cache.delivery()?;
         t.builds().iter().find(|b| b.id == order)
+    }
+
+    /// What to say of goods that a call-off threw away, if any had come.
+    pub(super) fn lost_with(&self, order: &str) -> String {
+        let came = (self.build(order)).is_some_and(|b| {
+            let board = self.live.cache.delivery().and_then(|t| t.supply.as_ref());
+            board.is_some_and(|board| board.came_for(b) > 0)
+        });
+        match came {
+            true => format!(" · {LOST}"),
+            false => String::new(),
+        }
     }
 
     /// What an order for work is called, by its site in the delivery.
@@ -234,10 +247,7 @@ impl Survey {
                         });
                     }
                 }
-                if (ui.button("Call off"))
-                    .on_hover_text("What came for it is lost")
-                    .clicked()
-                {
+                if (ui.button("Call off")).on_hover_text(LOST).clicked() {
                     control = Some(Control::CancelWork {
                         order: b.id.clone(),
                     });
