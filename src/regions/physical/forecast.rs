@@ -56,6 +56,20 @@ pub(crate) struct Cost {
     pub owner: Option<Key>,
 }
 
+/// Said of a way that takes more than its budget to find or to walk.
+const TOO_LONG: &str = "the way round is too long to work out · open something first";
+
+impl Cost {
+    /// What to say of a way that ended in `error`.
+    fn too_long(self, error: String) -> String {
+        if self.visits == VISITS {
+            TOO_LONG.into()
+        } else {
+            error
+        }
+    }
+}
+
 struct Map<'a> {
     sim: &'a mut Simulation,
     store: &'a Store,
@@ -68,6 +82,8 @@ struct Map<'a> {
     /// What this layout's yards keep clear of, and those worked out so far.
     clear: Option<Clearance<'a>>,
     yards: BTreeMap<Key, Vec<Placed>>,
+    /// What reaches over the edge of its region, once a sweep asked.
+    sides: Option<Vec<[Key; 3]>>,
     /// The ground under people this wide who climb this much, as far as
     /// anyone asked.
     survey: Vec<([f64; 2], super::ground::Survey<'a>)>,
@@ -77,6 +93,8 @@ struct Map<'a> {
     file: Vec<DVec2>,
     /// There was no way at all for the last crew.
     shut: bool,
+    /// What the edit is made to that crews now go by.
+    edit: String,
     /// What the next place to stand has to do besides being free.
     within: Option<live::strike::Within>,
     /// The places looked at so for the same order.
@@ -343,7 +361,10 @@ where
         if self.legs.len() == PROFILES {
             return Err("traffic exceeds shared profile budget".into());
         }
-        let leg = Leg::between_on(&mut *self.map, None, from, to, width)?;
+        // The budget is for one way, whatever else the same order changes.
+        self.map.cost().visits = 0;
+        let leg = Leg::between_on(&mut *self.map, None, from, to, width);
+        let leg = leg.map_err(|e| self.map.cost().too_long(e))?;
         self.legs.insert(key, leg.clone());
         self.map.cost().profiles = self.legs.len();
         Ok(leg)
@@ -399,10 +420,12 @@ impl<'a> Map<'a> {
             drops: BTreeMap::new(),
             clear: None,
             yards: BTreeMap::new(),
+            sides: None,
             survey: Vec::new(),
             stand: Vec::new(),
             file: Vec::new(),
             shut: false,
+            edit: String::new(),
             within: None,
             tried: Default::default(),
         }
@@ -546,7 +569,11 @@ impl Map<'_> {
         let stand = std::mem::take(&mut self.stand);
         let found = self.seek(start, goal, gait, &stand);
         self.stand = stand;
-        Ok(found?.ok())
+        match found? {
+            Ok(way) => Ok(Some(way)),
+            Err(open::Lost::NoWay) => Ok(None),
+            Err(open::Lost::TooFar) => Err(TOO_LONG.into()),
+        }
     }
 }
 
@@ -658,8 +685,11 @@ impl Reads<'static> for &mut Map<'_> {
     }
     fn sweep(&mut self, cast: Cast) -> Result<Option<(f64, Hit)>, String> {
         let side = self.sim.side;
-        let mut query =
-            Query::cast(Some(self.store), side, self.revision, cast).map_err(|e| e.to_string())?;
+        if self.sides.is_none() {
+            self.sides = Some(self.store.side_owners().map_err(|e| e.to_string())?);
+        }
+        let mut query = Query::cast(self.sides.as_deref(), side, self.revision, cast)
+            .map_err(|e| e.to_string())?;
         let mut contacts = self.cost.contacts;
         let near = self.yards_met(cast);
         let mut first = loop {

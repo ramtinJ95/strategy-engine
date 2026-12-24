@@ -1632,7 +1632,8 @@ impl Traffic {
                 // They step back the tick whoever stands there goes.
                 walk.stuck = LOST;
                 return;
-            } else {
+            } else if aside.stepped < OUT {
+                // From all the way out there is only the way back.
                 aside.back = !aside.back;
             }
             walk.stuck = 0;

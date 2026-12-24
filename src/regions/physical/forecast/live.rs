@@ -1732,6 +1732,8 @@ fn migrate(
         let crews = t.crew_legs();
         map.drops = t.drops();
         map.stand = t.standing().collect();
+        map.edit.clone_from(&report.id);
+        map.sim.hold(super::super::WAY);
         let relay = Profiles::new(map);
         t.migrate(navigation.closed.as_deref(), report, must, relay);
         if report.closed
@@ -1750,9 +1752,12 @@ fn migrate(
             |g| g.gate_closed(),
         );
         report.accepted(previous);
-        if report.stranded.is_empty() {
-            map.check_yards(t)?;
-        }
+        let yards = match report.stranded.is_empty() {
+            true => map.check_yards(t),
+            false => Ok(()),
+        };
+        map.sim.hold(super::super::ENTRIES);
+        yards?;
     }
     Ok(())
 }

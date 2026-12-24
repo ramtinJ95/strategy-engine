@@ -181,6 +181,7 @@ impl Canonical for Leg {
             offsets,
             trails: _, // Towed paths derived from the forecast and the vehicle kit.
             course: _, // Turns on the map, derived from the forecast.
+            cause: _,  // Told to the player, and moves nobody.
         } = self;
         forecast.feed(out);
         lo.feed(out);

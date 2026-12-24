@@ -1046,8 +1046,10 @@ impl Store {
             .collect()
     }
 
-    // The single storage owner visits the validated side owners in place.
-    pub fn side_owners(&self, mut visit: impl FnMut(Key, Key, Key)) -> Result<()> {
+    /// The owner of each thing that reaches over the edge of its region, with
+    /// the first and last region it reaches.
+    pub fn side_owners(&self) -> Result<Vec<[Key; 3]>> {
+        let mut sides = Vec::new();
         let mut sql = self.db.prepare_cached(
             "SELECT x,z,x0,z0,x1,z1,id FROM nav_cover JOIN sites USING(id)
              WHERE x0!=x1 OR z0!=z1",
@@ -1059,7 +1061,7 @@ impl Store {
                 self.plots.get(row.get_ref(6)?.as_str()?),
                 Some(Plot::Building { .. } | Plot::Barrier { .. } | Plot::Vacant)
             ) {
-                visit(key(0)?, key(2)?, key(4)?);
+                sides.push([key(0)?, key(2)?, key(4)?]);
             }
         }
         // The worker stages this overlay before any loaded-route sweep.
@@ -1069,10 +1071,10 @@ impl Store {
             let lo = owner(self.side, cover.min);
             let hi = owner(self.side, cover.max);
             if lo != hi {
-                visit(owner(self.side, center), lo, hi);
+                sides.push([owner(self.side, center), lo, hi]);
             }
         }
-        Ok(())
+        Ok(sides)
     }
 
     pub fn grid(&self, coord: Key) -> Result<Lattice> {

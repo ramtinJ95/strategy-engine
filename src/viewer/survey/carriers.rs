@@ -11,6 +11,7 @@ use crate::regions::{Action, view::Drawn};
 use crate::traffic::{
     Resident, State, TrafficStatus,
     recall::Phase,
+    round::Ahead,
     strike::{Closing, Wait},
     walk::{self, Place},
 };
@@ -473,27 +474,25 @@ impl Survey {
         }
     }
 
-    /// Why somebody's way leaves the roads between two points.
-    fn why_open(&self, [from, to]: [glam::DVec2; 2]) -> String {
-        /// How far beside the straight line a road between them may run.
-        const BESIDE: f64 = 6.;
-        let [lo, hi] = [from.min(to) - BESIDE, from.max(to) + BESIDE];
-        let shut = (self.live.roads.gates.iter()).filter(|(_, closed)| **closed);
-        let there = |id: &&String| {
-            (self.live.cache.loaded_site(id))
-                .is_some_and(|s| s.center.cmpge(lo).all() && s.center.cmple(hi).all())
-        };
-        if let Some(id) = shut.map(|(id, _)| id).find(there) {
-            let name = self.barrier_name(id);
-            return format!("Goes round over open ground · {name} is closed");
-        }
+    /// Why somebody's way leaves the roads, as far as it was an edit.
+    fn why_open(&self, ahead: &Ahead) -> String {
         let roads = &self.live.roads;
-        let near =
-            |e: &[glam::DVec2]| e[0].min(e[1]).cmple(hi).all() && e[0].max(e[1]).cmpge(lo).all();
-        let closed = roads.closed_road.as_ref();
-        match closed.filter(|id| (roads.lines.get(*id)).is_some_and(|l| l.windows(2).any(near))) {
-            Some(id) => format!("Over open ground · {} is closed", self.road_name(id)),
-            None => "Over open ground · No short way by road".into(),
+        let gate = |id| Some((id, *roads.gates.get(id)?));
+        let round = "Goes round over open ground";
+        let (how, name, closed) = match &ahead.cause {
+            Some(id) if let Some((id, closed)) = gate(id) => (round, self.barrier_name(id), closed),
+            Some(id) if roads.lines.contains_key(id) => {
+                let closed = roads.closed_road.as_ref() == Some(id);
+                ("Over open ground", self.road_name(id), closed)
+            }
+            _ => return round.into(),
+        };
+        match closed {
+            true => format!("{how} · {name} is closed"),
+            false if ahead.once => {
+                format!("{how} · {name} was closed · The next trip goes by road")
+            }
+            false => format!("{how} · {name} was closed"),
         }
     }
 
@@ -658,10 +657,8 @@ impl Survey {
         facts.push(("Carries", load));
         if state != State::Idle {
             let mut way = format!("{} to {}", end(r.from), end(r.to));
-            if let Some(ahead) = ahead.filter(|a| !a.stopped)
-                && let Some(open) = ahead.open
-            {
-                way = format!("{way} · {}", self.why_open(open));
+            if let Some(ahead) = ahead.filter(|a| a.open && !a.stopped) {
+                way = format!("{way} · {}", self.why_open(&ahead));
             }
             facts.push(("Way", way));
         }

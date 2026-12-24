@@ -445,7 +445,8 @@ fn a_new_approach_must_keep_the_active_load_connected() {
     step(&mut s, &mut r, 40);
     // The isolated stroke attracts plot1's door but strands its grain.
     let island = json!({"op":"road","id":"spur","points":[[1,-7],[1,-5]]});
-    s.execute(action(island)).unwrap_err();
+    let why = s.execute(action(island)).unwrap_err();
+    assert!(why.contains("plot1"), "{why}");
     same(
         &mut s,
         &mut r,
@@ -1521,9 +1522,11 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             json!({"op":"duty","resident":scout,"on":false}),
             json!({"op":"send","resident":scout,"to":{"ground":[108,-34]}}),
             json!({"op":"road_closure","id":"stairs","action":"close"}),
+            json!({"op":"gate_closure","id":"watch-gate1","action":"close"}),
             step(47),
         ],
         vec![
+            json!({"op":"gate_closure","id":"watch-gate1","action":"open"}),
             json!({"op":"set_need","site":"plot8","good":"bread","schedule":{"units":1,"ticks":300}}),
             strike("stranger#2", panel("watch2-b4")),
             strike("stranger#3", json!({"person":struck})),
@@ -1579,6 +1582,12 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         .collect();
     // There was something to lose.
     assert!(saved.iter().any(|(_, held)| held[3].contains("Tail {")));
+    // A crew was out on a way that an edit had led round over open ground.
+    assert!(
+        saved
+            .iter()
+            .any(|(_, held)| held[3].contains("cause: Some("))
+    );
     let news = s.cache.told(Some(scout), None).unwrap().sightings.len();
     let fallen = s.cache.people.get(struck).unwrap().fallen();
     let groups = s.cache.groups().len();

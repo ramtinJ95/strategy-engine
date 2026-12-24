@@ -72,6 +72,9 @@ pub enum Reading {
 // most 1 MiB each, evict before decoding. Reserve 512 KiB for decode
 // scratch (57² samples x 24 bytes, one plan/model and vector growth).
 const ENTRIES: usize = 2;
+/// The pages held while an edit finds the ways of crews anew: a way round
+/// goes over a dozen of them, and is read there and back, and by each crew.
+const WAY: usize = 16;
 const PAGE_BYTES: usize = 1 << 20;
 const DECODE: usize = 512 << 10;
 const MAX_PAGES: u32 = 512;
@@ -194,16 +197,16 @@ impl Query {
                 for point in [from, to] {
                     check_point(side, DVec3::from(point).xz())?;
                 }
-                Self::cast(Some(store), side, revision, cast)
+                Self::cast(Some(&store.side_owners()?), side, revision, cast)
             }
         }
     }
 
     // Water uses the same footprint but needs no overhanging site owners.
-    fn cast(store: Option<&Store>, side: i32, revision: i64, cast: Cast) -> Result<Self> {
+    fn cast(sides: Option<&[[Key; 3]]>, side: i32, revision: i64, cast: Cast) -> Result<Self> {
         let mut cells = Owners([0; 64]);
         // A box meets each building square to its plot.
-        let reach = store.map_or(cast, |_| cast.any_way());
+        let reach = sides.map_or(cast, |_| cast.any_way());
         let touches = |lo, hi| {
             let a = start(side, lo);
             let b = start(side, hi) + DVec2::splat(SIDE.into());
@@ -221,12 +224,10 @@ impl Query {
         }
         // Reach into neighbouring owners, including just-touching
         // foliage and roof overhangs. Each owner is processed once.
-        if let Some(store) = store {
-            store.side_owners(|key, lo, hi| {
-                if touches(lo, hi) {
-                    cells.mark(key)
-                }
-            })?;
+        for &[key, lo, hi] in sides.unwrap_or_default() {
+            if touches(lo, hi) {
+                cells.mark(key)
+            }
         }
         if cells.0.iter().map(|r| r.count_ones()).sum::<u32>() > MAX_PAGES {
             return Err("physical sweep exceeds region budget".into());
@@ -328,6 +329,8 @@ pub(super) struct Simulation {
     side: i32,
     pub revision: i64,
     pages: VecDeque<Page>,
+    /// How many pages it may hold now.
+    room: usize,
     active: Option<Query>,
     pub stats: Stats,
     /// The package's ground after its road beds were dug and its decks
@@ -354,6 +357,7 @@ impl Simulation {
             side: header.recipe.side.into(),
             revision: header.revision,
             pages: VecDeque::with_capacity(ENTRIES),
+            room: ENTRIES,
             active: None,
             stats: Stats::default(),
             ground: None,
@@ -399,6 +403,12 @@ impl Simulation {
         Ok(())
     }
 
+    /// Hold so many pages from now on, the last ones read.
+    fn hold(&mut self, room: usize) {
+        self.room = room;
+        self.pages.drain(..self.pages.len().saturating_sub(room));
+    }
+
     fn load_page(&mut self, store: &Store, key: Key) -> Result<Page> {
         // Count the incoming page while decoding, not just after publication.
         self.stats.peak_pages = self.stats.peak_pages.max(self.pages.len() + 1);
@@ -420,7 +430,7 @@ impl Simulation {
         let page = if let Some(i) = i {
             &self.pages[i]
         } else {
-            if self.pages.len() == ENTRIES {
+            if self.pages.len() == self.room {
                 self.pages.pop_front();
             }
             let page = self.load_page(store, key)?;

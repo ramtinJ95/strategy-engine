@@ -421,12 +421,16 @@ pub(crate) struct Leg {
     trails: Vec<Trail>,
     #[serde(skip)]
     course: round::Course,
+    /// The edit that took it off the roads, by what that was made to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cause: Option<String>,
 }
 
 // An older layout's leg is not on any road of this one, so its line is kept.
 state!(Leg {
-    kept: forecast;
-    made: bounds, corridor, offsets, trails, course by Leg::along(forecast);
+    kept: forecast, cause = None;
+    made: bounds, corridor, offsets, trails, course
+        by Leg::along(forecast).map(|leg| Leg { cause, ..leg });
 });
 
 // A towed axle is pulled by a rigid bar: each step it moves straight
@@ -684,6 +688,7 @@ impl Leg {
             offsets,
             bounds,
             trails: Vec::new(),
+            cause: None,
         };
         leg.trails = leg.trails();
         Ok(leg)

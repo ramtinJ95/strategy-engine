@@ -107,6 +107,25 @@ impl Leg {
         Self::compiled(self.forecast.turned_off(&self.offsets, at, next))
     }
 
+    /// What took whoever is to walk this off the roads, if they walked the
+    /// `old` one until this edit.
+    pub(crate) fn cause_after(&self, old: &Self, edit: &str) -> Option<String> {
+        match &old.cause {
+            _ if !self.course.open => None,
+            _ if !old.course.open => Some(edit.to_owned()),
+            // That is out of the way again, but not all of it.
+            cause => cause.clone().filter(|id| id != edit),
+        }
+    }
+
+    pub(crate) fn caused(self: Arc<Self>, cause: Option<String>) -> Arc<Self> {
+        if self.cause == cause {
+            return self;
+        }
+        let leg = Self::clone(&self);
+        Arc::new(Self { cause, ..leg })
+    }
+
     /// Where along it somebody comes to the road from the door, and where
     /// they leave it.
     pub(crate) fn passes(&self, p: DVec2) -> Option<f64> {
@@ -255,8 +274,12 @@ impl Lane {
 pub(crate) struct Ahead {
     /// Along the ground.
     pub line: Vec<glam::DVec3>,
-    /// Where it leaves the roads, and where it is back on one or ends.
-    pub open: Option<[DVec2; 2]>,
+    /// It leaves the roads still.
+    pub open: bool,
+    /// The edit that took them off the roads, by what that was made to.
+    pub cause: Option<String>,
+    /// Their crew sets out by road the next time.
+    pub once: bool,
     /// They stay where they are: there is none.
     pub stopped: bool,
 }
@@ -270,17 +293,16 @@ impl super::Traffic {
         let leg = lane.leg_for(a);
         let trip = &leg.forecast;
         let walked = trip.goal(a.elapsed).min(trip.distance);
-        let off = |i: &usize| trip.ribbon_at(*i) == Ribbon::Open;
         let to_come = trip.points.len().min(a.next.max(1))..trip.points.len();
-        let last = to_come.rev().find(off);
         let lift = glam::DVec3::Y * (trip.size.y * 0.5 + crate::geometry::BODY_CLEARANCE);
         let line = leg.between_places(walked, trip.distance);
         Some(Ahead {
             line: line.into_iter().map(|p| p - lift).collect(),
-            open: last.map(|last| {
-                let first = (1..last).rev().find(|i| !off(i)).unwrap_or(0);
-                [first, last].map(|i| trip.points[i].xz())
-            }),
+            open: to_come
+                .into_iter()
+                .any(|i| trip.ribbon_at(i) == Ribbon::Open),
+            cause: leg.cause.clone(),
+            once: !lane.leg.course.open,
             stopped: lane.stops(a),
         })
     }
@@ -293,9 +315,9 @@ impl super::Traffic {
         (open(lane) || open(other)).then(|| self.first_of(other))?
     }
 
-    /// The first one of a crew.
+    /// The first one of a crew who is on its trip.
     pub(crate) fn first_of(&self, lane: usize) -> Option<usize> {
-        self.agents.iter().position(|a| a.lane == Some(lane))
+        (self.agents.iter()).position(|a| a.lane == Some(lane) && a.follows())
     }
 
     /// The first one of each crew that waits at its door for one of another.

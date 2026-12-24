@@ -683,7 +683,7 @@ fn forecast_limits_refuse_instead_of_truncating() {
     let (store, _) = Store::open(&pkg.0).unwrap();
     let page = Page::load(&store, 384, 0, [4, 3]).unwrap();
     let cast = Cast::segment(DVec3::new(1., 1., -8.), DVec3::new(4., 1., -8.), DVec3::ONE);
-    let mut q = Query::cast(Some(&store), 384, 0, cast).unwrap();
+    let mut q = Query::cast(Some(&[]), 384, 0, cast).unwrap();
     assert_eq!(MAX_HITS, 4096);
     assert_eq!(
         q.visit(384, &page, &mut 4096).unwrap_err().to_string(),

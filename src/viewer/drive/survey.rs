@@ -1784,12 +1784,16 @@ fn live_crews_leave_the_road_where_it_is_shut() {
             1 => assert!(!off && !says("open ground")),
             2 => {
                 assert!(!roads.last_edit.as_ref().unwrap().rerouted.is_empty());
-                assert!(says("Goes round over open ground"));
+                assert!(says("over open ground · Watch gate is closed"));
             }
             3 | 4 => {
                 assert!(off && *saved.get_or_insert(at) == at);
             }
-            5 => assert!(off && roads.gates.values().all(|shut| !shut)),
+            // Open again: what sent them round is told as it was.
+            5 => {
+                assert!(off && roads.gates.values().all(|shut| !shut));
+                assert!(says("over open ground · Watch gate was closed"));
+            }
             // Round the river and the end of a wall, through its breach, and
             // round it again once that is mended, which nobody can refuse.
             6..=8 => {

@@ -30,6 +30,10 @@ impl Relay for Profiles<'_, Map<'_>> {
         let next = SupplyMap::leg(self, from, to, width)?;
         // Something lies in a doorway, which nobody goes round.
         self.map.shut = matches!(next.trip().status, MotionStatus::Blocked { .. });
+        let cause = next.cause_after(leg, &self.map.edit);
+        let next = next.caused(cause);
+        let key = (from.to_owned(), to.to_owned(), width.to_bits());
+        self.legs.insert(key, next.clone());
         Ok(next)
     }
 
@@ -91,11 +95,12 @@ impl Relay for Profiles<'_, Map<'_>> {
             to: End::Door(to.into()),
         };
         let next = Between::Solved(path);
-        let next = Motion::forecast_on(&mut *map, walk, SPEED, width, HEIGHT, next)?;
+        let next = Motion::forecast_on(&mut *map, walk, SPEED, width, HEIGHT, next)
+            .map_err(|e| map.cost.too_long(e))?;
         if let MotionStatus::Blocked { hit } = &next.status {
             map.shut = true;
             return Err(format!("the way round is blocked by {}", hit.site));
         }
-        Ok(leg.turned_off(at, &next))
+        Ok(leg.turned_off(at, &next).caused(Some(map.edit.clone())))
     }
 }
