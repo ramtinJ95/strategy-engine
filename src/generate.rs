@@ -788,14 +788,16 @@ impl Recipe {
                     street.doors[usize::from(!east)],
                 ),
             };
-            let mut plot = Site::new(at.as_dvec2().to_array(), [5., 5.], Some(door));
+            let kit = crate::kit::kit()?;
+            let role = (self.hydrology.is_some()).then(|| kit.valley(usize::from(i)));
+            let size = role.map_or([5., 5.], |role| kit.plot(role.entry().shape, door));
+            let mut plot = Site::new(at.as_dvec2().to_array(), size, Some(door));
             plot.door_angle = Some(90.);
             let seed = Stream::new(self.seed, u32::from(i) + 1).next();
-            let kit = crate::kit::kit()?;
             // Fit the default bread route's workshops at generation, not
             // when a player assigns a delivery to an existing building.
-            if self.hydrology.is_some() {
-                kit.fit(&mut plot, kit.valley(usize::from(i)), seed);
+            if let Some(role) = role {
+                kit.fit(&mut plot, role, seed);
             } else {
                 plot.vary_building(seed)?;
             }

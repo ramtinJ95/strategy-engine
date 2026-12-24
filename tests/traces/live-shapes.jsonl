@@ -17,7 +17,7 @@
 {"op":"control","control":"select","id":"site1"}
 {"op":"advance","frames":2}
 {"op":"capture"}
-{"op":"advance","frames":100}
+{"op":"advance","frames":10}
 {"op":"control","control":"break","id":"site1","part":"roof_back"}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":0}

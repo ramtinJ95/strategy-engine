@@ -665,8 +665,8 @@ yard and the parts it `carries`, such as a wheel, a loft or a stack. What a part
 needs, such as a 4 m wall for a wheel, holds for every shape that names it. A shape
 needs at least one role. Without one of its own id, plans and saves name its role.
 The kiln in its shed is made that way, as a stand-in; the
-[shapes trace](../tests/traces/live-shapes.jsonl) puts one to work, breaks its
-canopy and saves it. The workshop is a role alone. The [roles trace](../tests/traces/live-roles.jsonl)
+[shapes trace](../tests/traces/live-shapes.jsonl) puts one to work, breaks
+the back of its roof, which brings its stack down, saves it and loads it again. The workshop is a role alone. The [roles trace](../tests/traces/live-roles.jsonl)
 places it and a second mill, starts work again, and shows both staffed and at
 work:
 

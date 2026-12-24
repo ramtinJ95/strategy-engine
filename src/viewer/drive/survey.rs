@@ -2258,9 +2258,9 @@ fn live_shapes_put_a_building_of_known_parts_to_work_and_in_a_save() {
         // Its stack rests on the back of its roof, and falls with it.
         assert_eq!([stands("roof_back"), stands("stack_back")], [shot == 1; 2]);
         assert!(work.due().is_some() || work.finished > 0);
-        done.push(supply.production.iter().map(|p| p.finished).sum::<u32>());
+        done.push(work.finished);
     }
-    // After the load the work goes on.
+    // After the load the kiln goes on.
     assert!(shot == 3 && done[2] > done[1], "{done:?}");
 }
 
