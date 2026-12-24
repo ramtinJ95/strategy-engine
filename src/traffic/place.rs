@@ -184,15 +184,36 @@ impl Traffic {
         }
     }
 
-    /// Whoever is free holds up no edit that leaves them a way off: they stop
-    /// where they are, and go to their place from there.
+    /// Whoever is free holds up no edit. They stop where they are, or a step
+    /// or two off what it puts there, and go to their place from there.
     pub(super) fn lets_go(&self, seat: usize, old: &Walk, ways: &mut impl Ways) -> Option<Walk> {
+        const STEP_OFF: f64 = 4.;
         let a = &self.agents[seat];
-        let at = old.position.filter(|_| a.free && a.lane.is_none())?;
+        if !a.free || a.lane.is_some() {
+            return None;
+        }
+        let Some(at) = old.position else {
+            // Not out of the door yet.
+            let End::Door(house) = old.here() else {
+                return None;
+            };
+            let door = old.way.leg.point(0.).0.xz();
+            let inside = Agent::indoors(a.kind, house.clone(), door, self.tick);
+            return inside.walk.map(|walk| *walk);
+        };
+        let here = at.xz();
         ways.anew();
-        ways.leaves(a.kind, at.xz()).then(|| Walk {
+        let (at, end) = if ways.leaves(a.kind, here) {
+            (at, End::Here(here))
+        } else {
+            let near = Place::Ground(here.to_array());
+            let end = ways.stop(a.kind, &near, &self.claims(seat)).ok()?;
+            let spot = end.spot().filter(|p| p.distance(here) < STEP_OFF)?;
+            (ways.ground(spot).ok()?, end)
+        };
+        Some(Walk {
             barred: true,
-            ..Walk::standing(at, End::Here(at.xz()), self.tick)
+            ..Walk::standing(at, end, self.tick)
         })
     }
 

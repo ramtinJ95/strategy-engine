@@ -673,7 +673,9 @@ fn supply_sections_and_custody_match_at_one_and_four_workers() {
             }
             // Nobody but the crews, who live nowhere.
             let mut t = t.clone();
+            let status = t.status;
             t.settle_in(Default::default(), None, |_| None);
+            t.status = status;
             let mut bare = t.clone();
             bare.agents.iter_mut().for_each(|a| a.person = None);
             let fp = bare.fingerprint(&plan);
@@ -5432,7 +5434,8 @@ fn work_that_finds_nobody_free_gets_whoever_is_free_next() {
         let (id, part) = (format!("watch2-b{n}"), "stakes");
         run(&mut s, json!({"op":"break","id":id,"part":part}));
         let work = json!({"kind":"repair","id":id,"part":part});
-        let takes = json!({"goods":[],"ticks":600});
+        // Long enough for the last of them to come while the first works.
+        let takes = json!({"goods":[],"ticks":2400});
         let order = json!({"op":"order_work","work":work,"takes":takes});
         match s.execute(action(order)).unwrap() {
             Reply::WorkOrdered(taken) => workers.push(taken.worker),
