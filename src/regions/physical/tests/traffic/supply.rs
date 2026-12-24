@@ -4353,6 +4353,9 @@ fn a_carrier_struck_down_lies_beside_their_load_through_a_save_and_the_next_deli
     };
     take(&mut s, &resident).unwrap();
     brought(&mut s);
+    // Whoever was under an order before still is.
+    let t = s.cache.traffic().unwrap();
+    assert!(!t.agents[t.seat(&resident).unwrap()].free);
 }
 
 /// Work gets another load for the one that fell. That one goes back to the
@@ -4402,11 +4405,11 @@ fn a_load_whose_order_got_another_goes_back_to_where_it_came_from() {
         bins.map(|b| b.units).sum::<u32>()
     };
     let left = planks(&mut s);
-    let mut crews = s.cache.traffic().unwrap().agents.iter();
-    let other = crews.find(|a| a.lane.is_some() && a.person.as_ref() != Some(&carrier));
+    // Somebody without work comes for it from home.
+    let mut others = s.cache.traffic().unwrap().agents.iter();
+    let other = others.find(|a| a.rests_indoors() && a.home.is_some() && a.kind.carries());
     let resident = other.unwrap().person.clone().unwrap();
-    run(&mut s, json!({"op":"duty","resident":resident,"on":false}));
-    let load = carrier;
+    let (taker, load) = (resident.clone(), carrier);
     s.execute(Action::TakeLoad { resident, load }).unwrap();
     step_until(
         &mut s,
@@ -4414,6 +4417,8 @@ fn a_load_whose_order_got_another_goes_back_to_where_it_came_from() {
     );
     assert_eq!((left, planks(&mut s)), (0, 1));
     s.cache.traffic().unwrap().sound().unwrap();
+    // Nothing holds them any more, and they go home by themselves.
+    step_until(&mut s, |t| t.at_home(&taker));
 }
 
 #[test]
@@ -6074,6 +6079,15 @@ fn whoever_is_free_walks_from_where_they_are_and_holds_up_no_edit() {
     }
     let homes = housed(&mut s);
     step_until(&mut s, |t| homes.iter().all(|who| t.at_home(who)));
+
+    // It comes back over them once they are a few steps off: beside each
+    // other, on the grass, and where they have to turn twice.
+    for (house, ticks) in [("plot10", 72), ("plot11", 48), ("plot8", 264)] {
+        run(&mut s, json!({"op":"vacate_site","id":house}));
+        run(&mut s, json!({"op":"step","ticks":ticks}));
+        run(&mut s, json!({"op":"undo_layout"}));
+        step_until(&mut s, |t| homes.iter().all(|who| t.at_home(who)));
+    }
 
     // Something else goes up right where they stand.
     run(&mut s, json!({"op":"vacate_site","id":"plot7"}));

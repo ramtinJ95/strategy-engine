@@ -245,7 +245,7 @@ impl Traffic {
             Phase::Stands => walk.goal.clone(),
             // About to come out of a door: outside it.
             Phase::Waits if walk.aside.is_none() => match &walk.from {
-                End::Door(_) => End::Here(walk.way.leg.point(0.).0.xz()),
+                End::Door(_) => End::Here(walk.door().xz()),
                 from => from.clone(),
             },
             _ => End::Here(walk.position.expect("out on the ground").xz()),

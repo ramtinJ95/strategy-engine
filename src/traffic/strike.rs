@@ -446,6 +446,7 @@ impl Traffic {
                     bound,
                     now: Now::Lies,
                     look: 0,
+                    frees: false,
                 });
                 lane.manifest.as_mut().expect("a load").carried -= 1;
                 if lane.active == 0 {

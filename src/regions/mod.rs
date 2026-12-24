@@ -2417,7 +2417,7 @@ impl Cache {
         }
         if let Some(had) = had {
             let before = self.worker.navigation.as_deref();
-            let door = |site: &str| Some(before?.paths.get(site)?.center);
+            let door = |site: &str| Some(before?.paths.get(site)?.line.0);
             self.people.turn_out(&had, door);
         }
         self.worker.navigation = Some(navigation);

@@ -222,6 +222,8 @@ pub(crate) struct Claims {
     ways: Vec<Ahead>,
     /// Where crews leave the roads, now or on a later trip.
     crews: Vec<[DVec2; 2]>,
+    /// Who is not to be walked into by somebody who asks for no way.
+    pub bodies: Vec<DVec2>,
 }
 
 /// The way someone has yet to go, and the box round it.
@@ -263,6 +265,18 @@ impl Claims {
         apart(&self.spots, p, room)
             && !self.ways.iter().any(|way| way.meets(p))
             && !crossed(&self.crews, p)
+    }
+
+    /// Whether someone who goes straight from here to there runs into
+    /// somebody. Away from whom they stand close to they do not.
+    pub fn bumps(&self, from: DVec2, to: DVec2) -> bool {
+        let nearer = |p: DVec2| {
+            let along = (p - from).dot(to - from) / from.distance_squared(to).max(1e-9);
+            from.lerp(to, along.clamp(0., 1.)).distance(p) < from.distance(p) - 1e-6
+        };
+        self.bodies
+            .iter()
+            .any(|&p| passes(from, to, p) && nearer(p))
     }
 
     /// The same for someone who steps aside to here from their way at `road`.
@@ -324,6 +338,8 @@ pub(crate) trait Ways {
     fn stands(&mut self, kind: Kind, at: DVec2) -> bool;
     /// Whether the land leaves someone who is here any way off.
     fn leaves(&mut self, kind: Kind, at: DVec2) -> bool;
+    /// Whether a building stands over this place.
+    fn within_walls(&mut self, kind: Kind, at: DVec2) -> bool;
     /// The nearest place off everything where someone can stand, as the crow
     /// flies: one with a way `to` there, if there is any.
     fn off(&mut self, kind: Kind, at: DVec2, to: Option<&End>, others: &Claims) -> Option<End>;
@@ -556,6 +572,17 @@ impl Walk {
         }
     }
 
+    /// Where the door is of the building they are in: at the end of the way
+    /// that brought them, or where the next one begins.
+    pub(super) fn door(&self) -> DVec3 {
+        let line = &self.way.leg.forecast.points;
+        let door = match self.phase {
+            Phase::Stands => line.last(),
+            _ => line.first(),
+        };
+        *door.expect("a way has a start")
+    }
+
     /// The places out of doors they stand at or are to stand at.
     fn spots(&self) -> impl Iterator<Item = (&End, DVec2)> {
         let from = (self.phase == Phase::Waits && self.aside.is_none()).then_some(&self.from);
@@ -740,6 +767,15 @@ impl Walk {
                 && (on..=off).contains(&self.travelled())
     }
 
+    /// Whether they are on the path between a road and a door.
+    pub(super) fn by_door(&self) -> bool {
+        let end = match self.travelled() < self.way.road.0 {
+            true => &self.from,
+            false => &self.goal,
+        };
+        self.phase == Phase::Walks && !self.on_road() && matches!(end, End::Door(_))
+    }
+
     /// What they walk from where they are to this tick of their way, onwards
     /// or back.
     fn stretch(&self, until: u64) -> Stretch<'_> {
@@ -752,7 +788,8 @@ impl Walk {
         let points: Vec<_> = (0..=parts as usize)
             .map(|i| length * i as f64 / parts)
             .map(|d| {
-                let (p, next) = leg.point(from + d);
+                // Back at the start, rounding may end just before it.
+                let (p, next) = leg.point((from + d).max(0.));
                 let facing = leg.forecast.heading_at(next);
                 (step + d.abs(), p, if back { -facing } else { facing })
             })
@@ -1511,6 +1548,7 @@ impl Traffic {
             spots: self.claimed(id).collect(),
             ways: others.map(|who| self.ahead(who)).collect(),
             crews: self.crews_off_road(),
+            bodies: Vec::new(),
         }
     }
 
@@ -1601,8 +1639,13 @@ impl Traffic {
                 walk.phase == Phase::Walks && walk.aside.is_none() && walk.elapsed == walk.until;
             if walk.stuck > PATIENCE {
                 blocked.push((walk.asked, id));
-            } else if at_end && walk.elapsed == 0 && walk.former.is_some() {
-                // Back where they turned off: the room is further on.
+            } else if at_end
+                && walk.elapsed == 0
+                && walk.former.is_some()
+                && walk.then.as_ref().is_none_or(|next| next.at != 0)
+            {
+                // Back where they turned off, and not to turn off here once
+                // more: the room is further on.
                 blocked.push((walk.asked, id));
             } else if walk.phase == Phase::Waits || at_end {
                 looks.push((walk.asked, id));
@@ -2436,6 +2479,9 @@ impl Ways for Nowhere {
         false
     }
     fn leaves(&mut self, _: Kind, _: DVec2) -> bool {
+        false
+    }
+    fn within_walls(&mut self, _: Kind, _: DVec2) -> bool {
         false
     }
     fn off(&mut self, _: Kind, _: DVec2, _: Option<&End>, _: &Claims) -> Option<End> {

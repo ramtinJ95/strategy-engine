@@ -280,11 +280,20 @@ impl Ways for Map<'_> {
             .is_ok_and(|cells| !cells.is_empty())
     }
 
+    fn within_walls(&mut self, kind: Kind, at: DVec2) -> bool {
+        self.ask(kind.gait(), |land, sim| land.within_walls(sim, at)) == Ok(true)
+    }
+
     fn off(&mut self, kind: Kind, at: DVec2, to: Option<&End>, others: &Claims) -> Option<End> {
         const TRIES: usize = 6;
         let mut shut: Vec<DVec2> = Vec::new();
         for p in around(at, AROUND) {
-            if !others.leave(p, APART) || !self.stands(kind, p) || !self.leaves(kind, p) {
+            if !others.leave(p, APART)
+                || others.bumps(at, p)
+                || self.within_walls(kind, p)
+                || !self.stands(kind, p)
+                || !self.leaves(kind, p)
+            {
                 continue;
             }
             // What is seen from a corner with no way out has none either.

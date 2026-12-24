@@ -231,14 +231,20 @@ impl Survey {
                 } else if seat.is_some_and(|a| a.off && a.lane.is_some()) {
                     line += " · Off the job";
                 }
-                ui.horizontal_wrapped(|ui| {
-                    let idle = seat.is_some_and(|a| a.free) && person.work.is_none();
+                let idle = seat.is_some_and(|a| a.free) && person.work.is_none();
+                let row = |ui: &mut Ui| {
                     if ui.link(line).on_hover_text(super::groups::PICK).clicked() {
                         control = Some(self.pick_or_add(ui.ctx(), person.id.clone()));
                     } else if idle && let Some(work) = self.work_menu(ui, &person) {
                         control = Some(work);
                     }
-                });
+                };
+                // A row with a button in it is as high as the button.
+                if idle {
+                    ui.horizontal_wrapped(row);
+                } else {
+                    row(ui);
+                }
             }
         }
         for who in waits_for {
@@ -589,8 +595,9 @@ impl Survey {
             Some(("Nothing".into(), why))
         });
         let site = |id: &str| self.site_name(id);
-        // Whoever is on no crew comes from nowhere in particular.
-        let end = |id: Option<&str>| id.map_or("nowhere".into(), site);
+        // Whoever is on no crew comes from nowhere in particular, and to go
+        // anywhere they have to get to the road.
+        let end = |id: Option<&str>| id.map_or("the road".into(), site);
         let place = |to: &Place| self.place_name(to);
         let state = r.agent.state;
         let order = r.request.and_then(|i| t.supply.as_ref()?.requests.get(i));

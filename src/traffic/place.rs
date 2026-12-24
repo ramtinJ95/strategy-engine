@@ -59,7 +59,8 @@ impl Traffic {
     /// Follow the register: whoever is in it has a seat and lives where it
     /// says, and nobody else has one. Whoever is new here starts indoors, at
     /// home or in the building at `from`, and comes out of there. `door` is
-    /// where a building has its door, if it stands.
+    /// where a building has its door, if it stands. Whoever is in one that
+    /// was moved is in it still.
     pub(crate) fn settle_in(
         &mut self,
         folk: BTreeMap<PersonId, (Kind, Option<String>)>,
@@ -81,6 +82,16 @@ impl Traffic {
             if let Some(person) = &a.person {
                 a.home = folk.get(person).and_then(|(_, home)| home.clone());
                 seated.insert(person.clone());
+            }
+            if let Some(at) = a.house().and_then(&door)
+                && let Some(walk) = &mut a.walk
+                && walk.phase == Phase::Stands
+                && walk.door().xz().distance(at) > 1e-6
+            {
+                let at = DVec3::new(at.x, 0., at.y);
+                walk.way = Walk::standing(at, walk.goal.clone(), walk.asked).way;
+                let there = walk.way.leg.forecast.tick;
+                (walk.elapsed, walk.until, walk.next) = (there, there, 1);
             }
         }
         let before = self.agents.len();
@@ -211,8 +222,9 @@ impl Traffic {
         let Some(at) = walk.position.filter(|_| self.agents[seat].at_leisure()) else {
             return false;
         };
-        (walk.phase != Phase::Walks || walk.on_road())
-            && !ways.leaves(self.agents[seat].kind, at.xz())
+        let kind = self.agents[seat].kind;
+        // There may be room between the walls, but no way out.
+        !walk.by_door() && (ways.within_walls(kind, at.xz()) || !ways.leaves(kind, at.xz()))
     }
 
     /// Whoever is free holds up no edit, whatever it is: they walk off to the
@@ -228,12 +240,22 @@ impl Traffic {
             let End::Door(house) = old.here() else {
                 return None;
             };
-            let door = old.way.leg.point(0.).0.xz();
+            let door = old.door().xz();
             let inside = Agent::indoors(a.kind, house.clone(), door, self.tick);
             return inside.walk.map(|walk| *walk);
         };
         let to = self.place_of(seat, ways).ok().flatten().map(|to| to.1);
-        let end = ways.off(a.kind, at.xz(), to.as_ref(), &self.claims(seat))?;
+        // They go straight, past whoever is out by now or is to stand there.
+        let mut others = self.claims(seat);
+        let out = (0..self.agents.len()).filter(|&who| who != seat);
+        let out = out.filter_map(|who| Some(self.agents[who].at()?.xz()));
+        others.bodies = out.chain(others.spots.iter().copied()).collect();
+        let end = ways
+            .off(a.kind, at.xz(), to.as_ref(), &others)
+            .or_else(|| {
+                others.bodies.clear();
+                ways.off(a.kind, at.xz(), to.as_ref(), &others)
+            })?;
         let to = ways.ground(end.spot()?).ok()?;
         Some(Walk {
             position: Some(at),
@@ -251,11 +273,13 @@ impl Traffic {
         let a = &self.agents[seat];
         let walk = a.walk.as_deref().expect("behind a door");
         let (person, to) = (a.person.clone().expect("known"), walk.to.clone());
-        let door = walk.way.leg.point(0.).0.xz();
+        let door = walk.door().xz();
         // Each has their own spot, or none would ever get past the others.
         let near = Place::Ground(door.to_array());
-        let end = ways.stop(a.kind, &near, &self.claims(seat));
-        let end = end.unwrap_or(End::Here(door));
+        let others = self.claims(seat);
+        let end = (ways.stop(a.kind, &near, &others).ok())
+            .or_else(|| ways.off(a.kind, door, None, &others))
+            .unwrap_or(End::Here(door));
         let at = end.spot().unwrap_or(door);
         let at = ways.ground(at).unwrap_or(DVec3::new(at.x, 0., at.y));
         let walk = Walk::standing(at, end, self.tick);

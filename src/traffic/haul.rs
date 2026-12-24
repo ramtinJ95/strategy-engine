@@ -59,6 +59,10 @@ pub struct Loss {
     /// When a way with it may be looked for next.
     #[serde(skip)]
     pub(super) look: u64,
+    /// Whether nothing else held whoever takes it, and nothing does again
+    /// once it is brought.
+    #[serde(skip)]
+    pub(super) frees: bool,
 }
 
 /// What has become of a load that fell.
@@ -85,7 +89,7 @@ pub enum Now {
 
 state!(plain Now, Bound);
 state!(Loss {
-    kept: tick, ticket, good, at, by, bound = None, now = Now::Lies, look = 0;
+    kept: tick, ticket, good, at, by, bound = None, now = Now::Lies, look = 0, frees = false;
 });
 
 impl Now {
@@ -284,14 +288,7 @@ impl Traffic {
             return None;
         }
         // Indoors it is as far as from the door.
-        let door = |walk: &super::walk::Walk| {
-            let line = &walk.way.leg.forecast.points;
-            match walk.phase {
-                Phase::Waits => line.first().copied(),
-                _ => line.last().copied(),
-            }
-        };
-        let from = self.body(seat).or_else(|| door(a.walk.as_deref()?));
+        let from = (self.body(seat)).or_else(|| Some(a.walk.as_deref()?.door()));
         let from = from.unwrap_or_default();
         (self.losses().iter())
             .filter(|l| l.now == Now::Lies)
@@ -346,13 +343,14 @@ impl Traffic {
         let to = (board.goals(loss).into_iter().next())
             .ok_or_else(|| format!("nobody here ordered 1 {good}, or takes it back"))?
             .0;
+        let frees = a.free || self.hauls(seat).is_some_and(|l| l.frees);
         let sent = self.send(seat, Place::Ground(at.xz().into()), ways)?;
         if (self.stops_at(seat)).is_none_or(|stop| stop.distance(at.xz()) > BESIDE) {
             return Err("There is no room to stand by it".into());
         }
         self.let_lie(seat);
         let loss = &mut self.supply.as_mut().expect("just asked").lost[row];
-        (loss.now, loss.look) = (Now::Awaits { taker }, 0);
+        (loss.now, loss.look, loss.frees) = (Now::Awaits { taker }, 0, frees);
         Ok(Taking {
             tick: self.tick,
             load: load.clone(),
@@ -363,10 +361,11 @@ impl Traffic {
         })
     }
 
-    /// Who comes for whose load, for the trial after this one.
-    pub(crate) fn comers(&self) -> Vec<[PersonId; 2]> {
+    /// Who comes for whose load, for the trial after this one, and whether
+    /// nothing else holds them.
+    pub(crate) fn comers(&self) -> Vec<([PersonId; 2], bool)> {
         let comes = |l: &Loss| match &l.now {
-            Now::Awaits { taker } => Some([taker.clone(), l.by.clone()?]),
+            Now::Awaits { taker } => Some(([taker.clone(), l.by.clone()?], l.frees)),
             _ => None,
         };
         self.losses().iter().filter_map(comes).collect()
@@ -374,12 +373,12 @@ impl Traffic {
 
     /// They do so still, from the trial before. Whoever is on a crew now has
     /// their work.
-    pub(crate) fn come_on(&mut self, comers: Vec<[PersonId; 2]>) {
-        for [taker, load] in comers {
+    pub(crate) fn come_on(&mut self, comers: Vec<([PersonId; 2], bool)>) {
+        for ([taker, load], frees) in comers {
             let out = (self.seat(&taker)).is_some_and(|seat| self.agents[seat].lane.is_none());
             let mut lost = self.supply.iter_mut().flat_map(|board| &mut board.lost);
             if out && let Some(loss) = lost.find(|l| l.by.as_ref() == Some(&load)) {
-                loss.now = Now::Awaits { taker };
+                (loss.now, loss.frees) = (Now::Awaits { taker }, frees);
             }
         }
     }
@@ -483,6 +482,8 @@ impl Traffic {
                     let board = self.supply.as_mut().expect("a load is on record");
                     board.put_in(row, self.tick);
                     board.lost[row].at = at;
+                    // From here they go to their place like any who stray.
+                    self.agents[seat].free |= board.lost[row].frees;
                     self.status = TrafficStatus::Running;
                 } else if walk.is_some_and(|w| w.phase == Phase::Stands) {
                     // They were stopped on the way.
@@ -544,6 +545,7 @@ impl Traffic {
             bound: fallen.known.as_ref().and_then(|k| k.bound.clone()),
             now: Now::Lies,
             look: 0,
+            frees: false,
         });
     }
 }

@@ -44,6 +44,7 @@
 {"op":"settle"}
 {"op":"click","label":"Vacate  Delete"}
 {"op":"settle"}
+{"op":"inspect"}
 {"op":"control","control":"speed","rate":4}
 {"op":"wait_for","until":{"state":"standing","agent":"plot10.1"},"max_frames":3600}
 {"op":"wait_for","until":{"state":"standing","agent":"plot10.2"},"max_frames":3600}
@@ -55,4 +56,24 @@
 {"op":"settle"}
 {"op":"control","control":"employ","carrier":"plot10.1","site":"plot2","makes":"flour","instead_of":"plot5.1"}
 {"op":"settle"}
+{"op":"inspect"}
+{"op":"click","label":"Scenario"}
+{"op":"advance","frames":2}
+{"op":"click","label":"Clear…"}
+{"op":"advance","frames":2}
+{"op":"click","label":"End delivery"}
+{"op":"settle"}
+{"op":"click","label":"Scenario"}
+{"op":"control","control":"speed","rate":4}
+{"op":"advance","frames":400}
+{"op":"control","control":"speed","rate":0}
+{"op":"inspect"}
+{"op":"control","control":"select","id":"plot4"}
+{"op":"settle"}
+{"op":"click","label":"Vacate  Delete"}
+{"op":"settle"}
+{"op":"inspect"}
+{"op":"control","control":"speed","rate":4}
+{"op":"advance","frames":600}
+{"op":"control","control":"speed","rate":0}
 {"op":"inspect"}
