@@ -15,6 +15,9 @@
 {"op":"control","control":"load","slot":"slot1"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"key","key":"F4"}
+{"op":"advance","frames":2}
+{"op":"key","key":"F4"}
 {"op":"control","control":"drawer","panel":"scenario"}
 {"op":"click","label":"New game"}
 {"op":"advance","frames":10}

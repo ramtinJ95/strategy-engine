@@ -441,6 +441,9 @@ fn a_new_game_starts_on_the_rule_of_its_revision() {
     let tick = |f: &Value| f["traffic"]["tick"].as_u64().unwrap();
     assert!(tick(&frames[refused + 1]) > tick(&frames[refused - 2]));
     assert_eq!(rule(&frames[loaded]), on("Slot 1", "built_in", true));
+    // The heading names the save too, not the game played before it.
+    let headed = frames[after(r#""key":"F4""#)]["labels"].as_array().unwrap();
+    assert!(headed.iter().any(|l| l[0] == "Slot 1"));
     let started = after(r#""label":"Start no-script""#);
     assert_eq!(rule(&frames[started]), on("no-script", "built_in", true));
     // A script of its own goes by the name of its revision and can be read.

@@ -6,15 +6,8 @@ use crate::{Command, Recipe, Script, regions::identity, traffic::Dispatcher};
 /// It exists only once its plan and its script have passed every check.
 pub(crate) struct Start {
     pub name: String,
-    /// What its land is called, whatever is played on it.
-    pub land: String,
     pub recipe: Recipe,
     pub rule: Dispatcher,
-}
-
-fn river() -> Result<Command, String> {
-    serde_json::from_str(include_str!("../../scenes/river.jsonl"))
-        .map_err(|e| format!("bundled river: {e}"))
 }
 
 impl Start {
@@ -22,13 +15,9 @@ impl Start {
     pub const BUNDLED: &str = "Riverside Valley";
 
     fn checked(name: &str, plan: &Command, script: Option<String>) -> Result<Self, String> {
-        let recipe = valley(plan).ok_or("a new game requires the recipe of a valley")?;
-        let bundled = valley(&river()?).ok_or("bundled river requires a recipe")?;
-        let same = identity::recipe_id(recipe)? == identity::recipe_id(bundled)?;
         Ok(Self {
             name: name.into(),
-            land: if same { Self::BUNDLED } else { name }.into(),
-            recipe,
+            recipe: valley(plan).ok_or("a new game requires the recipe of a valley")?,
             rule: Script::from(script).admit(None).map_err(refused)?,
         })
     }
@@ -36,7 +25,9 @@ impl Start {
     /// The valley that comes with the game. It has no script while a save
     /// has no place for one: every save there would be refused.
     pub fn bundled() -> Result<Self, String> {
-        Self::checked(Self::BUNDLED, &river()?, None)
+        let plan = serde_json::from_str(include_str!("../../scenes/river.jsonl"))
+            .map_err(|e| format!("bundled river: {e}"))?;
+        Self::checked(Self::BUNDLED, &plan, None)
     }
 }
 

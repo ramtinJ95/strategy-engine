@@ -25,14 +25,19 @@ pub(in crate::viewer) enum Origin {
     Save(String),
 }
 
+impl Origin {
+    /// What the player knows it by, which is also the heading of the game.
+    fn name(&self) -> &str {
+        let (Self::Revision(name) | Self::Save(name)) = self;
+        name
+    }
+}
+
 /// How the valley that is played began.
 #[derive(Clone, JsonSchema, Serialize)]
 pub(in crate::viewer) struct Began {
     #[serde(flatten)]
     pub from: Origin,
-    /// What its land is called.
-    #[serde(skip)]
-    pub land: String,
     /// The rule in force then, as in `Rule`.
     pub rule: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -68,7 +73,6 @@ impl Game {
             live,
             began: Began {
                 from: Origin::Revision(start.name),
-                land: start.land,
                 rule: rule.name,
                 identity: rule.identity,
             },
@@ -79,9 +83,7 @@ impl Game {
     pub fn open(mut self, renderer: &Renderer) -> Result<Survey, String> {
         self.live.cache.lay_base(renderer)?;
         self.live.clear_feedback();
-        let title = match &self.began.from {
-            Origin::Revision(name) | Origin::Save(name) => name.clone(),
-        };
+        let title = self.began.from.name().to_owned();
         let mut survey = Survey::from_live(self.live, title);
         survey.began = Some(self.began);
         survey.lease = Some(self.lease);
@@ -129,11 +131,10 @@ impl Survey {
     /// A loaded save is no game on the revision that was played before it.
     pub(super) fn began_from(&mut self, save: String) {
         let rule = self.live.cache.rule();
-        let land = (self.began.take()).map_or_else(|| self.title.clone(), |b| b.land);
-        self.title.clone_from(&land);
+        let from = Origin::Save(save);
+        from.name().clone_into(&mut self.title);
         self.began = Some(Began {
-            from: Origin::Save(save),
-            land,
+            from,
             rule: rule.name,
             identity: rule.identity,
         });
