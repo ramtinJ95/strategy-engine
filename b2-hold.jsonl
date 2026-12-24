@@ -1,0 +1,72 @@
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "scroll", "at": [640, 360], "delta": -90}
+{"op": "settle"}
+{"op": "control", "control": "load", "slot": "slot1"}
+{"op": "settle"}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "control", "control": "apply_script", "script": {"source": "--!strict\n-- While news of people of this kind is young, the people named here leave\n-- their work and hold at one place, by one order to all of them. If somebody\n-- has no way there, the others go without them. They stand down together once\n-- the newest sighting is too old, or its place was seen empty since.\n-- Whoever had their last order from the player is left alone.\nlocal KIND = \"stranger\"\nlocal NAMED = { [\"plot4.1\"] = true, [\"plot4.2\"] = true, [\"plot5.1\"] = true }\nlocal PLACE = { x = 121, z = 0 }\n-- Civil minutes.\nlocal STALE = 120\n\nlocal function young(ask: Ask): boolean\n\tfor _, seen in ask.sightings() do\n\t\tif seen.kind == KIND and seen.age <= STALE and not seen.gone then\n\t\t\treturn true\n\t\tend\n\tend\n\treturn false\nend\n\n-- Those of them who are at work, or those who were called from it.\nlocal function named(ask: Ask, off: boolean): { string }\n\tlocal names = {}\n\tfor _, one in ask.people() do\n\t\tif NAMED[one.id] and not one.fallen then\n\t\t\tlocal now = ask.person(one.id)\n\t\t\t-- Between deliveries they are at home and have no work to leave.\n\t\t\tif now.off == off and now.doing ~= \"home\" and now.told_by ~= \"player\" then\n\t\t\t\tnames[#names + 1] = one.id\n\t\t\tend\n\t\tend\n\tend\n\treturn names\nend\n\nlocal function muster(ask: Ask, order: Order)\n\tlocal names = named(ask, false)\n\tif #names == 0 then\n\t\treturn\n\tend\n\tlocal kept: { [string]: boolean } = {}\n\tfor _, one in order.group(names, \"go\", PLACE.x, PLACE.z) do\n\t\tkept[one.person] = true\n\tend\n\tlocal rest = {}\n\tfor _, id in names do\n\t\tif not kept[id] then\n\t\t\trest[#rest + 1] = id\n\t\tend\n\tend\n\tif #rest > 0 and #rest < #names then\n\t\torder.group(rest, \"go\", PLACE.x, PLACE.z)\n\tend\nend\n\nreturn {\n\tversion = 1,\n\tevery = 300,\n\tsighting = function(event, ask, order)\n\t\tif young(ask) then\n\t\t\tmuster(ask, order)\n\t\tend\n\tend,\n\ttick = function(event, ask, order)\n\t\tif young(ask) then\n\t\t\tmuster(ask, order)\n\t\t\treturn\n\t\tend\n\t\tlocal names = named(ask, true)\n\t\tif #names > 0 then\n\t\t\torder.group(names, \"stand_down\")\n\t\tend\n\tend,\n}\n"}}
+{"op": "settle"}
+{"op": "control", "control": "send", "carrier": "plot12.2", "to": {"site": "plot12"}}
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "wait_for", "until": {"state": "reported", "person": "stranger#1"}, "max_frames": 1500}
+{"op": "wait_for", "until": {"state": "standing", "agent": "plot4.1"}, "max_frames": 1500}
+{"op": "wait_for", "until": {"state": "standing", "agent": "plot4.2"}, "max_frames": 1500}
+{"op": "wait_for", "until": {"state": "standing", "agent": "plot5.1"}, "max_frames": 1500}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "inspect"}
+{"op": "control", "control": "apply_script", "script": {"source": "--!strict\nlocal KIND_M = \"stranger\"\nlocal NAMED = { [\"plot4.1\"] = true, [\"plot4.2\"] = true, [\"plot5.1\"] = true }\nlocal PLACE = { x = 121, z = 0 }\n-- Civil minutes.\nlocal STALE = 120\n\nlocal function young(ask: Ask): boolean\n\tfor _, seen in ask.sightings() do\n\t\tif seen.kind == KIND_M and seen.age <= STALE and not seen.gone then\n\t\t\treturn true\n\t\tend\n\tend\n\treturn false\nend\n\n-- Those of them who are at work, or those who were called from it.\nlocal function named(ask: Ask, off: boolean): { string }\n\tlocal names = {}\n\tfor _, one in ask.people() do\n\t\tif NAMED[one.id] and not one.fallen then\n\t\t\tlocal now = ask.person(one.id)\n\t\t\t-- Between deliveries they are at home and have no work to leave.\n\t\t\tif now.off == off and now.doing ~= \"home\" and now.told_by ~= \"player\" then\n\t\t\t\tnames[#names + 1] = one.id\n\t\t\tend\n\t\tend\n\tend\n\treturn names\nend\n\nlocal function muster(ask: Ask, order: Order)\n\tlocal names = named(ask, false)\n\tif #names == 0 then\n\t\treturn\n\tend\n\tlocal kept: { [string]: boolean } = {}\n\tfor _, one in order.group(names, \"go\", PLACE.x, PLACE.z) do\n\t\tkept[one.person] = true\n\tend\n\tlocal rest = {}\n\tfor _, id in names do\n\t\tif not kept[id] then\n\t\t\trest[#rest + 1] = id\n\t\tend\n\tend\n\tif #rest > 0 and #rest < #names then\n\t\torder.group(rest, \"go\", PLACE.x, PLACE.z)\n\tend\nend\n\nlocal KIND = \"stranger\"\nlocal SITE, PART = \"watch2-b3\", \"stakes\"\nlocal BEYOND = { x = 125, z = 30 }\n-- So near to it they are there, in metres.\nlocal THERE = 8\n-- A tick has steps for few orders to strike, and for a group of this many to\n-- be ordered once more without those who cannot follow. The others are next.\nlocal STRIKERS, WAVE = 4, 8\n-- Ticks between two tries to send those through who are still on this side.\n-- Looking for a way that is not there is what takes the longest.\nlocal AGAIN = 300\n\nlocal function strike(ask: Ask, order: Order)\n\tlocal given = 0\n\tfor _, one in ask.people() do\n\t\tif one.kind == KIND and not one.fallen and given < STRIKERS then\n\t\t\tif ask.person(one.id).told_by == nil then\n\t\t\t\torder.strike(one.id, SITE, PART)\n\t\t\t\tgiven += 1\n\t\t\tend\n\t\tend\n\tend\nend\n\n-- Those on their way are sent again only if they went there to strike.\nlocal function pass(ask: Ask, order: Order, broke: boolean)\n\tlocal names = {}\n\tfor _, one in ask.people() do\n\t\tif one.kind == KIND and not one.fallen and #names < WAVE then\n\t\t\tlocal now = ask.person(one.id)\n\t\t\tlocal x, z = now.x - BEYOND.x, now.z - BEYOND.z\n\t\t\tlocal far = x * x + z * z > THERE * THERE\n\t\t\tif far and now.told_by ~= \"player\" and (broke or now.doing ~= \"walking\") then\n\t\t\t\tnames[#names + 1] = one.id\n\t\t\tend\n\t\tend\n\tend\n\tif #names == 0 then\n\t\treturn\n\tend\n\tlocal kept: { [string]: boolean } = {}\n\tfor _, one in order.group(names, \"go\", BEYOND.x, BEYOND.z) do\n\t\tkept[one.person] = true\n\tend\n\tlocal rest = {}\n\tfor _, id in names do\n\t\tif not kept[id] then\n\t\t\trest[#rest + 1] = id\n\t\tend\n\tend\n\tif #rest > 0 and #rest < #names then\n\t\torder.group(rest, \"go\", BEYOND.x, BEYOND.z)\n\tend\nend\n\nreturn {\n\tversion = 1,\n\tevery = 60,\n\tsighting = function(event, ask, order)\n\t\tif young(ask) then\n\t\t\tmuster(ask, order)\n\t\tend\n\tend,\n\tstrike = function(event, ask, order)\n\t\tif event.site == SITE and event.part == PART and event.outcome == \"breaks\" then\n\t\t\tpass(ask, order, true)\n\t\tend\n\tend,\n\ttick = function(event, ask, order)\n\t\tif event.tick % 300 == 0 then\n\t\t\tif young(ask) then\n\t\t\t\tmuster(ask, order)\n\t\t\telse\n\t\t\t\tlocal names = named(ask, true)\n\t\t\t\tif #names > 0 then\n\t\t\t\t\torder.group(names, \"stand_down\")\n\t\t\t\tend\n\t\t\tend\n\t\tend\n\t\tif ask.part(SITE, PART) then\n\t\t\tstrike(ask, order)\n\t\telseif event.tick % AGAIN == 0 then\n\t\t\tpass(ask, order, false)\n\t\tend\n\tend,\n}\n"}}
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 2}
+{"op": "wait_for", "until": {"state": "harmed", "id": "watch2-b3"}, "max_frames": 900}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "inspect"}
+{"op": "control", "control": "speed", "rate": 2}
+{"op": "wait_for", "until": {"state": "broken", "id": "watch2-b3", "part": "stakes"}, "max_frames": 900}
+{"op": "control", "control": "speed", "rate": 2}
+{"op": "advance", "frames": 6}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "inspect"}
+{"op": "control", "control": "speed", "rate": 2}
+{"op": "advance", "frames": 20}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "inspect"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 60}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "inspect"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 60}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "inspect"}
+{"op": "key", "key": "F4"}
+{"op": "key", "key": "F7"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "key", "key": "F7"}
+{"op": "key", "key": "F4"}
+{"op": "control", "control": "select_carrier", "id": "plot4.1"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "control", "control": "select", "id": null}
+{"op": "advance", "frames": 1}
