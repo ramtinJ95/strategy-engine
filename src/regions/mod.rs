@@ -36,7 +36,7 @@ use crate::{
 use glam::DVec2;
 pub use navigation::Navigation;
 pub use physical::{CrossingStream, Forecast, Impact, Probe, Reading, import_crossing};
-pub(crate) use physical::{Doing, Valley};
+pub(crate) use physical::{Doing, Tried, Valley};
 #[cfg(feature = "viewer")]
 pub(crate) use saves::Retake;
 pub use saves::SlotReport;
@@ -855,6 +855,22 @@ fn route_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
 }
 
 impl Action {
+    /// All that was worked out of an order for work goes on record, whatever
+    /// the kits say by then.
+    pub(crate) fn settle(&mut self, taken: &traffic::build::Taken) {
+        if let Self::OrderWork {
+            work,
+            worker,
+            takes,
+            from,
+        } = self
+        {
+            work.clone_from(&taken.work);
+            worker.clone_from(&taken.worker);
+            (*takes, *from) = (Some(taken.takes.clone()), Some(taken.from.clone()));
+        }
+    }
+
     /// Whom an order is about: one person, a group, or nobody.
     pub(crate) fn told(&self) -> &[PersonId] {
         match self {
@@ -864,6 +880,14 @@ impl Action {
             | Self::Strike { resident, .. } => std::slice::from_ref(resident),
             Self::Group { people, .. } => people,
             _ => &[],
+        }
+    }
+
+    /// The gate or the road that it closes or opens.
+    pub(crate) fn closes(&self) -> Option<&String> {
+        match self {
+            Self::GateClosure { id, .. } | Self::RoadClosure { id, .. } => Some(id),
+            _ => None,
         }
     }
 
@@ -1315,6 +1339,8 @@ pub(crate) struct Cache {
     /// Committed session edits in order, taken again by new land, each with
     /// what it changed in the register.
     edits: Vec<(Action, Moved)>,
+    /// Every gate and road that an edit closed or opened, by id.
+    turned: BTreeMap<String, Turned>,
     /// What a live request will commit if the worker accepts it.
     requested: Option<Action>,
     /// Overrides saved in the opened package file. New land takes them
@@ -1324,10 +1350,21 @@ pub(crate) struct Cache {
     scratch: Option<storage::Temporary>,
 }
 
+/// What a gate or a road has been through.
+#[derive(Clone, Debug, Default)]
+struct Turned {
+    /// The valley's time when it last closed or opened, also by an Undo.
+    since: f64,
+    /// Who gave each order for it that no Undo took back, the oldest first.
+    by: Vec<Option<crate::script::Giver>>,
+}
+
+state!(Turned { kept: since, by; });
+
 // The root of a save. What is made is the package, open, and the view.
 state!(over Cache {
     kept: prepared, people, harm, played, parted, environment, sightings, edits,
-        slot = Default::default();
+        slot = Default::default(), turned = Default::default();
     held: town by worker;
     made: baked, navigation_enabled, patience, saves, stood,
         #[cfg(feature = "viewer")] overview, #[cfg(feature = "viewer")] reserved_ids,
@@ -1457,6 +1494,7 @@ impl Cache {
             land: header.land,
             digest: header.digest.clone(),
             edits: Vec::new(),
+            turned: BTreeMap::new(),
             requested: None,
             persisted: store.saved().map_err(|e| e.to_string())?,
             scratch: None,
@@ -1978,19 +2016,7 @@ impl Cache {
             }
             physical::Update::Ordered(p, taken) => {
                 self.prepared = Some(p);
-                // All that was worked out goes on record, whatever the kits
-                // say by then.
-                if let Action::OrderWork {
-                    work,
-                    worker,
-                    takes,
-                    from,
-                } = &mut action
-                {
-                    work.clone_from(&taken.work);
-                    worker.clone_from(&taken.worker);
-                    (*takes, *from) = (Some(taken.takes.clone()), Some(taken.from.clone()));
-                }
+                action.settle(&taken);
                 self.ordered(&action);
                 Reply::WorkOrdered(taken)
             }
@@ -2283,9 +2309,15 @@ impl Cache {
             .collect();
         self.prepared = prepared;
         self.ordered(&action);
+        let now = self.now().minutes();
         if undo {
-            let (_, moved) = self.edits.pop().expect("undo of a published layout");
+            let (undone, moved) = self.edits.pop().expect("undo of a published layout");
             self.worker.undos -= 1;
+            if let Some(id) = undone.closes() {
+                let turned = self.turned.entry(id.clone()).or_default();
+                turned.by.pop();
+                turned.since = now;
+            }
             let trial = self.prepared.as_ref().map(|p| &p.trial);
             let outside = match trial {
                 Some(Trial::Traffic(t)) => t.hired_outside(),
@@ -2293,6 +2325,11 @@ impl Cache {
             };
             (self.people).undo(moved, &housing, &refitted, &outside, seed);
         } else {
+            if let Some(id) = action.closes() {
+                let turned = self.turned.entry(id.clone()).or_default();
+                turned.by.push(self.giver.clone());
+                turned.since = now;
+            }
             let moved = self.people.edit(&housing, &refitted, seed);
             self.edits.push((action, moved));
             self.worker.undos = (self.worker.undos + 1).min(LAYOUT_HISTORY);
@@ -2555,6 +2592,7 @@ impl Cache {
         let cache = next.as_mut();
         if cache.source.0.seed == self.source.0.seed {
             cache.populate(self.everyone(), self.edits.clone())?;
+            cache.turned = self.turned.clone();
             if let Some(rest) = cache.after_delivery() {
                 next.take(rest)?;
             }

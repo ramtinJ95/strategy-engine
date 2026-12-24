@@ -28,8 +28,8 @@ mod supply;
 pub mod walk;
 pub(crate) use supply::needs;
 pub use supply::{
-    Amount, Batch, Crew, Demand, Need, Process, Schedule, Station, Stock, Supply, SupplyPlan,
-    SupplyTotals, Use,
+    Amount, Batch, Crew, Demand, Need, Process, Schedule, Serves, Station, Stock, Supply,
+    SupplyPlan, SupplyTotals, Use,
 };
 pub(crate) use supply::{Bound, Dispatcher, Job, MAX_BINS, Reason, Refusal, SupplyMap, Tryout};
 mod work;

@@ -1561,6 +1561,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         json!({"op":"set_time","minute":1100}),
         json!({"op":"break","id":"watch2-b7","part":"stakes"}),
         json!({"op":"break","id":"watch2-b8","part":"stakes"}),
+        json!({"op":"break","id":"watch2-b9","part":"stakes"}),
         put([112., 0.]),
         put([112., 4.]),
         put([131., -14.]),
@@ -1600,6 +1601,21 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
                 if at == 180 then order.duty('{hand}', false) end
                 if at == 240 then order.duty('{hand}', true) end
                 if at == 300 then order.send('{one}', 112, 20) end
+                if at == 360 then order.repair('watch2-b9', 'stakes') end
+                for _, shut in ask.shut() do
+                    if (at == 420 or at == 480) and shut.told_by == 'player' then
+                        if shut.id == 'stairs' then
+                            order.road(shut.id, true)
+                        else
+                            order.gate(shut.id, true)
+                        end
+                    end
+                end
+                if at == 1200 then order.gate('w1-gate1', false) end
+                if at == 1920 then order.road('stairs', false) end
+                for _, work in ask.works() do
+                    if at == 1980 and work.told_by ~= 'player' then order.call_off(work.id) end
+                end
                 if at == 600 then order.strike('{one}', 'watch2-b5', 'stakes') end
                 if at == 1800 then order.group({{'{one}'}}, 'hold') end
                 if at == 1860 then order.reorder(99, 1) end
@@ -1623,10 +1639,15 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             strike("stranger#2", panel("watch2-b4")),
             strike("stranger#3", json!({"person":struck})),
             build("watch2-b7", json!({"goods":[],"ticks":3000})),
-            step(1903),
+            step(374),
+            // The script opened the stairs, and has to find that it was the
+            // player who closed them to open them once more.
+            json!({"op":"undo_layout"}),
+            step(1529),
         ],
         vec![
-            json!({"op":"road_closure","id":"stairs","action":"open"}),
+            // The script closed them before the save.
+            json!({"op":"undo_layout"}),
             json!({"op":"gate_closure","id":"w1-gate1","action":"open"}),
             json!({"op":"break","id":"watch2-b6","part":"stakes"}),
             put([110., 30.]),
@@ -1699,12 +1720,36 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     .collect();
     let moves = |s: &mut Stream| s.cache.traffic().unwrap().agents[1].moves;
     assert_eq!(moves(&mut s), Some(6));
+    let opened = s.cache.orders().filter(|o| {
+        o.by.is_some()
+            && matches!(
+                o.order,
+                Action::RoadClosure {
+                    action: crate::ClosureAction::Open,
+                    ..
+                }
+            )
+    });
+    assert_eq!(opened.count(), 2, "an Undo gives the word back");
     // There was something to lose.
     let given: std::collections::BTreeSet<_> = (s.cache.orders())
         .filter(|o| o.by.is_some())
         .map(|o| serde_json::to_value(o.order).unwrap()["op"].to_string())
         .collect();
-    assert_eq!(given.len(), 6, "{given:?}");
+    for op in [
+        "reorder",
+        "set_need",
+        "duty",
+        "send",
+        "strike",
+        "group",
+        "order_work",
+        "cancel_work",
+        "gate_closure",
+        "road_closure",
+    ] {
+        assert!(given.contains(&format!("{op:?}")), "{op}: {given:?}");
+    }
     assert!(saved.iter().any(|(_, held)| held[3].contains("Tail {")));
     // A crew was out on a way that an edit had led round over open ground.
     assert!(
@@ -1728,7 +1773,10 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     use crate::traffic::build::Phase;
     let half = phases(&mut s);
     assert!(
-        matches!(half[..], [Phase::Runs { .. }, Phase::Gathers]),
+        matches!(
+            half[..],
+            [Phase::Runs { .. }, Phase::Cancelled { .. }, Phase::Gathers]
+        ),
         "{half:?}"
     );
     play(&mut s, &parts[5]);
@@ -2369,10 +2417,11 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     assert_eq!(s.cache.rule().name, "edited");
     drop(s);
     // Six looks fit in a tick: these are refused as orders. Six searches do
-    // not, and the script is out.
+    // not, and the script is out. Of work the rest is left for a later tick.
     for (six, fits) in [
         ("order.duty('plot1.1', false)", true),
         ("order.duty('plot1.1', true)", false),
+        ("order.repair('plot1', 'stakes')", true),
     ] {
         let mut s = play(Some(&format!("for _ = 1, 6 do {six} end")));
         assert_eq!(delivered(&mut s), alone);
@@ -5736,6 +5785,17 @@ fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() 
     // when it is done.
     let timber = s.cache.traffic().unwrap().builds()[2].requests[0];
     assert!(run(&mut s, json!({"op":"reorder","request":timber,"units":1})).is_err());
+    let there = |s: &mut Stream| {
+        let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+        let to = &board.requests[timber].demand;
+        let mut bins = board.stock.iter();
+        let bin = bins.find(|bin| bin.site == to.to && bin.good == to.good);
+        bin.expect("where its timber goes").clone()
+    };
+    let bin = there(&mut s);
+    let put = json!({"op":"restock","stock":{"site":bin.site,"good":bin.good,"units":1}});
+    assert!(run(&mut s, put).is_err());
+    assert_eq!(there(&mut s).units, bin.units);
     let by = striker(&mut s, [148., -30.]);
     run(&mut s, json!({"op":"save_slot","slot":"ordered"})).unwrap();
     let saved = told(&mut s);

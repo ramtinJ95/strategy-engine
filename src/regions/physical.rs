@@ -26,9 +26,9 @@ mod forecast;
 mod ground;
 pub use forecast::Forecast;
 pub(super) use forecast::live::{
-    Broken, Heard, RoadChange, SiteChange, Stood, Town, Undo, Update, hear, prepare, stand,
+    Broken, Closure, Heard, RoadChange, SiteChange, Stood, Town, Undo, Update, hear, prepare, stand,
 };
-pub(crate) use forecast::live::{Doing, Valley};
+pub(crate) use forecast::live::{Doing, Tried, Valley};
 pub(super) use forecast::{Folk, Request, Walks, probe_props};
 #[cfg(test)]
 mod tests;
