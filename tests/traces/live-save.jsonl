@@ -14,12 +14,14 @@
 {"op":"settle"}
 {"op":"control","control":"send","carrier":"plot12.2","to":{"ground":[108,-34]}}
 {"op":"settle"}
-{"op":"control","control":"group","people":["plot4.1","plot4.3"],"order":{"go":{"ground":[136,-20]}}}
+{"op":"control","control":"group","people":["plot4.3","plot4.4"],"order":{"go":{"ground":[136,-20]}}}
 {"op":"settle"}
-{"op":"control","control":"strike","carrier":"stranger#2","target":{"person":"plot12.1"}}
+{"op":"control","control":"put_person","kind":"stranger","at":[133,-14]}
+{"op":"settle"}
+{"op":"control","control":"strike","carrier":"stranger#2","target":{"person":"stranger#3"}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
-{"op":"wait_for","until":{"state":"fallen","agent":"plot12.1"},"max_frames":3600}
+{"op":"wait_for","until":{"state":"fallen","agent":"stranger#3"},"max_frames":3600}
 {"op":"wait_for","until":{"state":"standing","agent":"plot12.2"},"max_frames":3600}
 {"op":"wait_for","until":{"state":"carrying","units":1},"max_frames":3600}
 {"op":"advance","frames":20}
