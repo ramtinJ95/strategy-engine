@@ -5336,6 +5336,14 @@ fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() 
     ] {
         assert!(run(&mut s, takes_it).is_err());
     }
+    // Only its door path is in the way: the wall need not be called off.
+    let beyond = json!({"op":"place_site","id":"site2","role":"house","center":[156,-34],
+        "door":"west"});
+    assert!(
+        run(&mut s, beyond)
+            .unwrap_err()
+            .contains("Wait until it stands")
+    );
     // One with a gate in it, for which timber has to come.
     run(
         &mut s,

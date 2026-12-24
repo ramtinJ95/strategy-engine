@@ -366,7 +366,8 @@ impl Stage<'_> {
                 Job::FitOpening { .. } => "gate",
             };
             // A path goes round what stands, so this one only has to wait.
-            return Err(if why.contains(" would block the approach to ") {
+            let path = [" would block the approach to ", " needs a road approach;"];
+            return Err(if path.iter().any(|text| why.contains(text)) {
                 format!("A door path would cross the {what} that is ordered · Wait until it stands")
             } else {
                 format!("A {what} there is ordered · Call it off first")

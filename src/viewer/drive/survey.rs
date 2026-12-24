@@ -1489,12 +1489,14 @@ fn live_repair_is_ordered_supplied_worked_on_and_closes_the_breach() {
 fn live_placing_as_work_shows_an_outline_waits_for_goods_and_people_and_then_bars() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let (mut shot, mut lengths, mut as_work) = (0, Vec::new(), false);
+    let mut opened = false;
     for line in include_str!("../../../tests/traces/live-placing.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert!(f.view.editor_error.is_none(), "{line}");
         if let Some(roads) = &f.view.roads {
             as_work = roads.as_work;
         }
+        opened |= f.view.selected == Some("build#2");
         if f.view.png_base64.is_none() {
             continue;
         }
@@ -1520,6 +1522,8 @@ fn live_placing_as_work_shows_an_outline_waits_for_goods_and_people_and_then_bar
             2 => assert!(phase(0) == "runs" && there("at work")),
             // It says who is in the way.
             3 => {
+                // Called off by its card, which a click on its outline opened.
+                assert!(opened && f.view.selected.is_none());
                 assert_eq!((phase(0), phase(1)), ("held", "cancelled"));
                 let mut signs = f.view.labels.iter().map(|l| &l.0);
                 let who = "New palisade wall · Villager ";

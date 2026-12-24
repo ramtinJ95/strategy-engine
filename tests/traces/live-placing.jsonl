@@ -27,7 +27,9 @@
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":1}
 {"op":"capture"}
-{"op":"control","control":"cancel_work","order":"build#2"}
+{"op":"world_pointer","at":[125.2,6.9],"action":"click"}
+{"op":"advance","frames":1}
+{"op":"click","label":"Call off"}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
 {"op":"wait_for","until":{"state":"work","order":"build#1","phase":"held"},"max_frames":3600}
