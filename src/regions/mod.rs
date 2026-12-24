@@ -698,8 +698,16 @@ pub enum Action {
         resident: PersonId,
         target: Option<crate::harm::Target>,
     },
+    /// Order somebody who is off the job to take up a load that lies where its
+    /// carrier fell. `load` is whom it fell from first, as the custody trace
+    /// has it. They bring it to its order if that still wants one, else back
+    /// to where it came from.
+    TakeLoad {
+        resident: PersonId,
+        load: PersonId,
+    },
     /// What the session does by itself for whoever is out of reach of what
-    /// they strike. It is no command.
+    /// they strike, or has come to a load. It is no command.
     #[serde(skip)]
     #[schemars(skip)]
     Follow {
@@ -877,7 +885,8 @@ impl Action {
             Self::Duty { resident, .. }
             | Self::Employ { resident, .. }
             | Self::Send { resident, .. }
-            | Self::Strike { resident, .. } => std::slice::from_ref(resident),
+            | Self::Strike { resident, .. }
+            | Self::TakeLoad { resident, .. } => std::slice::from_ref(resident),
             Self::Group { people, .. } => people,
             _ => &[],
         }
@@ -1069,6 +1078,12 @@ pub enum Reply<'a> {
         name: String,
         #[serde(flatten)]
         order: traffic::strike::Order,
+    },
+    TakeLoad {
+        resident: PersonId,
+        name: String,
+        #[serde(flatten)]
+        taking: traffic::haul::Taking,
     },
     Group(traffic::group::Grouped),
     GroupPreview(Box<traffic::group::GroupOutlook>),
@@ -1561,6 +1576,12 @@ impl Cache {
         let mut people = self.people.clone();
         if let Some(t) = self.walked().filter(|t| t.supply.is_some()) {
             people.note(|id| t.out(id));
+            for a in &t.agents {
+                // Somebody may have taken up the load beside them.
+                if let Some(id) = a.person.as_ref().filter(|id| self.people.get(id).is_some()) {
+                    people.lie_as(id, a.fallen.as_deref());
+                }
+            }
         }
         people
     }
@@ -1579,7 +1600,7 @@ impl Cache {
         if self.prepared.is_none() {
             let plan = traffic::SupplyPlan::nobody();
             let slot = Box::new(self.slot.again()?);
-            let request = physical::Request::Supply(plan, slot, self.folk());
+            let request = physical::Request::Supply(plan, slot, self.folk()?);
             let prepared = self.worker.prepare(self.revision, request)?;
             self.begin(prepared);
         }
@@ -1602,8 +1623,18 @@ impl Cache {
         if orders { self.seat_all() } else { Ok(()) }
     }
 
+    /// Refuse to end a delivery while somebody has a load in hand that lay on
+    /// the ground. It is in no stock, and who is on a crew leaves the ground
+    /// with the delivery: the load would be gone.
+    pub(crate) fn hands_free(&self) -> Result<(), String> {
+        let full =
+            (self.walked()).and_then(|t| (0..t.agents.len()).find_map(|seat| t.hands_full(seat)));
+        full.map_or(Ok(()), Err)
+    }
+
     /// Who the next trial starts with.
-    fn folk(&self) -> physical::Folk {
+    fn folk(&self) -> Result<physical::Folk, String> {
+        self.hands_free()?;
         let walks = self.prepared.as_ref().and_then(|p| match &p.trial {
             Trial::Traffic(t) => Some(physical::Walks {
                 walkers: t.going_on()?,
@@ -1611,11 +1642,12 @@ impl Cache {
             }),
             Trial::Solo(_) => None,
         });
-        physical::Folk {
+        Ok(physical::Folk {
             people: self.everyone(),
             seed: self.source.0.seed,
             walks,
-        }
+            comers: (self.walked()).map_or_else(Vec::new, traffic::Traffic::comers),
+        })
     }
 
     /// What goes on when a delivery ends: a trial with no crews. Everybody
@@ -1976,7 +2008,7 @@ impl Cache {
             }
             Action::Supply { plan } => {
                 let request =
-                    physical::Request::Supply(plan, Box::new(self.slot.again()?), self.folk());
+                    physical::Request::Supply(plan, Box::new(self.slot.again()?), self.folk()?);
                 self.worker.start(self.revision, request)
             }
             edit => (self.worker).live(self.revision, edit, self.prepared.as_ref()),
@@ -2084,6 +2116,18 @@ impl Cache {
                     name: self.name(&resident).expect("somebody here").into(),
                     resident,
                     order,
+                }
+            }
+            physical::Update::TakeLoad(p, taking) => {
+                self.prepared = Some(p);
+                self.ordered(&action);
+                let Action::TakeLoad { resident, .. } = action else {
+                    unreachable!("the answer to an order to take up a load")
+                };
+                Reply::TakeLoad {
+                    name: self.name(&resident).expect("somebody here").into(),
+                    resident,
+                    taking,
                 }
             }
             physical::Update::Group(p, given) => {
@@ -2598,12 +2642,14 @@ impl Cache {
 
     /// This session on baked land: its view and clock kept, its trial
     /// ended, and its edits taken again in order, the way the session
-    /// finishes any edit. Fails if any edit no longer fits.
+    /// finishes any edit. Fails if any edit no longer fits, or while somebody
+    /// has a load in hand, which would end with the trial.
     pub(crate) fn on_land<S: saves::Retake>(
         &self,
         land: Land,
         renderer: Option<&Renderer>,
     ) -> Result<S, String> {
+        self.hands_free()?;
         let mut next = Self::open(&land.0.0.join("regions.sqlite"), renderer)?;
         next.navigation_enabled = true;
         if let Some(at) = self.focus {
@@ -2719,6 +2765,7 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("travel requires --regions --navigation".into());
                 }
+                self.hands_free()?;
                 let prepared = self
                     .worker
                     .prepare(self.revision, physical::Request::Solo(request))?;
@@ -2752,6 +2799,7 @@ impl Cache {
             | Action::Employ { .. }
             | Action::Send { .. }
             | Action::Strike { .. }
+            | Action::TakeLoad { .. }
             | Action::Group { .. }
             | Action::PreviewGroup { .. }
             | Action::PutPerson { .. }
@@ -2771,6 +2819,7 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("traffic requires --regions --navigation".into());
                 }
+                self.hands_free()?;
                 return self.start_trial(physical::Request::Traffic(flows));
             }
             Action::StartWork {} => {
@@ -2785,13 +2834,16 @@ impl Cache {
                     return Err("supply requires --regions --navigation".into());
                 }
                 let slot = self.slot.again()?;
-                let request = physical::Request::Supply(plan, Box::new(slot), self.folk());
+                let request = physical::Request::Supply(plan, Box::new(slot), self.folk()?);
                 return self.start_trial(request);
             }
             Action::RemovePerson { resident } => {
                 self.people.can_leave(&resident)?;
                 let t = self.traffic()?;
                 let seat = (t.seat(&resident)).ok_or("start a supply trial first")?;
+                if let Some(why) = t.keeps_load(seat) {
+                    return Err(why);
+                }
                 t.take_away(seat);
                 t.hold_all(
                     |target| matches!(target, crate::harm::Target::Person(p) if *p == resident),
@@ -2957,6 +3009,7 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("clear_motion requires --regions --navigation".into());
                 }
+                self.hands_free()?;
                 if let Some(rest) = self.after_delivery() {
                     return self.execute(rest, renderer).map(|_| Reply::Applied);
                 }

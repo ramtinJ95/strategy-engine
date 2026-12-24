@@ -125,7 +125,8 @@ impl Traffic {
         if a.free {
             return Err(format!("{} has no work to go to", a.who(seat)));
         }
-        Ok(a.lane.is_none() && self.has_place(a))
+        // At home they would be taken to have brought it.
+        Ok(a.lane.is_none() && self.has_place(a) && self.hands_full(seat).is_none())
     }
 
     /// Whether there is somewhere they go when nothing holds them.

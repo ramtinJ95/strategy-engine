@@ -384,7 +384,7 @@ impl Traffic {
         if !self.agents[seat].off {
             return Err("Take them off the job first".into());
         }
-        if let Some(why) = self.changes_job(seat) {
+        if let Some(why) = self.changes_job(seat).or_else(|| self.hands_full(seat)) {
             return Err(why);
         }
         self.head_for(seat, Some(Place::Ground(at.to_array())), spot, ways)?;
@@ -517,6 +517,7 @@ impl Traffic {
         let on_it = |r: usize| b.requests.contains(&r);
         if (self.lanes.iter())
             .any(|l| !l.returning && l.delivery.as_ref().is_some_and(|d| on_it(d.request)))
+            || self.hauled_to(order)
         {
             return Err("Goods are on the way there · Cancel once they have come".into());
         }

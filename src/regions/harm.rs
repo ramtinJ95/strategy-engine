@@ -208,7 +208,9 @@ impl Cache {
         }
         // All of that ends orders, and maybe theirs.
         let trial = self.struck_in();
-        let seeks = seeks.filter(|&seat| trial.is_some_and(|t| t.agents[seat].strikes()));
+        let seeks = seeks.filter(|&seat| {
+            trial.is_some_and(|t| t.agents[seat].strikes() || t.hauls(seat).is_some())
+        });
         if let Some(seat) = seeks {
             let action = Action::Follow { seat };
             let found = self.ask(&action)?;
@@ -291,6 +293,30 @@ impl Cache {
             condition,
             outcome,
         });
+    }
+
+    /// The next tick after this one that something about harm is due on: a
+    /// part is tried again, or somebody gets better.
+    pub(super) fn next_harm(&self, tick: u64) -> Option<u64> {
+        let heals = self.people.mending().map(|(_, heals)| heals.next(tick));
+        heals.chain(self.harm.next(tick)).min()
+    }
+
+    /// Whoever is hurt gets better by what their kind's entry says, on this
+    /// tick of the delivery.
+    pub(super) fn heal(&mut self, tick: u64) {
+        let t = self.walked();
+        let better: Vec<_> = (self.people.mending())
+            .map(|(id, heals)| {
+                let seat = t.and_then(|t| Some((t, t.seat(id)?)));
+                let at_ease = seat.is_none_or(|(t, seat)| t.at_ease(seat));
+                (id.clone(), heals.on(tick, at_ease))
+            })
+            .filter(|(_, harm)| *harm > 0)
+            .collect();
+        for (id, harm) in better {
+            self.people.heal(&id, harm);
+        }
     }
 
     fn hurt(&mut self, who: &PersonId, force: u32, by: &PersonId) -> Option<(Condition, Outcome)> {

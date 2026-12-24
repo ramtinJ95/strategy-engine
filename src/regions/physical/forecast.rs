@@ -138,6 +138,8 @@ pub(in crate::regions) struct Folk {
     /// The valley's, for the names of those who come from outside.
     pub seed: u32,
     pub walks: Option<Walks>,
+    /// Who comes for whose load.
+    pub comers: Vec<[crate::PersonId; 2]>,
 }
 
 /// Walks that go on from the trial before.
@@ -208,6 +210,7 @@ impl Request {
                 mut people,
                 seed,
                 walks,
+                comers,
             } = folk;
             // Everyone out on the ground has their place before anybody looks
             // for a way.
@@ -230,6 +233,7 @@ impl Request {
                     t.resume(person, to.clone(), map);
                 }
             }
+            t.come_on(comers);
             t.disperse(|site| nav.stands(site), map);
             hired = Some(Box::new(people));
             Ok(())

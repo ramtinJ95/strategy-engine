@@ -650,6 +650,7 @@ fn missing_page_preserves_the_other_residents_outfits() {
     let mut partial = Frame::default();
     traffic.poses_on(
         |p| (Some(p) != traffic.agents[0].position).then_some(&s.world),
+        |_| false,
         &mut partial,
         camera,
         0.,

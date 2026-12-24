@@ -31,6 +31,11 @@ const MEANT: f64 = 1.;
 /// How far off a road's edge or anything else that has to stay free the
 /// middle of someone's body stands.
 pub(super) const CLEAR: f64 = 0.65;
+/// How far off the plot of a gate it is, once it stands in nobody's way
+/// there: the plot has the leaves, whichever way they swing. It is what a gate
+/// needs free to shut, and a little more. Whoever steps aside from a road
+/// keeps farther off, for the file that goes through.
+pub(super) const BY_GATE: f64 = routes::PATH_RADIUS + EPS;
 
 /// How far apart two people stand: a third gets through between them, on the
 /// grid a way is looked for on. So no crowd shuts anyone in.
@@ -64,8 +69,9 @@ impl Navigation {
         }
     }
 
-    /// Whether someone here is off every road, door path and gate.
-    fn keeps_free(&self, p: DVec2) -> bool {
+    /// Whether someone here is off every road and door path, and this far off
+    /// every gate.
+    fn keeps_free(&self, p: DVec2, gates: f64) -> bool {
         let off = |line: &[DVec2], width: f64| {
             routes::closest(p, line).distance(p) >= (width * 0.5 + CLEAR).max(SIDESTEP) - EPS
         };
@@ -74,7 +80,7 @@ impl Navigation {
                 .filter_map(|e| e.road.as_ref())
                 .all(|path| off(path, 2. * routes::PATH_RADIUS))
             && !(self.passages.values())
-                .any(|gate| gate.gate() && gate.padded(0.).expanded(SIDESTEP + CLEAR).contains(p))
+                .any(|gate| gate.gate() && gate.padded(0.).expanded(gates).contains(p))
     }
 
     /// What leads from an end to the road, and where the search takes over.
@@ -128,7 +134,7 @@ impl Map<'_> {
             let to = to.filter(|to| from.is_some_and(|from| (to - from).abs() <= recall::STEP))?;
             return Some(DVec3::new(side.x, to + lift, side.y));
         }
-        if !self.nav.keeps_free(side) {
+        if !self.nav.keeps_free(side, SIDESTEP + CLEAR) {
             return None;
         }
         let at = DVec3::new(road.x, self.height(road).ok()? + lift, road.y);
@@ -261,7 +267,7 @@ impl Ways for Map<'_> {
     }
 
     fn stands(&mut self, kind: Kind, at: DVec2) -> bool {
-        self.nav.keeps_free(at)
+        self.nav.keeps_free(at, BY_GATE)
             && (self.ask(kind.gait(), |land, sim| land.round(sim, at))).is_ok_and(|r| r.is_some())
     }
 

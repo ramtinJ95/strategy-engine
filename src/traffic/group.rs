@@ -179,6 +179,9 @@ impl Traffic {
                 Some(seat) if self.agents[seat].moves.is_some() => {
                     "They finish a trip first, and then have other work"
                 }
+                Some(seat) if self.hands_full(seat).is_some() => {
+                    "They bring a load where it belongs first"
+                }
                 Some(seat) if *order == GroupOrder::StandDown && !self.stands_down(seat) => {
                     idle.push(seat);
                     continue;

@@ -1110,12 +1110,12 @@ impl Traffic {
             (r.agent.person.as_ref()).and_then(|p| Some(&self.builds()[self.builds_on(p)?]));
         let builds = |b: &build::Build| !b.resting && matches!(b.phase, build::Phase::Runs { .. });
         Ok(match walk {
+            _ if r.carrying => Doing::Carrying,
             _ if r.agent.rests_indoors() && self.is_home(id) => Doing::Home,
             Some(_) if build.is_some_and(builds) => Doing::Working,
             Some(walk) if walk.barred => Doing::Stopped,
             Some(walk) if walk.phase == Phase::Stands => Doing::Waiting,
             Some(_) => Doing::Walking,
-            None if r.carrying => Doing::Carrying,
             None => match self.works_on(id) {
                 Some(job) if job.batch.is_some() => Doing::Working,
                 None if r.agent.state != State::Idle => Doing::Working,
@@ -2401,9 +2401,18 @@ impl Traffic {
     }
 }
 
+#[cfg(test)]
+impl Walk {
+    /// Stopped where they are, as by an edit that leaves them no way.
+    pub(crate) fn cut(&mut self) {
+        let here = self.position.expect("out on the ground").xz();
+        (self.phase, self.barred, self.goal) = (Phase::Stands, true, End::Here(here));
+    }
+}
+
 /// No land at all, for an order that asks nothing of it.
 #[cfg(test)]
-pub(super) struct Nowhere;
+pub(crate) struct Nowhere;
 
 #[cfg(test)]
 impl Ways for Nowhere {
