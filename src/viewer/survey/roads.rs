@@ -156,6 +156,9 @@ impl Survey {
                 });
             }
         }
+        if let Some(by) = self.closed_by(id) {
+            ui.colored_label(MUTED, format!("Told by {by}"));
+        }
         let closed = self.live.roads.closed_road.as_deref();
         let reopen = closed == Some(id);
         // The ground of a closed road can still be walked on, water cannot.
@@ -170,18 +173,14 @@ impl Survey {
             .on_disabled_hover_text("Reopen the closed road first")
             .clicked()
         {
-            self.live.error = self
-                .live
-                .execute(Action::RoadClosure {
-                    id: id.into(),
-                    action: if reopen {
-                        ClosureAction::Open
-                    } else {
-                        ClosureAction::Close
-                    },
-                })
-                .err();
-            ui.ctx().request_repaint();
+            self.control(super::controls::Control::CloseRoad {
+                id: id.into(),
+                action: if reopen {
+                    ClosureAction::Open
+                } else {
+                    ClosureAction::Close
+                },
+            });
         }
     }
 
@@ -528,7 +527,13 @@ impl Survey {
         let reason = reason.as_str();
         let named = (reason.strip_prefix("road ")).and_then(|r| r.split_once(": "));
         let reason = named.map_or(reason, |(_, why)| why);
-        if let Some(words) = super::barriers::refusal(reason, &|id| self.site_name(id)) {
+        let name = |id: &str| match id {
+            // Walls, gates and people have their names by now.
+            _ if id.contains(' ') => id.into(),
+            _ if self.live.roads.lines.contains_key(id) => self.road_name(id),
+            _ => self.site_name(id),
+        };
+        if let Some(words) = super::barriers::refusal(reason, &name) {
             return words;
         }
         if let Some(id) = reason.strip_prefix("road would cross site ") {
