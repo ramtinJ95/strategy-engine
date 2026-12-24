@@ -147,7 +147,7 @@ enum Operation {
     },
     PlaceSite {
         id: String,
-        role: crate::Archetype,
+        role: crate::Role,
         center: [f64; 2],
         door: Option<crate::Side>,
         turn: Option<f64>,
@@ -267,6 +267,7 @@ enum Operation {
     LoadSlot {
         slot: String,
     },
+    StartWork {},
     Supply {
         plan: traffic::SupplyPlan,
     },
@@ -460,6 +461,7 @@ impl<'de> Deserialize<'de> for Action {
             Operation::ApplyScript { script } => Self::ApplyScript { script },
             Operation::SaveSlot { slot } => Self::SaveSlot { slot },
             Operation::LoadSlot { slot } => Self::LoadSlot { slot },
+            Operation::StartWork {} => Self::StartWork {},
             Operation::Supply { plan } => Self::Supply { plan },
             Operation::Restock { stock } => Self::Restock { stock },
             Operation::Reorder { request, units } => Self::Reorder { request, units },

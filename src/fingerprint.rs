@@ -103,6 +103,11 @@ impl Section {
                 "turn.v1".feed(&mut section);
                 site.turn.feed(&mut section);
             }
+            if let Some(role) = site.role {
+                id.feed(&mut section);
+                "role.v1".feed(&mut section);
+                role.id().feed(&mut section);
+            }
             if site.gate_closed() {
                 id.feed(&mut section);
                 "gate.closed".feed(&mut section);
@@ -440,7 +445,7 @@ impl Canonical for Span {
 record!(Bank: length, height, link_z);
 record!(NorthSouthBank: length, height, link_x);
 record!(PlacedSite: plan; skip model, support);
-// Explicit levels and turns are a sparse suffix of the plan section (see
+// Explicit levels, turns and roles are a sparse suffix of the plan section (see
 // Section::plan).
 impl Canonical for Site {
     fn feed(&self, out: &mut Section) {
@@ -456,6 +461,7 @@ impl Canonical for Site {
             door_angle,
             landmark,
             construction,
+            role: _,
             prop,
             barrier,
             broken: _,

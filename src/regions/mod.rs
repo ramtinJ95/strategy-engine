@@ -209,8 +209,9 @@ pub struct RefitSite {
     pub turn: Option<f64>,
     /// Width (X) and depth (Z) in metres before its turn, 4..6 each.
     pub size: Option<[f64; 2]>,
-    /// Fit a different shell; supply and production remain assigned by site ID.
-    pub role: Option<crate::Archetype>,
+    /// Fit the building for another role, in that role's shape. What it did
+    /// in a running delivery ends.
+    pub role: Option<crate::Role>,
 }
 
 #[derive(Debug, Serialize)]
@@ -238,7 +239,7 @@ const LAYOUT_HISTORY: usize = 16;
 pub enum SiteEdit {
     PlaceSite {
         id: String,
-        role: crate::Archetype,
+        role: crate::Role,
         center: [f64; 2],
         door: Option<crate::Side>,
         turn: Option<f64>,
@@ -484,7 +485,7 @@ pub enum Action {
     /// road squarely; a door alone faces its side of the grid.
     PlaceSite {
         id: String,
-        role: crate::Archetype,
+        role: crate::Role,
         center: [f64; 2],
         door: Option<crate::Side>,
         turn: Option<f64>,
@@ -596,6 +597,10 @@ pub enum Action {
         #[schemars(length(min = 1, max = 256))]
         flows: Vec<traffic::Flow>,
     },
+    /// Start the work that the buildings have for each other by their roles
+    /// and the roads between them, as a supply plan. Requires --navigation.
+    #[serde(skip_serializing)]
+    StartWork {},
     /// Assign idle crews to delivery requests using finite inventory. Requires --navigation.
     Supply {
         plan: traffic::SupplyPlan,
@@ -860,7 +865,7 @@ pub enum Reply<'a> {
     /// `dry` says why a wheel stands without the race its kit cuts.
     SitePlaced {
         id: String,
-        role: crate::Archetype,
+        role: crate::Role,
         center: [f64; 2],
         #[serde(skip_serializing_if = "crate::upright")]
         turn: f64,
@@ -1241,6 +1246,12 @@ impl AsMut<Cache> for Cache {
     }
 }
 
+/// Sorts generated ids by their number: plot10 must not come before plot2.
+fn numbered(id: &str) -> (&str, usize) {
+    let prefix = id.trim_end_matches(|c: char| c.is_ascii_digit());
+    (prefix, id[prefix.len()..].len())
+}
+
 impl Cache {
     pub(crate) fn open(path: &Path, renderer: Option<&Renderer>) -> Result<Self, String> {
         let (store, header) = storage::Store::open(path).map_err(|e| e.to_string())?;
@@ -1350,7 +1361,7 @@ impl Cache {
             return Ok(());
         };
         let seed = self.source.0.seed;
-        self.people.settle(&Self::housing(nav, seed)?, seed);
+        self.people.settle(&Self::housing(nav, seed), seed);
         Ok(())
     }
 
@@ -1361,12 +1372,27 @@ impl Cache {
         self.settle_people()
     }
 
+    /// Every building with its role, in the order of their numbered names.
+    pub(crate) fn roles(&self) -> Vec<(&str, crate::Role)> {
+        let nav = self.worker.navigation.as_deref();
+        let mut all: Vec<_> = (nav.into_iter().flat_map(|nav| &nav.paths))
+            .map(|(id, door)| (id.as_str(), door.role))
+            .collect();
+        all.sort_by_key(|(id, _)| numbered(id));
+        all
+    }
+
+    /// The work this layout has.
+    pub(crate) fn work(&self) -> Result<traffic::SupplyPlan, String> {
+        let nav = self.worker.navigation()?;
+        crate::roles::plan(&self.roles(), |from, to| nav.far(from, to))
+    }
+
     /// Every building, and how many people it has room for.
-    fn housing(nav: &Navigation, seed: u32) -> Result<BTreeMap<&str, u16>, String> {
-        let kit = crate::kit::kit()?;
-        Ok((nav.paths.iter())
-            .map(|(id, door)| (id.as_str(), kit.household(door.role, seed, id)))
-            .collect())
+    fn housing(nav: &Navigation, seed: u32) -> BTreeMap<&str, u16> {
+        (nav.paths.iter())
+            .map(|(id, door)| (id.as_str(), door.role.household(seed, id)))
+            .collect()
     }
 
     /// Everyone, with those out on the ground as far as they have come.
@@ -2007,14 +2033,14 @@ impl Cache {
         action: Action,
     ) {
         let seed = self.source.0.seed;
-        let housing = Self::housing(&navigation, seed).expect("the kit this valley opened on");
+        let housing = Self::housing(&navigation, seed);
         let before = self.worker.navigation.as_deref();
         let refitted: Vec<_> = (navigation.paths.iter())
             .filter(|(id, now)| {
                 let was = before.and_then(|nav| nav.paths.get(*id));
                 was.is_some_and(|was| was.role != now.role)
             })
-            .map(|(id, _)| id.as_str())
+            .map(|(id, now)| (id.as_str(), now.role))
             .collect();
         self.prepared = prepared;
         self.ordered(&action);
@@ -2367,6 +2393,15 @@ impl Cache {
                     flows: flows.clone(),
                 };
                 return self.start_trial(start, physical::Request::Traffic(flows));
+            }
+            // The plan goes on record, not the command: a save plays the
+            // same work again, whatever the roles say by then.
+            Action::StartWork {} => {
+                if !self.navigation_enabled {
+                    return Err("start_work requires --regions --navigation".into());
+                }
+                let plan = self.work()?;
+                return self.execute(Action::Supply { plan }, renderer);
             }
             Action::Supply { plan } => {
                 if !self.navigation_enabled {

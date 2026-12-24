@@ -1325,7 +1325,7 @@ fn nothing_of_a_building_hangs_in_the_air_once_a_part_broke() {
             let mut touched = run.range.clone().flat_map(|i| &met[i]);
             if below && !touched.any(|(j, _)| on(*j)) {
                 let [lo, hi] = Model::extent(whole.pieces[run.range.clone()].iter().map(|p| p.0));
-                let (role, variant) = (site.role(), &variant.name);
+                let (role, variant) = (site.shape(), &variant.name);
                 hanging.insert(format!("{role:?} {variant}: {} {lo:.1}..{hi:.1}", run.name));
             }
         }
@@ -1363,7 +1363,7 @@ fn nothing_of_a_building_hangs_in_the_air_once_a_part_broke() {
                     let [lo, hi] = Model::extent(std::iter::once(whole.pieces[i].0));
                     hanging.insert(format!(
                         "{:?} {} without {part}: {of} {lo:.1}..{hi:.1}",
-                        site.role(),
+                        site.shape(),
                         variant.name
                     ));
                 }

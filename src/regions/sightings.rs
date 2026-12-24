@@ -407,8 +407,7 @@ impl Cache {
     pub(crate) fn takes_reports(&self, site: &str) -> bool {
         let door = |nav: &super::Navigation| nav.paths.get(site).map(|door| door.role);
         let role = self.worker.navigation.as_deref().and_then(door);
-        role.zip(crate::kit::kit().ok())
-            .is_some_and(|(role, kit)| kit.takes_reports(role))
+        role.is_some_and(|role| role.entry().reports)
     }
 
     /// Everyone with news who is where it is handed in tells it.

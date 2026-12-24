@@ -29,7 +29,7 @@ use super::{
     recording::Recorder,
 };
 use crate::{
-    Archetype, DrawStats, PersonId, Trial,
+    DrawStats, PersonId, Trial,
     environment::Key,
     regions::{
         Action, Cache,
@@ -54,59 +54,8 @@ pub(super) fn package_name(path: &Path) -> String {
         .into_owned()
 }
 
-/// The stops of the bread plan in the drawer's order, each with the roles
-/// that can do its work.
-const BREAD: [(&str, &[Archetype]); 3] = [
-    ("store", &[Archetype::Store]),
-    ("mill", &[Archetype::Mill, Archetype::Watermill]),
-    ("bakery", &[Archetype::Bakery]),
-];
-
-// Bind only site identities. The plan's file supplies the crews, goods, batch
-// timings, fuel shortfall and what the house uses up; the package supplies
-// every physical leg. Without a house nothing goes to one.
-fn bread_delivery(
-    store: &str,
-    mill: &str,
-    bakery: &str,
-    house: Option<&str>,
-) -> Result<Action, String> {
-    let mut plan: SupplyPlan = serde_json::from_str(include_str!("../../scenes/valley-bread.json"))
-        .map_err(|e| format!("bread plan: {e}"))?;
-    if house.is_none() {
-        plan.stock.retain(|s| s.site != "house");
-        plan.requests.retain(|r| r.to != "house");
-        plan.needs.retain(|n| n.site != "house");
-    }
-    let bind = |site: &mut String| -> Result<(), String> {
-        *site = match site.as_str() {
-            "store" => store,
-            "mill" => mill,
-            "bakery" => bakery,
-            "house" if let Some(house) = house => house,
-            _ => return Err(format!("unknown production site: {site}")),
-        }
-        .into();
-        Ok(())
-    };
-    for crew in &mut plan.crews {
-        bind(&mut crew.home)?;
-    }
-    for bin in &mut plan.stock {
-        bind(&mut bin.site)?;
-    }
-    for order in &mut plan.requests {
-        bind(&mut order.from)?;
-        bind(&mut order.to)?;
-    }
-    for job in &mut plan.production {
-        bind(&mut job.site)?;
-    }
-    for need in &mut plan.needs {
-        bind(&mut need.site)?;
-    }
-    Ok(Action::Supply { plan })
-}
+/// What starting work again costs.
+const AGAIN: &str = "Discards stock, needs and counts · Everyone goes back to work";
 
 impl Stage for Survey {
     fn environment(&self) -> crate::Environment {
@@ -165,9 +114,9 @@ impl Stage for Survey {
             if peers.clone().nth(1).is_some()
                 && let Some(n) = peers.into_iter().position(|name| name == id)
             {
-                return format!("{role:?} {}", n + 1);
+                return format!("{} {}", role.entry().name, n + 1);
             }
-            return format!("{role:?}");
+            return role.entry().name.clone();
         }
         match self.site(id) {
             Some(site) if site.defence() => self.barrier_name(id),
@@ -291,6 +240,9 @@ impl Stage for Survey {
     fn follow(&mut self, carrier: Option<PersonId>) -> Result<(), String> {
         self.follow_carrier(carrier)
     }
+    fn start_work(&mut self) -> Result<(), String> {
+        self.live.execute(Action::StartWork {})
+    }
     fn duty(&mut self, resident: PersonId, on: bool) -> Result<(), String> {
         if on && self.sending.as_ref() == Some(&resident) {
             self.stop_sending();
@@ -303,6 +255,9 @@ impl Stage for Survey {
         good: String,
         schedule: Option<crate::traffic::Schedule>,
     ) -> Result<(), String> {
+        if schedule.is_some() {
+            crate::roles::good(&good)?;
+        }
         self.live.execute(Action::SetNeed {
             site,
             good,
@@ -352,6 +307,9 @@ impl Stage for Survey {
         self.navigation.release();
         self.live.roads.selected = None;
         self.refitting = false;
+        if self.selected != id {
+            self.hud.asking = None;
+        }
         if self.selected != id && self.live.roads.tool.is_none() && self.live.editing_site() {
             self.live.clear_feedback();
         }
@@ -433,7 +391,6 @@ pub(super) struct Survey {
     entrances: Vec<String>,
     from: usize,
     to: usize,
-    bakery: usize,
     frame: Frame,
     last_frame: Frame,
     selected: Option<String>,
@@ -495,8 +452,7 @@ impl Survey {
         )?;
         let mut survey = Self::from_cache(cache, "Riverside Valley".into());
         survey._lease = Some(lease);
-        let bread = survey.bread()?;
-        survey.live.execute(bread)?;
+        survey.live.execute(Action::StartWork {})?;
         survey.stage(std::time::Instant::now() + std::time::Duration::from_secs(10))?;
         if let Some(error) = survey.live.error.take() {
             return Err(error);
@@ -553,7 +509,7 @@ impl Survey {
         {
             navigation.jump(at.map(|v| v as f32));
         }
-        let mut survey = Self {
+        Self {
             live,
             valley,
             saves: Default::default(),
@@ -566,7 +522,6 @@ impl Survey {
             entrances,
             from: 0,
             to: 1,
-            bakery: 2,
             frame: Frame::default(),
             last_frame: Frame::default(),
             selected: None,
@@ -595,47 +550,7 @@ impl Survey {
             patience: None,
             relief: None,
             moving: false,
-        };
-        survey.choose_stops();
-        survey
-    }
-
-    fn does(&self, stop: usize, i: usize) -> bool {
-        let role = self.entrances.get(i).and_then(|id| self.live.role(id));
-        role.is_some_and(|role| BREAD[stop].1.contains(&role))
-    }
-
-    /// Give each stop of the bread plan a building that does its work, if
-    /// the chosen one does not and another does.
-    fn choose_stops(&mut self) {
-        let mut stops = [self.from, self.to, self.bakery];
-        for (stop, chosen) in stops.iter_mut().enumerate() {
-            if !self.does(stop, *chosen)
-                && let Some(i) = (0..self.entrances.len()).find(|&i| self.does(stop, i))
-            {
-                *chosen = i;
-            }
         }
-        [self.from, self.to, self.bakery] = stops;
-    }
-
-    /// The bread plan over the chosen stops, by what each building is now.
-    fn bread(&self) -> Result<Action, String> {
-        let stops = [self.from, self.to, self.bakery];
-        for (stop, &chosen) in stops.iter().enumerate() {
-            let work = BREAD[stop].0;
-            if (0..self.entrances.len()).all(|i| !self.does(stop, i)) {
-                return Err(format!("No {work} here · Build one or change a Role"));
-            }
-            if !self.does(stop, chosen) {
-                let name = ["Source", "First stop", "Second stop"][stop];
-                return Err(format!("{name} must be a {work}"));
-            }
-        }
-        let [store, mill, bakery] = stops.map(|i| self.entrances[i].as_str());
-        let mut homes = self.entrances.iter();
-        let house = homes.find(|id| self.live.role(id) == Some(Archetype::House));
-        bread_delivery(store, mill, bakery, house.map(String::as_str))
     }
 
     /// Whether the scene shows which ground was told of.
@@ -715,23 +630,18 @@ impl Survey {
             let next = self.live.entrances();
             // Keep each selection by identity. If one disappears, use
             // an unclaimed door instead of silently aliasing two endpoints.
-            let mut selected = [self.from, self.to, self.bakery].map(|i| {
+            let mut selected = [self.from, self.to].map(|i| {
                 self.entrances
                     .get(i)
                     .and_then(|id| next.iter().position(|name| name == id))
             });
-            // Below three doors only the From and To controls are visible.
-            if next.len() < 3 {
-                selected[2] = None;
-            }
             for i in 0..selected.len() {
                 if selected[i].is_none() {
                     selected[i] = (0..next.len()).find(|j| !selected.contains(&Some(*j)));
                 }
             }
-            [self.from, self.to, self.bakery] = selected.map(|i| i.unwrap_or(next.len()));
+            [self.from, self.to] = selected.map(|i| i.unwrap_or(next.len()));
             self.entrances = next;
-            self.choose_stops();
         }
     }
 
@@ -960,8 +870,30 @@ impl Survey {
             self.playback.orders(ui, &mut self.live, site, who);
             if let Some(why) = self.shortfall() {
                 ui.colored_label(GOLD, why);
+                let mut short: Vec<_> = self.short().iter().map(|n| n.site.clone()).collect();
+                short.dedup();
+                let mut chosen = None;
+                ui.horizontal_wrapped(|ui| {
+                    for id in short {
+                        if ui.button(self.site_name(&id)).clicked() {
+                            chosen = Some(id);
+                        }
+                    }
+                });
+                if let Some(id) = chosen {
+                    self.control(controls::Control::Select { id: Some(id) });
+                }
             }
             ui.separator();
+            if self.hud.ask(
+                ui,
+                hud::Ask::Start,
+                "Start again…",
+                AGAIN,
+                "Start work again",
+            ) {
+                self.control(controls::Control::StartWork {});
+            }
             if self.hud.ask(
                 ui,
                 hud::Ask::Clear,
@@ -972,7 +904,6 @@ impl Survey {
                 self.live.clear();
             }
         } else if !self.live.preparing() && !self.live.editing_site() {
-            let chain = self.entrances.len() >= 3;
             let mut site = |name: &str, selected: &mut usize| {
                 egui::ComboBox::from_label(name)
                     .selected_text(&names[*selected])
@@ -984,35 +915,29 @@ impl Survey {
                         }
                     });
             };
-            if chain {
-                site("Source", &mut self.from);
-                site("First stop", &mut self.to);
-                site("Second stop", &mut self.bakery);
-            } else {
-                site("From", &mut self.from);
-                site("To", &mut self.to);
-            }
-            if ui
-                .add_enabled(self.from != self.to, egui::Button::new("Deliver 2 grain"))
-                .clicked()
-            {
+            site("From", &mut self.from);
+            site("To", &mut self.to);
+            let good = &crate::roles::goods()[0].id;
+            let deliver = egui::Button::new(format!("Deliver 2 {good}"));
+            if ui.add_enabled(self.from != self.to, deliver).clicked() {
                 let from = self.entrances[self.from].clone();
                 let to = self.entrances[self.to].clone();
                 let plan = SupplyPlan {
                     right_of_way: true,
+                    fair: true,
                     crews: vec![Crew {
                         home: from.clone(),
                         count: 2,
                     }],
                     stock: vec![Stock {
                         site: from.clone(),
-                        good: "grain".into(),
+                        good: good.clone(),
                         units: 2,
                     }],
                     requests: vec![Demand {
                         from,
                         to,
-                        good: "grain".into(),
+                        good: good.clone(),
                         units: 2,
                     }],
                     production: vec![],
@@ -1021,23 +946,13 @@ impl Survey {
                 self.live.error = self.live.execute(Action::Supply { plan }).err();
                 ui.ctx().request_repaint();
             }
-            if chain {
-                let bread = self.bread();
-                let make = ui
-                    .add_enabled(bread.is_ok(), egui::Button::new("Make bread"))
-                    .on_hover_text(
-                        "Six carriers, a miller and a baker · Grain to mill, flour to bakery, bread to store and a house",
-                    );
-                match bread {
-                    Ok(action) if make.clicked() => {
-                        self.live.error = self.live.execute(action).err();
-                        ui.ctx().request_repaint();
-                    }
-                    Ok(_) => {}
-                    Err(reason) => {
-                        ui.colored_label(GOLD, reason);
-                    }
-                }
+            if ui
+                .button("Start work")
+                .on_hover_text("Everyone makes, keeps and carries what their building is for")
+                .clicked()
+            {
+                self.control(controls::Control::StartWork {});
+                ui.ctx().request_repaint();
             }
         }
     }

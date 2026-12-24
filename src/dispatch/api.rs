@@ -252,6 +252,9 @@ pub(super) const ORDERS: &[Host<Order>] = &[
                 return Err("set_need takes a site, a good, units and ticks".into());
             };
             let (units, ticks) = (whole(units)?, whole(ticks)?);
+            if units != 0 {
+                crate::roles::good(good)?;
+            }
             Ok(Action::SetNeed {
                 site: site.into(),
                 good: good.into(),

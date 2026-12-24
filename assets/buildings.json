@@ -65,8 +65,6 @@
     }
   },
   "house": {
-    "household": [2, 4],
-    "reports": true,
     "wall_cm": [290, 410], "rise_cm": [105, 320],
     "roofs": ["gable", "hip"],
     "front_bays": ["window", "slit"],
@@ -76,7 +74,6 @@
     "wings": [{ "width": 2.5, "depth": 2 }, { "width": 3, "depth": 2 }, { "width": 3.5, "depth": 2 }, { "plan": "round", "width": 2.5, "depth": 2 }]
   },
   "store": {
-    "reports": true,
     "wall_cm": [290, 410], "rise_cm": [105, 320],
     "roofs": ["gable", "hip"],
     "front_bays": ["window", "slit"],

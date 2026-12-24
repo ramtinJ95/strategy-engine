@@ -521,7 +521,8 @@ impl Traffic {
             return;
         }
         if let Some(board) = &mut self.supply {
-            for (id, request) in board.requests.iter_mut().enumerate() {
+            let open = (board.requests.iter_mut().enumerate()).filter(|(_, r)| !r.closed);
+            for (id, request) in open {
                 if let Err((returning, error)) = request.route.replan(&mut resolve) {
                     reply.stranded.push(Stranded {
                         lane: None,

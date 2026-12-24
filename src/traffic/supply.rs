@@ -52,6 +52,11 @@ pub struct SupplyPlan {
     /// Reserve shared single-file segments at the door. Disable for comparison.
     #[serde(default = "reserve_routes")]
     pub right_of_way: bool,
+    /// A crew with several orders serves the one that has had the least
+    /// first. Otherwise it goes down the list, as every plan without this
+    /// did: a save plays such a plan again and has to end the same way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fair: bool,
     pub crews: Vec<Crew>,
     pub stock: Vec<Stock>,
     pub requests: Vec<Demand>,
@@ -68,6 +73,7 @@ impl SupplyPlan {
     pub(crate) fn nobody() -> Self {
         Self {
             right_of_way: true,
+            fair: false,
             crews: Vec::new(),
             stock: Vec::new(),
             requests: Vec::new(),
@@ -96,6 +102,9 @@ pub struct Request {
     pub demand: Demand,
     pub unclaimed: u32,
     pub delivered: u32,
+    /// Where it went is gone or does something else now. It keeps its place.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
     // Reorders change demand.units, not the original order.
     #[serde(skip)]
     initial_units: u32,
@@ -129,6 +138,27 @@ pub(crate) struct Job<'a> {
     pub unclaimed: u32,
     pub delivered: u32,
     pub last_eligible: bool,
+}
+
+/// What a delivery held of a building when an edit took it out, by place in
+/// the ledger, for the undo of that edit.
+#[cfg_attr(test, derive(PartialEq))]
+#[derive(Clone, Debug)]
+pub(super) struct Released {
+    tick: u64,
+    /// The units ordered and those nobody had claimed.
+    orders: Vec<(usize, u32, u32)>,
+    needs: Vec<(usize, Use)>,
+    stock: Vec<(usize, u32)>,
+}
+
+/// Why a building stays in a delivery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Bound {
+    /// Someone is on the way there, or a batch is under way.
+    Busy,
+    /// Goods are fetched or made there, or a crew has nowhere else to go.
+    Assigned,
 }
 
 /// Why a rule's decision did not stand.
@@ -271,6 +301,8 @@ pub struct Supply {
     #[serde(skip)]
     pub(crate) refuse_crew: Option<usize>,
     pub right_of_way: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fair: bool,
     // Preserve the initializer without hashing on every supply start.
     #[serde(skip)]
     initial_stock: Vec<Stock>,
@@ -296,6 +328,9 @@ pub struct Supply {
     /// of people who stay at a process.
     #[serde(skip)]
     pub(super) choices: Vec<Vec<usize>>,
+    /// What edits took out, the latest last.
+    #[serde(skip)]
+    released: Vec<Released>,
     #[serde(skip)]
     pub(super) wake: bool,
     #[serde(skip)]
@@ -325,15 +360,20 @@ impl Lane {
         self.flow.count - people.iter().filter(|a| a.away()).count() as u16
     }
 
-    // Both automatic dispatch and a manual switch use the current compiled
-    // routes, including any road closures. The crew stays at its own depot.
-    fn assign(&mut self, id: usize, request: &Request, units: u32) -> bool {
+    fn head_for(&mut self, request: &Request) -> bool {
         let rerouted = self.flow.to != request.demand.to;
         if rerouted {
             self.flow.to.clone_from(&request.demand.to);
             self.leg.clone_from(&request.route.leg);
             self.reverse.clone_from(&request.route.reverse);
         }
+        rerouted
+    }
+
+    // Both automatic dispatch and a manual switch use the current compiled
+    // routes, including any road closures. The crew stays at its own depot.
+    fn assign(&mut self, id: usize, request: &Request, units: u32) -> bool {
+        let rerouted = self.head_for(request);
         self.delivery = Some(Delivery {
             request: id,
             credited: 0,
@@ -364,6 +404,7 @@ impl Supply {
                 refuse_crew: _,
             lost: _, // With the custody it ended.
             right_of_way,
+            fair,
             initial_stock,
             stock,
             requests,
@@ -375,6 +416,7 @@ impl Supply {
             next_due,
             pending_output,
             choices,
+            released,
             wake,
             total,
             // How the loads came to be decided, not what they are.
@@ -386,6 +428,10 @@ impl Supply {
         } = self;
 
         right_of_way.feed(initializer);
+        if *fair {
+            "fair.v1".feed(initializer);
+            "fair.v1".feed(ledger);
+        }
         initial_stock.feed(initializer);
         requests.len().feed(initializer);
         right_of_way.feed(ledger);
@@ -399,8 +445,12 @@ impl Supply {
             source,
             target,
             route,
+            closed,
         } in requests
         {
+            if *closed {
+                "closed.v1".feed(ledger);
+            }
             let Demand {
                 from,
                 to,
@@ -422,6 +472,36 @@ impl Supply {
         choices.len().feed(ledger);
         for ids in choices {
             ids.feed(ledger);
+        }
+        // A delivery that no edit took from is what it was before one could.
+        if !released.is_empty() {
+            "released.v1".feed(ledger);
+            released.len().feed(ledger);
+            for Released {
+                tick,
+                orders,
+                needs,
+                stock,
+            } in released
+            {
+                tick.feed(ledger);
+                orders.len().feed(ledger);
+                for (id, units, unclaimed) in orders {
+                    id.feed(ledger);
+                    units.feed(ledger);
+                    unclaimed.feed(ledger);
+                }
+                needs.len().feed(ledger);
+                for (id, need) in needs {
+                    id.feed(ledger);
+                    need.feed(ledger);
+                }
+                stock.len().feed(ledger);
+                for (bin, units) in stock {
+                    bin.feed(ledger);
+                    units.feed(ledger);
+                }
+            }
         }
         wake.feed(ledger);
         total.feed(ledger);
@@ -533,6 +613,7 @@ impl Traffic {
         let nobody = plan.is_empty();
         let SupplyPlan {
             right_of_way,
+            fair,
             crews,
             stock: initial,
             requests: demands,
@@ -591,6 +672,7 @@ impl Traffic {
                 initial_units: demand.units,
                 unclaimed: demand.units,
                 delivered: 0,
+                closed: false,
                 demand,
             });
         }
@@ -629,6 +711,7 @@ impl Traffic {
             #[cfg(test)]
             refuse_crew: None,
             right_of_way,
+            fair,
             initial_stock: Vec::new(),
             production,
             needs: Vec::new(),
@@ -640,6 +723,7 @@ impl Traffic {
             stock,
             requests,
             choices,
+            released: Vec::new(),
             wake: true,
             total: 0,
             scripted: false,
@@ -683,6 +767,107 @@ impl Traffic {
         board.reorder(request, units)?;
         self.status = TrafficStatus::Running;
         Ok(())
+    }
+
+    /// Why a building cannot be taken out of the delivery now. One that only
+    /// receives can, while nobody is on the way to it.
+    pub(crate) fn keeps(&self, id: &str) -> Result<(), Bound> {
+        if self.site_in_use(id) {
+            return Err(Bound::Busy);
+        }
+        let from = self.lanes.iter().any(|lane| lane.flow.from == id);
+        let to = self.lanes.iter().any(|lane| lane.flow.to == id);
+        let free = match &self.supply {
+            Some(board) => {
+                let works = board.production.iter().any(|job| job.process.site == id);
+                !from && !works && board.elsewhere(&self.lanes, id).is_some()
+            }
+            None => !from && !to,
+        };
+        free.then_some(()).ok_or(Bound::Assigned)
+    }
+
+    /// Take a building out of the delivery: its orders close, it uses nothing
+    /// up any more, and what lies there goes with it. Returns whether the
+    /// delivery had to do with it.
+    pub(crate) fn release(&mut self, id: &str) -> Result<bool, Bound> {
+        self.keeps(id)?;
+        let Some(board) = self.supply.as_mut().filter(|board| board.holds(id)) else {
+            return Ok(false);
+        };
+        board.released.push(Released {
+            tick: self.tick,
+            orders: (board.requests.iter().enumerate())
+                .filter(|(_, r)| r.demand.to == id && !r.closed)
+                .map(|(i, r)| (i, r.demand.units, r.unclaimed))
+                .collect(),
+            needs: (board.needs.iter().enumerate())
+                .filter(|(_, n)| n.site == id && n.schedule.is_some())
+                .map(|(i, n)| (i, n.clone()))
+                .collect(),
+            stock: (board.stock.iter().enumerate())
+                .filter(|(_, bin)| bin.site == id && bin.units != 0)
+                .map(|(i, bin)| (i, bin.units))
+                .collect(),
+        });
+        let next = board.elsewhere(&self.lanes, id).expect("just asked");
+        for &(crew, order) in &next {
+            let lane = &mut self.lanes[crew];
+            lane.head_for(&board.requests[order]);
+            lane.detour = None;
+        }
+        for r in (board.requests.iter_mut()).filter(|r| r.demand.to == id) {
+            (r.demand.units, r.unclaimed, r.closed) = (r.delivered, 0, true);
+        }
+        for ids in &mut board.choices {
+            ids.retain(|&order| !board.requests[order].closed);
+        }
+        board.end_needs(id);
+        for bin in board.stock.iter_mut().filter(|bin| bin.site == id) {
+            board.total -= std::mem::take(&mut bin.units);
+        }
+        board.wake = true;
+        if !next.is_empty() {
+            self.districts.partition(&self.lanes);
+        }
+        // What was short or complete is judged again without it.
+        self.status = TrafficStatus::Running;
+        Ok(true)
+    }
+
+    /// Give back what the latest release took. A need goes on with the wait
+    /// it had left: nobody was there to use anything up meanwhile.
+    pub(crate) fn rejoin(&mut self) -> Result<(), String> {
+        let Some(board) = &mut self.supply else {
+            return Ok(());
+        };
+        let Some(was) = board.released.pop() else {
+            return Ok(());
+        };
+        for (id, units, unclaimed) in was.orders {
+            let r = &mut board.requests[id];
+            (r.demand.units, r.unclaimed, r.closed) = (units, unclaimed, false);
+        }
+        for (lane, ids) in self.lanes.iter().zip(&mut board.choices) {
+            let open = (board.requests.iter().enumerate())
+                .filter(|(_, r)| !r.closed && r.demand.from == lane.flow.from);
+            *ids = open.map(|(id, _)| id).collect();
+        }
+        board.resume_needs(was.needs, self.tick - was.tick);
+        for (bin, units) in was.stock {
+            board.total = (board.total.checked_add(units)).ok_or("too many stocked units")?;
+            board.stock[bin].units += units;
+        }
+        board.wake = true;
+        self.status = TrafficStatus::Running;
+        Ok(())
+    }
+
+    /// Drop what the latest release took: the edit has no undo.
+    pub(crate) fn forget_release(&mut self) {
+        if let Some(board) = &mut self.supply {
+            board.released.pop();
+        }
     }
 
     /// Another rule decides from the next tick on. A crew a script left idle
@@ -785,6 +970,7 @@ impl Traffic {
         }
         Ok(SupplyPlan {
             right_of_way: board.right_of_way,
+            fair: board.fair,
             production: board
                 .production
                 .iter()
@@ -813,9 +999,8 @@ impl Traffic {
                     })
                 })
                 .collect(),
-            requests: board
-                .requests
-                .iter()
+            requests: (board.requests.iter())
+                .filter(|r| !r.closed)
                 .map(|r| Demand {
                     units: r.unclaimed,
                     ..r.demand.clone()
@@ -976,14 +1161,17 @@ impl Supply {
         candidate: &Candidate,
         mut rule: impl FnMut(&Job<'_>) -> Result<u32, Reason>,
     ) -> Result<Option<(usize, u32)>, Reason> {
-        let mut eligible = self.choices[crew]
-            .iter()
-            .copied()
+        let mut eligible: ArrayVec<usize, MAX_FLOWS> = (self.choices[crew].iter().copied())
             .filter(|&id| {
                 let r = &self.requests[id];
                 candidate.unclaimed[id] != 0 && candidate.free[r.source] != 0
             })
-            .peekable();
+            .collect();
+        if self.fair {
+            let had = |id: usize| self.requests[id].demand.units - candidate.unclaimed[id];
+            eligible.sort_unstable_by_key(|&id| (had(id), id));
+        }
+        let mut eligible = eligible.into_iter().peekable();
         while let Some(request) = eligible.next() {
             let r = &self.requests[request];
             let row = Job {
@@ -1036,6 +1224,9 @@ impl Supply {
             return Err("reorder needs positive units".into());
         }
         let r = self.requests.get_mut(request).ok_or("unknown request")?;
+        if r.closed {
+            return Err(format!("{} takes no more orders", r.demand.to));
+        }
         r.demand.units = r
             .demand
             .units
@@ -1048,7 +1239,7 @@ impl Supply {
 
     /// Whether a request or a process takes from a bin or brings to it.
     fn works(&self, bin: usize) -> bool {
-        (self.requests.iter()).any(|r| r.source == bin || r.target == bin)
+        (self.requests.iter()).any(|r| !r.closed && (r.source == bin || r.target == bin))
             || (self.production.iter()).any(|p| p.output == bin || p.inputs.contains(&bin))
     }
 
@@ -1056,16 +1247,26 @@ impl Supply {
         (self.needs.iter()).any(|n| n.bin == bin && n.schedule.is_some())
     }
 
-    /// Whether the delivery has goods or work at a site.
-    pub(super) fn works_with(&self, site: &str) -> bool {
+    /// Whether the delivery has to do with a site. A need that ended lets go
+    /// of it.
+    pub(super) fn holds(&self, site: &str) -> bool {
         (self.stock.iter().enumerate())
             .any(|(i, bin)| bin.site == site && (bin.units != 0 || self.works(i)))
+            || (self.needs.iter()).any(|n| n.site == site && n.schedule.is_some())
     }
 
-    /// Whether the delivery still has to do with a site. A need that ended
-    /// lets go of it.
-    pub(super) fn holds(&self, site: &str) -> bool {
-        self.works_with(site) || (self.needs.iter()).any(|n| n.site == site && n.schedule.is_some())
+    /// The order each crew that would next go to `site` goes for instead, or
+    /// None if one of them has no other.
+    fn elsewhere(&self, lanes: &[Lane], site: &str) -> Option<Vec<(usize, usize)>> {
+        (lanes.iter().zip(&self.choices).enumerate())
+            .filter(|(_, (lane, _))| lane.flow.to == site)
+            .map(|(crew, (_, ids))| {
+                let to = |id: &&usize| self.requests[**id].demand.to != site;
+                let open = |id: &&usize| self.requests[**id].unclaimed != 0;
+                let next = (ids.iter().filter(to).find(open)).or_else(|| ids.iter().find(to));
+                Some((crew, *next?))
+            })
+            .collect()
     }
 
     fn add_stock(&mut self, item: &Stock) -> Result<usize, String> {
