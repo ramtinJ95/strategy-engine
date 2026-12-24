@@ -1095,6 +1095,9 @@ pub(super) fn missing_hands(
         seats.iter().map(name).collect::<Vec<_>>().join(", ")
     };
     let missing = t.waits_for(job);
+    if missing.iter().any(|&i| t.agents[i].person.is_none()) {
+        return Some("stands still · nobody has the work".into());
+    }
     let fallen = |i: &usize| t.agents[*i].fallen.is_some();
     let fallen: Vec<_> = missing.iter().copied().filter(fallen).collect();
     if !fallen.is_empty() {

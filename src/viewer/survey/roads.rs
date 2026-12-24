@@ -525,9 +525,11 @@ impl Survey {
         let reason = reason.as_str();
         let named = (reason.strip_prefix("road ")).and_then(|r| r.split_once(": "));
         let reason = named.map_or(reason, |(_, why)| why);
-        let name = |id: &str| match self.live.roads.lines.contains_key(id) {
-            true => self.road_name(id),
-            false => self.site_name(id),
+        let name = |id: &str| match id {
+            // Walls, gates and people have their names by now.
+            _ if id.contains(' ') => id.into(),
+            _ if self.live.roads.lines.contains_key(id) => self.road_name(id),
+            _ => self.site_name(id),
         };
         if let Some(words) = super::barriers::refusal(reason, &name) {
             return words;
@@ -647,7 +649,7 @@ impl Survey {
             "point outside baked terrain" => "Outside the valley",
             _ if reason.starts_with("site would overlap a road") => "Too close to the road",
             _ if reason.starts_with("loaded approach") => "Not enough space for a delivery",
-            _ => reason,
+            _ => return self.with_sites(reason),
         }
         .to_owned()
     }

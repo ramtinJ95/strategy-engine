@@ -56,9 +56,15 @@ enum Origin {
 }
 
 impl PersonId {
-    /// Which one they are of those registered with them.
-    pub(crate) fn number(&self) -> u16 {
-        self.n
+    /// A number that goes with them for good, to pick their clothes by.
+    pub(crate) fn look(&self) -> usize {
+        match &self.origin {
+            // The first few of every house would all look the same.
+            Origin::Site(site) => (site.bytes()).fold(usize::from(self.n), |sum, b| {
+                sum.wrapping_mul(31).wrapping_add(b.into())
+            }),
+            Origin::Kind(_) => self.n.into(),
+        }
     }
 
     fn new(site: &str, n: u16) -> Self {
@@ -328,6 +334,24 @@ impl People {
             ..Out::at(End::Here(fallen.at.xz()))
         });
         person.lies = Some(Box::new(fallen.clone()));
+    }
+
+    /// They have this job from now on, wherever they were before.
+    pub(crate) fn employ(&mut self, id: &PersonId, job: Job) {
+        let person = self.0.get_mut(id).expect("someone here");
+        (person.work, person.out) = (Some(job), None);
+    }
+
+    /// Somebody else has their job. They are on their way home, or by the
+    /// door of the place, unless they are at home already.
+    pub(crate) fn let_go(&mut self, id: &PersonId, out: Option<Out>) {
+        let person = self.0.get_mut(id).expect("someone here");
+        (person.work, person.out) = (None, out);
+    }
+
+    /// Whoever was out on the ground has gone into their house.
+    pub(crate) fn went_home(&mut self, id: &PersonId) {
+        self.0.get_mut(id).expect("someone out").out = None;
     }
 
     /// As if they had never been put here.

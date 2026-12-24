@@ -42,6 +42,8 @@ pub(super) struct Choice {
     refused: Vec<Refused>,
     /// The news of people leaving their group that the player has read.
     read: Vec<Parted>,
+    /// The same of who left which work.
+    pub left: Vec<super::jobs::LeftWork>,
 }
 
 /// A line over the ground, with its height where the land is loaded.
@@ -671,7 +673,8 @@ impl Survey {
                 && !g.people.iter().all(|p| chosen.contains(&p.resident))
         };
         let rows: Vec<_> = groups.iter().filter(shown).collect();
-        if rows.is_empty() && !news {
+        let (left, coming) = (self.left_unread(), self.coming_lines());
+        if rows.is_empty() && !news && left.is_empty() && coming.is_empty() {
             return;
         }
         let mut control = None;
@@ -707,7 +710,17 @@ impl Survey {
                             ui.colored_label(GOLD, format!("{} more wait", waits.len() - NAMED));
                         }
                     }
-                    if !news {
+                    let mut changes: Vec<_> = left.iter().map(|l| self.left_line(l)).collect();
+                    let more = changes.len().saturating_sub(NAMED + 1);
+                    if more > 0 {
+                        changes.truncate(NAMED);
+                        changes.push(format!("{} more left their work", more + 1));
+                    }
+                    for line in coming.into_iter().chain(changes) {
+                        let text = egui::RichText::new(line).color(Color32::WHITE);
+                        ui.add(egui::Label::new(text).wrap());
+                    }
+                    if !news && left.is_empty() {
                         return;
                     }
                     let whys = [

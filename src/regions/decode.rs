@@ -295,6 +295,12 @@ enum Operation {
         resident: crate::people::PersonId,
         on: bool,
     },
+    Employ {
+        resident: crate::people::PersonId,
+        site: String,
+        makes: Option<String>,
+        instead_of: Option<crate::people::PersonId>,
+    },
     Send {
         resident: crate::people::PersonId,
         to: traffic::walk::Place,
@@ -505,6 +511,17 @@ impl<'de> Deserialize<'de> for Action {
                 schedule,
             },
             Operation::Duty { resident, on } => Self::Duty { resident, on },
+            Operation::Employ {
+                resident,
+                site,
+                makes,
+                instead_of,
+            } => Self::Employ {
+                resident,
+                site,
+                makes,
+                instead_of,
+            },
             Operation::Send { resident, to } => Self::Send { resident, to },
             Operation::PreviewSend { resident, to } => Self::PreviewSend { resident, to },
             Operation::OrderWork {

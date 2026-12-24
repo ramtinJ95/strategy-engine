@@ -72,6 +72,8 @@ pub(in crate::regions) enum Update {
     Delivery(Prepared),
     /// The delivery with one carrier taken off the job or put back.
     Duty(Prepared, crate::traffic::recall::Duty),
+    /// The delivery with one of them at another job, or about to be.
+    Employed(Prepared, crate::traffic::employ::Employed),
     /// The delivery with one of those off the job sent somewhere.
     Send(Prepared, crate::traffic::walk::Sent),
     /// The delivery with an order for work taken.
@@ -790,6 +792,7 @@ pub(in crate::regions) fn prepare(
     if matches!(
         action,
         Action::Duty { .. }
+            | Action::Hire(_)
             | Action::Send { .. }
             | Action::PutPerson { .. }
             | Action::CancelWork { .. }
@@ -829,6 +832,7 @@ pub(in crate::regions) fn prepare(
         prepared.owners = map.owners.into();
         return Ok(match given {
             Given::Duty(duty) => Update::Duty(prepared, duty),
+            Given::Employed(employed) => Update::Employed(prepared, employed),
             Given::Send(sent) => Update::Send(prepared, sent),
             Given::Put(at) => Update::Put(prepared, at),
             Given::Cancelled => Update::Cancelled(prepared),
@@ -1114,6 +1118,7 @@ fn preview_group(
 /// What became of an order to one person.
 enum Given {
     Duty(crate::traffic::recall::Duty),
+    Employed(crate::traffic::employ::Employed),
     Send(crate::traffic::walk::Sent),
     /// Somebody new on the ground, and where.
     Put(crate::motion::End),
@@ -1134,6 +1139,9 @@ fn carrier_order(
         let seat = (t.seat(id)).ok_or_else(|| format!("{id} has no work in this delivery"))?;
         if t.agents[seat].fallen.is_some() {
             return Err(format!("{id} has fallen"));
+        }
+        if let Some(why) = t.changes_job(seat) {
+            return Err(why);
         }
         Ok(seat)
     };
@@ -1178,6 +1186,7 @@ fn carrier_order(
         {
             return Err("Take them off the job first".into());
         }
+        Action::Hire(hire) => Given::Employed(t.employ(hire, map)?),
         Action::Send { resident, to } => {
             let seat = seat(t, resident)?;
             let sent = t.send(seat, to.clone(), map)?;

@@ -63,7 +63,7 @@ impl Cache {
                 self.await_look()?;
             }
             let mut prepared = self.prepared.clone().expect("a delivery");
-            prepared.hired = Some(Box::new(self.people.clone()));
+            prepared.hired = Some(Box::new(self.everyone()));
             What::Stood(edit, self.worker.stand(self.revision, build, prepared)?)
         } else if std::mem::take(&mut self.untold) {
             let told = self.tell()?;
@@ -251,6 +251,7 @@ impl Cache {
                     | Action::SetNeed { .. }
                     | Action::Convoy { .. }
                     | Action::Duty { .. }
+                    | Action::Employ { .. }
                     | Action::Send { .. }
                     | Action::OrderWork { .. }
                     | Action::CancelWork { .. }

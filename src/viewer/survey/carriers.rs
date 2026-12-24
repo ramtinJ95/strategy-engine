@@ -43,6 +43,8 @@ pub(in crate::viewer) struct Household {
     pub works: Vec<Listed>,
     /// Whom the work here waits for.
     pub waits_for: Vec<PersonId>,
+    /// The work here that can be given to somebody.
+    pub vacancies: Vec<super::jobs::Vacancy>,
 }
 
 impl Survey {
@@ -122,6 +124,19 @@ impl Survey {
         named.collect::<Vec<_>>().join(" ")
     }
 
+    /// An engine text about buildings, with their names for their ids.
+    pub(super) fn with_sites(&self, text: &str) -> String {
+        let named = text.split(' ').map(|word| {
+            let id = word.trim_end_matches([',', ':']);
+            if self.entrances.iter().any(|known| known == id) {
+                self.site_name(id) + &word[id.len()..]
+            } else {
+                word.into()
+            }
+        });
+        named.collect::<Vec<_>>().join(" ")
+    }
+
     /// A button for each kind there is: the next click on the ground puts one
     /// of them there.
     pub(super) fn put_buttons(&mut self, ui: &mut Ui) {
@@ -146,9 +161,10 @@ impl Survey {
         self.live.role(id)?;
         let people = self.live.cache.listing().ok()?;
         let of = |place: fn(&Listed) -> &Option<String>| {
-            (people.iter().filter(|p| place(p).as_deref() == Some(id)))
-                .cloned()
-                .collect()
+            (people
+                .iter()
+                .filter(move |p| place(p).as_deref() == Some(id)))
+            .cloned()
         };
         let delivery = self.live.cache.delivery();
         let jobs = (delivery.iter()).flat_map(|t| {
@@ -162,8 +178,11 @@ impl Survey {
                 .flat_map(|(t, job)| t.waits_for(job).into_iter().map(|i| &t.agents[i]))
                 .filter_map(|a| a.person.clone())
                 .collect(),
-            lives: of(|p| &p.home),
-            works: of(|p| &p.work),
+            vacancies: (self.vacancies().into_iter())
+                .filter(|v| v.site == id)
+                .collect(),
+            lives: of(|p| &p.home).collect(),
+            works: of(|p| &p.work).filter(|p| self.has_place(p)).collect(),
         })
     }
 
@@ -173,6 +192,7 @@ impl Survey {
             lives,
             works,
             waits_for,
+            vacancies: _,
         } = self.household()?;
         let delivery = self.live.cache.delivery();
         let mut control = None;
@@ -184,7 +204,8 @@ impl Survey {
             for person in people {
                 let site = |id: &Option<String>| id.as_deref().map(|id| self.site_name(id));
                 let tie = if title == "Lives here" {
-                    site(&person.work).map_or("No work".into(), |s| format!("Works at {s}"))
+                    let works = self.works_at(&person);
+                    site(&person.work).map_or("No work".into(), |s| format!("{works} {s}"))
                 } else if let Some(good) = &person.makes {
                     format!("Makes {good}")
                 } else {
@@ -214,7 +235,13 @@ impl Survey {
                         control = Some(self.pick_or_add(ui.ctx(), person.id));
                     }
                 } else {
-                    ui.label(line);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(line);
+                        let idle = person.work.is_none() && delivery.is_some();
+                        if idle && let Some(work) = self.work_menu(ui, &person) {
+                            control = Some(work);
+                        }
+                    });
                 }
             }
         }
@@ -228,7 +255,8 @@ impl Survey {
                 },
             );
         }
-        control
+        let site = self.selected.as_deref().expect("whose household it is");
+        self.vacancy_lines(ui, site).or(control)
     }
 
     /// Whom the next click on the map sends somewhere.
@@ -391,9 +419,10 @@ impl Survey {
         if let Some(called) = &agent.called {
             facts.push(("Group", super::groups::title(called.group)));
         }
+        let works = self.works_at(&person);
         let site = |id: Option<String>| id.map(|id| self.site_name(&id));
         facts.push(("Home", site(person.home).unwrap_or("No house".into())));
-        facts.push(("Works at", site(person.work).unwrap_or("Nowhere".into())));
+        facts.push((works, site(person.work).unwrap_or("Nowhere".into())));
         Some(facts)
     }
 
@@ -526,7 +555,12 @@ impl Survey {
         if let Some(walk) = r.agent.walk.as_deref()
             && walk.phase != walk::Phase::Pending
         {
-            let to = (walk.to.as_ref()).map_or_else(|| end(r.from), place);
+            let home = self.goes_home(id);
+            let to = match (&walk.to, &home) {
+                (Some(to), _) => place(to),
+                (None, Some(home)) => home.clone(),
+                (None, None) => end(r.from),
+            };
             let still = walk.phase == walk::Phase::Stands;
             let now = match walk.waits_for {
                 _ if walk.barred && still => format!("Stopped · No way to {to}"),
@@ -543,6 +577,7 @@ impl Survey {
             let then = match (off, walk.waits_for) {
                 _ if walk.barred => "Goes on once a way opens".into(),
                 (_, Some(_)) => format!("Walks to {to}"),
+                _ if home.is_some() => "Stays at home, without work".into(),
                 _ if r.from.is_none() => "Waits there to be sent".into(),
                 (true, _) => "Off the job".into(),
                 (false, _) => "To work".into(),
@@ -606,7 +641,9 @@ impl Survey {
             State::Arrived => format!("At {} · Waits for the rest of the crew", end(r.to)),
         };
         let mut facts = vec![("Now", now)];
-        if let Some(walk) = &r.agent.walk {
+        if let Some(work) = self.next_work(id) {
+            facts.push(("Then", work));
+        } else if let Some(walk) = &r.agent.walk {
             let to = walk.to.as_ref().map_or("the road".into(), place);
             let then = if walk.barred {
                 format!("Off the job · No way to {to} yet")
@@ -741,9 +778,17 @@ impl Survey {
                     target: None,
                 });
             }
+            let listed = self.live.cache.person(&person);
+            if !fallen
+                && let Ok(who) = &listed
+                && let Some(work) = self.work_menu(ui, who)
+            {
+                self.stop_sending();
+                self.control(work);
+            }
             let lives = |p: Listed| p.home.is_some() || p.work.is_some();
             if !crew
-                && !self.live.cache.person(&person).is_ok_and(lives)
+                && !listed.is_ok_and(lives)
                 && (ui.button("Remove"))
                     .on_hover_text("Take them off the ground again")
                     .clicked()

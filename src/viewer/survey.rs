@@ -5,6 +5,7 @@ mod carriers;
 mod game;
 mod groups;
 mod hud;
+mod jobs;
 pub(super) use hud::waiting;
 pub(super) use needs::Unmet;
 mod land;
@@ -20,6 +21,7 @@ mod sight;
 mod sightings;
 mod works;
 pub(super) use carriers::{Household, Picked};
+pub(super) use jobs::LeftWork;
 pub(super) use saves::Outcome as SlotOutcome;
 pub(super) use script::State as ScriptState;
 pub(super) use sight::Shown;
@@ -284,6 +286,22 @@ impl Stage for Survey {
         }
         self.live.execute(Action::Duty { resident, on })
     }
+    fn employ(
+        &mut self,
+        resident: PersonId,
+        (site, makes): (String, Option<String>),
+        instead_of: Option<PersonId>,
+    ) -> Result<(), String> {
+        if self.sending.as_ref() == Some(&resident) {
+            self.stop_sending();
+        }
+        self.live.after_preview(Action::Employ {
+            resident,
+            site,
+            makes,
+            instead_of,
+        })
+    }
     fn set_need(
         &mut self,
         site: String,
@@ -402,6 +420,7 @@ impl Stage for Survey {
     }
     fn read_parted(&mut self) -> Result<(), String> {
         Survey::read_parted(self);
+        self.read_left();
         Ok(())
     }
     fn set_reports(&mut self, shown: bool) -> Result<(), String> {

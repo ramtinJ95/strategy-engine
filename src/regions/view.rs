@@ -1328,6 +1328,7 @@ impl Live {
             | Action::Break { .. }
             | Action::Repair { .. }
             | Action::Duty { .. }
+            | Action::Employ { .. }
             | Action::Send { .. }
             | Action::OrderWork { .. }
             | Action::CancelWork { .. }

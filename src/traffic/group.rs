@@ -174,11 +174,14 @@ impl Traffic {
         let mut seats = Vec::new();
         for who in people.iter().collect::<BTreeSet<_>>() {
             let why = match self.seat(who) {
-                Some(seat) if self.agents[seat].fallen.is_none() => {
+                Some(seat) if self.agents[seat].fallen.is_some() => "They have fallen",
+                Some(seat) if self.agents[seat].moves.is_some() => {
+                    "They finish a trip first, and then have other work"
+                }
+                Some(seat) => {
                     seats.push(seat);
                     continue;
                 }
-                Some(_) => "They have fallen",
                 None => "They have no work in this delivery",
             };
             refused.push(Refused {
@@ -293,7 +296,13 @@ impl Traffic {
         if let Some((build, false)) = self.building(seat) {
             return self.rest(build, false, ways);
         }
-        if self.agents[seat].off {
+        let a = &self.agents[seat];
+        if a.off {
+            // Nobody holds on the way home from work they lost.
+            let home = a.walk.as_ref().is_some_and(|w| w.to.is_none());
+            if a.lane.is_none() && home && a.under_way() {
+                self.stop_short(seat, ways);
+            }
             return Ok(());
         }
         self.duty(seat, false, ways)?;
@@ -322,6 +331,9 @@ impl Traffic {
         let Some(left) = called.and_then(|c| c.left) else {
             return Ok(());
         };
+        if matches!(left, End::Door(_)) {
+            return self.head_for(seat, None, left, ways);
+        }
         let Some(at) = left.spot() else {
             return Ok(());
         };

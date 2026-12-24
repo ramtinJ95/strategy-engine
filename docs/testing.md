@@ -917,6 +917,21 @@ walks home. After the hand-off they only walk home. They take no load until
 **Back to work**, and an order that nobody at work can carry says that it
 waits. As a control: `{"op":"control","control":"duty","carrier":"plot12.1","on":false}`.
 
+**Give work…** on a person's card, and **Give to…** or **Replace …** on the card
+of a building that is short of a hand, give somebody a job there. They finish
+the trip they are on by the rules above and walk to the new work; what they
+left is free. The place has to be free too, or of somebody off the job, whom
+`instead_of` names:
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-another-job.jsonl > target/another-job.jsonl
+jq -c '[.traffic.tick, .refusal, (.left_work[]? | [.resident, .site, .makes])]' target/another-job.jsonl | uniq
+```
+
+As a control: `{"op":"control","control":"employ","carrier":"plot12.1","site":"plot2","makes":"flour","instead_of":"plot5.1"}`,
+with `makes` null for a carrier. A `--regions` session takes `employ` with
+`resident`.
+
 **Send**, then a click on a building, a road or open ground, sends a carrier
 who is off the job there. Moving the pointer draws the way they would take and
 its length, or a cross and what bars that spot: water, a steep slope, or
@@ -2038,8 +2053,9 @@ tick, reason and what it failed at. An order that the engine refuses is no
 failure: the script stays, and a notice, the panel and `script.order_refused`
 say why.
 
-Saves refuse while a script is applied: they have no place for it yet. On the
-built-in rule a delivery is saved with whatever a script did in it before.
+A save holds the script in force and the rule before it, and a load puts them
+back (`tests/traces/live-rule-save.jsonl`). If the load refuses a script, the
+built-in rule takes its place and `script.unfit` holds its text and the reason.
 
 ## Apply a local dispatch draft
 
