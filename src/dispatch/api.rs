@@ -535,23 +535,38 @@ pub(super) const ORDERS: &[Host<Order>] = &[
     // A person, or a part of a site. With neither they stop.
     Host {
         name: "strike",
-        signature: "((person: string, who: string) -> ()) & ((person: string, site: string, part: string) -> ()) & ((person: string) -> ())",
+        signature: "((person: string, who: string) -> ()) & ((person: string, site: string, part: string) -> ()) & ((person: string, kinds: {string}) -> ()) & ((person: string) -> ())",
         steps: |args| match args {
-            [_] => price::LOOK,
+            [_] | [_, Value::List(_)] => price::LOOK,
             _ => price::WAY,
         },
         run: |args| {
-            let (person, target) = match *args {
-                [Value::Text(person)] => (person, None),
-                [Value::Text(person), Value::Text(who)] => {
-                    (person, Some(Target::Person(who.parse()?)))
-                }
-                [Value::Text(person), Value::Text(site), Value::Text(part)] => {
-                    let (site, part) = (site.into(), part.into());
-                    (person, Some(Target::Part { site, part }))
-                }
-                _ => return Err("strike takes a person, and whom or a site and its part".into()),
-            };
+            let (person, target) =
+                match *args {
+                    [Value::Text(person)] => (person, None),
+                    [Value::Text(person), Value::Text(who)] => {
+                        (person, Some(Target::Person(who.parse()?)))
+                    }
+                    // Whoever of these kinds they see. The rule is told of nobody.
+                    [Value::Text(person), Value::List(kinds)] => {
+                        let kinds = kinds.iter().map(|kind| match kind {
+                            Value::Text(kind) => kind.parse(),
+                            _ => Err("kinds is a list of names".to_string()),
+                        });
+                        (
+                            person,
+                            Some(Target::Kinds(kinds.collect::<Result<_, _>>()?)),
+                        )
+                    }
+                    [Value::Text(person), Value::Text(site), Value::Text(part)] => {
+                        let (site, part) = (site.into(), part.into());
+                        (person, Some(Target::Part { site, part }))
+                    }
+                    _ => return Err(
+                        "strike takes a person, and whom, a list of kinds or a site and its part"
+                            .into(),
+                    ),
+                };
             Ok(Action::Strike {
                 resident: person.parse()?,
                 target,
@@ -613,6 +628,7 @@ fn blow(news: &Struck, valley: &Asker<'_, '_>) -> Answer {
     let (person, site, part, shows) = match &blow.target {
         Target::Person(who) => (known(who), None, None, valley.own(who)),
         Target::Part { site, part } => (None, Some(site.clone()), Some(part.clone()), true),
+        Target::Kinds(_) => (None, None, None, false),
     };
     Strike {
         tick: blow.tick,

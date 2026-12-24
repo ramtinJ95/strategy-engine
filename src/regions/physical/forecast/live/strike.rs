@@ -119,7 +119,7 @@ impl Map<'_> {
         };
         t.may_strike(seat, &target)?;
         let hit = match &target {
-            Target::Person(_) => None,
+            Target::Person(_) | Target::Kinds(_) => None,
             Target::Part { site, part } => {
                 let plan = self.target(site)?;
                 let takes = (plan.takes(part))
@@ -132,6 +132,15 @@ impl Map<'_> {
         };
         let old = t.agents[seat].strike.clone();
         t.strike(seat, target.clone(), hit);
+        // Whoever strikes at sight goes on as they were until they see one.
+        if let Target::Kinds(_) = target {
+            return Ok(Order {
+                tick: t.tick,
+                target: Some(target),
+                sets_out: None,
+                waits: None,
+            });
+        }
         self.tried.first = true;
         match self.reach_for(t, seat) {
             Ok((sets_out, waits)) => {
@@ -167,11 +176,12 @@ impl Map<'_> {
         let kind = a.kind;
         let strike = a.strike.as_deref().ok_or("They strike nothing")?;
         let from = a.at().ok_or("They are indoors")?;
-        let target = strike.target.clone();
+        let target = strike.now().ok_or("They see nobody to strike")?.clone();
         let reach = kind.strike().expect("whoever can").reach;
         // What they walk to, and whether it is not there for long.
         let (to, passes);
         let (bulk, off) = match &target {
+            Target::Kinds(_) => unreachable!("somebody of them"),
             Target::Person(who) => {
                 let at = (t.seat(who)).and_then(|id| t.agents[id].at());
                 let at = at.ok_or("They are indoors")?;

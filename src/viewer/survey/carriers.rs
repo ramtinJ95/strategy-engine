@@ -445,6 +445,10 @@ impl Survey {
     pub(super) fn target_name(&self, target: &Target) -> String {
         match target {
             Target::Person(who) => self.carrier_called(who),
+            Target::Kinds(kinds) => {
+                let names: Vec<_> = kinds.iter().map(|kind| kind.name()).collect();
+                format!("any {} they see", names.join(" or "))
+            }
             Target::Part { site, part } => {
                 let part = (self.live.cache.loaded_site(site))
                     .map_or_else(|| part.clone(), |plan| plan.part_called(part));
@@ -537,8 +541,9 @@ impl Survey {
             return Some(facts);
         }
         if let Some(strike) = r.agent.strike.as_deref() {
-            let target = self.target_name(&strike.target);
+            let target = self.target_name(strike.now().unwrap_or(&strike.target));
             let now = match t.closing(id) {
+                Closing::Looks => format!("Looks out to strike {target}"),
                 Closing::Strikes => format!("Strikes {target}"),
                 Closing::Goes if !self.playback.playing() => {
                     format!("Goes to strike {target} · Press Play")
@@ -553,6 +558,7 @@ impl Survey {
             let until = match strike.target {
                 Target::Person(_) => "Until they fall",
                 Target::Part { .. } => "Until it comes down",
+                Target::Kinds(_) => "Until told otherwise",
             };
             return Some(vec![("Now", now), ("Then", until.into())]);
         }

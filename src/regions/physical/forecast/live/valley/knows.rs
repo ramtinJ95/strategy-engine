@@ -314,6 +314,7 @@ impl<'v, 'a> Asker<'v, 'a> {
             News::Strike(Struck { blow, .. }) => match &blow.target {
                 Target::Person(who) => self.own(&blow.by) || self.own(who),
                 Target::Part { .. } => true,
+                Target::Kinds(_) => false,
             },
             _ => self.voice.told,
         }

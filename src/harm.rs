@@ -2,6 +2,7 @@
 //! part what its material says, both in the kits. Only the harm done is ever
 //! kept: whoever and whatever has none is whole.
 use crate::{
+    Kind,
     fingerprint::{Canonical, Section},
     people::PersonId,
 };
@@ -53,6 +54,9 @@ pub enum Target {
         site: String,
         part: String,
     },
+    /// Whoever of these kinds they see for themselves, the nearest first. No
+    /// blow has this for its target: it lands on somebody.
+    Kinds(Vec<Kind>),
 }
 
 impl Canonical for Target {
@@ -66,6 +70,10 @@ impl Canonical for Target {
                 1u8.feed(out);
                 site.feed(out);
                 part.feed(out);
+            }
+            Self::Kinds(kinds) => {
+                2u8.feed(out);
+                kinds.as_slice().feed(out);
             }
         }
     }

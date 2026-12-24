@@ -223,10 +223,11 @@ impl Cache {
         };
         // A blow before it on this tick may have ended their order: it took
         // the target, or them. The first seat goes first.
-        if a.strike.as_ref().is_none_or(|s| s.target != swing.target) {
+        if a.strike.as_ref().and_then(|s| s.now()) != Some(&swing.target) {
             return;
         }
         let (condition, outcome) = match &swing.target {
+            Target::Kinds(_) => return,
             Target::Person(who) => match self.hurt(who, swing.force, &by) {
                 Some(left) => left,
                 None => return,

@@ -1027,8 +1027,16 @@ after it.
 ```json
 {"op":"control","control":"strike","carrier":"stranger#1","target":{"part":{"site":"watch2-b3","part":"stakes"}}}
 {"op":"control","control":"strike","carrier":"stranger#1","target":{"person":"plot12.1"}}
+{"op":"control","control":"strike","carrier":"stranger#1","target":{"kinds":["villager"]}}
 {"op":"control","control":"strike","carrier":"stranger#1","target":null}
 ```
+
+With `kinds` for a target they strike at sight: whoever of these kinds they see
+for themselves, the nearest first. They finish the walk they are on until they
+see one, follow while each look has them, and take the next one when that one
+fell or is out of sight. With nobody in sight they stand and look on, until
+they are told otherwise. They look once a second and act on it a second later.
+Whom they see is told to nobody. `strike.prey` in the reply is whom they go for.
 
 In the reply an agent's `strike` holds the order, with `waits` (`room` or `way`)
 for whoever has no place in reach, `ready` the tick before which no blow of
@@ -1897,7 +1905,7 @@ return {
   only a look: a muster of six takes all six off and sends five on one event,
   the sixth on the next, while `group` takes 1,024 for each one beside the
   first, so twenty go at once, and `"hold"` costs 64 for any number. `strike`
-  costs a search, and 64 to stop. Hearing a blow costs
+  costs a search, and 64 to stop or at sight. Hearing a blow costs
   only the handler's own steps: twenty that land in one tick took a script that
   looks at each of them 240. Each value in an answer costs one more. A 1 MiB heap
   and 16 KiB of text.
@@ -1971,7 +1979,10 @@ return {
   given on one event are taken together or not at all, and hold from the next
   tick. What is heard later on the same tick finds them given already. `duty`
   takes someone off the job or puts them back, and `send` sends whoever is off
-  it. `strike` has somebody strike a person or a part of a site, or stop.
+  it. `strike` has somebody strike a person or a part of a site, or stop. With a
+  list of kinds, `order.strike(id, { "villager" })`, they strike whoever of these
+  they see. That is for a voice that knows nobody else: it is given no id, place
+  or number of them, and only hears what came of its own people's blows.
   `group` gives several people one order, `"go"` with a place, `"hold"` or
   `"stand_down"`, and answers with those who cannot follow it and why. With
   none it is taken. Otherwise nobody moves, the player is told, and the script
@@ -2015,6 +2026,17 @@ its voice for the strangers has long taken them to the palisade.
 ```sh
 STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-told-only.jsonl > target/live-told-only.jsonl
 jq -c '[.script.failed.reason, (.script.orders // [] | map([.tick, .by.voice, .order.op, .order.resident, .order.to]) | last)]' target/live-told-only.jsonl | uniq
+```
+
+`tests/traces/live-strike-at-sight.jsonl` has a voice fight people it does not
+know. Three villagers hold at the gate, and the strangers go to where the gate
+is in sight and strike any villager they see: the first is a carrier in the
+street. The voice hears that somebody fell and takes its people back. A second
+script then stops at its first blow and says all it can find out about whom it
+hit, which is nothing but the outcome:
+
+```sh
+STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-strike-at-sight.jsonl > target/live-strike-at-sight.jsonl
 ```
 
 [`stand-to.luau`](../assets/scripts/stand-to.luau) uses the reports.

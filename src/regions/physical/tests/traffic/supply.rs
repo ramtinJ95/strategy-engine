@@ -4242,6 +4242,69 @@ fn as_many_as_fit_strike_and_the_idle_make_room() {
     assert!(waits.contains(&None) && waits.contains(&room), "{waits:?}");
 }
 
+/// Whoever is to strike a kind at sight goes for the nearest they see and then
+/// for the next. The voice that told them so hears what came of their blows,
+/// and learns of nobody: nor does the valley.
+#[cfg(all(feature = "luau-dispatch", feature = "viewer"))]
+#[test]
+fn a_voice_has_its_own_strike_at_sight_and_learns_nothing_of_whom() {
+    use crate::harm::{Outcome, Target};
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    bread_without(&mut s, 0..6);
+    let put = |s: &mut Stream, at| {
+        let kind = "villager".parse().unwrap();
+        match s.execute(Action::PutPerson { kind, at }).unwrap() {
+            Reply::PersonPut { resident, .. } => resident,
+            _ => panic!("another reply"),
+        }
+    };
+    let [next, near] = [[92., 34.], [92., 20.]].map(|at| put(&mut s, at));
+    let foe = striker(&mut s, [92., 10.]);
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(
+        "return { version = 2, every = 60, tick = function() end,
+            voices = { { kinds = { 'stranger' }, tick = function(event, ask, order)
+                local all = ask.people()
+                if #all ~= 1 or #ask.sightings() > 0 then all.wrong() end
+                if not ask.person(all[1].id).told_by then
+                    order.strike(all[1].id, { 'villager' })
+                end
+            end, strike = function(event)
+                if event.person or event.harm or event.left or event.takes or not event.outcome
+                then event.wrong() end
+            end } } }",
+    ));
+    let lies = |t: &crate::traffic::Traffic, id| t.agents[t.seat(id).unwrap()].fallen.is_some();
+    step_until(&mut s, |t| lies(t, &next));
+    s.execute(Action::Step { ticks: 180 }).unwrap();
+    let slot = &s.cache.slot;
+    assert!(slot.failed().is_none() && slot.refused().is_none());
+    let blows = s.cache.harm().blows().iter();
+    let fell = blows.filter(|b| b.outcome == Outcome::Falls);
+    let fell: Vec<_> = fell.map(|b| b.target.clone()).collect();
+    assert_eq!(fell, [near, next].map(Target::Person));
+    // Nobody is left: they stand, and the order does too.
+    let t = s.cache.traffic().unwrap();
+    let seat = t.seat(&foe).unwrap();
+    assert!(stands(t, seat) && t.agents[seat].strike.as_ref().unwrap().now().is_none());
+    assert!(s.cache.told(None, None).unwrap().sightings.is_empty());
+    assert!(s.cache.untold(&foe).unwrap().is_none());
+
+    // When the steps of a tick run out, the reason names whose handler it was
+    // and who took the most before it.
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(
+        "local function tick(event, ask)
+            for _ = 1, 4 do ask.way('plot1', 'plot2') end
+        end
+        return { version = 2, every = 60, tick = tick,
+            voices = { { kinds = { 'stranger' }, tick = tick } } }",
+    ));
+    s.execute(Action::Step { ticks: 120 }).unwrap();
+    let why = &s.cache.slot.failed().expect("too few steps").failure.reason;
+    assert!(why.contains("the valley's handlers"), "{why}");
+    assert!(why.contains("the voice for stranger"), "{why}");
+}
+
 /// Somebody looks for a way to their target on the tick somebody else strikes
 /// it down.
 #[test]
