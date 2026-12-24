@@ -707,6 +707,9 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
         let why = refusal(why, &|_| name.clone())?;
         return Some(format!("{name} unchanged · {why}"));
     }
+    if reason.starts_with("Its repair is ordered") {
+        return Some(reason.into());
+    }
     if let Some(words) = person_refusal(reason) {
         return Some(words);
     }

@@ -16,12 +16,21 @@ use crate::{
     },
 };
 use egui::{Color32, Stroke, Vec2};
+use glam::Vec3Swizzles;
 
 /// What lies ready of a good, and the part that will stand.
 const LOG: Color32 = Color32::from_rgb(196, 146, 88);
 const PLAN: Color32 = Color32::from_rgb(226, 238, 240);
+/// How near to where an order is worked on somebody is there.
+const BY: f64 = 5.;
 /// Units drawn at a site before the rest is only counted.
 const LOGS: u32 = 8;
+
+/// What an order has too little of: the line on its card, and its pin's.
+struct Lack {
+    line: String,
+    sign: Sign,
+}
 
 /// Every broken part of a site that can stand again, with what comes up with
 /// it: the repair clicked, to be ordered as work.
@@ -81,9 +90,8 @@ impl Survey {
         format!("Repair of {} · {part}", self.site_name(id))
     }
 
-    /// The first good that is not all there, with the units there, those it
-    /// takes, and what the rest waits for.
-    fn lacks(&self, b: &Build) -> Option<(String, u32, u32, Cause, String)> {
+    /// The first good that is not all there, and what the rest waits for.
+    fn lacks(&self, b: &Build) -> Option<Lack> {
         let t = self.live.cache.delivery()?;
         let board = t.supply.as_deref()?;
         (b.phase == Phase::Gathers).then_some(())?;
@@ -91,7 +99,17 @@ impl Survey {
             let row = board.waits_for(t.tick, r)?;
             let why = super::needs::cause(&row, true, |id| self.site_name(id));
             let come = board.requests[r].delivered;
-            Some((a.good.clone(), come, a.units, row.cause, why))
+            let good = &a.good;
+            let line = format!("{come} of {} {good} there · {why}", a.units);
+            let sign = match row.cause {
+                Cause::NothingComing => Sign::Short(good.clone()),
+                Cause::NoCarrier if t.nobody_takes(r) => Sign::Waits("a carrier".into()),
+                Cause::NoCarrier => Sign::Goes(format!("{good} waits for a carrier")),
+                Cause::OnTheWay => Sign::Goes(format!("{good} on the way")),
+                Cause::Making => Sign::Goes(format!("{good} being made")),
+                Cause::NoWorker => Sign::Waits(format!("someone to make {good}")),
+            };
+            Some(Lack { line, sign })
         })
     }
 
@@ -101,9 +119,9 @@ impl Survey {
         let t = self.live.cache.delivery();
         let who = b.worker.as_ref().map(|id| self.person_name(id));
         let (mut lines, mut stuck) = (Vec::new(), false);
-        if let Some((good, come, units, cause, why)) = self.lacks(b) {
-            lines.push(format!("{come} of {units} {good} there · {why}"));
-            stuck |= matches!(cause, Cause::NothingComing | Cause::NoCarrier);
+        if let Some(lack) = self.lacks(b) {
+            lines.push(lack.line);
+            stuck |= !matches!(lack.sign, Sign::Goes(_));
         }
         let tick = t.map_or(0, |t| t.tick);
         match (&b.phase, who) {
@@ -124,18 +142,28 @@ impl Survey {
                 stuck = true;
             }
             (Phase::Gathers, Some(who)) => lines.push(format!("{who} is to build it")),
+            (_, Some(who)) if self.barred(b) => {
+                lines.push(format!("{who} has no way there"));
+                stuck = true;
+            }
             (_, Some(who)) => lines.push(format!("{who} is on the way")),
         }
         (lines, stuck)
     }
 
-    /// The part of the work that is done, from 0 to 1.
+    /// Whether its worker has no way to it.
+    fn barred(&self, b: &Build) -> bool {
+        let seat = |t: &crate::Traffic| Some(t.no_way_there(t.seat(b.worker.as_ref()?)?));
+        self.live.cache.delivery().and_then(seat).unwrap_or(false)
+    }
+
+    /// How far its outline is filled, from 0 to 1, as the work goes on.
     fn work_done(&self, b: &Build) -> f32 {
         let tick = self.live.cache.delivery().map_or(0, |t| t.tick);
         let left = match b.phase {
             Phase::Runs { due } => due.saturating_sub(tick),
             Phase::Waits { ticks_left } => ticks_left,
-            Phase::Held { .. } => 0,
+            // Whoever is in its place shows through.
             _ => return 0.,
         };
         1. - left as f32 / b.takes.ticks.max(1) as f32
@@ -186,14 +214,17 @@ impl Survey {
     /// Where open orders are, for a pin over the scene.
     pub(super) fn work_places(&self) -> Vec<Place> {
         let place = |b: &Build| {
-            let (_, stuck) = self.work_state(b);
-            let who = || b.worker.as_ref().map(|id| self.person_name(id));
-            let sign = match self.lacks(b) {
-                _ if matches!(b.phase, Phase::Held { .. }) => Some(Sign::Blocked),
-                _ if b.resting => Some(Sign::Waits(who().unwrap_or_default())),
-                _ if b.worker.is_none() => Some(Sign::Waits("a builder".into())),
-                Some((good, ..)) if stuck => Some(Sign::Short(good)),
-                _ => None,
+            let sign = match b.worker.as_ref().map(|id| self.person_name(id)) {
+                _ if matches!(b.phase, Phase::Held { .. }) => Sign::Blocked,
+                None => Sign::Waits("a builder".into()),
+                Some(who) if b.resting || self.barred(b) => Sign::Waits(who),
+                Some(who) => match self.lacks(b) {
+                    Some(lack) => lack.sign,
+                    None if matches!(b.phase, Phase::Runs { .. }) => {
+                        Sign::Goes(format!("{who} at work"))
+                    }
+                    None => Sign::Goes(format!("{who} on the way")),
+                },
             };
             let at = match self.live.cache.loaded_site(b.on_site()) {
                 Some(site) => site.center,
@@ -204,10 +235,17 @@ impl Survey {
                 at: at.as_vec2(),
                 span: 32.,
                 thing: Thing::Site(b.on_site().into()),
-                sign,
+                sign: Some(sign),
             }
         };
         self.live.works().map(place).collect()
+    }
+
+    /// Everyone at an open order, whoever works there or stands in the way.
+    pub(super) fn by_works(&self) -> impl Iterator<Item = glam::DVec3> {
+        let agents = self.live.cache.delivery().map_or(&[][..], |t| &t.agents);
+        let at = agents.iter().filter_map(|a| a.at());
+        at.filter(|at| (self.live.works()).any(|b| b.spot.distance(at.xz()) < BY))
     }
 
     /// Draw every open order: the outline of what will stand, filled from the

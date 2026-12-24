@@ -10,6 +10,7 @@ use super::{
 };
 use crate::viewer::hud::{ACCENT, MARGIN, SMALL};
 use egui::{Color32, Pos2, Stroke, Vec2};
+use glam::Vec3Swizzles;
 
 /// Metres across the view beyond which names help.
 const NEAR: f32 = 40.;
@@ -41,6 +42,14 @@ pub(super) fn glyph(p: &egui::Painter, at: Pos2, sign: &Sign) {
         return super::sightings::eye(p, at, *faded);
     }
     let line = Stroke::new(2., INK);
+    if matches!(sign, Sign::Goes(_)) {
+        p.circle_filled(at, 6.5, Color32::WHITE);
+        let tip = at + Vec2::new(2.2, 0.);
+        for y in [-3.2, 3.2] {
+            p.line_segment([at + Vec2::new(-1.4, y), tip], line);
+        }
+        return;
+    }
     p.circle_filled(at, 6.5, GOLD);
     if matches!(sign, Sign::Waits(_)) {
         // The outline of whoever is not there.
@@ -167,6 +176,11 @@ impl Survey {
         let hover = ui.input(|i| i.pointer.hover_pos());
         let over = |r: Rect| hover.is_some_and(|at| r.contains(at));
         let mut taken = self.hud.panels.clone();
+        // No name covers whoever works on an order or stands in its way.
+        taken.extend(self.by_works().map(|at| {
+            let [feet, head] = [-1., 1.].map(|y| pixel(at.xz().as_vec2(), at.y as f32 + y));
+            Rect::from_two_pos(feet, head).expand2(Vec2::new(0.25 * (feet.y - head.y), 2.))
+        }));
         // What a site has of the goods it uses up stands on its roof.
         let mut larders = Vec::new();
 

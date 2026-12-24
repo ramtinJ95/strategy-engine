@@ -46,6 +46,8 @@ pub(super) enum Sign {
     Short(String),
     /// Work waits here for this person.
     Waits(String),
+    /// It goes on by itself. What happens now.
+    Goes(String),
     Blocked,
     /// Someone was seen here, so long ago. `faded` is 1 once that is old.
     Seen {
@@ -107,6 +109,7 @@ impl Place {
             Some(Sign::Closed) => format!("{} · closed", self.name),
             Some(Sign::Blocked) => format!("{} · blocked", self.name),
             Some(Sign::Waits(who)) => format!("{} · waits for {who}", self.name),
+            Some(Sign::Goes(now)) => format!("{} · {now}", self.name),
             Some(Sign::Seen { age, .. }) => format!("{} · {age}", self.name),
             Some(Sign::Short(good)) => format!("{} · needs {good}", self.name),
         }
