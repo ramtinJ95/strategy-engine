@@ -3502,9 +3502,9 @@ fn as_many_as_fit_strike_and_the_idle_make_room() {
             .iter()
             .any(|a| a.strikes())
     );
-    // Whoever only stands before a panel makes room for one who strikes it,
-    // and the next one takes that place when they stop.
-    for z in [3., 5.5, 8.] {
+    // Whoever only stands before a panel makes room for one who strikes it, on
+    // this side of the wall, and so does that one once they stop.
+    for z in [0.5, 3., 5.5, 8.] {
         striker(&mut s, [116., z]);
     }
     let panel = crate::harm::Target::Part {
@@ -3515,9 +3515,13 @@ fn as_many_as_fit_strike_and_the_idle_make_room() {
     for one in [[108., 4.], [108., 7.]].map(|at| striker(&mut s, at)) {
         strike(&mut s, &one, panel.clone()).unwrap();
         let before = left(&s);
-        let since = s.cache.traffic().unwrap().tick;
-        step_by(&mut s, |t| t.tick >= since + 900);
-        assert!(left(&s).is_some() && left(&s) != before, "{one}");
+        let struck = (0..15).any(|_| {
+            s.execute(Action::Step { ticks: 60 }).unwrap();
+            left(&s) != before
+        });
+        let t = s.cache.traffic().unwrap();
+        let at = t.agents[t.seat(&one).unwrap()].at().unwrap();
+        assert!(struck && left(&s).is_some() && at.x < 118., "{one} {at}");
         let (resident, target) = (one, None);
         s.execute(Action::Strike { resident, target }).unwrap();
     }
