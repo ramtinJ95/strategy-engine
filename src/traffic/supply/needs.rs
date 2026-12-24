@@ -51,8 +51,14 @@ pub struct Use {
     #[serde(skip)]
     since: u64,
     #[serde(skip)]
-    pub(super) bin: usize,
+    pub(in crate::traffic) bin: usize,
 }
+
+crate::state::state!(plain Schedule, Cause);
+crate::state::state!(Use {
+    kept: site, good, schedule, due, met, missed, used, lacked, since, bin;
+});
+crate::state::state!(Miss { kept: tick, bin, units, order, stopped, at, cause; });
 
 /// What a missing good was waiting for.
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]

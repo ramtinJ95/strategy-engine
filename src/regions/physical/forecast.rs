@@ -111,7 +111,6 @@ pub(in crate::regions) struct Folk {
 
 /// Walks that go on from the trial before.
 pub(in crate::regions) struct Walks {
-    pub tick: u64,
     pub walkers: Vec<crate::traffic::Agent>,
     /// The ground their ways were read from.
     pub owners: Arc<Owners>,
@@ -170,7 +169,6 @@ impl Request {
             Self::Supply(.., folk) => folk.walks.as_ref(),
             _ => None,
         };
-        let since = walks.map(|w| w.tick);
         let owners = walks.map_or(Owners([0; 64]), |w| (*w.owners).clone());
         let mut map = Map::new(sim, store, nav, revision, owners);
         let mut hired = None;
@@ -207,7 +205,6 @@ impl Request {
             trial,
             owners: map.owners.into(),
             hired,
-            since,
         })
     }
 

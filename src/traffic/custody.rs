@@ -62,6 +62,14 @@ pub(super) struct Custody {
     events: VecDeque<Event>,
 }
 
+crate::state::state!(plain Ticket, Stage);
+crate::state::state!(Event { kept: tick, resident, ticket, stage; });
+crate::state::state!(Custody {
+    kept: active, issued, reusable, oldest, events;
+    made: limit = HISTORY;
+    then: Custody::make_room;
+});
+
 impl Clone for Custody {
     fn clone(&self) -> Self {
         // Cloning a queue alone can lose the spare capacity needed next tick.
@@ -115,6 +123,33 @@ impl Snapshot {
 }
 
 impl Custody {
+    /// The next ticks allocate nothing.
+    fn make_room(&mut self) -> Result<(), String> {
+        *self = self.clone();
+        Ok(())
+    }
+
+    /// Whether everyone here has at most a load of an order that is there, and
+    /// each order as many under way as its crews do.
+    pub(super) fn fits(&self, residents: usize, held: &[u32]) -> bool {
+        let mut left = held.to_vec();
+        let known = |t: Ticket| self.issued.get(t.request).is_some_and(|&n| t.unit < n);
+        self.active.len() == residents
+            && self.issued.len() == held.len()
+            && (self.reusable.iter().copied())
+                .chain(self.events.iter().map(|e| e.ticket))
+                .all(known)
+            && self.events.iter().all(|e| e.resident < residents)
+            && self.active.iter().enumerate().all(|(id, load)| {
+                load.is_none_or(|e| {
+                    let one = known(e.ticket) && e.resident == id && left[e.ticket.request] > 0;
+                    left[e.ticket.request] -= u32::from(one);
+                    one
+                })
+            })
+            && left.iter().all(|&n| n == 0)
+    }
+
     /// There are this many people now. Whoever comes or goes has no load.
     pub(super) fn resize(&mut self, residents: usize) {
         let mut active = std::mem::take(&mut self.active).into_vec();

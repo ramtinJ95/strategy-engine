@@ -29,6 +29,7 @@ mod sightings;
 #[cfg(feature = "viewer")]
 mod sound;
 mod spatial;
+mod state;
 mod support;
 mod terrain;
 #[cfg(test)]
@@ -400,7 +401,7 @@ impl Side {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Part {
     Floor,

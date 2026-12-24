@@ -11,7 +11,10 @@ use super::{
     Cargo, Flow, Lane, Leg, MAX_AGENTS, MAX_FLOWS, Manifest, State, Traffic, TrafficStatus, WIDTH,
     custody::Reassignment,
 };
-use crate::script::{Arrival, News};
+use crate::{
+    script::{Arrival, News},
+    state::state,
+};
 use arrayvec::ArrayVec;
 use needs::{MISSES, Miss, Taken};
 pub use needs::{Need, Schedule, Use};
@@ -145,11 +148,13 @@ pub(crate) struct Job<'a> {
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug)]
 pub(super) struct Released {
+    /// How many edits of the layout came before that one.
+    edit: usize,
     tick: u64,
     /// The units ordered and those nobody had claimed.
-    orders: Vec<(usize, u32, u32)>,
-    needs: Vec<(usize, Use)>,
-    stock: Vec<(usize, u32)>,
+    pub(super) orders: Vec<(usize, u32, u32)>,
+    pub(super) needs: Vec<(usize, Use)>,
+    pub(super) stock: Vec<(usize, u32)>,
 }
 
 /// Why a building stays in a delivery.
@@ -339,11 +344,11 @@ pub struct Supply {
     pub(super) choices: Vec<Vec<usize>>,
     /// What edits took out, the latest last.
     #[serde(skip)]
-    released: Vec<Released>,
+    pub(super) released: Vec<Released>,
     #[serde(skip)]
     pub(super) wake: bool,
     #[serde(skip)]
-    total: u32,
+    pub(super) total: u32,
     /// Whether a script ever decided a load here.
     #[serde(skip)]
     pub(crate) scripted: bool,
@@ -359,6 +364,19 @@ pub struct Supply {
 }
 
 crate::fingerprint::record!(Delivery: request, credited);
+
+state!(plain Stock, Demand);
+state!(Request {
+    kept: demand, unclaimed, delivered, closed, initial_units, source, target, route;
+});
+state!(Delivery { kept: request, credited; });
+state!(Released { kept: edit, tick, orders, needs, stock; });
+state!(Supply {
+    kept: right_of_way, fair, initial_stock, stock, requests, production, needs, next_need,
+        misses, misses_dropped, next_due, pending_output, choices, released, wake, total,
+        scripted, rule_failures, rule_refusals, arrived;
+    made: #[cfg(test)] refuse_crew = None;
+});
 
 impl Lane {
     /// How many of its people take a load.
@@ -483,12 +501,14 @@ impl Supply {
             "released.v1".feed(ledger);
             released.len().feed(ledger);
             for Released {
+                edit,
                 tick,
                 orders,
                 needs,
                 stock,
             } in released
             {
+                edit.feed(ledger);
                 tick.feed(ledger);
                 orders.len().feed(ledger);
                 for (id, units, unclaimed) in orders {
@@ -785,14 +805,16 @@ impl Traffic {
     }
 
     /// Take a building out of the delivery: its orders close, it uses nothing
-    /// up any more, and what lies there goes with it. Returns whether the
-    /// delivery had to do with it.
-    pub(crate) fn release(&mut self, id: &str) -> Result<bool, Bound> {
+    /// up any more, and what lies there goes with it. `edit` says how many
+    /// edits came before the one that takes it. Returns whether the delivery
+    /// had to do with it.
+    pub(crate) fn release(&mut self, id: &str, edit: usize) -> Result<bool, Bound> {
         self.keeps(id)?;
         let Some(board) = self.supply.as_mut().filter(|board| board.holds(id)) else {
             return Ok(false);
         };
         board.released.push(Released {
+            edit,
             tick: self.tick,
             orders: (board.requests.iter().enumerate())
                 .filter(|(_, r)| r.demand.to == id && !r.closed)
@@ -832,13 +854,13 @@ impl Traffic {
         Ok(true)
     }
 
-    /// Give back what the latest release took. A need goes on with the wait
-    /// it had left: nobody was there to use anything up meanwhile.
-    pub(crate) fn rejoin(&mut self) -> Result<(), String> {
+    /// Give back what this edit took out, if it did. A need goes on with the
+    /// wait it had left: nobody was there to use anything up meanwhile.
+    pub(crate) fn rejoin(&mut self, edit: usize) -> Result<(), String> {
         let Some(board) = &mut self.supply else {
             return Ok(());
         };
-        let Some(was) = board.released.pop() else {
+        let Some(was) = board.released.pop_if(|was| was.edit == edit) else {
             return Ok(());
         };
         for (id, units, unclaimed) in was.orders {

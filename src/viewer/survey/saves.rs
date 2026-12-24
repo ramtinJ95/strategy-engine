@@ -51,17 +51,15 @@ impl Survey {
         Some(label(&self.saves.loading.as_ref()?.0))
     }
 
-    /// Why this scene cannot be saved or replaced now.
+    /// Why this scene cannot be saved or replaced at all.
     fn slots_open(&self) -> Result<(), String> {
-        match self.live.locked {
-            Some(why) => Err(why.into()),
-            None if self.live.committing() => Err("checking routes".into()),
-            None => Ok(()),
-        }
+        self.live.locked.map_or(Ok(()), |why| Err(why.into()))
     }
 
     pub(super) fn save(&mut self, slot: &str) -> Result<(), String> {
         self.slots_open()?;
+        // An order still being checked comes first, and is in the save.
+        self.live.settle();
         let report = self.live.cache.save_slot(slot)?;
         // The land is the plan's. Say so before the player relies on it.
         let land = if self.land_edited() {

@@ -28,6 +28,7 @@ use crate::{
     dressing::Clearance,
     people::{At, Listed, Moved, Out, People, Person, PersonId},
     render::{Frame, Page, Renderer, Scene, StaticUpload},
+    state::state,
     terrain::Lattice,
     traffic,
 };
@@ -1216,6 +1217,18 @@ pub(crate) struct Cache {
     scratch: Option<storage::Temporary>,
 }
 
+// The root of a save. What is made is the land under the package, the layout
+// as its edits were taken again, and the view.
+state!(over Cache {
+    kept: prepared, people, played, parted, environment, sightings, edits;
+    made: worker, baked, navigation_enabled, slot, patience, saves,
+        #[cfg(feature = "viewer")] overview, #[cfg(feature = "viewer")] reserved_ids,
+        #[cfg(feature = "viewer")] spillway, window, side, revision, focus, pins, wanted,
+        published, evicted, discarded, layout, #[cfg(feature = "viewer")] id, source, land,
+        persisted, scratch;
+    passing: hearing, giver, requested;
+});
+
 impl Stream {
     pub fn open(path: &Path, render: bool) -> Result<Self, String> {
         let renderer = render.then(Renderer::new).transpose()?;
@@ -1406,7 +1419,6 @@ impl Cache {
     fn folk(&self) -> physical::Folk {
         let walks = self.prepared.as_ref().and_then(|p| match &p.trial {
             Trial::Traffic(t) => Some(physical::Walks {
-                tick: t.tick,
                 walkers: t.going_on()?,
                 owners: p.owners.clone(),
             }),
@@ -1748,10 +1760,10 @@ impl Cache {
     }
 
     // Both the CLI barrier and viewer poll publish a complete snapshot.
-    fn apply_live(&mut self, update: physical::Update) -> Reply<'_> {
+    fn apply_live(&mut self, answer: worker::LiveResult) -> Result<Reply<'_>, String> {
         let mut action = self.requested.take().expect("a live request");
-        match update {
-            physical::Update::Delivery(p) => self.begin(p, action),
+        Ok(match answer? {
+            physical::Update::Delivery(p) => self.begin(p),
             physical::Update::Duty(p, duty) => {
                 self.prepared = Some(p);
                 self.ordered(&action);
@@ -1803,9 +1815,7 @@ impl Cache {
                 let first = self.prepared.is_none();
                 if first {
                     // It began with them.
-                    let plan = traffic::SupplyPlan::nobody();
-                    let start = Action::Supply { plan };
-                    self.played = Some(saves::Played::new(&self.edits, &self.people, start));
+                    self.played = Some(Default::default());
                     self.slot.opened(t);
                 }
                 let out = Out::at(at);
@@ -2007,7 +2017,7 @@ impl Cache {
                     None => Reply::Plots { added, removed },
                 }
             }
-        }
+        })
     }
 
     /// Publish a layout edit, or the undo of the last one, with what it
@@ -2094,7 +2104,7 @@ impl Cache {
         }
     }
 
-    fn begin(&mut self, mut prepared: physical::Prepared, start: Action) -> Reply<'_> {
+    fn begin(&mut self, mut prepared: physical::Prepared) -> Reply<'_> {
         match &prepared.hired {
             // They went on since it was asked for, and it has them back there.
             Some(people) => self.people.note_as_in(people),
@@ -2103,17 +2113,7 @@ impl Cache {
         if let Trial::Traffic(t) = &prepared.trial {
             self.part(Some(t));
         }
-        let scripted = self.scripted();
-        match (prepared.since.take(), &mut self.played) {
-            // Walks go on from the trial before, so a save plays both.
-            (Some(tick), Some(played)) => {
-                played.go_on(tick, start, self.giver.clone(), scripted);
-            }
-            (Some(_), None) => {}
-            (None, played) => {
-                *played = Some(saves::Played::new(&self.edits, &self.people, start));
-            }
-        }
+        self.played = Some(Default::default());
         if let Some(people) = prepared.hired.take() {
             self.people = *people;
         }
@@ -2284,13 +2284,9 @@ impl Cache {
         Ok(next)
     }
 
-    fn start_trial(
-        &mut self,
-        start: Action,
-        request: physical::Request,
-    ) -> Result<Reply<'_>, String> {
+    fn start_trial(&mut self, request: physical::Request) -> Result<Reply<'_>, String> {
         let prepared = self.worker.prepare(self.revision, request)?;
-        Ok(self.begin(prepared, start))
+        Ok(self.begin(prepared))
     }
 
     fn traffic(&mut self) -> Result<&mut traffic::Traffic, String> {
@@ -2388,23 +2384,15 @@ impl Cache {
             | Action::PutPerson { .. }
             | Action::PreviewPut { .. }
             | Action::PreviewSend { .. } => {
-                let update = self
-                    .request_live(action)?
-                    .recv()
-                    .map_err(|e| e.to_string())??;
-                return Ok(self.apply_live(update));
+                let answer = self.request_live(action)?.recv();
+                return self.apply_live(answer.map_err(|e| e.to_string()).flatten());
             }
             Action::Traffic { flows } => {
                 if !self.navigation_enabled {
                     return Err("traffic requires --regions --navigation".into());
                 }
-                let start = Action::Traffic {
-                    flows: flows.clone(),
-                };
-                return self.start_trial(start, physical::Request::Traffic(flows));
+                return self.start_trial(physical::Request::Traffic(flows));
             }
-            // The plan goes on record, not the command: a save plays the
-            // same work again, whatever the roles say by then.
             Action::StartWork {} => {
                 if !self.navigation_enabled {
                     return Err("start_work requires --regions --navigation".into());
@@ -2416,10 +2404,9 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("supply requires --regions --navigation".into());
                 }
-                let start = Action::Supply { plan: plan.clone() };
                 let slot = self.slot.again()?;
                 let request = physical::Request::Supply(plan, Box::new(slot), self.folk());
-                return self.start_trial(start, request);
+                return self.start_trial(request);
             }
             Action::RemovePerson { resident } => {
                 self.people.can_leave(&resident)?;

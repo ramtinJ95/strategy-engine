@@ -208,6 +208,8 @@ pub struct Refused {
     pub reason: String,
 }
 
+crate::state::state!(Refused { kept: by, reason; });
+
 /// A script that failed. The rule before it took over what it failed at.
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
 pub struct Failure {
@@ -220,7 +222,9 @@ pub struct Failure {
     pub reason: String,
 }
 
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
+crate::state::state!(Failure { kept: name, at, tick, reason; });
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Task {
     /// The load of the crew with this index.

@@ -192,6 +192,7 @@ fn fingerprint_tracks_each_supply_field() {
             pending_output ["production"] => *v += 1,
             choices ["supply"] => v[0][0] = 1,
             released ["supply"] => v.push(Released {
+                edit: 0,
                 tick: 360,
                 orders: vec![(0, 2, 1)],
                 needs: vec![],

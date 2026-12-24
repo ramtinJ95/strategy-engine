@@ -707,7 +707,6 @@ pub(in crate::regions) fn prepare(
         revision,
         preview: None,
         fitted: None,
-        released: false,
     };
     if matches!(action, Action::UndoLayout {}) {
         return Undo::apply(store, sim, nav, revision, prepared);
@@ -922,14 +921,13 @@ pub(in crate::regions) fn prepare(
         }
         return Ok(Update::Preview(preview));
     }
-    if let Some(mut undo) = inverse
+    if let Some(undo) = inverse
         && match &result {
             Ok(Update::Site { .. }) => true,
             Ok(Update::Edit { report, .. }) => report.stranded.is_empty(),
             _ => false,
         }
     {
-        undo.released = stage.released;
         undo.record(store);
     }
     result
@@ -1049,7 +1047,6 @@ pub(in crate::regions) fn hear(
         revision,
         preview: None,
         fitted: None,
-        released: false,
     };
     let map = stage.map(sim, store);
     valley::hear(hearing, &stage, map)
@@ -1062,8 +1059,6 @@ struct Stage<'a> {
     revision: i64,
     preview: Option<Box<SitePreview>>,
     fitted: Option<Navigation>,
-    /// The edit took a building out of the delivery.
-    released: bool,
 }
 
 impl<'a> Stage<'a> {
@@ -1556,14 +1551,15 @@ fn kept(id: &str, why: Bound) -> String {
     }
 }
 
-/// Let a building go from the delivery before its routes are made anew.
-/// Returns whether the delivery had to do with it.
-fn let_go(prepared: &mut Option<Prepared>, id: &str) -> Result<bool, String> {
+/// Let a building go from the delivery before its routes are made anew, for
+/// the edit that comes after so many. Returns whether the delivery had to do
+/// with it.
+fn let_go(prepared: &mut Option<Prepared>, id: &str, edit: usize) -> Result<bool, String> {
     match prepared {
         Some(Prepared {
             trial: Trial::Traffic(t),
             ..
-        }) => t.release(id).map_err(|why| kept(id, why)),
+        }) => t.release(id, edit).map_err(|why| kept(id, why)),
         _ => Ok(false),
     }
 }
@@ -1644,7 +1640,7 @@ fn prepare_edit(
         | Action::ConnectSite { id, .. }
         | Action::RefitSite(RefitSite { id, .. }) = &action
     {
-        stage.released = let_go(&mut prepared, id)?;
+        let_go(&mut prepared, id, store.edits)?;
     }
     let trial = prepared.as_ref().map(|p| &p.trial);
     // Past-fork tails still use their old profiles and save guards.

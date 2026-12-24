@@ -1,115 +1,75 @@
 //! Named saves of a streamed valley. A save holds the plan it runs on by
-//! name, and what play laid on top: the clock, the accepted layout edits
-//! and the delivery with every order given to it. Loading takes them again,
-//! through the same commands, on a copy of the package beside the running
-//! valley, and checks that the outcome is the one that was saved.
+//! name, and the valley as it stands: a load reads it back and plays nothing
+//! again, so it outlives a change of the rules. What of it is kept is said
+//! beside each struct, see `state`, and from `Cache` on down.
 //!
-//! Commands rather than state: a carrier's unfinished leg over a road that
-//! was edited under it, its reservations and its custody all come out of
-//! the rules that made them, not out of a second description of them.
-//! Damage is one of those commands. Planting and scripts have no live state
-//! yet, so no section.
-//!
-//! What people saw is state, like the clock: nothing in a delivery follows
-//! from it, and looking again could tell another machine or a later version
-//! of the game something else.
-use super::{Action, Area, Cache, sightings::Kept, storage};
+//! Still taken again, on a copy of the package beside the running valley, are
+//! the accepted layout edits. What the delivery made of them is state.
+use super::{Action, Area, Cache, storage};
 use crate::{
-    Environment, Trial,
+    Trial,
     fingerprint::{Canonical, Section},
-    people::{Moved, People, PersonId},
+    people::Moved,
     scenario,
     script::Giver,
+    state::{Fields, state},
     traffic::custody::Ordered,
 };
 use glam::DVec2;
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 const KIND: &str = "streamed_valley";
-/// One version for each named section, raised when its data changes. The
-/// first held a person's work as a site alone, and is still read.
-const VERSION: u32 = 2;
-/// Why a delivery from before the last change does not come back.
-const OLDER: &str = "This save's delivery is from an older version of the game";
+/// Raised only when a type changes its shape, and then no older save loads.
+/// A field that is new or gone does not raise it, see `state`.
+const FORMAT: u32 = 1;
 
-/// A delivery as it was played: how it began, and each command it took
-/// with the tick it was accepted on. The next delivery is one of them if
-/// somebody was under way as it began, and its ticks count from there.
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+/// Every order a delivery took, with its tick, and who gave it unless the
+/// player did. A record: nothing plays it again.
+#[derive(Clone, Default)]
 pub(super) struct Played {
-    /// The layout edits in force when it began.
-    #[serde(skip)]
-    layout: Vec<(Action, Moved)>,
-    /// Everyone registered when it began, before its crews were hired.
-    #[serde(skip)]
-    people: People,
-    start: Action,
-    orders: Vec<(u64, Action)>,
-    /// Who gave an order, by its place in `orders`, unless the player did.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    givers: BTreeMap<usize, Giver>,
-    /// Whether a script loaded crews in one of the deliveries before the one
-    /// that runs now.
-    #[serde(skip)]
-    scripted: bool,
+    orders: Vec<(u64, Action, Option<Giver>)>,
 }
 
+state!(Played { kept: orders; });
+
 impl Played {
-    pub fn new(layout: &[(Action, Moved)], people: &People, start: Action) -> Self {
-        Self {
-            layout: layout.to_vec(),
-            people: people.clone(),
-            start,
-            orders: Vec::new(),
-            givers: BTreeMap::new(),
-            scripted: false,
-        }
-    }
-
-    /// The next delivery, on the tick of the one before that whoever is under
-    /// way goes on from.
-    pub fn go_on(&mut self, tick: u64, start: Action, by: Option<Giver>, scripted: bool) {
-        self.scripted |= scripted;
-        self.order(tick, start, by);
-    }
-
     pub fn order(&mut self, tick: u64, order: Action, by: Option<Giver>) {
-        if let Some(by) = by {
-            self.givers.insert(self.orders.len(), by);
-        }
-        self.orders.push((tick, order));
+        self.orders.push((tick, order, by));
     }
 
-    /// What the delivery that runs now took.
     pub fn orders(&self) -> impl DoubleEndedIterator<Item = Ordered<'_>> {
-        let began = |(_, order): &(u64, Action)| matches!(order, Action::Supply { .. });
-        let first = self.orders.iter().rposition(began).map_or(0, |n| n + 1);
-        (self.orders.iter().enumerate().skip(first)).map(|(n, (tick, order))| Ordered {
+        (self.orders.iter()).map(|(tick, order, by)| Ordered {
             tick: *tick,
             order,
-            by: self.givers.get(&n),
+            by: by.as_ref(),
         })
     }
 }
 
+/// What a save runs on, and what wrote it. It never holds the land itself.
 #[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Delivery {
-    tick: u64,
-    played: Played,
-}
-
-/// What a save runs on. It never holds the land itself.
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Plan {
+struct Header {
     kind: String,
+    /// None in a save from when it was a log of orders.
+    format: Option<u32>,
+    /// The engine that wrote it, for messages and reports. A load never
+    /// compares it.
+    #[serde(default)]
+    engine: String,
     plan: String,
     seed: u32,
+}
+
+/// This engine's version and when it was built, in seconds since 1970.
+fn engine() -> String {
+    let built = std::env::current_exe().and_then(|exe| exe.metadata()?.modified());
+    let since = built
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+    let version = env!("CARGO_PKG_VERSION");
+    since.map_or(version.into(), |at| format!("{version}+{}", at.as_secs()))
 }
 
 /// What was saved or loaded, and the plan it runs on.
@@ -172,77 +132,12 @@ pub(super) fn retake<'a, S: Retake>(
     Ok(())
 }
 
-fn play_to<S: Retake>(next: &mut S, tick: u64) -> Result<(), String> {
-    loop {
-        let now = next.as_mut().trial_tick().ok_or("its delivery ended")?;
-        if now == tick {
-            return Ok(());
-        }
-        let ticks = tick.saturating_sub(now).min(3600) as u32;
-        next.take(Action::Step { ticks })?;
-        if next.as_mut().trial_tick() == Some(now) {
-            return Err(format!("its delivery is at tick {now}, not {tick}"));
-        }
-    }
-}
-
-fn play<S: Retake>(
-    next: &mut S,
-    layout: Vec<(Action, Moved)>,
-    people: Option<People>,
-    delivery: Option<Delivery>,
-) -> Result<(), String> {
-    retake(next, layout.iter().map(|(edit, _)| edit))?;
-    // Not what the layout alone would register: who is registered already
-    // depends on all that was ever built and hired here.
-    if let Some(people) = people {
-        next.as_mut().populate(people, layout)?;
-    }
-    if let Some(Delivery { tick, played }) = delivery {
-        next.take(played.start)?;
-        for (n, (at, order)) in played.orders.into_iter().enumerate() {
-            play_to(next, at)?;
-            next.as_mut().giver = played.givers.get(&n).cloned();
-            let taken = next.take(order);
-            next.as_mut().giver = None;
-            taken?;
-        }
-        play_to(next, tick)?;
-    }
-    Ok(())
-}
-
-fn section(data: impl Serialize) -> Result<Value, String> {
-    let data = serde_json::to_value(data).map_err(|e| e.to_string())?;
-    Ok(serde_json::json!({ "version": VERSION, "data": data }))
-}
-
-fn read<T: DeserializeOwned>(sections: &mut Map<String, Value>, name: &str) -> Result<T, String> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Versioned {
-        version: u32,
-        data: Value,
-    }
-    let value = sections
-        .remove(name)
-        .ok_or_else(|| format!("This save has no {name}"))?;
-    let bad = |e| format!("This save's {name} cannot be read: {e}");
-    let found: Versioned = serde_json::from_value(value).map_err(bad)?;
-    if !(1..=VERSION).contains(&found.version) {
-        return Err(format!(
-            "This save's {name} is from another version of the game"
-        ));
-    }
-    serde_json::from_value(found.data).map_err(bad)
-}
-
 impl Cache {
     pub(super) fn trial_tick(&self) -> Option<u64> {
         Some(self.prepared.as_ref()?.trial.tick())
     }
 
-    fn plan(&self) -> Result<Plan, String> {
+    fn plan(&self) -> Result<Header, String> {
         let (recipe, scene) = &self.source;
         // The land by what it is: an edit that is undone lays the same land
         // over its recipe again, and is the same plan.
@@ -257,53 +152,13 @@ impl Cache {
         recipe.feed(&mut plan);
         plan.blob(&serde_json::to_vec(&(self.land, bench, scene)).map_err(|e| e.to_string())?);
         plan.blob(&serde_json::to_vec(&self.persisted).map_err(|e| e.to_string())?);
-        Ok(Plan {
+        Ok(Header {
             kind: KIND.into(),
+            format: Some(FORMAT),
+            engine: engine(),
             plan: plan.finish(),
             seed: self.land.map_or(recipe.seed, |(relief, _)| relief.seed),
         })
-    }
-
-    /// A digest of each part of the outcome: the layout as routed, and
-    /// every section of the delivery's own fingerprint.
-    fn outcome(&self, plan: &str) -> Result<BTreeMap<String, String>, String> {
-        let nav = self.worker.navigation()?;
-        let mut layout = Section::new("valley/layout");
-        for part in [
-            serde_json::to_vec(&(nav.layout(), &nav.pinned, &nav.closed)),
-            serde_json::to_vec(
-                &nav.passages
-                    .values()
-                    .map(|gate| &**gate)
-                    .collect::<Vec<_>>(),
-            ),
-        ] {
-            layout.blob(&part.map_err(|e| e.to_string())?);
-        }
-        if !nav.props.is_empty() {
-            layout.blob(&serde_json::to_vec(&nav.props).map_err(|e| e.to_string())?);
-        }
-        for (id, door) in &nav.paths {
-            let road = serde_json::to_vec(&door.road).map_err(|e| e.to_string())?;
-            id.feed(&mut layout);
-            door.center.feed(&mut layout);
-            [door.line.0, door.line.1].feed(&mut layout);
-            layout.blob(&road);
-        }
-        let mut people = Section::new("valley/people");
-        self.people.feed(&mut people);
-        (self.edits.iter()).for_each(|(_, moved)| moved.feed(&mut people));
-        let mut parts = BTreeMap::from([
-            ("layout".to_owned(), layout.finish()),
-            ("people".to_owned(), people.finish()),
-        ]);
-        if let Some(Trial::Traffic(t)) = self.prepared.as_ref().map(|p| &p.trial) {
-            let delivery = t.fingerprint_with_plan(plan.to_owned());
-            parts.extend(
-                (delivery.sections.into_iter()).map(|(name, d)| (format!("delivery {name}"), d)),
-            );
-        }
-        Ok(parts)
     }
 
     fn slots(&self) -> Result<&std::path::Path, String> {
@@ -320,11 +175,23 @@ impl Cache {
             .is_ok_and(|dir| dir.join(format!("{slot}.sqlite")).exists())
     }
 
-    /// Whether a script has loaded crews in the delivery that runs.
-    pub(super) fn scripted(&self) -> bool {
-        let trial = self.prepared.as_ref().map(|p| &p.trial);
-        matches!(trial, Some(Trial::Traffic(t))
-            if t.supply.as_ref().is_some_and(|board| board.scripted))
+    /// Whether what a save holds can be played: whoever is named is known, and
+    /// the delivery fits together.
+    fn sound(&self) -> Result<(), String> {
+        let known = |id: &crate::PersonId| self.people.name(id).is_some();
+        if !self.sightings.names_only(known) || !self.sightings.book.fits(self.side) {
+            return Err("its sightings are of people or land it does not know".into());
+        }
+        let Some(t) = self.walked() else {
+            return Ok(());
+        };
+        t.sound()?;
+        let seated: Vec<_> = t.agents.iter().filter_map(|a| a.person.as_ref()).collect();
+        let once: std::collections::BTreeSet<_> = seated.iter().collect();
+        if once.len() != seated.len() || !seated.into_iter().all(known) {
+            return Err("its delivery has a seat for nobody, or two for one".into());
+        }
+        Ok(())
     }
 
     pub(crate) fn save_slot(&mut self, slot: &str) -> Result<SlotReport, String> {
@@ -334,43 +201,25 @@ impl Cache {
                 "This session has written changes into its package; open it again to save".into(),
             );
         }
-        // Played back on the built-in rule, a scripted delivery would go
-        // another way, and a save has no place for the script yet.
-        if self.scripted() {
-            return Err("A script has loaded crews in this delivery, and saves do not keep scripts yet · Clear it to save".into());
-        }
-        if self.played.as_ref().is_some_and(|played| played.scripted) {
-            return Err("People set out while a script loaded the crews, and saves do not keep scripts yet · Once everyone has arrived, start or end a delivery, then save".into());
-        }
+        // Whatever is still awaited comes first.
+        self.hear_out(None)?;
+        self.await_look()?;
         if !self.slot.built_in() {
             return Err("Saves do not keep scripts yet · Use the built-in rule to save".into());
         }
-        let delivery = match (&self.prepared, &self.played) {
-            (None, _) => None,
-            (Some(p), Some(played)) => Some(Delivery {
-                tick: p.trial.tick(),
-                played: played.clone(),
-            }),
-            (Some(_), None) => return Err("A solo walk is not saved; clear it first".into()),
-        };
-        let sightings = section(self.keep()?)?;
-        let plan = self.plan()?;
-        let layout = delivery.as_ref().map_or(&self.edits, |d| &d.played.layout);
-        let people = delivery.as_ref().map_or(&self.people, |d| &d.played.people);
-        let mut sections = serde_json::json!({
-            "people": section(people)?,
-            "names": section(self.people.names())?,
-            "clock": section(self.environment)?,
-            "layout": section(layout)?,
-            "delivery": section(&delivery)?,
-            "sightings": sightings,
-            "outcome": section(self.outcome(&plan.plan)?)?,
-        });
-        // What is played again starts after a delivery that took them out.
-        if !self.parted.is_empty() {
-            sections["parted"] = section(&self.parted)?;
+        if let Some(Trial::Solo(_)) = self.trial() {
+            return Err("A solo walk is not saved; clear it first".into());
         }
-        let payload = serde_json::to_vec(&sections).map_err(|e| e.to_string())?;
+        let bad = |e| format!("This valley cannot be saved as it stands: {e}");
+        self.sound().map_err(bad)?;
+        let plan = self.plan()?;
+        let bytes = |state: Value| serde_json::to_vec(&state).map_err(|e| e.to_string());
+        let payload = bytes(self.write_state().map_err(bad)?)?;
+        // The slot keeps what it had unless this reads back as it was written.
+        let again = serde_json::from_slice(&payload).map_err(|e| bad(e.to_string()))?;
+        if bytes(self.write_again(again).map_err(bad)?)? != payload {
+            return Err(bad("it does not read back as it was written".into()));
+        }
         let manifest = serde_json::to_string(&plan).map_err(|e| e.to_string())?;
         Ok(SlotReport {
             written: scenario::store(&dir, slot, &manifest, &payload)?,
@@ -394,10 +243,22 @@ impl Cache {
         let dir = self.slots()?.to_owned();
         let (written, manifest, payload) = scenario::fetch(&dir, slot)?;
         let here = self.plan()?;
-        let saved: Plan = serde_json::from_str(&manifest)
+        let saved: Header = serde_json::from_str(&manifest)
             .ok()
-            .filter(|saved: &Plan| saved.kind == KIND)
+            .filter(|saved: &Header| saved.kind == KIND)
             .ok_or("This slot does not hold a save of a valley")?;
+        match saved.format {
+            Some(FORMAT) => {}
+            Some(format) if format > FORMAT => {
+                return Err(format!(
+                    "This save is from a newer version of the game: {}",
+                    saved.engine
+                ));
+            }
+            _ => {
+                return Err("This save is from an older version of the game, which kept a valley as the orders given in it. It no longer loads".into());
+            }
+        }
         if saved.seed != here.seed {
             return Err(format!(
                 "This save is of another valley: its seed is {}, this one's is {}",
@@ -406,53 +267,15 @@ impl Cache {
         }
         if saved.plan != here.plan {
             return Err(
-                "This save is from another version of this valley: the game, its land or its roads have changed since".into(),
+                "This save is from another version of this valley: its land or its roads have changed since".into(),
             );
         }
-        let mut sections: Map<String, Value> =
-            serde_json::from_slice(&payload).map_err(|e| format!("This save is damaged: {e}"))?;
-        let clock: Environment = read(&mut sections, "clock")?;
-        let outcome: BTreeMap<String, String> = read(&mut sections, "outcome")?;
-        let older = (sections.get("people")).is_none_or(|p| p["version"] != VERSION);
-        // A save from before there was a register makes one as it loads.
-        let people: Option<People> = (sections.contains_key("people"))
-            .then(|| read(&mut sections, "people"))
-            .transpose()?;
-        let names: BTreeMap<PersonId, String> = (sections.contains_key("names"))
-            .then(|| read(&mut sections, "names"))
-            .transpose()?
-            .unwrap_or_default();
-        let parted = (sections.contains_key("parted"))
-            .then(|| read(&mut sections, "parted"))
-            .transpose()?
-            .unwrap_or_default();
-        let named = people.is_some();
-        let layout = if named {
-            read(&mut sections, "layout")?
-        } else {
-            let edits: Vec<Action> = read(&mut sections, "layout")?;
-            edits.into_iter().map(|e| (e, Moved::default())).collect()
-        };
-        // Before there was a register, orders went to carriers by number, and
-        // those are nobody now.
-        let delivery: Option<Delivery> =
-            (read(&mut sections, "delivery")).map_err(|e| if older { OLDER.into() } else { e })?;
-        let older = older && delivery.is_some();
-        // A valley from before it had a time of its own knows of nobody.
-        let kept = if sections.contains_key("sightings") {
-            read(&mut sections, "sightings")?
-        } else {
-            let tick = delivery.as_ref().map(|d| d.tick);
-            Kept::from_delivery(tick, clock)
-        };
-        if !kept.fits(self.side) {
-            return Err("This save's sightings are of other land".into());
-        }
-        if let Some(name) = sections.keys().next() {
-            return Err(format!(
-                "This save holds {name}, which this version of the game cannot restore"
-            ));
-        }
+        let by = saved.engine;
+        let damaged = move |e| format!("This save cannot be read here: {e} (written by {by})");
+        let state: Value = serde_json::from_slice(&payload).map_err(|e| damaged(e.to_string()))?;
+        let edits: Vec<(Action, Moved)> = (Fields::of(state.clone()))
+            .and_then(|mut all| all.take("edits", None))
+            .map_err(&damaged)?;
         let scratch = storage::Temporary::new().map_err(|e| e.to_string())?;
         let path = scratch.0.join("regions.sqlite");
         let copied = self.worker.copy(path.clone())?;
@@ -465,43 +288,12 @@ impl Cache {
             cache.scratch = Some(scratch);
             cache.navigation_enabled = true;
             cache.saves = Some(dir);
-            // What people saw comes from the save, whatever they would see now.
-            cache.sightings.asleep = true;
             let mut next = S::over(cache);
-            play(&mut next, layout, people, delivery).map_err(|e| {
-                if older {
-                    OLDER.into()
-                } else {
-                    format!("This save no longer plays out here: {e}")
-                }
-            })?;
+            retake(&mut next, edits.iter().map(|(edit, _)| edit))
+                .map_err(|e| format!("This save no longer fits here: {e}"))?;
             let cache = next.as_mut();
-            cache.people.restore_names(names, cache.source.0.seed);
-            cache.environment = clock;
-            cache.parted = parted;
-            if !kept.names_only(|id| cache.people.name(id).is_some()) {
-                return Err("This save's sightings are of people it does not know".into());
-            }
-            cache.put_back(kept);
-            let mut now = cache.outcome(&here.plan)?;
-            if !named {
-                now.retain(|part, _| part != "people" && part != "delivery people");
-            }
-            if now != outcome && older {
-                return Err(OLDER.into());
-            }
-            if now != outcome {
-                let part = (outcome.iter().chain(&now))
-                    .find(|(name, _)| outcome.get(*name) != now.get(*name))
-                    .map_or("outcome", |(name, _)| name);
-                // Its orders are read, but people or goods move otherwise now.
-                if part.starts_with("delivery") {
-                    return Err(OLDER.into());
-                }
-                return Err(format!(
-                    "This save plays out differently in this version of the game: its {part}"
-                ));
-            }
+            cache.read_state(state).map_err(&damaged)?;
+            cache.sound().map_err(&damaged)?;
             if let Some((at, pins)) = view {
                 let around = Area::around(at, [DVec2::ZERO; 2]);
                 cache.focus(at, pins.into_iter().collect(), around, None)?;
@@ -511,7 +303,7 @@ impl Cache {
                 plan: here.plan,
                 seed: here.seed,
                 tick: cache.trial_tick(),
-                minute: clock.minute(),
+                minute: cache.environment.minute(),
                 written,
             };
             Ok((next, report))

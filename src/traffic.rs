@@ -16,6 +16,7 @@ mod loose;
 mod migration;
 mod priority;
 pub(crate) mod recall;
+mod sound;
 mod space;
 mod stand;
 use stand::Member;
@@ -33,6 +34,7 @@ use crate::{
     kit::vehicles::VEHICLES,
     people::{At, PersonId},
     render::{Frame, Load, Rigid, Walker},
+    state::state,
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
 pub(crate) use migration::Kept;
@@ -179,6 +181,14 @@ struct Lane {
     #[serde(skip)]
     ready_at: u64,
 }
+
+state!(plain Cargo, Flow, State, TrafficStatus);
+state!(Manifest { kept: at_source, carried, delivered; });
+state!(Lane {
+    kept: flow, leg, reverse, tails, active, delivery, yield_to, yield_walker, held, detour,
+        manifest, trip, returning, started_at, arrived, ready_at;
+    made: level_names = Vec::new();
+});
 
 pub(crate) fn loaded_approach<'a>(
     read: impl crate::motion::Reads<'a>,
@@ -395,6 +405,12 @@ pub(crate) struct Leg {
     #[serde(skip)]
     trails: Vec<Trail>,
 }
+
+// An older layout's leg is not on any road of this one, so its line is kept.
+state!(Leg {
+    kept: forecast;
+    made: bounds, corridor, offsets, trails by Leg::along(forecast);
+});
 
 // A towed axle is pulled by a rigid bar: each step it moves straight
 // toward the grip until it is the hitch away again, so it cuts corners
@@ -627,8 +643,12 @@ impl Leg {
     }
 
     fn compiled(forecast: Motion) -> Arc<Self> {
+        Arc::new(Self::along(forecast).expect("a way has a start"))
+    }
+
+    fn along(forecast: Motion) -> Result<Self, String> {
         let mut offsets = vec![0.];
-        let start = forecast.points[0];
+        let start = *forecast.points.first().ok_or("is no way")?;
         let mut bounds = (start, start);
         for pair in forecast.points.windows(2) {
             bounds.0 = bounds.0.min(pair[1]);
@@ -643,7 +663,7 @@ impl Leg {
             trails: Vec::new(),
         };
         leg.trails = leg.trails();
-        Arc::new(leg)
+        Ok(leg)
     }
 
     // One trail per stretch of a vehicle's road kind.
@@ -886,6 +906,11 @@ pub struct Agent {
     pub person: Option<PersonId>,
 }
 
+state!(Agent {
+    kept: kind, lane, release, state, position, level, wait_ticks, arrived_at, task, elapsed,
+        next, tail, off, recall, walk, called, person;
+});
+
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrafficStatus {
@@ -955,6 +980,15 @@ pub struct Traffic {
     task_workers_last_tick: u32,
 }
 
+state!(Traffic {
+    kept: tick, supply, custody, distance, status, arrived, agents, work, lanes;
+    made: districts = Districts::again(&lanes, agents.len())?,
+        pool = space::pool(agents.len(), work.is_some() || supply.is_some())?,
+        workers_last_tick = 0,
+        task_workers_last_tick = 0;
+    then: Traffic::settled;
+});
+
 // A viewer reset resumes a cloned trial. String::clone does not preserve
 // the spare capacity needed at the next leg change.
 impl Clone for Traffic {
@@ -980,6 +1014,14 @@ impl Clone for Traffic {
 }
 
 impl Traffic {
+    /// What follows from everyone's place, for a delivery that was put back.
+    fn settled(&mut self) -> Result<(), String> {
+        self.sound()?;
+        self.reserve_names();
+        self.settle_roads();
+        Ok(())
+    }
+
     fn reserve_names(&mut self) {
         let mut people = self.agents.as_mut_slice();
         for lane in &mut self.lanes {
