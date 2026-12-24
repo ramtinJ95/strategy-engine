@@ -2781,7 +2781,13 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
         match shot {
             1 => {
                 assert!(frame.view.playing && !change.closed);
-                assert_eq!(change.stranded[0].tickets.len(), 2);
+                // The grain has a way round. Only somebody on foot to work,
+                // whose stretch that way would cross, has to pass first.
+                assert!(!change.stranded.is_empty());
+                for no in &change.stranded {
+                    let walks = |a: &crate::traffic::Agent| a.lane == no.lane && a.walk.is_some();
+                    assert!(no.request.is_none() && t.agents.iter().any(walks), "{no:?}");
+                }
             }
             2 => {
                 assert!(s.evicted > 0 && !frame.view.playing);

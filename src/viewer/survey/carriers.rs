@@ -519,7 +519,7 @@ impl Survey {
         match closed {
             true => format!("{how} · {name} is closed"),
             false if ahead.once => {
-                format!("{how} · {name} was closed · The next trip goes by road")
+                format!("{how} · {name} was closed · The next trip this way goes by road")
             }
             false => format!("{how} · {name} was closed"),
         }

@@ -484,7 +484,8 @@ fn source(
         .filter_map(|(id, door)| Some((known(id)?, door.center.distance(to), id.clone())))
         .collect();
     places.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    let mut cut_off = false;
+    let name = crate::roles::good(good).map_or(good, |g| &g.name);
+    let mut cut_off = None;
     let mut best: Option<((bool, bool), f64, String)> = None;
     for (class, straight, id) in places {
         // No road is shorter than the straight line.
@@ -496,15 +497,16 @@ fn source(
                 best = Some((class, leg.length(), id));
             }
             Ok(_) => {}
-            Err(_) => cut_off = true,
+            Err(why) if why == super::super::TOO_LONG => cut_off = Some(why),
+            Err(_) => {
+                cut_off.get_or_insert(format!("No road there that {name} can be brought by"));
+            }
         }
     }
     best.map(|(.., id)| id).ok_or_else(|| {
-        let name = crate::roles::good(good).map_or(good, |g| &g.name);
-        if cut_off {
-            return format!("No road there that {name} can be brought by");
-        }
-        format!("Nobody here keeps or makes {name} and carries it out")
+        cut_off.unwrap_or(format!(
+            "Nobody here keeps or makes {name} and carries it out"
+        ))
     })
 }
 
