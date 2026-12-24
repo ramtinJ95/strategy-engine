@@ -36,6 +36,27 @@ pub(crate) const LIBRARY: [(&str, &str); 6] = [
     ("stand_to", include_str!("../assets/scripts/stand-to.luau")),
 ];
 
+/// The longest script, in bytes.
+pub(crate) const MAX_SOURCE: usize = 16 << 10;
+/// Why a build without the VM takes no script.
+pub(crate) const NO_SCRIPTS: &str = "this build runs only the built-in rule";
+
+/// The digest of a script's text that names it.
+pub(crate) fn identity(source: &str) -> String {
+    use crate::fingerprint::{Canonical, Section};
+    let mut identity = Section::new("rules");
+    source.feed(&mut identity);
+    identity.finish()
+}
+
+/// The version of the API that scripts are written for, where they run.
+pub(crate) fn api_version() -> Option<u32> {
+    #[cfg(feature = "luau-dispatch")]
+    return Some(crate::dispatch::API);
+    #[cfg(not(feature = "luau-dispatch"))]
+    None
+}
+
 /// A rule to apply.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -423,6 +444,13 @@ impl Slot {
     }
 }
 
+impl From<Option<String>> for Script {
+    /// The rule of a text, or the built-in one where there is none.
+    fn from(source: Option<String>) -> Self {
+        source.map_or(Self::BuiltIn, Self::Source)
+    }
+}
+
 impl Script {
     /// Check the script, try it on the jobs of the delivery it is for, and
     /// make its rule. Takes as long as the checker does, and touches no
@@ -447,7 +475,7 @@ impl Script {
         #[cfg(not(feature = "luau-dispatch"))]
         {
             let _ = (source, jobs);
-            Err("this build runs only the built-in rule".into())
+            Err(NO_SCRIPTS.into())
         }
     }
 }
@@ -578,15 +606,12 @@ impl Dispatcher {
             },
             #[cfg(feature = "luau-dispatch")]
             Self::Luau(draft) => {
-                use crate::fingerprint::{Canonical, Section};
                 let source = draft.source();
                 let named = LIBRARY.iter().find(|s| s.1 == source);
-                let mut identity = Section::new("rules");
-                source.feed(&mut identity);
                 Rule {
                     name: named.map_or("edited", |s| s.0).into(),
                     source: Some(source.into()),
-                    identity: Some(identity.finish()),
+                    identity: Some(identity(source)),
                     tick,
                 }
             }

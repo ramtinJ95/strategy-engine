@@ -72,7 +72,11 @@ fn applying_a_draft_uses_the_same_refusal_in_the_viewer() {
 /// What the default valley shows after each line of a trace.
 #[cfg(feature = "viewer")]
 fn play(lines: &str) -> Vec<Value> {
-    let mut viewer = Viewer::open(None, 4);
+    show(Viewer::open(None, 4), lines)
+}
+
+#[cfg(feature = "viewer")]
+fn show(mut viewer: Viewer, lines: &str) -> Vec<Value> {
     (lines.lines())
         .map(|line| viewer.send(serde_json::from_str(line).unwrap()))
         .collect()
@@ -353,6 +357,104 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
     assert!(delivered("plot4") == Some(2) && delivered("plot5") > Some(0));
 }
 
+/// A new game starts on the rule of its revision. One that has changed since
+/// it was published leaves the valley as it is, a save brings back its own,
+/// and one without a script starts on the built-in rule.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_new_game_starts_on_the_rule_of_its_revision() {
+    let cache = TempDir::new("revisions");
+    let root = cache.0.join("strategy-engine/revisions");
+    let describe = |name: &str, script: Option<&str>| {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("plan.jsonl"),
+            include_str!("../scenes/river.jsonl"),
+        )
+        .unwrap();
+        if let Some(script) = script {
+            fs::write(dir.join("rules.luau"), script).unwrap();
+        }
+        let mut engine = Command::new(ENGINE)
+            .env_remove("STRATEGY_DISPATCH_CHECK")
+            .arg("--scenario")
+            .arg(&root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let ask = json!({"op":"describe_scenario","revision":name});
+        writeln!(engine.stdin.take().unwrap(), "{ask}").unwrap();
+        let reply = engine.wait_with_output().unwrap().stdout;
+        serde_json::from_slice::<Value>(&reply).unwrap()
+    };
+    let one_carrier = include_str!("../assets/scripts/one-carrier.luau");
+    for (name, script) in [
+        ("one-carrier", Some(one_carrier)),
+        ("changed", Some(one_carrier)),
+        ("own-script", Some(&load("return 1"))),
+        ("no-script", None),
+    ] {
+        let manifest = &describe(name, script)["manifest"];
+        assert_eq!(manifest["script"].is_object(), script.is_some());
+        fs::write(root.join(name).join("manifest.json"), manifest.to_string()).unwrap();
+    }
+    fs::write(root.join("changed/rules.luau"), load("return 1")).unwrap();
+    // The strict checker has its say before anything is published.
+    let refused = describe("broken", Some(&load("return job.last_eligible")));
+    assert!(refused["error"].is_string(), "{refused}");
+
+    let viewer = Viewer::with(None, 4, |engine| {
+        engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
+    });
+    let trace = include_str!("traces/live-revision.jsonl");
+    let frames = show(viewer, trace);
+    let after = |what: &str| {
+        let line = trace.lines().position(|line| line.contains(what)).unwrap();
+        line + 1
+    };
+    let rule = |f: &Value| {
+        let script = &f["script"];
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        let began = &script["began"];
+        (
+            text(began.get("revision").unwrap_or(&began["save"])),
+            text(&script["running"]["name"]),
+            script["as_began"] == true,
+        )
+    };
+    let on = |revision: &str, rule: &str, own| (revision.to_owned(), rule.to_owned(), own);
+    assert_eq!(rule(&frames[0]), on("Riverside Valley", "built_in", true));
+    let scripted = after(r#""revision":"one-carrier""#);
+    let refused = after(r#""revision":"changed""#);
+    let loaded = after(r#""control":"load""#);
+    let own = on("one-carrier", "one_carrier", true);
+    for f in &frames[scripted..loaded - 1] {
+        assert_eq!(rule(f), own);
+        assert!(f["script"]["running"]["tick"].is_null());
+        let lanes = f["traffic"]["lanes"].as_array().unwrap();
+        assert!(lanes.iter().all(|lane| lane["active"].as_u64() <= Some(1)));
+    }
+    assert!(frames[refused]["editor_error"].is_string());
+    let tick = |f: &Value| f["traffic"]["tick"].as_u64().unwrap();
+    assert!(tick(&frames[refused + 1]) > tick(&frames[refused - 2]));
+    assert_eq!(rule(&frames[loaded]), on("Slot 1", "built_in", true));
+    // The heading names the save too, not the game played before it.
+    let headed = frames[after(r#""key":"F4""#)]["labels"].as_array().unwrap();
+    assert!(headed.iter().any(|l| l[0] == "Slot 1"));
+    let started = after(r#""label":"Start no-script""#);
+    assert_eq!(rule(&frames[started]), on("no-script", "built_in", true));
+    // A script of its own goes by the name of its revision and can be read.
+    let last = frames.last().unwrap();
+    assert!(last["editor_error"].is_null());
+    assert_eq!(rule(last), on("own-script", "edited", true));
+    let labels = last["labels"].as_array().unwrap();
+    let shown = |what: &str| labels.iter().any(|l| l[0].as_str().unwrap().contains(what));
+    assert!(shown("own-script") && shown("return 1") && !shown("Edited"));
+}
+
 /// The built viewer, offscreen.
 #[cfg(feature = "viewer")]
 struct Viewer {
@@ -363,7 +465,13 @@ struct Viewer {
 #[cfg(feature = "viewer")]
 impl Viewer {
     fn open(file: Option<&Path>, hz: u32) -> Self {
-        let mut child = Command::new(ENGINE)
+        Self::with(file, hz, |_| ())
+    }
+
+    fn with(file: Option<&Path>, hz: u32, set: impl FnOnce(&mut Command)) -> Self {
+        let mut engine = Command::new(ENGINE);
+        set(&mut engine);
+        let mut child = engine
             .env_remove("STRATEGY_DISPATCH_CHECK")
             .env("STRATEGY_DRIVE_HZ", hz.to_string())
             .arg("--drive")
