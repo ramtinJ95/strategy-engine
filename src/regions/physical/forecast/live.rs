@@ -22,9 +22,12 @@ mod bend;
 mod plots;
 pub(super) mod strike;
 mod undo;
+mod valley;
 mod ways;
 use plots::Plots;
 pub(in crate::regions) use undo::Undo;
+pub(in crate::regions) use valley::Heard;
+pub(crate) use valley::{Doing, Valley};
 
 const MAX_PARCEL: f64 = 6.;
 const ROAD_PAD: f64 = crate::MAX_BAKED_PARCEL * 0.5
@@ -788,52 +791,15 @@ pub(in crate::regions) fn prepare(
         };
         let mut map = stage.map(sim, store);
         map.owners = (*prepared.owners).clone();
-        let seat = |t: &crate::traffic::Traffic, id| {
-            let seat = (t.seat(id)).ok_or_else(|| format!("{id} has no work in this delivery"))?;
-            if t.agents[seat].fallen.is_some() {
-                return Err(format!("{id} has fallen"));
-            }
-            Ok(seat)
-        };
-        // Each says what became of it once the trial is whole again.
-        let done: Box<dyn FnOnce(Prepared) -> Update> = match action {
-            Action::Duty { resident, on } => {
-                let seat = seat(t, &resident)?;
-                let duty = t.duty(seat, on, &mut map)?;
-                t.hold(seat);
-                Box::new(|p| Update::Duty(p, duty))
-            }
-            Action::Send { resident, to } => {
-                let seat = seat(t, &resident)?;
-                let sent = t.send(seat, to, &mut map)?;
-                t.hold(seat);
-                Box::new(|p| Update::Send(p, sent))
-            }
-            Action::PutPerson { kind, at } => {
-                let at = t.put(kind, at, &mut map)?;
-                Box::new(move |p| Update::Put(p, at))
-            }
-            Action::Strike { resident, target } => {
-                let order = map.strike(t, seat(t, &resident)?, target)?;
-                Box::new(|p| Update::Strike(p, order))
-            }
-            Action::Follow { seat } => {
-                let found = map.reach_for(t, seat).is_ok();
-                t.sought(seat, found);
-                map.cost.visits = 0;
-                Box::new(Update::Moved)
-            }
-            Action::StandClear { id } => {
-                map.stand_clear(t, &id)?;
-                Box::new(Update::Moved)
-            }
-            _ => unreachable!("an order to one person"),
-        };
-        if map.cost.visits == super::VISITS {
-            return Err("forecast exceeds page budget".into());
-        }
+        let given = carrier_order(t, &mut map, &action)?;
         prepared.owners = map.owners.into();
-        return Ok(done(prepared));
+        return Ok(match given {
+            Given::Duty(duty) => Update::Duty(prepared, duty),
+            Given::Send(sent) => Update::Send(prepared, sent),
+            Given::Put(at) => Update::Put(prepared, at),
+            Given::Strike(order) => Update::Strike(prepared, order),
+            Given::Moved => Update::Moved(prepared),
+        });
     }
     if let Action::PreviewRoadWidth { id, width } = action {
         let edit = Action::RoadWidth {
@@ -957,6 +923,91 @@ pub(in crate::regions) fn prepare(
         undo.record(store);
     }
     result
+}
+
+/// What became of an order to one person.
+enum Given {
+    Duty(crate::traffic::recall::Duty),
+    Send(crate::traffic::walk::Sent),
+    /// Somebody new on the ground, and where.
+    Put(crate::motion::End),
+    Strike(crate::traffic::strike::Order),
+    /// Whoever had to, by themselves.
+    Moved,
+}
+
+/// Take an order to one person, whoever gives it.
+fn carrier_order(
+    t: &mut crate::traffic::Traffic,
+    map: &mut Map<'_>,
+    order: &Action,
+) -> Result<Given, String> {
+    let seat = |t: &crate::traffic::Traffic, id| {
+        let seat = (t.seat(id)).ok_or_else(|| format!("{id} has no work in this delivery"))?;
+        if t.agents[seat].fallen.is_some() {
+            return Err(format!("{id} has fallen"));
+        }
+        Ok(seat)
+    };
+    let given = match order {
+        // Either one ends an order to strike.
+        Action::Duty { resident, on } => {
+            let seat = seat(t, resident)?;
+            let duty = t.duty(seat, *on, map)?;
+            t.hold(seat);
+            Given::Duty(duty)
+        }
+        Action::Send { resident, to } => {
+            let seat = seat(t, resident)?;
+            let sent = t.send(seat, to.clone(), map)?;
+            t.hold(seat);
+            Given::Send(sent)
+        }
+        Action::Strike { resident, target } => {
+            Given::Strike(map.strike(t, seat(t, resident)?, target.clone())?)
+        }
+        Action::Follow { seat } => {
+            let found = map.reach_for(t, *seat).is_ok();
+            t.sought(*seat, found);
+            map.cost.visits = 0;
+            Given::Moved
+        }
+        Action::StandClear { id } => {
+            map.stand_clear(t, id)?;
+            Given::Moved
+        }
+        Action::PutPerson { kind, at } => Given::Put(t.put(*kind, *at, map)?),
+        _ => unreachable!("an order to one person"),
+    };
+    if map.cost.visits == super::VISITS {
+        return Err("forecast exceeds page budget".into());
+    }
+    Ok(given)
+}
+
+/// Let the rule hear what the last tick brought.
+#[expect(clippy::too_many_arguments, reason = "all that the worker holds")]
+pub(in crate::regions) fn hear(
+    news: &[crate::script::News],
+    slot: crate::script::Slot,
+    prepared: Prepared,
+    people: &crate::people::People,
+    sim: &mut Simulation,
+    store: &Store,
+    nav: &std::sync::Arc<Navigation>,
+    header: &Header,
+    revision: i64,
+) -> Result<Heard, String> {
+    super::Closed::keep(&mut sim.closed, nav, revision);
+    let stage = Stage {
+        nav,
+        header,
+        revision,
+        preview: None,
+        fitted: None,
+    };
+    let map = stage.map(sim, store);
+    valley::hear(news, slot, prepared, people, &stage, map)
 }
 
 struct Stage<'a> {

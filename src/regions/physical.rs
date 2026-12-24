@@ -22,7 +22,10 @@ pub use crossing::{CrossingStream, import_crossing};
 mod forecast;
 mod ground;
 pub use forecast::Forecast;
-pub(super) use forecast::live::{Broken, RoadChange, SiteChange, Undo, Update, prepare};
+pub(super) use forecast::live::{
+    Broken, Heard, RoadChange, SiteChange, Undo, Update, hear, prepare,
+};
+pub(crate) use forecast::live::{Doing, Valley};
 pub(super) use forecast::{Folk, Request, Walks, probe_props, stands::tile};
 #[cfg(test)]
 mod tests;
@@ -303,6 +306,11 @@ pub(super) struct Simulation {
     ground: Option<Option<Arc<crate::terrain::Field>>>,
     /// Where people can stand, as far as anyone has asked.
     tracts: Option<ground::Tracts>,
+    /// Where there is no way in the published layout, as far as a rule asked.
+    closed: Option<forecast::Closed>,
+    /// How many searches for a way went through all the land they can reach.
+    #[cfg(test)]
+    floods: usize,
     /// What the published layout's regions paint.
     pub(super) laid: Arc<Laid>,
 }
@@ -317,6 +325,9 @@ impl Simulation {
             stats: Stats::default(),
             ground: None,
             tracts: None,
+            closed: None,
+            #[cfg(test)]
+            floods: 0,
             laid: Arc::new(Laid {
                 roads: header.roads.clone(),
                 ..Laid::default()

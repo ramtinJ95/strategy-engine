@@ -1,0 +1,24 @@
+{"op":"settle"}
+{"op":"control","control":"speed","rate":0}
+{"op":"control","control":"go_to","place":"Bridge"}
+{"op":"settle"}
+{"op":"control","control":"lay_wall","points":[[107,-80],[107,-74],[107,-58]],"openings":[[107,-70]],"kit":"palisade"}
+{"op":"settle"}
+{"op":"control","control":"gate","id":"wall1-gate1","action":"close"}
+{"op":"settle"}
+{"op":"control","control":"apply_script","script":{"source":"--!strict\n-- As slow as a script can be: five people, and no way for any of them.\nreturn {\n\tversion = 1,\n\tevery = 600,\n\ttick = function(event, ask, order)\n\t\tlocal asked = 0\n\t\tfor _, one in ask.people() do\n\t\t\tif asked < 5 and ask.way(one.id, 98, -68).refusal then\n\t\t\t\tasked += 1\n\t\t\tend\n\t\tend\n\t\torder.reorder(0, asked)\n\tend,\n}\n"}}
+{"op":"settle"}
+{"op":"window_pace","on":true}
+{"op":"control","control":"speed","rate":4}
+{"op":"wait_for","until":{"state":"hearing","ms":0},"max_frames":1200}
+{"op":"control","control":"duty","carrier":"plot12.1","on":false}
+{"op":"key","key":"W","hold":3}
+{"op":"wait_for","until":{"state":"hearing","ms":100},"max_frames":1200}
+{"op":"capture"}
+{"op":"wait_for","until":{"state":"heard"},"max_frames":1200}
+{"op":"control","control":"speed","rate":0}
+{"op":"settle"}
+{"op":"key","key":"F4"}
+{"op":"key","key":"F7"}
+{"op":"settle"}
+{"op":"capture"}

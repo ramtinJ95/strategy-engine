@@ -9,7 +9,7 @@
 use super::{
     Agent, Lane, Leg, State, Traffic, TrafficStatus, gap, priority, recall::SIDESTEP, stand::Stand,
 };
-use crate::{Kind, motion::End, people::PersonId};
+use crate::{Kind, motion::End, people::PersonId, regions::Doing};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -122,7 +122,7 @@ pub struct Walk {
     #[serde(skip)]
     pub(super) goal: End,
     #[serde(skip)]
-    pub(super) way: Way,
+    pub(crate) way: Way,
     #[serde(skip)]
     pub(super) elapsed: u64,
     #[serde(skip)]
@@ -370,6 +370,10 @@ impl Way {
     /// Where there is room to step aside at this tick.
     fn room_at(&self, tick: u64) -> Option<DVec3> {
         self.room.iter().find(|r| r.0 == tick).map(|r| r.1)
+    }
+
+    pub(crate) fn metres(&self) -> f64 {
+        self.leg.forecast.distance
     }
 
     /// Of someone who stands here and came from nowhere.
@@ -981,6 +985,37 @@ impl Traffic {
         })
     }
 
+    /// Where someone out alone would set out from if they were sent on now:
+    /// from where they stand or are on the road, or from the end of the path
+    /// or the crossing they are on.
+    pub(crate) fn sets_out_from(&self, id: usize) -> Option<End> {
+        let walk = self.agents[id].alone()?;
+        Some(if walk.on_road() && walk.aside.is_none() {
+            End::Here(walk.way.leg.point(walk.travelled()).0.xz())
+        } else if walk.phase == Phase::Walks {
+            walk.stretch_end()
+        } else {
+            walk.here().clone()
+        })
+    }
+
+    /// What someone with a seat is about.
+    pub(crate) fn doing(&self, id: usize) -> Result<Doing, String> {
+        let r = self.resident(id)?;
+        let walk = r.agent.walk.as_ref().filter(|w| w.phase != Phase::Pending);
+        Ok(match walk {
+            Some(walk) if walk.barred => Doing::Stopped,
+            Some(walk) if walk.phase == Phase::Stands => Doing::Waiting,
+            Some(_) => Doing::Walking,
+            None if r.carrying => Doing::Carrying,
+            None => match self.works_on(id) {
+                Some(job) if job.batch.is_some() => Doing::Working,
+                None if r.agent.state != State::Idle => Doing::Working,
+                _ => Doing::Idle,
+            },
+        })
+    }
+
     /// Before the first tick: whoever has their work at a building and lives
     /// in another sets out from home. Those without a house are there.
     pub(crate) fn come_to_work(
@@ -1166,18 +1201,31 @@ impl Traffic {
         to: &End,
         ways: &mut impl Ways,
     ) -> Result<Way, String> {
-        let kind = self.agents[id].kind;
+        self.way_of(self.agents[id].kind, id, [from, to], ways)
+    }
+
+    /// The same for someone of this kind, who may have no seat here.
+    pub(crate) fn way_of(
+        &self,
+        kind: Kind,
+        id: usize,
+        [from, to]: [&End; 2],
+        ways: &mut impl Ways,
+    ) -> Result<Way, String> {
         let mut claims = self.claims(id);
         let mut found = ways.way(kind, from, to, &claims);
         // Those who only pass are gone soon, and those who let someone by a
         // little later.
         for aside in [true, false] {
             if found.is_err() {
-                claims.spots = (self.agents.iter().enumerate())
+                let stay: Vec<_> = (self.agents.iter().enumerate())
                     .filter(|(who, _)| *who != id)
                     .flat_map(|(_, a)| a.stays().chain(a.waits_aside().filter(|_| aside)))
                     .collect();
-                found = ways.way(kind, from, to, &claims).or(found);
+                if stay != claims.spots {
+                    claims.spots = stay;
+                    found = ways.way(kind, from, to, &claims).or(found);
+                }
             }
         }
         found.map_err(|e| {
@@ -1332,7 +1380,7 @@ impl Traffic {
     }
 
     /// What everyone but this one needs of the ground.
-    pub(super) fn claims(&self, id: usize) -> Claims {
+    pub(crate) fn claims(&self, id: usize) -> Claims {
         let others = (0..self.agents.len()).filter(|&who| who != id);
         Claims {
             spots: self.claimed(id).collect(),

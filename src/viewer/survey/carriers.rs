@@ -331,7 +331,7 @@ impl Survey {
 
     /// The click that sent someone has its answer.
     pub(super) fn check_order(&mut self) {
-        if self.ordered && !self.live.preparing() {
+        if self.ordered && !self.live.answering() {
             self.ordered = false;
             if self.live.error.is_none() {
                 self.stop_sending();
@@ -349,6 +349,12 @@ impl Survey {
     /// What a carrier's card says, a label and its text on each row.
     fn carrier_facts(&self, id: usize) -> Option<Vec<(&'static str, String)>> {
         let mut facts = self.errand(id)?;
+        let agent = &self.live.cache.delivery()?.agents[id];
+        if (agent.off || agent.walk.is_some())
+            && let Some(by) = self.told_by(self.person(id)?)
+        {
+            facts.push(("Told by", by));
+        }
         let person = self.live.cache.person(self.person(id)?).ok()?;
         facts.insert(0, ("Kind", capital(person.kind.name())));
         let whole = "Unhurt".to_owned();
@@ -424,7 +430,7 @@ impl Survey {
     }
 
     /// What a place someone is sent to is called.
-    fn place_name(&self, to: &Place) -> String {
+    pub(super) fn place_name(&self, to: &Place) -> String {
         match to {
             // A building may be gone since. Its road is not.
             Place::Site(id) if self.entrances.contains(id) => self.site_name(id),
