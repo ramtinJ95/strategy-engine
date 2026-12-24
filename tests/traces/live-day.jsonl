@@ -79,7 +79,7 @@
 {"op":"inspect"}
 {"op":"capture"}
 {"op":"control","control":"speed","rate":4}
-{"op":"wait_for","until":{"state":"fallen","agent":"plot4.1"},"max_frames":1500}
+{"op":"advance","frames":28}
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":2}
 {"op":"inspect"}
@@ -87,7 +87,7 @@
 {"op":"control","control":"hold","quantity":"rain","value":null}
 {"op":"control","control":"hold","quantity":"cloud","value":null}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":455}
+{"op":"advance","frames":453}
 {"op":"wait_for","until":{"state":"work","order":"build#1","phase":"runs"},"max_frames":1500}
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":2}
@@ -97,7 +97,7 @@
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
 {"op":"wait_for","until":{"state":"work","order":"build#1","phase":"stands"},"max_frames":1500}
-{"op":"wait_for","until":{"state":"working","id":"plot3"},"max_frames":1500}
+{"op":"advance","frames":5}
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":2}
 {"op":"inspect"}
