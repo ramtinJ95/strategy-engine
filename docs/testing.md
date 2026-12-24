@@ -2001,8 +2001,9 @@ tick, reason and what it failed at. An order that the engine refuses is no
 failure: the script stays, and a notice, the panel and `script.order_refused`
 say why.
 
-Saves refuse while a script is applied: they have no place for it yet. On the
-built-in rule a delivery is saved with whatever a script did in it before.
+A save holds the script in force and the rule before it, and a load puts them
+back (`tests/traces/live-rule-save.jsonl`). If the load refuses a script, the
+built-in rule takes its place and `script.unfit` holds its text and the reason.
 
 ## Apply a local dispatch draft
 

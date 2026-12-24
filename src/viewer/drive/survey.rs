@@ -519,17 +519,15 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     ] {
         driver.frame(act(line)).unwrap();
     }
-    // The save has no place for a script, and keeps the clock without one.
+    // The save is written with a script in force, and keeps the clock.
     let save = r#"{"op":"control","control":"save","slot":"slot1"}"#;
     let built_in = r#"{"op":"control","control":"apply_script","script":"built_in"}"#;
     if let crate::viewer::Mode::Survey(s) = &mut driver.viewer.mode {
         let script = crate::dispatch::Draft::shipped("one_carrier");
         s.live.cache.apply_rule(script);
     }
-    let refused = driver.frame(act(save)).unwrap().view.editor_error;
-    assert!(refused.is_some_and(|why| why.contains("script")));
-    driver.frame(act(built_in)).unwrap();
-    driver.frame(act(save)).unwrap();
+    let f = driver.frame(act(save)).unwrap();
+    assert!(f.view.editor_error.is_none());
     let clock = |driver: &Driver| driver.viewer.mode.shown().environment();
     let saved = clock(&driver);
     assert!(saved.progresses());
