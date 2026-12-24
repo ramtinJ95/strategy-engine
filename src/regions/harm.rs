@@ -2,7 +2,7 @@
 //! can take no more breaks by the player's own command, and a body falls. A
 //! save holds the order to strike and nothing of what follows from it, for a
 //! replay makes the same of it.
-use super::{Action, Cache, physical, worker::LiveResult};
+use super::{Action, Cache, Reply, physical, worker::LiveResult};
 use crate::{
     Trial,
     harm::{Blow, Condition, Outcome, Target},
@@ -323,12 +323,17 @@ impl Cache {
         (self.worker).follow_up(self.revision, action.clone(), self.prepared.as_ref())
     }
 
-    fn follow_from(&mut self, action: Action, update: physical::Update) {
+    pub(super) fn follow_from(
+        &mut self,
+        action: Action,
+        update: physical::Update,
+    ) -> Option<Reply<'static>> {
         let waiting = self.requested.replace(action);
         self.derives = true;
-        self.apply_live(update);
+        let reply = self.apply_live(update);
         self.derives = false;
         self.requested = waiting;
+        reply
     }
 
     /// Parts that no longer stand, or stand anew after an edit, are as good

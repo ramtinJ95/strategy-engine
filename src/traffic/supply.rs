@@ -65,6 +65,10 @@ pub struct SupplyPlan {
     /// What sites use up, whether or not anything brings it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<Need>,
+    /// Goods that lie where somebody carries them out, before anybody has
+    /// ordered them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<Stock>,
 }
 
 impl SupplyPlan {
@@ -79,6 +83,7 @@ impl SupplyPlan {
             requests: Vec::new(),
             production: Vec::new(),
             needs: Vec::new(),
+            kept: Vec::new(),
         }
     }
 
@@ -323,6 +328,9 @@ pub struct Supply {
     pub production: Vec<Station>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<Use>,
+    /// What was ordered to be built, the oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub works: Vec<super::build::Build>,
     /// The first tick that a need is due on.
     #[serde(skip)]
     next_need: Option<u64>,
@@ -345,7 +353,7 @@ pub struct Supply {
     #[serde(skip)]
     pub(super) wake: bool,
     #[serde(skip)]
-    total: u32,
+    pub(super) total: u32,
     /// Whether a script ever decided a load here.
     #[serde(skip)]
     pub(crate) scripted: bool,
@@ -371,7 +379,7 @@ impl Lane {
         self.flow.count - people.iter().filter(|a| a.away()).count() as u16
     }
 
-    fn head_for(&mut self, request: &Request) -> bool {
+    pub(super) fn head_for(&mut self, request: &Request) -> bool {
         let rerouted = self.flow.to != request.demand.to;
         if rerouted {
             self.flow.to.clone_from(&request.demand.to);
@@ -398,6 +406,41 @@ impl Lane {
     }
 }
 
+impl Request {
+    /// An order with its way there and back.
+    pub(super) fn compile(
+        demand: Demand,
+        stock: &mut Vec<Stock>,
+        map: &mut impl SupplyMap,
+    ) -> Result<Self, String> {
+        let mut route = Lane::compile(
+            Flow {
+                from: demand.from.clone(),
+                to: demand.to.clone(),
+                count: 1,
+                trips: 1,
+                interval_ticks: 30,
+                cargo: Some(Cargo::Crate),
+                orders: Vec::new(),
+            },
+            |from, to, width| map.leg(from, to, width),
+        )?;
+        route.reverse = Some(map.leg(&demand.to, &demand.from, WIDTH)?);
+        route.active = 0;
+        route.manifest = None;
+        Ok(Self {
+            source: bin(stock, &demand.from, &demand.good),
+            target: bin(stock, &demand.to, &demand.good),
+            route,
+            initial_units: demand.units,
+            unclaimed: demand.units,
+            delivered: 0,
+            closed: false,
+            demand,
+        })
+    }
+}
+
 impl Supply {
     pub(super) fn routes(&self, crew: usize) -> impl Iterator<Item = &Lane> {
         (self.choices.get(crew).into_iter().flatten()).map(|&id| &self.requests[id].route)
@@ -421,6 +464,7 @@ impl Supply {
             requests,
             production,
             needs,
+            works,
             next_need,
             misses,
             misses_dropped,
@@ -516,6 +560,11 @@ impl Supply {
         }
         wake.feed(ledger);
         total.feed(ledger);
+        // A delivery where nothing was ordered to be built is what it was.
+        if !works.is_empty() {
+            "works.v1".feed(ledger);
+            works.iter().for_each(|build| build.feed(ledger));
+        }
 
         production.len().feed(initializer);
         for station in production {
@@ -630,6 +679,7 @@ impl Traffic {
             requests: demands,
             production: processes,
             needs,
+            kept,
         } = plan;
         if processes.len() > MAX_FLOWS {
             return Err(format!("at most {MAX_FLOWS} production jobs"));
@@ -643,7 +693,7 @@ impl Traffic {
             && (crews.is_empty()
                 || crews.len() + staffed().count() > MAX_FLOWS
                 || !(1..=MAX_FLOWS).contains(&demands.len())
-                || initial.len() > MAX_BINS
+                || initial.len() + kept.len() > MAX_BINS
                 || crews.iter().any(|c| c.count == 0)
                 || people.map(usize::from).sum::<usize>() > MAX_AGENTS)
         {
@@ -659,33 +709,7 @@ impl Traffic {
             if !crews.iter().any(|c| c.home == demand.from) {
                 return Err(format!("no crew at {}", demand.from));
             }
-            let source = bin(&mut stock, &demand.from, &demand.good);
-            let target = bin(&mut stock, &demand.to, &demand.good);
-            let mut route = Lane::compile(
-                Flow {
-                    from: demand.from.clone(),
-                    to: demand.to.clone(),
-                    count: 1,
-                    trips: 1,
-                    interval_ticks: 30,
-                    cargo: Some(Cargo::Crate),
-                    orders: Vec::new(),
-                },
-                |from, to, width| map.leg(from, to, width),
-            )?;
-            route.reverse = Some(map.leg(&demand.to, &demand.from, WIDTH)?);
-            route.active = 0;
-            route.manifest = None;
-            requests.push(Request {
-                source,
-                target,
-                route,
-                initial_units: demand.units,
-                unclaimed: demand.units,
-                delivered: 0,
-                closed: false,
-                demand,
-            });
+            requests.push(Request::compile(demand, &mut stock, &mut map)?);
         }
         let mut production = Vec::new();
         let mut pending_output = 0u32;
@@ -697,6 +721,7 @@ impl Traffic {
                 .ok_or("too many planned output units")?;
             production.push(job);
         }
+        let crews_at: Vec<_> = crews.iter().map(|c| c.home.clone()).collect();
         let mut choices = Vec::new();
         let mut lanes = Vec::new();
         for Crew { home, count } in crews {
@@ -726,6 +751,7 @@ impl Traffic {
             initial_stock: Vec::new(),
             production,
             needs: Vec::new(),
+            works: Vec::new(),
             next_need: None,
             misses: ArrayVec::new(),
             misses_dropped: 0,
@@ -759,6 +785,18 @@ impl Traffic {
             board.add_stock(item)?;
         }
         board.initial_stock = initial;
+        for item in kept {
+            let known = crate::validate_id(&item.good).is_ok();
+            if !known || !crews_at.contains(&item.site) {
+                return Err(format!("nobody carries {} from {}", item.good, item.site));
+            }
+            let units = (board.total.checked_add(item.units))
+                .filter(|n| n.checked_add(board.pending_output).is_some());
+            board.total = units.ok_or("too many stocked units")?;
+            let bin = bin(&mut board.stock, &item.site, &item.good);
+            board.stock[bin].units += item.units;
+            board.initial_stock.push(item);
+        }
         Self::with_lanes(lanes, false, Some(board))
     }
 
@@ -998,9 +1036,10 @@ impl Traffic {
                 .collect(),
             // Without the empty bins that only an ended need had a use for.
             stock: (board.stock.iter().enumerate())
-                .filter(|&(i, bin)| bin.units != 0 || board.works(i) || board.used_up(i))
+                .filter(|&(i, _)| board.works(i) || board.used_up(i))
                 .map(|(_, bin)| bin.clone())
                 .collect(),
+            kept: self.spare(),
             needs: (board.needs.iter())
                 .filter_map(|n| {
                     Some(Need {
@@ -1165,6 +1204,17 @@ impl Traffic {
 }
 
 impl Supply {
+    /// Whether no older piece of work still wants what this order brings to
+    /// one. Shared out between them, the last units would let none stand.
+    fn next_in_line(&self, order: usize, unclaimed: &[u32]) -> bool {
+        let Some(work) = self.works.iter().position(|b| b.requests.contains(&order)) else {
+            return true;
+        };
+        let source = self.requests[order].source;
+        (self.works[..work].iter().flat_map(|b| &b.requests))
+            .all(|&r| unclaimed[r] == 0 || self.requests[r].source != source)
+    }
+
     fn choose_load(
         &self,
         crew: usize,
@@ -1175,7 +1225,9 @@ impl Supply {
         let mut eligible: ArrayVec<usize, MAX_FLOWS> = (self.choices[crew].iter().copied())
             .filter(|&id| {
                 let r = &self.requests[id];
-                candidate.unclaimed[id] != 0 && candidate.free[r.source] != 0
+                candidate.unclaimed[id] != 0
+                    && candidate.free[r.source] != 0
+                    && self.next_in_line(id, &candidate.unclaimed)
             })
             .collect();
         if self.fair {
@@ -1249,12 +1301,12 @@ impl Supply {
     }
 
     /// Whether a request or a process takes from a bin or brings to it.
-    fn works(&self, bin: usize) -> bool {
+    pub(super) fn works(&self, bin: usize) -> bool {
         (self.requests.iter()).any(|r| !r.closed && (r.source == bin || r.target == bin))
             || (self.production.iter()).any(|p| p.output == bin || p.inputs.contains(&bin))
     }
 
-    fn used_up(&self, bin: usize) -> bool {
+    pub(super) fn used_up(&self, bin: usize) -> bool {
         (self.needs.iter()).any(|n| n.bin == bin && n.schedule.is_some())
     }
 
@@ -1268,7 +1320,7 @@ impl Supply {
 
     /// The order each crew that would next go to `site` goes for instead, or
     /// None if one of them has no other.
-    fn elsewhere(&self, lanes: &[Lane], site: &str) -> Option<Vec<(usize, usize)>> {
+    pub(super) fn elsewhere(&self, lanes: &[Lane], site: &str) -> Option<Vec<(usize, usize)>> {
         (lanes.iter().zip(&self.choices).enumerate())
             .filter(|(_, (lane, _))| lane.flow.to == site)
             .map(|(crew, (_, ids))| {
@@ -1371,6 +1423,11 @@ impl Supply {
             s.produced += u64::from(job.finished) * u64::from(job.process.output.units);
         }
         s.consumed += self.needs.iter().map(|n| n.used).sum::<u64>();
+        let built = (self.works.iter()).filter(|b| b.used_goods());
+        let units = built
+            .flat_map(|b| &b.takes.goods)
+            .map(|a| u64::from(a.units));
+        s.consumed += units.sum::<u64>();
         for r in &self.requests {
             s.delivered += u64::from(r.delivered);
             s.unclaimed += u64::from(r.unclaimed);

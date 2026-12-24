@@ -92,6 +92,11 @@ pub enum Milestone {
     },
     /// It is through.
     Heard,
+    /// An order for work is in this phase, as the trace names it.
+    Work {
+        order: String,
+        phase: String,
+    },
     /// They fell, and lie there.
     Fallen {
         agent: PersonId,
@@ -180,6 +185,14 @@ impl Milestone {
                 (cache.hearing_for()).is_some_and(|t| t.as_millis() >= u128::from(*ms))
             }
             Self::Heard => cache.hearing_for().is_none(),
+            Self::Work { order, phase } => {
+                let build = t.builds().iter().find(|b| b.id == *order);
+                build
+                    .ok_or_else(|| format!("no order {order}"))?
+                    .phase
+                    .name()
+                    == phase
+            }
             Self::Fallen { agent: i } => t.agents[seat(i)?].fallen.is_some(),
             Self::Harmed { id } => cache.harmed().any(|h| h.site == id),
             Self::Broken { id, part } => {

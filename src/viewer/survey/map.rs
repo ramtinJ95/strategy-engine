@@ -46,7 +46,10 @@ pub(super) enum Sign {
     Short(String),
     /// Work waits here for this person.
     Waits(String),
-    Blocked,
+    /// It goes on by itself. What happens now.
+    Goes(String),
+    /// It cannot go on, for this reason.
+    Blocked(&'static str),
     /// Someone was seen here, so long ago. `faded` is 1 once that is old.
     Seen {
         age: String,
@@ -105,8 +108,9 @@ impl Place {
         match &self.sign {
             None => self.name.clone(),
             Some(Sign::Closed) => format!("{} · closed", self.name),
-            Some(Sign::Blocked) => format!("{} · blocked", self.name),
-            Some(Sign::Waits(who)) => format!("{} · {who}", self.name),
+            Some(Sign::Blocked(why)) => format!("{} · {why}", self.name),
+            Some(Sign::Waits(why)) => format!("{} · {why}", self.name),
+            Some(Sign::Goes(now)) => format!("{} · {now}", self.name),
             Some(Sign::Seen { age, .. }) => format!("{} · {age}", self.name),
             Some(Sign::Short(good)) => format!("{} · needs {good}", self.name),
         }
@@ -264,9 +268,10 @@ impl Survey {
                 at: glam::vec2(at.x as f32, at.z as f32),
                 span: 32.,
                 thing: Thing::Carrier(a.person.clone()?),
-                sign: Some(Sign::Blocked),
+                sign: Some(Sign::Blocked("blocked")),
             })
         }));
+        spots.extend(self.work_places());
         spots.extend(self.last_seen());
         spots.extend(places);
         spots

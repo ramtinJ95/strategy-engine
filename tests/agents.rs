@@ -2435,6 +2435,9 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         + (5 * (132 + 36) + 4 * 12 + 30 + 2 * 52 + 94 + 48 + 132 + 12 + 252) * 6 * 32 // bodies, harnesses, grips, cargo, the hauler at the shafts and the weapons bundle (quads)
         + 7 * 12 * 6 * 32 // the skirt and scarf end that hang on each body (quads)
         + 21_384 * 32 // one kit cart per load, its bed packed with that load
+        + (30 + 94 + 2 * 52 + 48 + 72) * 6 * 32 // each load by itself on the ground (quads)
+        + (144 + 132) * 6 * 32 // each kind of body lying where it fell (quads)
+        + 4 * 6 * 6 * 32 // the four splinters of a hit (quads)
         + (200 + 81) * 16 // shared oak and fir vertices
         + (200 + 68 + 132 + 54) * 6 // shared 16-bit indices, both levels
         + 100 * 7 * 8 // shared rim rotations, not a per-frame upload

@@ -386,6 +386,14 @@ impl Way {
             turns: Arc::new([]),
         }
     }
+
+    /// The way of someone who is to go where they are.
+    pub(crate) fn here(at: DVec3) -> Self {
+        Self {
+            turns: Arc::new([(0., at.xz(), true)]),
+            ..Self::none(at)
+        }
+    }
 }
 
 /// Whether someone who stands here still can.
@@ -423,7 +431,7 @@ impl Walk {
     }
 
     /// Someone about to set out.
-    fn new(phase: Phase, [from, goal]: [End; 2], way: Way, asked: u64) -> Self {
+    pub(super) fn new(phase: Phase, [from, goal]: [End; 2], way: Way, asked: u64) -> Self {
         Self {
             phase,
             to: None,

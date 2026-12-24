@@ -201,10 +201,11 @@ impl Cache {
     }
 
     /// Let time pass: the time of day, the trial if there is one, and what
-    /// people see and tell meanwhile. Blows land first on a tick. Then a rule
-    /// hears its news, also what somebody just told, and what it orders comes
-    /// before anybody looks. Stops at a tick whose news a rule still hears, or
-    /// on which a way to follow somebody is looked for.
+    /// people see and tell meanwhile. After each tick, blows land first and
+    /// whoever follows somebody finds a way. Then what is built through
+    /// stands. Then a rule hears the news, also what somebody just told, and
+    /// what it orders comes before anybody looks. Stops at a tick that still
+    /// waits for any of that.
     pub(super) fn pass(&mut self, ticks: u32) -> Result<(), String> {
         let goal = self.sightings.now.tick + u64::from(ticks);
         while self.sightings.now.tick < goal {

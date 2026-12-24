@@ -63,6 +63,8 @@ struct Map<'a> {
     revision: i64,
     cost: Cost,
     owners: Owners,
+    /// Where loads for work that was ordered are set down, by its site.
+    drops: BTreeMap<String, crate::traffic::build::Drop>,
     /// What this layout's yards keep clear of, and those worked out so far.
     clear: Option<Clearance<'a>>,
     yards: BTreeMap<Key, Vec<Placed>>,
@@ -389,6 +391,7 @@ impl<'a> Map<'a> {
             revision,
             cost: Cost::default(),
             owners,
+            drops: BTreeMap::new(),
             clear: None,
             yards: BTreeMap::new(),
             survey: Vec::new(),
@@ -533,6 +536,11 @@ impl Ground for Map<'_> {
 
 impl Reads<'static> for &mut Map<'_> {
     fn entry(&mut self, id: &str, y: f64) -> Result<(DVec3, DVec3, &'static str), String> {
+        if let Some(drop) = self.drops.get(id).copied() {
+            let lift = |p: DVec2, h: f64| DVec3::new(p.x, y + h, p.y);
+            let (road, side) = (self.height(drop.road)?, self.height(drop.side)?);
+            return Ok((lift(drop.road, road), lift(drop.side, side), GROUND));
+        }
         let entry = self
             .nav
             .paths
@@ -568,7 +576,21 @@ impl Reads<'static> for &mut Map<'_> {
         to: &str,
         width: f64,
     ) -> Result<Vec<(RoutePoint<'static>, crate::routes::Ribbon)>, String> {
-        let [start, end] = self.nav.doors(from, to)?;
+        let [start, end] = if self.drops.is_empty() {
+            self.nav.doors(from, to)?
+        } else {
+            let lead = |id: &str| match self.drops.get(id) {
+                Some(drop) => Ok(vec![RoutePoint {
+                    at: drop.road,
+                    level: GROUND,
+                }]),
+                None if self.nav.disconnected(id) => Err(format!("{id} disconnected from roads")),
+                None => (self.nav.path(id)?.iter())
+                    .map(|&at| Ok(RoutePoint { at, level: GROUND }))
+                    .collect(),
+            };
+            [lead(from)?, lead(to)?]
+        };
         let gaits = &crate::kit::villagers::VILLAGERS.gaits;
         let gait = if width > crate::traffic::WIDTH {
             &gaits.laden

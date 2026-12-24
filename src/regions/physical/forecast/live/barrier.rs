@@ -42,6 +42,10 @@ pub(super) enum Edit<'a> {
         id: &'a str,
         part: &'a str,
     },
+    Repair {
+        id: &'a str,
+        part: &'a str,
+    },
 }
 
 impl<'a> Edit<'a> {
@@ -63,6 +67,7 @@ impl<'a> Edit<'a> {
             Action::FitOpening { wall, at } => Self::Fit { wall, at: *at },
             Action::RemoveBarrier { id, line } => Self::Remove { id, line: *line },
             Action::Break { id, part } => Self::Break { id, part },
+            Action::Repair { id, part } => Self::Repair { id, part },
             _ => return None,
         })
     }
@@ -148,8 +153,10 @@ impl Map<'_> {
         header: &Header,
         edit: Edit<'_>,
     ) -> Result<Planned, String> {
-        if let Edit::Break { id, part } = edit {
-            return self.plan_break(id, part);
+        match edit {
+            Edit::Break { id, part } => return self.plan_damage(id, part, false),
+            Edit::Repair { id, part } => return self.plan_damage(id, part, true),
+            _ => {}
         }
         let side = self.sim.side;
         let (id, line, lo, hi) = match edit {
@@ -169,7 +176,7 @@ impl Map<'_> {
                 let reach = DVec2::splat(LINE_REACH);
                 (id, line, tower.center - reach, tower.center + reach)
             }
-            Edit::Break { .. } => unreachable!("planned above"),
+            Edit::Break { .. } | Edit::Repair { .. } => unreachable!("planned above"),
         };
         let mut world = self.candidate(header, lo, hi)?;
         let before: BTreeMap<String, crate::Site> = world
@@ -214,7 +221,7 @@ impl Map<'_> {
                     world.sites.remove(name);
                 }
             }
-            Edit::Break { .. } => unreachable!("planned above"),
+            Edit::Break { .. } | Edit::Repair { .. } => unreachable!("planned above"),
         }
         let after: BTreeMap<&String, &crate::Site> = world
             .sites
@@ -268,23 +275,34 @@ impl Map<'_> {
         })
     }
 
-    /// Take one part out of a wall piece or a building. The plot stays;
-    /// what rested on the part comes down with it.
-    fn plan_break(&mut self, id: &str, part: &str) -> Result<Planned, String> {
+    /// Take one part out of a wall piece or a building, or put it back. The
+    /// plot stays; what rests on the part comes down or goes up with it.
+    fn plan_damage(&mut self, id: &str, part: &str, mend: bool) -> Result<Planned, String> {
         if crate::dressing::is_prop(id) {
+            if mend {
+                return Err("nobody repairs what is set out in a yard yet".into());
+            }
             return self.plan_prop_break(id, part);
         }
         let mut site = (self.site(id)?).ok_or_else(|| format!("no building or wall piece {id}"))?;
         let whole = site.clone();
-        let mut dropped = site.break_part(part)?;
-        if site.door.is_some() {
+        let mut dropped = if mend {
+            site.mend_part(part)?
+        } else {
+            site.break_part(part)?
+        };
+        if site.door.is_some() && !mend {
             let yard = self.yard(owner(self.sim.side, site.center))?;
             let yard = yard.iter().map(|(id, prop)| (id, prop));
             dropped.extend(crate::dressing::dropped(id, [&whole, &site], yard));
         }
         let baked = self.store.baked_owner(id).map_err(|e| e.to_string())?;
         let mut passages = self.nav.passages.clone();
-        passages.insert(id.into(), Arc::new(site.clone()));
+        if site.gate() || !site.broken.is_empty() {
+            passages.insert(id.into(), Arc::new(site.clone()));
+        } else {
+            passages.remove(id);
+        }
         let plot = if site.defence() {
             Plot::barrier(id, site, baked)
         } else {
@@ -304,6 +322,7 @@ impl Map<'_> {
             broken: Some(super::Broken {
                 part: part.into(),
                 dropped,
+                mended: mend,
             }),
             prop: None,
         })
@@ -319,6 +338,7 @@ impl Map<'_> {
         planned.broken = Some(super::Broken {
             part: part.into(),
             dropped,
+            mended: false,
         });
         Ok(planned)
     }
