@@ -15,7 +15,7 @@ use glam::{DVec3, Vec3Swizzles};
 const TOO_MANY: &str = "there are too many people here already";
 
 impl Agent {
-    pub(super) fn loose(kind: Kind, walk: Walk) -> Self {
+    pub(super) fn loose(kind: Kind, walk: Option<Walk>) -> Self {
         Self {
             kind,
             lane: None,
@@ -32,20 +32,20 @@ impl Agent {
             // Nobody waits for them to come back to work.
             off: true,
             recall: None,
-            walk: Some(Box::new(walk)),
+            walk: walk.map(Box::new),
             called: None,
             person: None,
             strike: None,
             ready: 0,
             fallen: None,
+            moves: None,
         }
     }
 
-    /// What their clothes are picked by: a crew's by the seat, and whoever is
-    /// on their own keeps theirs whatever seat they have.
+    /// What their clothes are picked by: who they are, whatever work they
+    /// have. A load trial walks nobody, and has them by the seat.
     pub(super) fn look(&self, seat: usize) -> usize {
-        let own = self.person.as_ref().filter(|_| self.lane.is_none());
-        own.map_or(seat, |id| id.number().into())
+        self.person.as_ref().map_or(seat, PersonId::look)
     }
 }
 
@@ -77,7 +77,7 @@ impl Traffic {
         let spot = Out::at(end.clone());
         let at = ways.ground(spot.point())?;
         let walk = Walk::standing(at, end, self.tick);
-        self.agents.push(Agent::loose(kind, walk));
+        self.agents.push(Agent::loose(kind, Some(walk)));
         self.recount();
         Ok(())
     }
@@ -164,7 +164,11 @@ impl Traffic {
         let stands = walk.phase == Phase::Stands;
         let at = match walk.phase {
             Phase::Stands => walk.goal.clone(),
-            Phase::Waits if walk.aside.is_none() => walk.from.clone(),
+            // About to come out of a door: outside it.
+            Phase::Waits if walk.aside.is_none() => match &walk.from {
+                End::Door(_) => End::Here(walk.way.leg.point(0.).0.xz()),
+                from => from.clone(),
+            },
             _ => End::Here(walk.position.expect("out on the ground").xz()),
         };
         let to = (walk.to.clone()).filter(|_| !stands || walk.barred);

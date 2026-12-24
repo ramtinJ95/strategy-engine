@@ -7,7 +7,7 @@ use super::{
     stand::Stand,
     walk::{Phase, Walk},
 };
-use crate::{harm::Target, motion::End, people::PersonId};
+use crate::{harm::Target, people::PersonId};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -386,7 +386,7 @@ impl Traffic {
             look: a.look(id),
             load: None,
         }));
-        (a.off, a.strike, a.walk) = (true, None, None);
+        (a.off, a.strike, a.walk, a.moves) = (true, None, None, None);
         let on_trip = a.position.take().is_some();
         if let (Some(lane), Some(first), true) = (lane, first, on_trip) {
             let lane = &mut self.lanes[lane];
@@ -449,10 +449,7 @@ impl Traffic {
         fallen: Fallen,
         called: Option<super::group::Called>,
     ) {
-        let at = fallen.at;
-        let end = End::Here(at.xz());
-        let mut a = Agent::loose(kind, Walk::standing(at, end, self.tick));
-        a.walk = None;
+        let mut a = Agent::loose(kind, None);
         a.fallen = Some(Box::new(fallen));
         a.person = Some(id);
         a.called = called.map(Box::new);

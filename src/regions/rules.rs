@@ -117,6 +117,7 @@ impl Cache {
                     | Action::SetNeed { .. }
                     | Action::Convoy { .. }
                     | Action::Duty { .. }
+                    | Action::Employ { .. }
                     | Action::Send { .. }
                     | Action::Group { .. }
                     | Action::PutPerson { .. }

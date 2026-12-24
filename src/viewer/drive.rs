@@ -445,6 +445,8 @@ struct View<'a> {
     /// Whether the notice of who left their group was not read yet.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     parted_unread: bool,
+    /// Who left which work, until the player has read it.
+    left_work: Vec<super::survey::LeftWork>,
     /// The live valley's groups, with who left which work and what waits.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     groups: Vec<crate::traffic::group::Group>,
@@ -1183,6 +1185,10 @@ impl Driver {
                     Mode::Edit(_) => &[],
                 },
                 parted_unread: matches!(&v.mode, Mode::Survey(s) if s.parted_unread()),
+                left_work: match &v.mode {
+                    Mode::Survey(s) => s.left_unread(),
+                    _ => Vec::new(),
+                },
                 groups: match &v.mode {
                     Mode::Survey(s) => s.live.cache.groups(),
                     Mode::Edit(_) => Vec::new(),
@@ -1678,6 +1684,7 @@ fn view_without_a_slot_omits_saved() {
         chosen: &[],
         refused: &[],
         parted_unread: false,
+        left_work: Vec::new(),
         groups: Vec::new(),
         household: None,
         people: None,

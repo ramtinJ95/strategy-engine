@@ -9,6 +9,7 @@ pub use control::Control;
 pub mod custody;
 mod distance;
 pub use distance::{CellDistance, SurfaceDistance};
+pub(crate) mod employ;
 mod fingerprint;
 pub mod group;
 pub mod impact;
@@ -303,6 +304,7 @@ impl Lane {
             strike: None,
             ready: 0,
             fallen: None,
+            moves: None,
         }
     }
 
@@ -365,6 +367,7 @@ impl Lane {
             next.strike = a.strike.take();
             next.ready = a.ready;
             next.fallen = a.fallen.take();
+            next.moves = a.moves;
             if keep_roster {
                 next.state = if a.state == State::Arrived {
                     State::Queued
@@ -902,6 +905,9 @@ pub struct Agent {
     /// They fell, and lie there. Then they are off the job and walk nowhere.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallen: Option<Box<strike::Fallen>>,
+    /// The seat of the work they take up once they are home from their trip.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) moves: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -973,6 +979,8 @@ pub struct Traffic {
     task_workers_last_tick: u32,
     #[serde(skip)]
     strikes: strike::Strikes,
+    #[serde(skip)]
+    handed: employ::Handovers,
 }
 
 // A viewer reset resumes a cloned trial. String::clone does not preserve
@@ -994,6 +1002,7 @@ impl Clone for Traffic {
             workers_last_tick: self.workers_last_tick,
             task_workers_last_tick: self.task_workers_last_tick,
             strikes: self.strikes.clone(),
+            handed: self.handed.clone(),
         };
         copy.reserve_names();
         copy
@@ -1097,6 +1106,7 @@ impl Traffic {
             lanes,
             agents,
             strikes: Default::default(),
+            handed: Default::default(),
         };
         traffic.reserve_names();
         Ok(traffic)
@@ -1422,7 +1432,9 @@ impl Traffic {
             workers_last_tick: _,
             task_workers_last_tick: _,
             strikes: _,
+            handed,
         } = self;
+        assert_eq!(handed, &other.handed);
         assert_eq!(*tick, other.tick);
         assert_eq!(*status, other.status);
         assert_eq!(*arrived, other.arrived);
@@ -1476,6 +1488,7 @@ impl Traffic {
         if self.supply.is_none() {
             self.turn_shuttles();
         } else {
+            self.take_places();
             self.set_out();
         }
         let (arrived, progress, mask) = if self.arrived == self.agents.len() {

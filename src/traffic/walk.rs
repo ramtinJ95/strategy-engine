@@ -423,7 +423,7 @@ impl Walk {
     }
 
     /// Someone about to set out.
-    fn new(phase: Phase, [from, goal]: [End; 2], way: Way, asked: u64) -> Self {
+    pub(super) fn new(phase: Phase, [from, goal]: [End; 2], way: Way, asked: u64) -> Self {
         Self {
             phase,
             to: None,
@@ -1040,13 +1040,25 @@ impl Traffic {
             if home == *site {
                 continue;
             }
-            let ends = [home, site.clone()].map(End::Door);
-            let way = (self.way_for(id, &ends[0], &ends[1], ways))
+            let walk = (self.between_doors(a.kind, id, [home, site.clone()], ways))
                 .map_err(|why| format!("{who} cannot come to work: {why}"))?;
-            self.agents[id].walk = Some(Box::new(Walk::new(Phase::Waits, ends, way, self.tick)));
+            self.agents[id].walk = Some(Box::new(walk));
         }
         self.settle_roads();
         Ok(())
+    }
+
+    /// Someone about to walk from one house to another.
+    pub(super) fn between_doors(
+        &self,
+        kind: Kind,
+        id: usize,
+        houses: [String; 2],
+        ways: &mut impl Ways,
+    ) -> Result<Walk, String> {
+        let ends = houses.map(End::Door);
+        let way = self.way_of(kind, id, [&ends[0], &ends[1]], ways)?;
+        Ok(Walk::new(Phase::Waits, ends, way, self.tick))
     }
 
     /// Someone taken off the job on the way to it stays by the road where
@@ -1693,7 +1705,8 @@ impl Traffic {
     /// After a tick: whoever reached the end of their way is off the road.
     pub(super) fn walked(&mut self) {
         let mut any = false;
-        for a in &mut self.agents {
+        let mut home = Vec::new();
+        for (id, a) in self.agents.iter_mut().enumerate() {
             let Some(walk) = a.walk.as_mut().filter(|w| w.there()) else {
                 continue;
             };
@@ -1710,6 +1723,9 @@ impl Traffic {
                 (walk.elapsed, walk.next, walk.until) = (0, 1, 0);
             } else if door {
                 a.walk = None;
+                if a.lane.is_none() {
+                    home.push(id);
+                }
                 if let Some(board) = &mut self.supply {
                     board.wake = true;
                 }
@@ -1719,6 +1735,10 @@ impl Traffic {
         }
         if any {
             self.settle_roads();
+        }
+        // Whoever has no work here is at home like everyone else without.
+        for id in home.into_iter().rev() {
+            self.take_away(id);
         }
     }
 

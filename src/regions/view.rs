@@ -1186,6 +1186,7 @@ impl Live {
             | Action::RemoveBarrier { .. }
             | Action::Break { .. }
             | Action::Duty { .. }
+            | Action::Employ { .. }
             | Action::Send { .. }
             | Action::Strike { .. }
             | Action::Group { .. }

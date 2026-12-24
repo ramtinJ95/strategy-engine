@@ -629,6 +629,20 @@ pub enum Action {
         resident: PersonId,
         on: bool,
     },
+    /// Give somebody a job: a place where a good is made at a site, or without
+    /// one a seat among those who carry from it. They leave the work they have
+    /// as by `duty` and walk to the new one. The place has to be free, or of
+    /// somebody off the job whom `instead_of` names and who loses it.
+    Employ {
+        resident: PersonId,
+        site: String,
+        makes: Option<String>,
+        instead_of: Option<PersonId>,
+    },
+    /// The same with what the register knows of them. It is no command.
+    #[serde(skip)]
+    #[schemars(skip)]
+    Hire(Box<traffic::employ::Hire>),
     /// Send a carrier who is off the job to a place, where they wait beside
     /// the road until they are sent on or put back to work.
     Send {
@@ -806,6 +820,7 @@ impl Action {
     pub(crate) fn told(&self) -> &[PersonId] {
         match self {
             Self::Duty { resident, .. }
+            | Self::Employ { resident, .. }
             | Self::Send { resident, .. }
             | Self::Strike { resident, .. } => std::slice::from_ref(resident),
             Self::Group { people, .. } => people,
@@ -968,6 +983,12 @@ pub enum Reply<'a> {
         name: String,
         #[serde(flatten)]
         duty: traffic::recall::Duty,
+    },
+    Employed {
+        resident: PersonId,
+        name: String,
+        #[serde(flatten)]
+        employed: traffic::employ::Employed,
     },
     Send {
         resident: PersonId,
@@ -1436,9 +1457,14 @@ impl Cache {
     /// Everyone, with those out on the ground as far as they have come.
     fn everyone(&self) -> People {
         let mut people = self.people.clone();
+        // A delivery has everyone who is out, until they are home.
+        let Some(t) = self.walked().filter(|t| t.supply.is_some()) else {
+            return people;
+        };
         for (id, ..) in self.people.out() {
-            if let Some(now) = self.walked().and_then(|t| t.out(id)) {
-                people.note(id, now);
+            match t.out(id) {
+                Some(now) => people.note(id, now),
+                None => people.went_home(id),
             }
         }
         people
@@ -1784,6 +1810,20 @@ impl Cache {
         }
         let requested = action.clone();
         let pending = match action {
+            Action::Employ {
+                resident,
+                site,
+                makes,
+                instead_of,
+            } => {
+                let hire = traffic::employ::Hire {
+                    who: self.known(resident)?,
+                    job: crate::people::Job { site, makes },
+                    instead_of: instead_of.map(|id| self.known(id)).transpose()?,
+                };
+                let hire = Action::Hire(Box::new(hire));
+                (self.worker).live(self.revision, hire, self.prepared.as_ref())
+            }
             Action::Supply { plan } => {
                 let request =
                     physical::Request::Supply(plan, Box::new(self.slot.again()?), self.folk());
@@ -1793,6 +1833,16 @@ impl Cache {
         }?;
         self.requested = Some(requested);
         Ok(pending)
+    }
+
+    /// What an order about somebody's work has to know of them.
+    fn known(&self, id: PersonId) -> Result<traffic::employ::Known, String> {
+        let person = (self.people.get(&id)).ok_or_else(|| format!("nobody here is {id}"))?;
+        Ok(traffic::employ::Known {
+            kind: person.kind,
+            home: person.home.clone(),
+            id,
+        })
     }
 
     // Both the CLI barrier and viewer poll publish a complete snapshot.
@@ -1822,6 +1872,34 @@ impl Cache {
                     name: self.name(&resident).expect("a carrier").into(),
                     resident,
                     sent,
+                }
+            }
+            physical::Update::Employed(p, employed) => {
+                self.prepared = Some(p);
+                self.ordered(&action);
+                let Action::Employ {
+                    resident,
+                    site,
+                    makes,
+                    ..
+                } = action
+                else {
+                    unreachable!("the answer to an order about work")
+                };
+                // Whoever fell keeps the name of the work they had.
+                let loses = (employed.instead_of.as_ref())
+                    .filter(|id| self.people.get(id).is_some_and(|p| !p.fallen()));
+                if let Some(id) = loses {
+                    let out = self.walked().and_then(|t| t.out(id));
+                    self.people.let_go(id, out);
+                }
+                let job = crate::people::Job { site, makes };
+                self.people.employ(&resident, job);
+                self.edits.iter_mut().for_each(|(_, m)| m.forget_work());
+                Reply::Employed {
+                    name: self.name(&resident).expect("somebody here").into(),
+                    resident,
+                    employed,
                 }
             }
             physical::Update::Moved(p) => {
@@ -2435,7 +2513,7 @@ impl Cache {
                 }
             }
             Action::Inspect {} => {}
-            Action::Follow { .. } | Action::StandClear { .. } => {
+            Action::Follow { .. } | Action::StandClear { .. } | Action::Hire(_) => {
                 return Err("nobody can order this".into());
             }
             Action::Forecast(request) => {
@@ -2483,6 +2561,7 @@ impl Cache {
             | Action::RemoveBarrier { .. }
             | Action::Break { .. }
             | Action::Duty { .. }
+            | Action::Employ { .. }
             | Action::Send { .. }
             | Action::Strike { .. }
             | Action::Group { .. }

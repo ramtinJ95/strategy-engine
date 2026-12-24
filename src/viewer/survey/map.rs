@@ -185,7 +185,14 @@ impl Survey {
         }
         let t = self.live.cache.delivery()?;
         let board = t.supply.as_ref()?;
-        let job = super::super::playback::station_at(id, t)?;
+        let short = || match self.carriers_short(id) {
+            0 => None,
+            1 => Some(Sign::Waits("1 carrier short".into())),
+            n => Some(Sign::Waits(format!("{n} carriers short"))),
+        };
+        let Some(job) = super::super::playback::station_at(id, t) else {
+            return short();
+        };
         if let Some(missing) =
             super::super::playback::missing_hands(job, t, |id| self.person_name(id))
         {
@@ -194,6 +201,7 @@ impl Survey {
         let item = job.missing(&board.stock);
         item.filter(|_| t.status == TrafficStatus::Shortage)
             .map(|item| Sign::Short(item.good.clone()))
+            .or_else(short)
     }
 
     /// Every place, and what else needs finding: a selection that is no

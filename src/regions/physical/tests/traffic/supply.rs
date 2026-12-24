@@ -4432,6 +4432,96 @@ fn a_batch_waits_for_its_worker_and_the_same_person_goes_on_with_it() {
     assert_eq!(s.cache.people, employed);
 }
 
+#[test]
+fn work_that_somebody_leaves_goes_to_another_and_everyone_has_theirs_the_next_day() {
+    use crate::people::At;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let made = |t: &crate::traffic::Traffic, job: usize| {
+        let job = &t.supply.as_ref().unwrap().production[job];
+        (job.finished, job.process.batches)
+    };
+    s.execute(bread(1)).unwrap();
+    // Three crews of two carry. Then come the miller and the baker.
+    let [miller, baker] = [6, 7].map(|seat| who(&mut s, seat));
+    let job = |s: &Stream, id: &crate::PersonId| {
+        let p = s.cache.person(id).unwrap();
+        (p.work, p.makes)
+    };
+    let [mill, bakery] = [&miller, &baker].map(|id| job(&s, id));
+    let give = |who: &crate::PersonId, (site, makes): &(Option<String>, Option<String>)| json!({"op":"employ","resident":who,"site":site,"makes":makes});
+    let idle = (s.cache.listing().unwrap().into_iter())
+        .find(|p| p.work.is_none() && p.home.is_some())
+        .unwrap()
+        .id;
+    // The baker is struck down on the way to work. Somebody without any has
+    // that now, and comes from their house.
+    let one = striker(&mut s, [112., 0.]);
+    step_until(&mut s, |t| t.agents[7].at().is_some());
+    strike(&mut s, &one, crate::harm::Target::Person(baker.clone())).unwrap();
+    step_until(&mut s, |t| t.agents[7].fallen.is_some());
+    // Neither a stranger nor a place that is taken: nothing changes.
+    let before = told(&mut s);
+    for no in [give(&one, &bakery), give(&idle, &mill), give(&baker, &mill)] {
+        assert!(s.execute(action(no.clone())).is_err(), "{no}");
+        assert_eq!(told(&mut s), before);
+    }
+    run(&mut s, give(&idle, &bakery));
+    let home = s.cache.person(&idle).unwrap();
+    assert_eq!(home.at, At::Site(home.home.clone().unwrap()));
+    assert_eq!(job(&s, &idle), bakery);
+    // Whoever fell lies there still, and had that work.
+    assert!(s.cache.person(&baker).unwrap().condition.unwrap().spent());
+
+    // A carrier with a load takes over from the miller once they are home.
+    run(&mut s, json!({"op":"duty","resident":miller,"on":false}));
+    step_until(&mut s, |t| {
+        (0..6).any(|seat| t.resident(seat).unwrap().carrying)
+    });
+    let t = s.cache.traffic().unwrap();
+    let seat = (0..6).find(|&seat| t.resident(seat).unwrap().carrying);
+    let carrier = who(&mut s, seat.unwrap());
+    let crew = job(&s, &carrier);
+    assert!(s.execute(action(give(&carrier, &mill))).is_err());
+    let mut order = give(&carrier, &mill);
+    order["instead_of"] = json!(miller);
+    run(&mut s, order);
+    let duty = json!({"op":"duty","resident":carrier,"on":true});
+    assert!(s.execute(action(duty)).is_err());
+    run(&mut s, json!({"op":"save_slot","slot":"between"}));
+    let saved = told(&mut s);
+    run(&mut s, json!({"op":"step","ticks":600}));
+    run(&mut s, json!({"op":"load_slot","slot":"between"}));
+    assert_eq!(told(&mut s), saved);
+    step_until(&mut s, |t| t.seat(&carrier) == Some(6));
+    // The one who lost it has no work, and takes the seat that is free now.
+    assert_eq!(job(&s, &miller), (None, None));
+    run(&mut s, give(&miller, &crew));
+    step_until(&mut s, |t| {
+        [0, 1].iter().all(|&job| made(t, job).0 == made(t, job).1)
+    });
+    step_until(&mut s, |t| t.status == TrafficStatus::Complete);
+    // What the seat did before is still on record as the other's.
+    let trace = s
+        .execute(action(json!({"op":"custody_trace","limit":256})))
+        .unwrap();
+    let trace = serde_json::to_value(trace).unwrap();
+    let rows = trace["events"].as_array().unwrap();
+    let of = |who: &crate::PersonId| rows.iter().any(|r| r["person"] == json!(who));
+    assert!(of(&carrier) && of(&miller), "{trace}");
+
+    // The next delivery finds everyone at what they were given.
+    s.execute(bread(1)).unwrap();
+    for (id, had) in [(&idle, &bakery), (&carrier, &mill), (&miller, &crew)] {
+        assert_eq!(&job(&s, id), had, "{id}");
+        let t = s.cache.traffic().unwrap();
+        assert!(t.agents[t.seat(id).unwrap()].lane.is_some());
+    }
+}
+
 fn group_order(people: &[crate::PersonId], order: Value) -> Action {
     action(json!({"op":"group","people":people,"order":order}))
 }

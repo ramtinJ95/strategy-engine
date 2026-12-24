@@ -430,7 +430,7 @@ pub enum Holder {
 pub struct Row<'a> {
     #[serde(flatten)]
     pub event: Event,
-    /// Who has that seat.
+    /// Who had that seat then, if it is still known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub person: Option<&'a crate::people::PersonId>,
     /// What they are called. The valley that has them fills it in.
@@ -469,7 +469,7 @@ impl Traffic {
         }
         let board = self.supply.as_ref().ok_or("start a supply trial first")?;
         let c = self.custody.as_ref().expect("supply trial");
-        let row = |event: Event, sequence| {
+        let row = |event: Event, person, sequence| {
             let r = &board.requests[event.ticket.request];
             // Each stage fixes both holders even after the preceding event is evicted.
             use Holder::*;
@@ -483,7 +483,7 @@ impl Traffic {
             };
             Row {
                 event,
-                person: self.agents[event.resident].person.as_ref(),
+                person,
                 name: None,
                 sequence,
                 source: &r.demand.from,
@@ -507,7 +507,7 @@ impl Traffic {
             let seq = Some(c.oldest + i as u64);
             last[e.resident] = seq;
             if (first..first + limit).contains(&i) {
-                events.push(row(e, seq));
+                events.push(row(e, self.who_had(e.resident, e.tick), seq));
             }
         }
         Ok(Trace {
@@ -527,7 +527,10 @@ impl Traffic {
                 .active
                 .iter()
                 .flatten()
-                .map(|&e| row(e, last[e.resident]))
+                .map(|&e| {
+                    let holder = self.agents[e.resident].person.as_ref();
+                    row(e, holder, last[e.resident])
+                })
                 .collect(),
             events,
             unmet,
