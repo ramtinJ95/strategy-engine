@@ -112,6 +112,19 @@ impl Survey {
         named.collect::<Vec<_>>().join(" ")
     }
 
+    /// An engine text about buildings, with their names for their ids.
+    pub(super) fn with_sites(&self, text: &str) -> String {
+        let named = text.split(' ').map(|word| {
+            let id = word.trim_end_matches([',', ':']);
+            if self.entrances.iter().any(|known| known == id) {
+                self.site_name(id) + &word[id.len()..]
+            } else {
+                word.into()
+            }
+        });
+        named.collect::<Vec<_>>().join(" ")
+    }
+
     /// A button for each kind there is: the next click on the ground puts one
     /// of them there.
     pub(super) fn put_buttons(&mut self, ui: &mut Ui) {

@@ -222,7 +222,7 @@ impl Survey {
         let comes = self.openings().into_iter().filter_map(|o| {
             let work = self.job_words(&o.job.site, o.job.makes.as_deref());
             Some(format!(
-                "{} is home from a trip first, then {work}",
+                "{} finishes a trip first, then {work}",
                 self.person_name(&o.comer?)
             ))
         });

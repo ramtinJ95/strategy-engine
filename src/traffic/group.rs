@@ -174,7 +174,7 @@ impl Traffic {
             let why = match self.seat(who) {
                 Some(seat) if self.agents[seat].fallen.is_some() => "They have fallen",
                 Some(seat) if self.agents[seat].moves.is_some() => {
-                    "They are home from a trip first, and then at other work"
+                    "They finish a trip first, and then have other work"
                 }
                 Some(seat) => {
                     seats.push(seat);

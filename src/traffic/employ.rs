@@ -121,7 +121,9 @@ impl Traffic {
     pub(crate) fn changes_job(&self, seat: usize) -> Option<String> {
         let to = self.job(self.agents[seat].moves?)?.site;
         let who = self.agents[seat].who(seat);
-        Some(format!("{who} is home from a trip first, and then at {to}"))
+        Some(format!(
+            "{who} finishes a trip first, and then works at {to}"
+        ))
     }
 
     /// Why somebody can neither leave their job nor get another now: which
@@ -216,7 +218,7 @@ impl Traffic {
             None => (who.kind.carries(), "carry"),
         };
         if !able {
-            return Err(format!("{} does not {what}: a {}", who.id, who.kind));
+            return Err(format!("{} cannot {what}", who.id));
         }
         let seat = self.seat(&who.id);
         if let Some(seat) = seat {
