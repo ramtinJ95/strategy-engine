@@ -383,13 +383,19 @@ impl<'a> Survey<'a> {
         Ok(free && self.clear(c))
     }
 
-    /// The cells someone who stands here can set out to.
+    /// The cells someone who is here can set out to. Whoever walks close by
+    /// a wall has room on the one side only.
     pub fn leaves(&mut self, sim: &mut Simulation, p: DVec2) -> Result<Vec<IVec2>, String> {
         let others = std::mem::take(&mut self.others);
-        let round = self.round(sim, p);
+        let four = between(self.side, p);
+        let sees = four.map(|c| self.sees(sim, p, middle(self.side, c)));
         self.others = others;
-        let mut cells = round?.map_or_else(Vec::new, |cells| cells.to_vec());
-        cells.retain(|&c| self.clear(c));
+        let mut cells = Vec::new();
+        for (c, sees) in four.into_iter().zip(sees) {
+            if sees? && self.clear(c) {
+                cells.push(c);
+            }
+        }
         Ok(cells)
     }
 
@@ -452,9 +458,8 @@ impl<'a> Survey<'a> {
 
     /// Why nobody can stand here, as far as the land itself tells.
     pub fn land_bars(&mut self, sim: &mut Simulation, p: DVec2) -> Result<Option<Bar>, String> {
-        let round = |c: IVec2| [[0, 0], [1, 0], [0, 1], [1, 1]].map(|d| c + IVec2::from(d));
         let mut bar = None;
-        for c in round(cell(self.side, p - CELL * 0.5)) {
+        for c in between(self.side, p) {
             if self.free(sim, c)? {
                 continue;
             }

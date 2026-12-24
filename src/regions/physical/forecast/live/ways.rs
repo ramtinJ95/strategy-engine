@@ -248,6 +248,15 @@ impl Ways for Map<'_> {
             && (self.ask(kind.gait(), |land, sim| land.round(sim, at))).is_ok_and(|r| r.is_some())
     }
 
+    fn leaves(&mut self, kind: Kind, at: DVec2) -> bool {
+        self.nav.road_under(at).is_some()
+            || (self.ask(kind.gait(), |land, sim| {
+                land.pass(&[], at);
+                land.leaves(sim, at)
+            }))
+            .is_ok_and(|cells| !cells.is_empty())
+    }
+
     fn roadside(&mut self, road: DVec3, side: DVec2) -> Option<DVec3> {
         recall::roadside(&mut *self, road, side)
     }

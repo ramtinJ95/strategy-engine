@@ -223,6 +223,10 @@ impl<'a> Map<'a> {
             for p in stops {
                 cells.extend(land.round(sim, p)?.into_iter().flatten());
             }
+            // Beside a wall they may set out to the one side only.
+            if let Some(p) = start.open {
+                cells.extend(land.leaves(sim, p)?);
+            }
             Ok(cells)
         })?;
         let into = |&p: &DVec2| super::super::ground::between(side, p);
