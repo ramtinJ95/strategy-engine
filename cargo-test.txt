@@ -1,0 +1,66 @@
+     Running unittests src/lib.rs (target/debug/build/strategy-engine/acf5f467f952f196/out/strategy_engine-acf5f467f952f196)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 718 filtered out; finished in 9.51s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 718 filtered out; finished in 11.02s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 718 filtered out; finished in 9.61s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 718 filtered out; finished in 9.65s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 718 filtered out; finished in 5.31s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 718 filtered out; finished in 3.77s
+test result: ok. 565 passed; 0 failed; 154 ignored; 0 measured; 0 filtered out; finished in 458.23s
+     Running unittests src/bin/dispatch-check.rs (target/debug/build/strategy-engine/6c5d5a786aa8e45a/out/dispatch_check-6c5d5a786aa8e45a)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running unittests src/main.rs (target/debug/build/strategy-engine/211e64119533781c/out/strategy_engine-211e64119533781c)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s
+     Running tests/agents.rs (target/debug/build/strategy-engine/10607b6936beb38a/out/agents-10607b6936beb38a)
+test result: ok. 91 passed; 0 failed; 44 ignored; 0 measured; 0 filtered out; finished in 68.61s
+     Running tests/authored.rs (target/debug/build/strategy-engine/0da7620b872fd7ad/out/authored-0da7620b872fd7ad)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.44s
+     Running tests/cross_region_routes.rs (target/debug/build/strategy-engine/2689e31108348318/out/cross_region_routes-2689e31108348318)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s
+     Running tests/crossing.rs (target/debug/build/strategy-engine/8785a7b9e6c40f74/out/crossing-8785a7b9e6c40f74)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+     Running tests/crossing_import.rs (target/debug/build/strategy-engine/ba1d47c8b5f04a25/out/crossing_import-ba1d47c8b5f04a25)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/dispatch.rs (target/debug/build/strategy-engine/b0b0e00dd40ff05a/out/dispatch-b0b0e00dd40ff05a)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+     Running tests/diversion.rs (target/debug/build/strategy-engine/b445a758e414f64c/out/diversion-b445a758e414f64c)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+     Running tests/generation.rs (target/debug/build/strategy-engine/475deb735ef32912/out/generation-475deb735ef32912)
+test result: ok. 7 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 9.90s
+     Running tests/hydrology.rs (target/debug/build/strategy-engine/62f8217b881b0094/out/hydrology-62f8217b881b0094)
+test result: ok. 17 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 15.04s
+     Running tests/luau_binding.rs (target/debug/build/strategy-engine/c389733d9ca4b866/out/luau_binding-c389733d9ca4b866)
+test result: ok. 6 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 0.16s
+     Running tests/maps.rs (target/debug/build/strategy-engine/1f79d90aef5a5c9b/out/maps-1f79d90aef5a5c9b)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/motion.rs (target/debug/build/strategy-engine/ea1065b252a7dee9/out/motion-ea1065b252a7dee9)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/placement.rs (target/debug/build/strategy-engine/8bd966c0136dd8a4/out/placement-8bd966c0136dd8a4)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+     Running tests/probes.rs (target/debug/build/strategy-engine/2d243ef84e1892f8/out/probes-2d243ef84e1892f8)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+     Running tests/production.rs (target/debug/build/strategy-engine/5cce45105f7fd732/out/production-5cce45105f7fd732)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+     Running tests/regions.rs (target/debug/build/strategy-engine/dc598d2ba4a960b1/out/regions-dc598d2ba4a960b1)
+test result: ok. 16 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 16.99s
+     Running tests/relief.rs (target/debug/build/strategy-engine/51688ea1b380339d/out/relief-51688ea1b380339d)
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.43s
+     Running tests/scenario_bake.rs (target/debug/build/strategy-engine/3152f11ef6816e8f/out/scenario_bake-3152f11ef6816e8f)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.28s
+     Running tests/shuttle.rs (target/debug/build/strategy-engine/7ec679c73e5c3306/out/shuttle-7ec679c73e5c3306)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+     Running tests/supply.rs (target/debug/build/strategy-engine/6b8173baaf42c91f/out/supply-6b8173baaf42c91f)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+     Running tests/surface_distance.rs (target/debug/build/strategy-engine/854cc38f6b94377f/out/surface_distance-854cc38f6b94377f)
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.62s
+     Running tests/terrain.rs (target/debug/build/strategy-engine/886bd66f477a67c3/out/terrain-886bd66f477a67c3)
+test result: ok. 76 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 58.13s
+     Running tests/town.rs (target/debug/build/strategy-engine/87bab968669027a3/out/town-87bab968669027a3)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.37s
+     Running tests/traffic.rs (target/debug/build/strategy-engine/d89eb550a1c58cae/out/traffic-d89eb550a1c58cae)
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.60s
+     Running tests/traffic_allocations.rs (target/debug/build/strategy-engine/fc2abacf8ac66f01/out/traffic_allocations-fc2abacf8ac66f01)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.37s
+     Running tests/work.rs (target/debug/build/strategy-engine/30b2eac09a6109a0/out/work-30b2eac09a6109a0)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+   Doc-tests strategy_engine
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
