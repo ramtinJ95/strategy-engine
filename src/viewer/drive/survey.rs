@@ -1927,7 +1927,7 @@ fn live_night_says_who_is_who_who_strikes_and_where_the_wall_is_open() {
             5 | 6 => assert!(open.len() == 1 && told == (shot == 6), "{shot}"),
             7 => assert!(open.is_empty() && !told),
             // Whoever strikes is of no group, yet has an order.
-            8 => assert!(says("1 Villager holds · 1 Stranger comes to strike")),
+            8 => assert!(says("1 Stranger comes to strike · 1 Villager holds")),
             // The notice brings a whole panel into view whose land is not
             // loaded.
             9 => assert!(off > 200.),

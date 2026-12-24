@@ -247,7 +247,9 @@ impl Mark {
         shape(r + 3., INK);
         shape(r, color);
         if self.follows.stopped() {
-            shape(4.2, BLOCKED);
+            // Dark round it, or it is lost in a mark of a like color.
+            shape(5.5, INK);
+            shape(3.2, BLOCKED);
         } else if self.follows.comes() {
             shape(4.2, INK);
         }
