@@ -43,10 +43,10 @@
 {"op":"key","key":"Escape"}
 {"op":"control","control":"order_work","work":{"kind":"building","id":"site1","role":"house","center":[125.2,6.9]}}
 {"op":"settle"}
-{"op":"control","control":"order_work","work":{"kind":"building","id":"site2","role":"house","center":[150,-14]}}
+{"op":"control","control":"order_work","work":{"kind":"building","id":"site2","role":"house","center":[156,-34]}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":40}
+{"op":"wait_for","until":{"state":"work","order":"build#3","phase":"stands"},"max_frames":3600}
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":2}
 {"op":"capture"}

@@ -1474,18 +1474,13 @@ fn live_repair_is_ordered_supplied_worked_on_and_closes_the_breach() {
                 let now = serde_json::to_value(works).unwrap();
                 assert_eq!(*half.get_or_insert(now.clone()), now);
             }
-            // More than the store has left: it is taken, and says what it lacks.
-            8 => {
-                assert_eq!((works.len(), phase), (3, Some("gathers")));
-                assert!(there("needs timber"));
-            }
             _ => unreachable!(),
         }
         if shot == 7 {
             assert_eq!(phase, Some("stands"));
         }
     }
-    assert_eq!(shot, 8);
+    assert_eq!(shot, 7);
     assert!(lengths[1] > lengths[0] + 20., "{lengths:?}");
 }
 
@@ -1527,8 +1522,11 @@ fn live_placing_as_work_shows_an_outline_waits_for_goods_and_people_and_then_bar
                 assert!(there(&who.next().unwrap().name));
             }
             4 => assert_eq!(phase(0), "stands"),
-            // More than the store has left.
-            5 => assert!(phase(2) == "gathers" && there("needs timber")),
+            // The store had enough for one house, not for the other.
+            5 => {
+                assert_eq!((phase(2), phase(3)), ("stands", "gathers"));
+                assert!(there("needs timber"));
+            }
             _ => unreachable!(),
         }
     }

@@ -4933,20 +4933,21 @@ fn a_repair_stands_by_the_clock_and_a_load_and_an_undo_agree_on_it() {
 }
 
 #[test]
-fn the_last_timber_goes_to_the_older_of_two_repairs() {
+fn the_last_of_a_good_goes_to_the_older_of_two_repairs() {
     use crate::traffic::build::Phase;
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let mut s = pkg.stream();
     let mut run = |cmd| s.execute(action(cmd)).map(drop).unwrap();
     run(json!({"op":"start_work"}));
-    // The store has 24, and each takes 20 of them.
+    // Each takes three, and the store gets four.
     for id in ["watch2-b3", "watch2-b4"] {
         run(json!({"op":"break","id":id,"part":"stakes"}));
         run(
             json!({"op":"order_work","work":{"kind":"repair","id":id,"part":"stakes"},
-            "takes":{"goods":[{"good":"timber","units":20}],"ticks":60}}),
+            "takes":{"goods":[{"good":"planks","units":3}],"ticks":60}}),
         );
     }
+    run(json!({"op":"restock","stock":{"site":"plot1","good":"planks","units":4}}));
     step_until(&mut s, |t| {
         matches!(t.builds()[0].phase, Phase::Stands { .. })
     });
@@ -5218,12 +5219,12 @@ fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() 
     assert_eq!(stood(&s), (false, false));
     // Neither a second order nor an edit at once takes their place.
     let on_it = json!({"op":"wall","id":"wall2","kit":"palisade",
-        "points":[[142,-34],[148,-34],[154,-34]]});
+        "points":[[149,-41],[149,-34],[149,-27]]});
     for takes_it in [
         order(house),
         json!({"op":"place_site","id":"site2","role":"house","center":[126.2,6.9]}),
         order(json!({"kind":"wall","id":"wall2","kit":"palisade",
-            "points":[[142,-34],[148,-34],[154,-34]]})),
+            "points":[[149,-41],[149,-34],[149,-27]]})),
         on_it.clone(),
     ] {
         assert!(run(&mut s, takes_it).is_err());
@@ -5244,15 +5245,15 @@ fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() 
         assert!(s.cache.people.iter().any(|(_, p)| lives_there(p)));
         told(s)
     };
+    // Called off, the place is free again.
+    run(&mut s, json!({"op":"cancel_work","order":"build#1"})).unwrap();
+    let away = json!({"op":"send","resident":by,"to":{"ground":[140.,-36.]}});
+    run(&mut s, away).unwrap();
+    stops(&mut s, std::slice::from_ref(&by));
+    run(&mut s, on_it).unwrap();
+    // The save still has the order, and ends the same every time.
+    run(&mut s, json!({"op":"load_slot","slot":"ordered"})).unwrap();
     let ends = rest(&mut s);
     run(&mut s, json!({"op":"load_slot","slot":"ordered"})).unwrap();
     assert_eq!(rest(&mut s), ends);
-
-    // Called off, the place is free again.
-    run(&mut s, json!({"op":"load_slot","slot":"ordered"})).unwrap();
-    run(&mut s, json!({"op":"cancel_work","order":"build#1"})).unwrap();
-    let away = json!({"op":"send","resident":by,"to":{"ground":[140.,-46.]}});
-    run(&mut s, away).unwrap();
-    stops(&mut s, &[by]);
-    run(&mut s, on_it).unwrap();
 }
