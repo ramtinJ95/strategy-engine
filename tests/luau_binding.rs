@@ -281,6 +281,113 @@ fn scripts_muster_a_group_and_send_a_raid_through_the_breach() {
     }
 }
 
+/// A siege day in the default valley by one script, from the scout's morning
+/// to the mended palisade at the next dawn.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn one_script_runs_a_siege_day_from_the_report_to_the_repair() {
+    let rules = include_str!("../assets/scripts/siege-day.luau");
+    let trace = include_str!("traces/live-day.jsonl");
+    let frames = play(trace);
+    let mut applied = false;
+    for (line, f) in trace.lines().zip(&frames) {
+        let script = &f["script"];
+        let wrong = [&f["editor_error"], &script["order_refused"]];
+        assert!(wrong.iter().all(|w| w.is_null()), "{line}: {wrong:?}");
+        assert!(script["failed"].is_null() && script["refused"].is_null());
+        let action: Value = serde_json::from_str(line).unwrap();
+        applied |= action["script"]["source"] == rules;
+    }
+    assert!(
+        applied,
+        "the trace plays another text than the shipped script"
+    );
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    // The replies to `inspect`, one for each part of the day.
+    let parts: Vec<_> = frames.iter().filter(|f| f["people"].is_array()).collect();
+    let [morning, short, fed, dusk, broken, through, dawn, mended] = parts[..] else {
+        panic!("{} parts", parts.len());
+    };
+
+    // Morning: what the scout saw is known only once it is told at home.
+    let news: Vec<_> = (frames.iter().map(|f| &f["sightings"]))
+        .filter(|s| s.is_object())
+        .collect();
+    let [seen, unknown, told] = news[..] else {
+        panic!("{news:?}");
+    };
+    assert!(seen["sightings"][0]["reported"].is_null());
+    assert!(list(&unknown["sightings"]).is_empty());
+    assert_eq!(list(&told["sightings"]).len(), 3);
+    for one in list(&told["sightings"]) {
+        assert!(one["seen"]["tick"].as_u64() < one["reported"]["tick"].as_u64());
+    }
+
+    // Day: the missing loaf leads to the mill that its miller was called from.
+    let lack = &short["unmet"]["latest"][0];
+    assert_eq!(
+        (&lack["cause"], &lack["cause_site"]),
+        (&json!("no_worker"), &json!("plot2"))
+    );
+    let made = |f: &Value, site: &str| {
+        let all = list(&f["traffic"]["supply"]["production"]);
+        let one = all.iter().find(|p| p["site"] == site).unwrap();
+        one["finished"].as_u64().unwrap()
+    };
+    assert!(made(short, "plot2") == 0 && made(fed, "plot2") > 0 && made(fed, "plot3") > 0);
+
+    // Dusk: one order of the script holds them by the gate all night, and the
+    // list says what each left and what waits.
+    let levy = |f: &Value| {
+        let mut people = list(&f["groups"][0]["people"]);
+        people.retain(|p| p["holds"] == true && p["site"].is_string());
+        Vec::from_iter(people.iter().map(|p| p["resident"].clone()))
+    };
+    let called = levy(dusk);
+    assert!(called.len() > 1 && !levy(morning).contains(&called[0]));
+    assert!(
+        list(&dusk["groups"][0]["people"])
+            .iter()
+            .any(|p| p["waits"][0]["process"]["site"] == "plot3")
+    );
+    assert!(levy(broken) == called && levy(through) == called);
+
+    // Night: the script's raiders come after dark and pass where the wall was.
+    let minute = |f: &Value| f["minute"].as_u64().unwrap();
+    assert!(minute(broken) >= 1320 || minute(broken) < 360);
+    let given: Vec<_> = (frames.iter().flat_map(|f| list(&f["script"]["orders"])))
+        .filter(|o| o["by"]["script"].is_string())
+        .collect();
+    let by = |on: &str, what: &Value| {
+        (given.iter()).any(|o| !o["by"]["on"][on].is_null() && &o["order"]["order"] == what)
+    };
+    assert!(by("tick", &json!("stand_down")));
+    assert!(given.iter().any(|o| !o["by"]["on"]["strike"].is_null()));
+
+    // Dawn: the same people in the same homes and jobs, at work, and the part
+    // stands again.
+    let register = |f: &Value| {
+        let mut people = list(&f["people"]);
+        people.retain(|p| p["home"].is_string());
+        Vec::from_iter(
+            people
+                .iter()
+                .map(|p| ["id", "name", "home", "work", "makes"].map(|key| p[key].clone())),
+        )
+    };
+    assert_eq!(register(morning), register(mended));
+    let off = |f: &Value| {
+        list(&f["traffic"]["agents"])
+            .iter()
+            .any(|a| called.contains(&a["person"]) && a["off"] == true)
+    };
+    assert!(off(dusk) && !off(dawn));
+    assert!(made(mended, "plot3") > made(dusk, "plot3"));
+    let work = &mended["traffic"]["supply"]["works"][0];
+    assert_eq!(work["phase"], "stands");
+}
+
 /// At a window's pace a slow script holds the clock and nothing else. What
 /// the player orders meanwhile comes after what the script orders.
 #[cfg(feature = "viewer")]
