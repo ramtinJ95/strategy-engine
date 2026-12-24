@@ -60,8 +60,7 @@ pub(super) fn package_name(path: &Path) -> String {
 }
 
 /// What starting work again costs.
-const AGAIN: &str =
-    "Discards stock, needs, counts and ordered repairs · Everyone goes back to work";
+const AGAIN: &str = "Discards stock, needs, counts and ordered work · Everyone goes back to work";
 
 impl Stage for Survey {
     fn environment(&self) -> crate::Environment {
@@ -232,6 +231,10 @@ impl Stage for Survey {
     fn work(&mut self, edit: controls::WorkEdit) -> Result<(), String> {
         use controls::WorkEdit;
         self.live.execute(match edit {
+            WorkEdit::As(work) => {
+                self.live.roads.as_work = work;
+                return Ok(());
+            }
             WorkEdit::Order(work, worker) => Action::OrderWork {
                 work,
                 worker,
@@ -938,7 +941,7 @@ impl Survey {
                 ui,
                 hud::Ask::Clear,
                 "Clear…",
-                "Discards stock, needs, counts and ordered repairs",
+                "Discards stock, needs, counts and ordered work",
                 "End delivery",
             ) {
                 self.live.clear();

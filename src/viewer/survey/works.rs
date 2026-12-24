@@ -65,10 +65,22 @@ pub(super) fn repair_menu(ui: &mut Ui, id: &str, site: &Site) -> Option<Control>
 }
 
 impl Build {
-    /// The standing site it is about.
+    /// The site it is about, which may not stand yet.
     fn on_site(&self) -> &str {
-        let Job::Repair { id, .. } = &self.work;
-        id
+        match &self.work {
+            Job::Repair { id, .. } | Job::Wall { id, .. } | Job::Building { id, .. } => id,
+            Job::FitOpening { wall, .. } => wall,
+        }
+    }
+
+    /// Where its sign stands.
+    fn at(&self, repaired: Option<&Site>) -> glam::DVec2 {
+        match &self.work {
+            Job::Repair { .. } => repaired.map_or(self.spot, |site| site.center),
+            Job::Wall { points, .. } => glam::IVec2::from(points[1]).as_dvec2(),
+            Job::FitOpening { at, .. } => glam::IVec2::from(*at).as_dvec2(),
+            Job::Building { center, .. } => (*center).into(),
+        }
     }
 }
 
@@ -84,10 +96,18 @@ impl Survey {
     }
 
     pub(super) fn job_name(&self, work: &Job) -> String {
-        let Job::Repair { id, part } = work;
-        let site = self.live.cache.loaded_site(id);
-        let part = site.map_or(part.clone(), |s| s.part_called(part));
-        format!("Repair of {} · {part}", self.site_name(id))
+        match work {
+            Job::Repair { id, part } => {
+                let site = self.live.cache.loaded_site(id);
+                let part = site.map_or(part.clone(), |s| s.part_called(part));
+                format!("Repair of {} · {part}", self.site_name(id))
+            }
+            Job::Wall { kit, .. } => format!("New {kit} wall"),
+            Job::FitOpening { wall, .. } => {
+                format!("New gate · {}", super::barriers::line_name(wall))
+            }
+            Job::Building { role, .. } => format!("New {}", role.entry().name.to_lowercase()),
+        }
     }
 
     /// The first good that is not all there, and what the rest waits for.
@@ -217,8 +237,10 @@ impl Survey {
             let who = b.worker.as_ref().map(|id| self.person_name(id));
             let sign = match (&b.phase, who) {
                 (Phase::Held { why, .. }, _) => {
-                    let people = super::barriers::person_refusal(why).is_some();
-                    Sign::Blocked(["cannot stand yet", "people in the way"][usize::from(people)])
+                    // Who is in the way. What to do about it is with the order.
+                    let who = super::barriers::person_refusal(&self.with_names(why));
+                    let who = who.and_then(|w| w.split(" · ").next().map(str::to_owned));
+                    Sign::Blocked(who.unwrap_or("cannot stand yet".into()))
                 }
                 (_, None) => Sign::Waits("waits for a builder".into()),
                 (_, Some(who)) if b.resting || self.barred(b) => {
@@ -232,10 +254,7 @@ impl Survey {
                     None => Sign::Goes(format!("{who} on the way")),
                 },
             };
-            let at = match self.live.cache.loaded_site(b.on_site()) {
-                Some(site) => site.center,
-                None => b.spot,
-            };
+            let at = b.at(self.live.cache.loaded_site(b.on_site()));
             Place {
                 name: self.job_name(&b.work),
                 at: at.as_vec2(),
@@ -270,7 +289,7 @@ impl Survey {
         for b in self.live.works() {
             let (_, stuck) = self.work_state(b);
             let line = if stuck { GOLD } else { PLAN };
-            if let Some(draft) = self.live.draft(&b.id) {
+            for draft in self.live.drafts(&b.id) {
                 preview::draft(p, rect, camera, draft, line, self.work_done(b));
             }
             if b.phase != Phase::Gathers {

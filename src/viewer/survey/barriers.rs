@@ -80,7 +80,7 @@ pub(super) fn state(site: &Site) -> Option<&'static str> {
     })
 }
 
-fn line_name(line: &str) -> String {
+pub(super) fn line_name(line: &str) -> String {
     let name = title(line);
     if line.starts_with("wall") {
         name
@@ -726,7 +726,7 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
         let why = refusal(why, &|_| name.clone())?;
         return Some(format!("{name} unchanged · {why}"));
     }
-    if reason.starts_with("Its repair is ordered") {
+    if has("Call it off first") {
         return Some(reason.into());
     }
     if let Some(words) = person_refusal(reason) {

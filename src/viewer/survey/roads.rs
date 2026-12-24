@@ -191,6 +191,27 @@ impl Survey {
             Some(SiteTool::Place { role, .. }) => Dock::Build(*role),
             Some(SiteTool::Move { .. }) | None => Dock::None,
         };
+        let as_work = self.live.roads.as_work;
+        for (work, name, help) in [
+            (
+                false,
+                "At once",
+                "What you place stands at once and costs nothing",
+            ),
+            (
+                true,
+                "As work",
+                "What you place waits for goods and somebody to build it",
+            ),
+        ] {
+            let button = egui::Button::new(name)
+                .selected(as_work == work)
+                .min_size(egui::vec2(64., 40.));
+            if ui.add(button).on_hover_text(help).clicked() {
+                self.control(super::controls::Control::BuildAs { work });
+            }
+        }
+        ui.separator();
         let mut pick = None;
         if ui
             .add_sized(

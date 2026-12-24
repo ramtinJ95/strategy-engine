@@ -1490,6 +1490,53 @@ fn live_repair_is_ordered_supplied_worked_on_and_closes_the_breach() {
 }
 
 #[test]
+#[ignore = "a wall and a house ordered as work, beside a delivery; requires a wgpu adapter"]
+fn live_placing_as_work_shows_an_outline_waits_for_goods_and_people_and_then_bars() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shot, mut lengths) = (0, Vec::new());
+    for line in include_str!("../../../tests/traces/live-placing.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let roads = f.view.roads.as_ref().unwrap();
+        assert!(roads.as_work);
+        let works = f.traffic.as_ref().unwrap().builds();
+        let phase = |i: usize| works[i].phase.name();
+        let there = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
+        // Over the ground of the wall, and round it once it stands.
+        if matches!(shot, 1 | 4) {
+            let way = &roads.send_preview.as_ref().unwrap().way;
+            assert!(way.refusal.is_none());
+            let legs = way.points.windows(2).map(|p| p[0].distance(p[1]));
+            lengths.push(legs.sum::<f64>());
+        }
+        match shot {
+            1 => {
+                assert!(there("New palisade wall") && there("New house"));
+                assert_eq!((phase(0), phase(1)), ("gathers", "gathers"));
+            }
+            2 => assert!(phase(0) == "runs" && there("at work")),
+            // It says who is in the way.
+            3 => {
+                assert_eq!((phase(0), phase(1)), ("held", "cancelled"));
+                let who = f.view.people.iter().flatten();
+                let mut who = who.filter(|p| p.id.to_string() == "villager#1");
+                assert!(there(&who.next().unwrap().name));
+            }
+            4 => assert_eq!(phase(0), "stands"),
+            // More than the store has left.
+            5 => assert!(phase(2) == "gathers" && there("needs timber")),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 5);
+    assert!(lengths[1] > lengths[0] + 3., "{lengths:?}");
+}
+
+#[test]
 #[ignore = "props broken by their menus beside a delivery; requires a wgpu adapter"]
 fn live_props_break_by_their_parts_and_a_delivery_goes_on() {
     let mut driver = Driver::at_rate(None, 10).unwrap();

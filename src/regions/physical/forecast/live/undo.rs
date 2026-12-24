@@ -2,7 +2,7 @@
 //! immutable, not the clock, stock, custody ledger or the routes in flight.
 use super::{
     Action, Map, Navigation, Owners, Plot, Plots, Prepared, RefitSite, RoadClosure, Simulation,
-    Store, Trial, Update, let_go, migrate, owner, plots::keeps_clear,
+    Stage, Store, Trial, Update, let_go, migrate, owner, plots::keeps_clear,
 };
 use crate::regions::Key;
 use std::sync::Arc;
@@ -80,12 +80,12 @@ impl Undo {
     }
 
     pub(super) fn apply(
+        stage: &Stage<'_>,
         store: &mut Store,
         sim: &mut Simulation,
-        current: &Navigation,
-        revision: i64,
         mut prepared: Option<Prepared>,
     ) -> Result<Update, String> {
+        let (current, revision) = (stage.nav, stage.revision);
         let edit = store.undo.back().ok_or("Nothing to undo")?;
         if revision != edit.revision || revision != sim.revision {
             return Err("Cannot undo across a saved map change".into());
@@ -158,6 +158,7 @@ impl Undo {
             let mut report = RoadClosure::new(id.clone(), closed);
             let owners = (prepared.as_ref()).map_or(Owners([0; 64]), |p| (*p.owners).clone());
             let mut map = Map::new(sim, store, &target, revision, owners);
+            stage.keeps_orders(&mut map)?;
             migrate(&mut map, &mut prepared, &mut report, current)
                 .map_err(|e| format!("cannot undo: {e}"))?;
             if let Some(no) = report.stranded.first() {

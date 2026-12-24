@@ -39,7 +39,7 @@
       "purpose": "Keeps goods under a loading canopy",
       "reports": true,
       "keeps": ["grain", "bread", "timber", "planks"],
-      "stock": [{ "good": "grain", "units": 4 }, { "good": "timber", "units": 4 }],
+      "stock": [{ "good": "grain", "units": 4 }, { "good": "timber", "units": 24 }],
       "carriers": 2
     },
     {

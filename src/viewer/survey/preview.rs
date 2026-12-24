@@ -165,7 +165,7 @@ pub(super) fn draft(
     line: Color32,
     done: f32,
 ) {
-    let hulls = hulls(rect, camera, &draft.model, &draft.parts);
+    let hulls = hulls(rect, camera, &draft.model, draft.parts.as_deref());
     for hull in &hulls {
         let bounds = Rect::from_points(hull);
         let fill = |color: Color32| Shape::convex_polygon(hull.clone(), color, Stroke::NONE);
@@ -183,21 +183,23 @@ pub(super) fn draft(
     }
 }
 
-/// The outline on screen of each named part of a model.
+/// The outline on screen of each named part of a model, or of all of it.
 fn hulls(
     rect: Rect,
     camera: Camera,
     model: &crate::geometry::Model,
-    parts: &[String],
+    parts: Option<&[String]>,
 ) -> Vec<Vec<Pos2>> {
+    let hull = |range: std::ops::Range<usize>| {
+        let shapes = model.pieces[range].iter().map(|(shape, _)| *shape);
+        silhouette(rect, camera, model, shapes)
+    };
+    let Some(parts) = parts else {
+        return vec![hull(0..model.pieces.len())];
+    };
     (model.spans.iter())
         .filter(|s| parts.iter().any(|part| part == s.name))
-        .map(|s| {
-            let shapes = model.pieces[s.range.clone()]
-                .iter()
-                .map(|(shape, _)| *shape);
-            silhouette(rect, camera, model, shapes)
-        })
+        .map(|s| hull(s.range.clone()))
         .collect()
 }
 

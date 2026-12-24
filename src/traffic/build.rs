@@ -31,6 +31,38 @@ const MOST: usize = 64;
 pub enum Job {
     /// Put a broken part of a site up again, whatever broke it.
     Repair { id: String, part: String },
+    /// Lay a wall line, with its tower and the gates drawn into it.
+    Wall {
+        id: String,
+        points: [[i32; 2]; 3],
+        #[serde(default)]
+        openings: Vec<[i32; 2]>,
+        kit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        top: Option<crate::barrier::Top>,
+    },
+    /// Fit one more gate into a standing line.
+    FitOpening { wall: String, at: [i32; 2] },
+    /// Put up a new building. The order settles where exactly.
+    Building {
+        id: String,
+        role: crate::Role,
+        center: [f64; 2],
+        #[serde(default)]
+        door: Option<crate::Side>,
+        #[serde(default)]
+        turn: Option<f64>,
+    },
+}
+
+impl Job {
+    /// The name that what is built will have, if it is new.
+    pub fn names(&self) -> Option<&str> {
+        match self {
+            Self::Wall { id, .. } | Self::Building { id, .. } => Some(id),
+            Self::Repair { .. } | Self::FitOpening { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -173,6 +205,7 @@ pub(crate) struct Ordered {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Taken {
     pub order: String,
+    /// As it was settled.
     pub work: Job,
     pub takes: Takes,
     pub from: Vec<String>,

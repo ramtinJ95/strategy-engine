@@ -4776,12 +4776,12 @@ fn the_last_timber_goes_to_the_older_of_two_repairs() {
     let mut s = pkg.stream();
     let mut run = |cmd| s.execute(action(cmd)).map(drop).unwrap();
     run(json!({"op":"start_work"}));
-    // The store has four, and each takes three of them.
+    // The store has 24, and each takes 20 of them.
     for id in ["watch2-b3", "watch2-b4"] {
         run(json!({"op":"break","id":id,"part":"stakes"}));
         run(
             json!({"op":"order_work","work":{"kind":"repair","id":id,"part":"stakes"},
-            "takes":{"goods":[{"good":"timber","units":3}],"ticks":60}}),
+            "takes":{"goods":[{"good":"timber","units":20}],"ticks":60}}),
         );
     }
     step_until(&mut s, |t| {
@@ -5020,4 +5020,76 @@ fn work_that_finds_nobody_free_gets_whoever_is_free_next() {
         { workers }.all(|who| t.seat(who).is_none() != out.contains(who))
     });
     assert!(s.cache.people.get(&lost).unwrap().out.is_some());
+}
+
+/// What is ordered bars nobody and houses nobody until it stands, keeps its
+/// place against other edits, waits for whoever is on it, and comes through a
+/// save.
+#[test]
+fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop);
+    let line = [[148, -41], [148, -34], [148, -27]];
+    let house = json!({"kind":"building","id":"site1","role":"house","center":[125.2,6.9]});
+    let order =
+        |work: Value| json!({"op":"order_work","work":work,"takes":{"goods":[],"ticks":600}});
+    run(&mut s, json!({"op":"start_work"})).unwrap();
+    run(
+        &mut s,
+        order(json!({"kind":"wall","id":"wall1","kit":"palisade","points":line})),
+    )
+    .unwrap();
+    run(&mut s, order(house.clone())).unwrap();
+    let stood = |s: &Stream| {
+        let laid = |(edit, _): &(Action, _)| matches!(edit, Action::Wall { .. });
+        let nav = s.navigation().unwrap();
+        (
+            s.cache.edits.iter().any(laid),
+            nav.paths.contains_key("site1"),
+        )
+    };
+    assert_eq!(stood(&s), (false, false));
+    // Neither a second order nor an edit at once takes their place.
+    let on_it = json!({"op":"wall","id":"wall2","kit":"palisade",
+        "points":[[142,-34],[148,-34],[154,-34]]});
+    for takes_it in [
+        order(house),
+        json!({"op":"place_site","id":"site2","role":"house","center":[126.2,6.9]}),
+        order(json!({"kind":"wall","id":"wall2","kit":"palisade",
+            "points":[[142,-34],[148,-34],[154,-34]]})),
+        on_it.clone(),
+    ] {
+        assert!(run(&mut s, takes_it).is_err());
+    }
+    let by = striker(&mut s, [148., -30.]);
+    run(&mut s, json!({"op":"save_slot","slot":"ordered"})).unwrap();
+    let rest = |s: &mut Stream| {
+        step_until(s, |t| matches!(t.builds()[0].phase, Phase::Held { .. }));
+        assert!(!stood(s).0);
+        let away = json!({"op":"send","resident":by,"to":{"ground":[140.,-36.]}});
+        run(s, away).unwrap();
+        step_until(s, |t| {
+            let stands = |b: &crate::traffic::build::Build| matches!(b.phase, Phase::Stands { .. });
+            t.builds().iter().all(stands)
+        });
+        assert_eq!(stood(s), (true, true));
+        let lives_there = |p: &crate::people::Person| p.home.as_deref() == Some("site1");
+        assert!(s.cache.people.iter().any(|(_, p)| lives_there(p)));
+        told(s)
+    };
+    let ends = rest(&mut s);
+    run(&mut s, json!({"op":"load_slot","slot":"ordered"})).unwrap();
+    assert_eq!(rest(&mut s), ends);
+
+    // Called off, the place is free again.
+    run(&mut s, json!({"op":"load_slot","slot":"ordered"})).unwrap();
+    run(&mut s, json!({"op":"cancel_work","order":"build#1"})).unwrap();
+    let away = json!({"op":"send","resident":by,"to":{"ground":[140.,-46.]}});
+    run(&mut s, away).unwrap();
+    stops(&mut s, &[by]);
+    run(&mut s, on_it).unwrap();
 }

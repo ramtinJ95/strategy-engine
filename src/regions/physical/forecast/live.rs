@@ -718,16 +718,10 @@ pub(in crate::regions) fn prepare(
     header: &Header,
     revision: i64,
 ) -> Result<Update, String> {
-    let mut stage = Stage {
-        nav,
-        header,
-        revision,
-        preview: None,
-        fitted: None,
-        released: false,
-    };
+    let mut stage = Stage::new(nav, header, revision);
     if matches!(action, Action::UndoLayout {}) {
-        return Undo::apply(store, sim, nav, revision, prepared);
+        stage.mind_orders(prepared.as_ref(), sim, store);
+        return Undo::apply(&stage, store, sim, prepared);
     }
     if let Action::PreviewSend { resident, to } = action {
         let place = to.clone();
@@ -841,6 +835,7 @@ pub(in crate::regions) fn prepare(
             Given::Moved => Update::Moved(prepared),
         });
     }
+    stage.mind_orders(prepared.as_ref(), sim, store);
     if let Action::OrderWork {
         work,
         worker,
@@ -1154,14 +1149,7 @@ pub(in crate::regions) fn hear(
     let layout = hearing.asked.layout.clone();
     let (nav, revision) = (&*layout, hearing.asked.revision);
     super::Closed::keep(&mut sim.closed, &layout, revision);
-    let stage = Stage {
-        nav,
-        header,
-        revision,
-        preview: None,
-        fitted: None,
-        released: false,
-    };
+    let stage = Stage::new(nav, header, revision);
     let map = stage.map(sim, store);
     valley::hear(hearing, &stage, map)
 }
@@ -1175,9 +1163,23 @@ struct Stage<'a> {
     fitted: Option<Navigation>,
     /// The edit took a building out of the delivery.
     released: bool,
+    /// What is ordered to be built, and has to have room after the edit.
+    orders: Vec<Job>,
 }
 
 impl<'a> Stage<'a> {
+    fn new(nav: &'a Navigation, header: &'a Header, revision: i64) -> Self {
+        Self {
+            nav,
+            header,
+            revision,
+            preview: None,
+            fitted: None,
+            released: false,
+            orders: Vec::new(),
+        }
+    }
+
     /// Reads of the live layout, with no path or page charged to it yet.
     fn map<'m>(&self, sim: &'m mut Simulation, store: &'m Store) -> Map<'m>
     where
@@ -1689,21 +1691,6 @@ fn check_width(width: Option<f64>) -> Result<f64, String> {
     }
 }
 
-/// Refuse an edit after which there is nothing left to do for an order: the
-/// thing is gone, or whole. Not the edit that such work itself ends in.
-fn keeps_work(t: &crate::traffic::Traffic, store: &Store) -> Result<(), String> {
-    let broken = |work: &Job| {
-        let Job::Repair { id, part } = work;
-        let site = store.plots.get(id).and_then(Plot::site);
-        site.is_some_and(|site| site.broken.contains(part))
-    };
-    let mut open = t.builds().iter().filter(|b| b.open());
-    if t.due_build().is_none() && open.any(|b| !broken(&b.work)) {
-        return Err("Its repair is ordered · Call it off first".into());
-    }
-    Ok(())
-}
-
 fn migrate(
     map: &mut Map<'_>,
     prepared: &mut Option<Prepared>,
@@ -1717,7 +1704,6 @@ fn migrate(
         ..
     }) = prepared
     {
-        keeps_work(t, map.store)?;
         let crews = t.crew_legs();
         map.drops = t.drops();
         let mut profiles = Profiles::new(map);
@@ -1917,6 +1903,7 @@ fn prepare_edit(
             return Err(error);
         }
     }
+    stage.keeps_orders(&mut map)?;
     migrate(&mut map, &mut prepared, &mut report, nav)?;
     if let Some(change) = site_change {
         if let Some(no) = report.stranded.first() {
