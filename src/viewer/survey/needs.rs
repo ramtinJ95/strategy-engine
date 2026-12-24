@@ -130,22 +130,123 @@ impl Survey {
             0 => String::new(),
             n => format!("{n} on order · "),
         };
-        let why = cause(&row, true, |id| self.site_name(id));
+        let why = match row.order {
+            None if row.cause_site == need.site && row.cause == Cause::NothingComing => {
+                "no order brings any".into()
+            }
+            _ => cause(&row, true, |id| self.site_name(id)),
+        };
         Some((
             format!("short of {} · {ordered}{why}", need.good),
             row.order,
         ))
     }
 
-    /// The first site that is short, and what it waits for.
-    pub(super) fn shortfall(&self) -> Option<String> {
-        let board = self.board()?;
-        let need = board.needs.iter().find(|n| {
+    /// Every need that went short and still lacks.
+    pub(super) fn short(&self) -> Vec<&Use> {
+        let Some(board) = self.board() else {
+            return Vec::new();
+        };
+        let short = |n: &&Use| {
             let mut uses = board.uses(&n.site);
             uses.any(|(u, _, _, short)| short && u.good == n.good)
-        })?;
-        let site = self.site_name(&need.site);
-        Some(format!("{site} is {}", self.lack(need)?.0))
+        };
+        board.needs.iter().filter(short).collect()
+    }
+
+    /// How many use up a good that no order brings them.
+    pub(super) fn unserved(&self) -> Option<String> {
+        let good = &self.board()?.unserved().next()?.good;
+        let of = |n: &&Use| n.good == *good;
+        Some(match self.board()?.unserved().filter(of).count() {
+            1 => format!("1 building uses up {good} · No order brings any"),
+            n => format!("{n} buildings use up {good} · No order brings any"),
+        })
+    }
+
+    /// Who is short and what the first of them waits for. Several short of
+    /// one good are counted.
+    pub(super) fn shortfall(&self) -> Option<String> {
+        let short = self.short();
+        let need = short.first()?;
+        let lack = self.lack(need)?.0;
+        Some(match short.iter().filter(|n| n.good == need.good).count() {
+            1 => format!("{} is {lack}", self.site_name(&need.site)),
+            n => format!("{n} buildings are {lack}"),
+        })
+    }
+
+    /// What a building loses with its road, its role or itself, as a line of
+    /// its own, if the delivery has to do with it.
+    pub(super) fn loses(&self, id: &str) -> &'static str {
+        match (self.live.cache.delivery()).is_some_and(|t| t.references_site(id)) {
+            true => "\nIts goods, needs and orders go with it",
+            false => "",
+        }
+    }
+
+    /// What a building does by its role, and why it does not. Returns whether
+    /// it could have a part in the work under way and has none.
+    pub(super) fn work_card(&self, ui: &mut Ui, id: &str) -> bool {
+        let Some(role) = self.live.role(id) else {
+            return false;
+        };
+        let role = role.entry();
+        if let Some(makes) = &role.makes {
+            let list = |amounts: &[crate::traffic::Amount]| {
+                let each = amounts.iter().map(|a| format!("{} {}", a.units, a.good));
+                each.collect::<Vec<_>>().join(" and ")
+            };
+            let workers = match makes.workers {
+                0 => String::new(),
+                1 => " · 1 worker".into(),
+                n => format!(" · {n} workers"),
+            };
+            ui.colored_label(
+                Color32::WHITE,
+                format!(
+                    "Makes {} from {} in {}{workers}",
+                    list(std::slice::from_ref(&makes.output)),
+                    list(&makes.inputs),
+                    time(makes.ticks.into()),
+                ),
+            );
+        }
+        if !role.keeps.is_empty() {
+            let keeps = role.keeps.join(" and ");
+            ui.colored_label(Color32::WHITE, format!("Keeps {keeps}"));
+        }
+        let unsupplied = crate::roles::unsupplied(id, &self.live.cache.roles());
+        if let Some(good) = unsupplied {
+            let why = format!("No other building makes {} or has any", good.id);
+            ui.colored_label(GOLD, why);
+        }
+        let idle = role.makes.is_none() && role.keeps.is_empty() && role.uses.is_empty();
+        let Some(board) = self.board() else {
+            return false;
+        };
+        // A need the player set gives nobody work: who makes something has a
+        // process. What another keeps, or uses up though nobody makes it, is
+        // all the part it can have.
+        let part = if role.makes.is_some() {
+            (board.production.iter()).any(|job| job.process.site == id)
+        } else {
+            (board.requests.iter()).any(|r| !r.closed && (r.demand.from == id || r.demand.to == id))
+                || !role.keeps.is_empty()
+                    && (board.stock.iter()).any(|bin| bin.site == id && bin.units != 0)
+                || unsupplied.is_some_and(|good| board.uses(id).any(|u| u.0.good == good.id))
+        };
+        let reaches = self.live.roads.reaches.get(id).is_some_and(|&n| n > 0);
+        if idle || !reaches || part {
+            return false;
+        }
+        // Work may well start again without a store: others are nearer.
+        let why = match role.keeps.is_empty() {
+            true => "Not part of the work under way",
+            false => "No order brings or takes anything here",
+        };
+        ui.colored_label(GOLD, why);
+        true
     }
 
     /// What a building uses up, with the controls to change it.
@@ -244,9 +345,10 @@ impl Survey {
                 }
             });
         }
-        let mut goods: Vec<_> = board.stock.iter().map(|bin| bin.good.as_str()).collect();
-        goods.sort_unstable();
-        goods.dedup();
+        let mut goods: Vec<_> = crate::roles::goods()
+            .iter()
+            .map(|g| g.id.as_str())
+            .collect();
         goods.retain(|good| board.uses(id).all(|(need, ..)| need.good != *good));
         if !goods.is_empty() {
             ui.menu_button("Use up…", |ui| {

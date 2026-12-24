@@ -45,9 +45,9 @@
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Scenario"}
-{"op":"click","label":"Source"}
+{"op":"click","label":"From"}
 {"op":"click","label":"House 10"}
-{"op":"click","label":"First stop"}
+{"op":"click","label":"To"}
 {"op":"click","label":"House 11"}
 {"op":"click","label":"Deliver 2 grain"}
 {"op":"click","label":"Scenario"}

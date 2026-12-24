@@ -6,7 +6,7 @@ use super::{
 };
 use crate::viewer::hud::{self, APPLY, BACK, CANCEL, MOVE, ROTATE, TURN, UNDO, VACATE};
 use crate::{
-    Archetype, Side,
+    Role, Side,
     regions::{
         RefitSite, SiteEdit,
         view::{Drawn, SiteTool},
@@ -21,7 +21,7 @@ fn refit(
     door: Option<Side>,
     turn: Option<f64>,
     size: Option<[f64; 2]>,
-    role: Option<Archetype>,
+    role: Option<Role>,
 ) -> Action {
     Action::PreviewSite {
         edit: SiteEdit::RefitSite(RefitSite {
@@ -100,32 +100,21 @@ fn refit_controls(ui: &mut Ui, id: &str, staged: Option<&RefitSite>) -> Option<A
     action
 }
 
-/// What a building of each role is for, in the player's words.
-pub(super) fn purpose(role: Archetype) -> &'static str {
-    match role {
-        Archetype::House => "A home",
-        Archetype::Store => "Keeps goods under a loading canopy",
-        Archetype::Bakery => "Bakes flour into bread",
-        Archetype::Mill => "Grinds grain into flour",
-        Archetype::Watermill => "Grinds grain · Wheel needs running water",
-    }
-}
-
 /// Choose another use for the building. The choice is only previewed.
 fn role_menu(
     ui: &mut Ui,
     id: &str,
-    now: Option<Archetype>,
+    now: Option<Role>,
     staged: Option<&RefitSite>,
     block: Option<&str>,
 ) -> Option<Action> {
     let mut action = None;
     ui.add_enabled_ui(block.is_none(), |ui| {
         ui.menu_button("Role", |ui| {
-            for role in Archetype::ALL.into_iter().filter(|r| Some(*r) != now) {
+            for role in Role::all().filter(|r| Some(*r) != now) {
                 if ui
-                    .button(format!("Make it a {}", format!("{role:?}").to_lowercase()))
-                    .on_hover_text(purpose(role))
+                    .button(format!("Make it a {}", role.entry().name.to_lowercase()))
+                    .on_hover_text(&role.entry().purpose)
                     .clicked()
                 {
                     action = Some(refit(id, staged, None, None, None, Some(role)));
@@ -181,14 +170,14 @@ impl Survey {
 
     /// Why the building cannot leave the delivery it is planned into.
     fn assigned(&self, id: &str) -> Option<Cow<'static, str>> {
+        use crate::traffic::Bound;
         if !self.can_move(id) {
             return Some("Busy with a delivery or production".into());
         }
-        let t = self.live.cache.delivery()?;
-        if let Some(good) = t.held_by_need(id) {
-            return Some(format!("Still uses up {good} · Stop that first").into());
+        match self.live.cache.delivery()?.keeps(id).err()? {
+            Bound::Busy => Some("Busy with a delivery or production".into()),
+            Bound::Assigned => Some("Still assigned to a delivery".into()),
         }
-        (t.references_site(id)).then_some("Still assigned to a delivery".into())
     }
 
     fn vacate_block(&self, id: &str) -> Option<Cow<'static, str>> {
@@ -425,6 +414,7 @@ impl Survey {
             let enabled = self.can_move(id);
             let connected = !site.disconnected;
             let whole = self.whole(id);
+            let loses = self.loses(id);
             if let Some(state) = super::barriers::state(site) {
                 ui.colored_label(GOLD, state);
             }
@@ -477,7 +467,7 @@ impl Survey {
                     if ui
                         .add_enabled(reason.is_none(), egui::Button::new(VACATE.label("Vacate")))
                         .on_hover_text(format!(
-                            "{} or {} · Remove building and keep the plot",
+                            "{} or {} · Remove building and keep the plot{loses}",
                             VACATE.name(),
                             BACK.name()
                         ))
@@ -581,6 +571,12 @@ impl Survey {
             }
         }
         if !self.refitting && staged.is_none() && !linking {
+            let (open, yes) = ("Start again…", "Start work again");
+            if self.work_card(ui, id)
+                && (self.hud).ask(ui, super::hud::Ask::Start, open, super::AGAIN, yes)
+            {
+                control = Some(Control::StartWork {});
+            }
             control = self.needs_card(ui, id).or(control.take());
             ui.collapsing("Details", |ui| {
                 controls::details(ui, self, id, site);

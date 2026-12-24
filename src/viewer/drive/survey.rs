@@ -25,6 +25,13 @@ fn live_river(name: &str, hz: u32) -> (Driver, crate::Recipe, std::path::PathBuf
     (Driver::at_rate(Some(&path), hz).unwrap(), recipe, path)
 }
 
+/// Every order for this good arrived, however many the valley's numbers ask for.
+fn in_full(t: &crate::traffic::Traffic, good: &str) -> bool {
+    let orders = &t.supply.as_ref().unwrap().requests;
+    let of = || orders.iter().filter(|r| r.demand.good == good);
+    of().count() > 0 && of().all(|r| r.delivered == r.demand.units)
+}
+
 // Scene switches park the simulation, not presentation time. Check the
 // actual texture at its own clock, then compare both visits at phase zero.
 fn still(driver: &mut Driver) -> String {
@@ -677,7 +684,8 @@ fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
             let centre = v.mode.shown().site(&id).unwrap().center.as_vec2();
             assert!(glam::Vec2::from(target).abs_diff_eq(centre, 0.01), "{id}");
             if view.0 == Some(Valley) {
-                let row = |p: &str| rows.iter().any(|r| r.starts_with(p));
+                let parts: Vec<_> = rows.iter().flat_map(|r| r.split(" · ")).collect();
+                let row = |p: &str| parts.iter().any(|s| s.starts_with(p));
                 assert!(row("Building") && row("bread "), "{rows:?}");
             }
         }
@@ -839,8 +847,8 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
                     (bread.demand.to.as_str(), bread.demand.good.as_str()),
                     ("plot1", "bread")
                 );
-                assert_eq!((t.status, bread.delivered), (TrafficStatus::Complete, 4));
-                // The work is done, and a house still eats.
+                // All that can be baked is, and more houses want it.
+                assert_eq!((t.status, bread.delivered), (TrafficStatus::Shortage, 4));
                 assert!(s.pins.is_empty() && frame.view.playing);
             }
             _ => unreachable!(),
@@ -854,7 +862,7 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
 #[test]
 #[ignore = "default launch, streamed production while the camera is away; requires a wgpu adapter"]
 fn default_valley_finishes_the_bread_order_with_the_camera_away() {
-    use crate::traffic::TrafficStatus::{Complete, Running, Shortage};
+    use crate::traffic::TrafficStatus::{Running, Shortage};
     let mut home = None;
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let ticks_per_frame = u64::from(crate::TICK_HZ / 10);
@@ -925,11 +933,11 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
                     (bread.demand.to.as_str(), bread.demand.good.as_str()),
                     ("plot1", "bread")
                 );
-                assert_eq!((t.status, bread.delivered), (Complete, 4));
+                assert_eq!((t.status, bread.delivered), (Shortage, 4));
             }
             5 => assert_eq!(
                 (s.requested, t.status, bread.delivered),
-                (launch, Complete, 4)
+                (launch, Shortage, 4)
             ),
             _ => unreachable!(),
         }
@@ -1988,6 +1996,43 @@ fn live_mill_waits_for_its_miller_and_goes_on_with_them() {
     assert_eq!(shot, 3);
 }
 
+/// Two buildings placed by hand: a second mill, and a workshop that only
+/// assets/roles.json knows. Both are supplied, staffed and at work.
+#[test]
+#[ignore = "a second mill and a workshop from data in the default valley; requires a wgpu adapter"]
+fn live_roles_put_a_second_mill_and_a_workshop_to_work() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/live-roles.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let says = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
+        let supply = f.traffic.unwrap().supply.as_ref().unwrap();
+        let work = |id: &str| supply.production.iter().find(|p| p.process.site == id);
+        let named = |makes: &str| {
+            let house = f.view.household.as_ref().unwrap();
+            let mut works = house.works.iter();
+            works.any(|p| p.makes.as_deref() == Some(makes) && says(&p.name))
+        };
+        match shot {
+            // Placed while the valley works, it says that it has no part in it.
+            1 => assert!(work("site1").is_none() && says("Not part of the work under way")),
+            2 => assert!(work("site2").unwrap().due().is_some() && named("flour")),
+            3 => assert!(work("site1").unwrap().due().is_some() && named("planks")),
+            4 => {
+                // The first mill has its share of the grain too.
+                assert!(supply.production.iter().all(|p| p.finished > 0));
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 4);
+}
+
 #[test]
 #[ignore = "wall and gate tools by their dock labels; requires a wgpu adapter"]
 fn live_wall_tools_say_no_before_the_click_and_build_what_they_show() {
@@ -2108,7 +2153,7 @@ fn live_layout_previews_and_applies_each_change_by_its_label() {
                 assert_eq!(board.production[1].process.site, "plot5");
             }
             15 => {
-                let reason = |(s, _): &(String, _)| s.starts_with("No bakery here");
+                let reason = |(s, _): &(String, _)| s == "No other building makes bread or has any";
                 assert!(f.view.labels.iter().any(reason) && f.traffic.is_none());
             }
             _ => unreachable!(),
@@ -2240,15 +2285,16 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
                 t.poses(&world, &mut poses, camera, 0.);
                 check_scene(&mut driver, &world, camera, poses);
             }
-            6 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
-            7 => {
-                assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
-                assert_eq!(t.supply.as_ref().unwrap().requests[2].delivered, 4);
+            6 => {
+                // The new door took in all the flour, and bread left by it.
+                assert!(in_full(t, "flour"));
+                let mut orders = t.supply.as_ref().unwrap().requests.iter();
+                assert!(orders.any(|r| r.demand.from == "plot3" && r.delivered > 0));
             }
             _ => unreachable!(),
         }
     }
-    assert_eq!(shot, 7);
+    assert_eq!(shot, 6);
     drop(driver);
     std::fs::remove_file(path).unwrap();
 }
@@ -2318,7 +2364,7 @@ fn streamed_vacancy_becomes_a_working_store() {
             6 => {
                 let placed = edits.last_place.as_ref().unwrap();
                 assert_eq!(placed.center, center);
-                assert_eq!(placed.role, crate::Archetype::Store);
+                assert_eq!(placed.role, crate::Role::of(crate::Archetype::Store));
                 assert!(frame.view.playing);
                 assert_eq!(t.census().supply.unwrap().carried, 2);
             }
@@ -2386,15 +2432,16 @@ fn streamed_bakery_receives_flour_at_the_moved_door() {
                 t.poses(&world, &mut poses, camera, 0.);
                 check_scene(&mut driver, &world, camera, poses);
             }
-            6 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
-            7 => {
-                assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
-                assert_eq!(t.supply.as_ref().unwrap().requests[2].delivered, 4);
+            6 => {
+                // The new door took in all the flour, and bread left by it.
+                assert!(in_full(t, "flour"));
+                let mut orders = t.supply.as_ref().unwrap().requests.iter();
+                assert!(orders.any(|r| r.demand.from == "plot3" && r.delivered > 0));
             }
             _ => unreachable!(),
         }
     }
-    assert_eq!(shot, 7);
+    assert_eq!(shot, 6);
     drop(driver);
     std::fs::remove_file(path).unwrap();
 }
@@ -2507,6 +2554,8 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
                 if shot == 5 {
                     assert!(!change.closed && change.stranded.is_empty());
                     assert_eq!(change.past_fork[0].ids, [0, 1]);
+                    let orders = &t.supply.as_ref().unwrap().requests;
+                    assert!(orders.iter().all(|r| r.delivered == 0));
                 }
             }
             4 => {
@@ -2541,15 +2590,15 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
                     assert!(crate::routes::closest(at, pass).distance(at) < 0.5);
                 }
             }
-            7 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
-            8 => {
-                assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
-                assert_eq!(t.supply.as_ref().unwrap().requests[2].delivered, 4);
+            7 => {
+                // Both carriers have hauled over the reopened pass, and all
+                // the grain and flour on order arrived.
+                assert!(in_full(t, "grain") && in_full(t, "flour"));
             }
             _ => unreachable!(),
         }
     }
-    assert_eq!(shot, 8);
+    assert_eq!(shot, 7);
 }
 
 #[test]

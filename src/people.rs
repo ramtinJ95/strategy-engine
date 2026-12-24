@@ -4,7 +4,7 @@
 //! truth about a person who exists. Housing is capacity: whoever has no home
 //! moves into a free place before anyone new is registered for it.
 use crate::{
-    Kind,
+    Kind, Role,
     fingerprint::{Canonical, Section},
     generate::Stream,
     motion::End,
@@ -427,19 +427,23 @@ impl People {
         }
     }
 
-    /// Whoever worked at a building that was for another use has no work.
-    fn lapse(&mut self, refitted: &[&str]) {
+    /// Whoever had work at a building whose new role has no such work has
+    /// none.
+    fn lapse(&mut self, refitted: &[(&str, Role)]) {
         for person in self.0.values_mut() {
-            (person.work).take_if(|job| refitted.contains(&job.site.as_str()));
+            (person.work).take_if(|job| {
+                let mut now = refitted.iter().filter(|(site, _)| *site == job.site);
+                now.any(|(_, role)| !role.employs(job.makes.as_deref()))
+            });
         }
     }
 
     /// Settle after a layout edit, and say what `undo` needs to take it
-    /// back. `refitted` are the buildings it gave another use.
+    /// back. `refitted` are the buildings it gave another role.
     pub(crate) fn edit(
         &mut self,
         sites: &BTreeMap<&str, u16>,
-        refitted: &[&str],
+        refitted: &[(&str, Role)],
         seed: u32,
     ) -> Moved {
         let mut before = self.0.clone();
@@ -462,7 +466,7 @@ impl People {
         &mut self,
         moved: Moved,
         sites: &BTreeMap<&str, u16>,
-        refitted: &[&str],
+        refitted: &[(&str, Role)],
         seed: u32,
     ) {
         self.lapse(refitted);

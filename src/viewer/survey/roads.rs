@@ -5,11 +5,11 @@ use super::{
     controls::Stage,
     egui,
     map::{Place, Thing},
-    placement::{plural, purpose},
+    placement::plural,
 };
 use crate::viewer::hud::{self, APPLY, BACK, CANCEL, ROTATE, TURN, UNDO};
 use crate::{
-    Archetype, ClosureAction, PersonId,
+    ClosureAction, PersonId, Role,
     regions::{
         SiteEdit,
         view::{LinkChange, SiteTool},
@@ -19,14 +19,6 @@ use crate::{
 /// Road widths by name, in metres. Lane is the least a cart needs.
 const WIDTHS: [(&str, f64); 3] = [("Lane", 1.2), ("Road", 2.), ("High road", 3.)];
 
-fn group(role: Archetype) -> &'static str {
-    match role {
-        Archetype::House => "Homes",
-        Archetype::Store => "Storage",
-        Archetype::Bakery | Archetype::Watermill | Archetype::Mill => "Production",
-    }
-}
-
 /// What the dock's build bar has in hand.
 #[derive(Clone, Copy, PartialEq)]
 enum Dock {
@@ -34,7 +26,7 @@ enum Dock {
     Road,
     Wall,
     Gate,
-    Build(Archetype),
+    Build(Role),
 }
 
 impl Survey {
@@ -234,15 +226,16 @@ impl Survey {
             }
         }
         let active = |role| current == Dock::Build(role);
-        let mut building = |ui: &mut Ui, role| {
+        let mut building = |ui: &mut Ui, role: Role| {
             if ui
                 .add(
-                    egui::Button::new(format!("{role:?}"))
+                    egui::Button::new(&role.entry().name)
                         .selected(active(role))
                         .min_size(egui::vec2(64., 40.)),
                 )
                 .on_hover_text(format!(
-                    "Click to build · {} rotates · {} repeats",
+                    "{}\nClick to build · {} rotates · {} repeats",
+                    role.entry().purpose,
                     ROTATE.name(),
                     hud::REPEAT.0
                 ))
@@ -254,10 +247,15 @@ impl Survey {
         };
         // At most seven choices: a use with several buildings opens a menu, one
         // with a single building is its own button.
-        for name in ["Homes", "Production", "Storage"] {
-            let roles: Vec<_> = (Archetype::ALL.into_iter())
-                .filter(|&r| group(r) == name)
-                .collect();
+        let mut groups: Vec<&str> = Vec::new();
+        for role in Role::all() {
+            let group = role.entry().group.as_str();
+            if !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
+        for name in groups {
+            let roles: Vec<_> = Role::all().filter(|r| r.entry().group == name).collect();
             if let [role] = roles[..] {
                 building(ui, role);
                 continue;
@@ -401,7 +399,7 @@ impl Survey {
                 }
             }
         } else if let Some(at) = &roads.last_place {
-            format!("{:?} built{}", at.role, still(&at.dry))
+            format!("{} built{}", at.role.entry().name, still(&at.dry))
         } else if let Some(site) = &roads.last_move {
             format!("{} moved{}", self.site_name(&site.id), still(&site.dry))
         } else if let Some(reply) = &roads.last_edit {
@@ -429,8 +427,14 @@ impl Survey {
             }
         } else if let Some(note) = self.wall_outcome() {
             note
-        } else if roads.vacancy.is_some() && self.live.last_vacated {
-            "Building vacated · Plot kept".into()
+        } else if let Some(at) = (roads.vacancy.as_ref()).filter(|_| self.live.last_vacated) {
+            let board = (self.live.cache.delivery()).and_then(|t| t.supply.as_deref());
+            let mut orders = board.iter().flat_map(|b| &b.requests);
+            if orders.any(|r| r.closed && r.demand.to == at.id) {
+                "Building vacated · Its goods, needs and orders went with it".into()
+            } else {
+                "Building vacated · Plot kept".into()
+            }
         } else {
             return self.delivery_notice(ui, rect);
         };
@@ -1026,7 +1030,7 @@ impl Survey {
                 self.blocker(reason)
             } else {
                 let site = preview.plan.as_ref().expect("fitted preview");
-                let role = site.role();
+                let role = site.role().entry();
                 let projection = if site.loading_bay() {
                     "  ·  Canopy reserved"
                 } else if site.watermill() {
@@ -1046,14 +1050,19 @@ impl Survey {
                         if *connected { "Connect" } else { "Disconnect" },
                         self.site_name(id),
                         match preview.reaches {
-                            _ if !connected => "Path goes · Carriers cannot come".to_owned(),
+                            _ if !connected => {
+                                format!("Path goes · Carriers cannot come{}", self.loses(id))
+                            }
                             n => format!("Path to the road · Reaches {n} building{}", plural(n)),
                         }
                     )),
                     SiteEdit::RefitSite(fit) if fit.role.is_some() => {
                         let was = self.live.role(&fit.id);
-                        was.filter(|was| *was != role)
-                            .map(|was| format!("{was:?} becomes {role:?}\n{}", purpose(role)))
+                        was.filter(|was| *was != site.role()).map(|was| {
+                            let was = &was.entry().name;
+                            let loses = self.loses(&fit.id);
+                            format!("{was} becomes {}\n{}{loses}", role.name, role.purpose)
+                        })
                     }
                     _ => None,
                 };
@@ -1070,8 +1079,9 @@ impl Survey {
                     format!("{changed}{projection}{removed}\n{hint}")
                 } else {
                     format!(
-                        "{hint}  ·  Door {}\n{role:?}  ·  {} × {} m{projection}{removed}",
+                        "{hint}  ·  Door {}\n{}  ·  {} × {} m{projection}{removed}",
                         crate::viewer::controls::bearing(site.door.expect("a building"), site.turn),
+                        role.name,
                         site.body().size.x,
                         site.body().size.y
                     )

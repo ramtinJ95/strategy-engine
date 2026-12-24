@@ -173,6 +173,8 @@ fn benchmark_crossing() {
         crews: vec![],
         stock: vec![],
         requests: vec![],
+        fair: false,
+        needs: vec![],
     };
     for f in flows {
         for (from, to, good) in [(&f.from, &f.to, "grain"), (&f.to, &f.from, "bread")] {

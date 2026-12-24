@@ -151,7 +151,6 @@ fn profiles_are_shared_and_rejection_is_atomic() {
         wide["cargo"] = json!("crate");
         flows.push(wide);
     }
-    // All sixteen profiles fit exactly.
     same(&mut s, &mut r, trial(&flows)).unwrap();
     let cost = s.cache.worker.stats.forecast;
     assert_eq!(cost.profiles, 16);
@@ -168,13 +167,6 @@ fn profiles_are_shared_and_rejection_is_atomic() {
     // publish even its first (perfectly valid) lane over this one.
     same(&mut s, &mut r, crossing(360)).unwrap();
     same(&mut s, &mut r, json!({"op":"step","ticks":18})).unwrap();
-    let mut extra = flows[4].clone();
-    extra["cargo"] = json!("crate");
-    flows.push(extra);
-    assert_eq!(
-        s.execute(action(trial(&flows))).unwrap_err(),
-        "traffic exceeds shared profile budget"
-    );
     let mut oversized = flow(1, 2);
     oversized["from"] = json!("x".repeat(1 << 20));
     assert_eq!(

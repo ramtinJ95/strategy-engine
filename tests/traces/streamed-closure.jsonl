@@ -47,12 +47,10 @@
 {"op":"wait_for","until":{"state":"returning_on","agents":["plot12.1","plot12.2"],"road":"pass"},"max_frames":800}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}
-{"op":"settle"}
-{"op":"capture"}
-{"op":"click","label":"Scenario"}
-{"op":"click","label":"Add 1 fuel"}
-{"op":"click","label":"Scenario"}
-{"op":"wait_for","until":{"state":"complete"},"max_frames":1300}
+{"op":"wait_for","until":{"state":"hauling_on","agent":"plot12.1","road":"pass"},"max_frames":800}
+{"op":"wait_for","until":{"state":"hauling_on","agent":"plot12.2","road":"pass"},"max_frames":800}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":1200}
 {"op":"settle"}
 {"op":"capture"}

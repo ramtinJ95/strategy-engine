@@ -22,6 +22,7 @@ use controls::{Control, Drawer};
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Ask {
     Clear,
+    Start,
     Replace,
     Load,
 }
@@ -30,29 +31,29 @@ impl Hud {
     /// A button that asks before it acts; true once confirmed. The row keeps
     /// its place, and a second click in the same spot cancels.
     pub(super) fn ask(&mut self, ui: &mut Ui, ask: Ask, open: &str, why: &str, yes: &str) -> bool {
-        ui.horizontal(|ui| {
+        let sure = ui.horizontal(|ui| {
             if self.asking != Some(ask) {
                 if ui.button(open).clicked() {
                     self.asking = Some(ask);
                 }
-                ui.colored_label(MUTED, why);
                 return false;
             }
             let keep = ui.button("Keep playing").clicked();
-            let sure = ui.button(yes).on_hover_text(why).clicked();
+            let sure = ui.button(yes).clicked();
             if keep || sure {
                 self.asking = None;
             }
             sure
-        })
-        .inner
+        });
+        ui.colored_label(MUTED, why);
+        sure.inner
     }
 }
 
 #[derive(Default)]
 pub(super) struct Hud {
     pub(super) drawer: Option<Drawer>,
-    /// What the Scenario panel is asking the player to confirm.
+    /// What the Scenario panel or a card is asking the player to confirm.
     pub(super) asking: Option<Ask>,
     pub(super) debug_map: bool,
     /// Panels already drawn over the scene in this pass.
@@ -217,13 +218,22 @@ impl Survey {
                         ))
                     })
                 })
+                .or_else(|| self.shortfall())
+                .or_else(|| {
+                    let row = t.supply.as_deref()?.waits(t.tick)?;
+                    let why = super::needs::cause(&row, true, |id| self.site_name(id));
+                    let site = self.site_name(row.site);
+                    Some(format!("{site} waits for {} · {why}", row.good))
+                })
                 .unwrap_or_else(|| "Delivery short of supplies".into()),
             TrafficStatus::Stalled => "Delivery blocked".into(),
+            TrafficStatus::Complete if let Some(unserved) = self.unserved() => unserved,
             // Time runs on after it, so this one goes once the player knows.
             TrafficStatus::Complete if self.live.result_seen => return,
             TrafficStatus::Complete => "Delivery complete".into(),
         };
-        let color = if t.status == TrafficStatus::Complete && self.shortfall().is_none() {
+        let well = self.shortfall().is_none() && self.unserved().is_none();
+        let color = if t.status == TrafficStatus::Complete && well {
             ACCENT
         } else {
             GOLD
@@ -335,16 +345,22 @@ impl Survey {
             ui.add(egui::Label::new(&self.title).truncate());
             return;
         };
-        let store = &board.requests[0].demand.from;
-        for (id, name) in [("grain", "Grain"), ("flour", "Flour"), ("bread", "Bread")] {
-            let units = board
-                .stock
-                .iter()
-                .find(|b| &b.site == store && b.good == id)
-                .map_or(0, |b| b.units);
-            ui.label(egui::RichText::new(name).color(MUTED));
+        // What lies at whoever keeps it, not at whoever works with it.
+        let roles = self.live.cache.roles();
+        for good in crate::roles::goods() {
+            let keeps = |id: &str| {
+                let mut at = roles.iter().filter(|(site, _)| *site == id);
+                at.any(|(_, role)| role.entry().keeps.contains(&good.id))
+            };
+            // A good that nobody has a use for is not counted, which is not
+            // the same as none.
+            let kept = (board.stock.iter()).filter(|b| b.good == good.id && keeps(&b.site));
+            let Some(units) = kept.map(|b| b.units).reduce(|a, b| a + b) else {
+                continue;
+            };
+            ui.label(egui::RichText::new(&good.name).color(MUTED));
             ui.label(egui::RichText::new(units.to_string()).strong().monospace())
-                .on_hover_text(format!("{units} {id} in storage"));
+                .on_hover_text(format!("{units} {} in storage", good.id));
             ui.add_space(6.);
         }
     }
