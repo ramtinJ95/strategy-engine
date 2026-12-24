@@ -56,7 +56,7 @@ impl Traffic {
 }
 
 impl Lane {
-    fn under_way(&self) -> u32 {
+    pub(super) fn under_way(&self) -> u32 {
         self.manifest
             .as_ref()
             .map_or(0, |m| m.at_source + m.carried)

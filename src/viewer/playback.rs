@@ -193,7 +193,7 @@ fn open_orders(board: &crate::traffic::Supply) -> Vec<usize> {
     open.map(|(i, _)| i).collect()
 }
 
-fn order_buttons(ui: &mut Ui, source: &Stock) -> (Option<Stock>, bool) {
+fn order_buttons(ui: &mut Ui, source: &Stock, more: bool) -> (Option<Stock>, bool) {
     ui.horizontal(|ui| {
         let restock = ui
             .button("Restock +1")
@@ -204,8 +204,9 @@ fn order_buttons(ui: &mut Ui, source: &Stock) -> (Option<Stock>, bool) {
                 ..source.clone()
             });
         let reorder = ui
-            .button("Order +1")
+            .add_enabled(more, egui::Button::new("Order +1"))
             .on_hover_text("Request one more unit")
+            .on_disabled_hover_text("Takes no more than it needs")
             .clicked();
         (restock, reorder)
     })
@@ -810,7 +811,7 @@ impl Playback {
             target.units,
             name(&target.site)
         ));
-        let (mut stock, more) = order_buttons(ui, source);
+        let (mut stock, more) = order_buttons(ui, source, board.takes_more(self.request));
         ui.scope(|ui| {
             // Reserve two lines so the order controls and Clear stay put.
             ui.set_min_height(54.);
@@ -909,7 +910,7 @@ impl Playback {
                 names.of(&target.site),
                 target.units
             ));
-            (restock, reorder) = order_buttons(ui, source);
+            (restock, reorder) = order_buttons(ui, source, board.takes_more(self.request));
             if !board.production.is_empty() {
                 ui.colored_label(GOLD, "Production");
                 let mut stations = |ui: &mut Ui| {

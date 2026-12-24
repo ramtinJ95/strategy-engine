@@ -5523,6 +5523,10 @@ fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() 
             .goods
             .is_empty()
     );
+    // It gets that and no more, whoever asks: nothing is on the way to it
+    // when it is done.
+    let timber = s.cache.traffic().unwrap().builds()[2].requests[0];
+    assert!(run(&mut s, json!({"op":"reorder","request":timber,"units":1})).is_err());
     let by = striker(&mut s, [148., -30.]);
     run(&mut s, json!({"op":"save_slot","slot":"ordered"})).unwrap();
     let saved = told(&mut s);
