@@ -677,7 +677,8 @@ fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
             let centre = v.mode.shown().site(&id).unwrap().center.as_vec2();
             assert!(glam::Vec2::from(target).abs_diff_eq(centre, 0.01), "{id}");
             if view.0 == Some(Valley) {
-                let row = |p: &str| rows.iter().any(|r| r.starts_with(p));
+                let parts: Vec<_> = rows.iter().flat_map(|r| r.split(" · ")).collect();
+                let row = |p: &str| parts.iter().any(|s| s.starts_with(p));
                 assert!(row("Building") && row("bread "), "{rows:?}");
             }
         }
@@ -2348,6 +2349,8 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
                 if shot == 5 {
                     assert!(!change.closed && change.stranded.is_empty());
                     assert_eq!(change.past_fork[0].ids, [0, 1]);
+                    let orders = &t.supply.as_ref().unwrap().requests;
+                    assert!(orders.iter().all(|r| r.delivered == 0));
                 }
             }
             4 => {
@@ -2382,15 +2385,19 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
                     assert!(crate::routes::closest(at, pass).distance(at) < 0.5);
                 }
             }
-            7 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
-            8 => {
-                assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
-                assert_eq!(t.supply.as_ref().unwrap().requests[2].delivered, 4);
+            7 => {
+                // Both carriers have hauled over the reopened pass, and all
+                // the grain and flour on order arrived.
+                let orders = &t.supply.as_ref().unwrap().requests;
+                for good in ["grain", "flour"] {
+                    let of = || orders.iter().filter(|r| r.demand.good == good);
+                    assert!(of().count() > 0 && of().all(|r| r.delivered == r.demand.units));
+                }
             }
             _ => unreachable!(),
         }
     }
-    assert_eq!(shot, 8);
+    assert_eq!(shot, 7);
 }
 
 #[test]

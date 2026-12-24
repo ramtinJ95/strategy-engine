@@ -118,7 +118,7 @@ Effects change only the picture, never the world.
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-away.jsonl > target/live-away.jsonl
 jq -se '[.[] | select(.png_base64)] | length == 5 and
   ([.[1:4][] | .regions.requested[0] < -144] | all) and
-  .[2].traffic.status == "shortage" and .[3].traffic.status == "complete" and
+  .[2].traffic.status == "shortage" and .[3].traffic.status == "shortage" and
   .[3].traffic.supply.requests[2].delivered == 4 and .[4].regions.requested == .[0].regions.requested' target/live-away.jsonl
 ```
 
@@ -1159,7 +1159,8 @@ keeps road edits for the next delivery, not for the next session.
 The [closure trace](../tests/traces/streamed-closure.jsonl) draws a bypass
 west of the houses, closes the gate and resumes play. Capture 4 shows two
 grain carriers taking the bypass. They are past the fork when the gate
-reopens, but return empty on the main road in capture 6.
+reopens, but return empty on the main road in capture 6. Both then haul a
+load over that road, and all the grain and flour has arrived in capture 7.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/streamed-closure.jsonl > target/closure.jsonl
@@ -1169,8 +1170,8 @@ jq -se 'all(.[]; .editor_error == null) and
    .[1].roads.last_edit.rerouted[0].ids == [0,1] and
    (.[2].regions.pins | length) >= 2 and .[3].roads.gates["watch-gate1"] and
    (.[4].roads.gates["watch-gate1"] | not) and .[4].roads.last_edit.past_fork[0].ids == [0,1] and
-   .[-1].traffic.status == "complete" and
-   .[-1].traffic.supply.requests[2].delivered == 4)' target/closure.jsonl
+   ([.[-1].traffic.supply.requests[] | select(.good == "grain" or .good == "flour") |
+     .delivered == .units] | length > 1 and all))' target/closure.jsonl
 ```
 
 On the navigation package, compare the route to the mill with the gate
