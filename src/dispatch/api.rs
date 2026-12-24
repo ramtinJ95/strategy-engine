@@ -238,10 +238,12 @@ struct Strike {
     person: Option<String>,
     site: Option<String>,
     part: Option<String>,
-    /// What the blow did, and what it left of how much they take.
-    harm: u32,
-    left: u32,
-    takes: u32,
+    /// What the blow did, and what it left of how much they take. None of a
+    /// person who is not the voice's own: whoever struck them only sees the
+    /// outcome.
+    harm: Option<u32>,
+    left: Option<u32>,
+    takes: Option<u32>,
     outcome: Outcome,
 }
 
@@ -608,9 +610,9 @@ pub(super) fn cannot(refused: &[Refused]) -> Answer {
 fn blow(news: &Struck, valley: &Asker<'_, '_>) -> Answer {
     let blow = &news.blow;
     let known = |who: &PersonId| valley.knows(who).map(|_| who.to_string());
-    let (person, site, part) = match &blow.target {
-        Target::Person(who) => (known(who), None, None),
-        Target::Part { site, part } => (None, Some(site.clone()), Some(part.clone())),
+    let (person, site, part, shows) = match &blow.target {
+        Target::Person(who) => (known(who), None, None, valley.own(who)),
+        Target::Part { site, part } => (None, Some(site.clone()), Some(part.clone()), true),
     };
     Strike {
         tick: blow.tick,
@@ -620,9 +622,9 @@ fn blow(news: &Struck, valley: &Asker<'_, '_>) -> Answer {
         person,
         site,
         part,
-        harm: blow.harm,
-        left: blow.condition.left,
-        takes: blow.condition.of,
+        harm: shows.then_some(blow.harm),
+        left: shows.then_some(blow.condition.left),
+        takes: shows.then_some(blow.condition.of),
         outcome: blow.outcome,
     }
     .facts()
@@ -868,9 +870,9 @@ facts!(Strike {
     person: Option<String>,
     site: Option<String>,
     part: Option<String>,
-    harm: u32,
-    left: u32,
-    takes: u32,
+    harm: Option<u32>,
+    left: Option<u32>,
+    takes: Option<u32>,
     outcome: Outcome,
 });
 facts!(Part {

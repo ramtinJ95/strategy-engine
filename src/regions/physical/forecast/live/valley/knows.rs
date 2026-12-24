@@ -12,7 +12,7 @@ use crate::{
     regions::{Action, Viewer},
     script::{News, Struck},
     sightings::{Account, Around, Sighted, Sighting},
-    traffic::{Traffic, group::Refused, walk::Place},
+    traffic::{Agent, Traffic, group::Refused, walk::Place},
 };
 use glam::DVec2;
 use std::borrow::Cow;
@@ -135,8 +135,13 @@ impl<'v, 'a> Asker<'v, 'a> {
         self.knows(id).ok_or_else(|| nobody(id))
     }
 
-    fn own(&self, id: &PersonId) -> bool {
+    pub fn own(&self, id: &PersonId) -> bool {
         matches!(self.knows(id), Some(Known::Own(_)))
+    }
+
+    /// The same of a seat in the delivery. An empty one is nobody's.
+    fn own_agent(&self, a: &Agent) -> bool {
+        a.person.as_ref().is_none_or(|id| self.own(id))
     }
 
     /// Everyone it knows, by id.
@@ -210,20 +215,20 @@ impl<'v, 'a> Asker<'v, 'a> {
     /// The delivery with nobody out in it but its own people.
     fn own_traffic(&self) -> Cow<'_, Traffic> {
         let traffic = &self.valley.traffic;
-        let hidden = |a: &crate::traffic::Agent| !self.voice.speaks_for(a.kind);
-        if !traffic.agents.iter().any(hidden) {
+        if traffic.agents.iter().all(|a| self.own_agent(a)) {
             return Cow::Borrowed(traffic);
         }
         let mut own = traffic.clone();
-        for a in own.agents.iter_mut().filter(|a| hidden(a)) {
+        for a in own.agents.iter_mut().filter(|a| !self.own_agent(a)) {
             (a.walk, a.recall, a.position) = (None, None, None);
         }
         Cow::Owned(own)
     }
 
     /// Take an order on a copy of the delivery. Only its own people follow
-    /// it, and only somebody it knows can be struck. A refusal says no more
-    /// of anybody else than a question does.
+    /// it, and they strike nobody it was only told of: they would go where
+    /// that person is, and not where they were seen. A refusal names nobody
+    /// else, but it can still come of somebody unknown who is in the way.
     pub fn take(&self, copy: &mut Traffic, order: &Action) -> Result<Vec<Refused>, String> {
         let not_own = |id: &PersonId| match self.knows(id) {
             Some(Known::Own(_)) => None,
@@ -245,10 +250,13 @@ impl<'v, 'a> Asker<'v, 'a> {
             target: Some(Target::Person(who)),
             ..
         } = order
+            && let Known::Told(..) = self.known(who)?
         {
-            self.known(who)?;
+            return Err(format!(
+                "{who} is only known from what was told, and nobody is sent to strike on that"
+            ));
         }
-        self.valley.take(copy, order)
+        (self.valley.take(copy, order)).map_err(|why| self.unnamed(why))
     }
 
     fn take_group(
@@ -285,12 +293,10 @@ impl<'v, 'a> Asker<'v, 'a> {
         Ok(cannot)
     }
 
-    /// A reason of the engine without the name of anybody unknown.
+    /// A reason of the engine without the name of anybody not its own.
     fn unnamed(&self, why: String) -> String {
         let mut agents = self.valley.traffic.agents.iter().enumerate();
-        let names = agents.any(|(seat, a)| {
-            !self.voice.speaks_for(a.kind) && why.starts_with(&format!("{} ", a.who(seat)))
-        });
+        let names = agents.any(|(seat, a)| !self.own_agent(a) && why.contains(&a.who(seat)));
         if names {
             "There is no open way there".into()
         } else {
@@ -298,16 +304,18 @@ impl<'v, 'a> Asker<'v, 'a> {
         }
     }
 
-    /// Whether this is news to it. A voice that nobody tells anything hears
-    /// of time, and of blows by its own people and on them.
+    /// Whether this is news to it. Every voice hears of time, of blows by its
+    /// own people and on them, and of those on what stands. A voice that
+    /// nobody tells anything hears of nothing else.
     pub fn hears(&self, news: &News) -> bool {
         match news {
-            _ if self.voice.told || self.valley.land.is_none() => true,
+            _ if self.valley.land.is_none() => true,
             News::Tick(_) => true,
-            News::Strike(Struck { blow, .. }) => {
-                self.own(&blow.by) || matches!(&blow.target, Target::Person(who) if self.own(who))
-            }
-            _ => false,
+            News::Strike(Struck { blow, .. }) => match &blow.target {
+                Target::Person(who) => self.own(&blow.by) || self.own(who),
+                Target::Part { .. } => true,
+            },
+            _ => self.voice.told,
         }
     }
 }

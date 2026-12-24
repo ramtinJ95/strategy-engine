@@ -1923,18 +1923,22 @@ return {
   move people of another kind a module adds a voice for them:
   `voices = { { kinds = { "stranger" }, tick = ..., strike = ... } }`. A voice
   knows its own people as they are and nobody else, hears of time and of blows
-  by them or on them, and orders only them. Nor can the valley's handlers order
-  whoever is not their own. A module has at most four voices, each kind in one.
+  by them, on them or on what stands, and orders only them. Nor can the valley's
+  handlers order whoever is not their own, or have somebody strike a person who
+  was only told of. A module has at most four voices, each kind in one.
   They share the steps of a tick, the valley's handler first. Nothing passes
   between them in the script, and the orders of each stand or fall by
-  themselves. Whoever was not told of is answered as an id that never was, also
-  in the reason of a refused order. What stands (`part`, `way`) is known to
+  themselves. Whoever was not told of is answered as an id that never was, and
+  the reason of a refused order names nobody but the voice's own. That it was
+  refused can still come of somebody unknown who is in the way. What stands (`part`, `way`) is known to
   every voice; what is in store only to the valley's.
 - **`strike`** is a blow that landed: `by` (nil if nobody told of them), the `person` or the `site` and
   `part` it hit, the `harm` it did, what is `left` of what they take
   (`takes`), and the `outcome`: it `holds`, a part `breaks`, a person `falls`,
   or a part `gives`, which can take no more and comes down once nobody is under
-  it. No blow lands then, so `ask.part` tells when it is down. The handler is
+  it. A person who is not the voice's own is named if they are known, and `harm`,
+  `left` and `takes` are nil: whoever struck them only sees the outcome. Of a
+  blow between two others it hears nothing. No blow lands then, so `ask.part` tells when it is down. The handler is
   called once for each blow, in the order they landed, after all of that tick
   have, so every question finds things as all of them left it. A blow whose
   target an earlier one took does not land, and a refused order is no event.

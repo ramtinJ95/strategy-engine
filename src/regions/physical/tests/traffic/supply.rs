@@ -2443,6 +2443,16 @@ fn a_script_hears_of_a_sighting_when_it_is_told_and_sees_what_a_player_sees() {
     let orders = s.cache.orders().count();
     s.execute(Action::Step { ticks: 60 }).unwrap();
     assert!(s.cache.slot.failed().is_some() && s.cache.orders().count() == orders);
+    // Nor is anybody sent to strike whom it was only told of.
+    let own = who(&mut s, 0);
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+        "return {{ version = 2, every = 60, tick = function(event, ask, order)
+            order.strike('{own}', ask.sightings()[1].who)
+        end }}"
+    )));
+    s.execute(Action::Step { ticks: 60 }).unwrap();
+    let refused = s.cache.slot.refused().expect("a refusal");
+    assert!(refused.reason.contains("told"), "{}", refused.reason);
 }
 
 /// Somebody nobody told of is nobody, whatever a script asks or orders: a
@@ -2498,6 +2508,7 @@ fn a_script_cannot_tell_who_was_not_told_of_from_nobody() {
 
 /// A guard who fell keeps no other from being put back, and what they saw is
 /// told by nobody. Whoever the player orders to strike was told by the player.
+/// A blow tells each voice of its own people and of nobody else.
 #[cfg(all(feature = "luau-dispatch", feature = "viewer"))]
 #[test]
 fn a_script_goes_on_without_who_fell_and_knows_who_ordered_a_strike() {
@@ -2529,13 +2540,33 @@ fn a_script_goes_on_without_who_fell_and_knows_who_ordered_a_strike() {
             tick = function(event, ask)
                 if ask.person('{scout}').told_by == 'player' then ask.wrong() end
             end,
+            strike = function(event, ask)
+                if event.person ~= '{scout}' or event.by or not event.left then ask.wrong() end
+            end,
             voices = {{ {{ kinds = {{ 'stranger' }}, tick = function(event, ask)
                 if ask.person('{foe}').told_by ~= 'player' then ask.wrong() end
+            end, strike = function(event, ask, order)
+                if event.by ~= '{foe}' then ask.wrong() end
+                for _, of in {{ 'harm', 'left', 'takes' }} do
+                    if (event[of] == nil) ~= (event.person == nil) then ask.wrong() end
+                end
+                order.group({{ event.person or 'nobody#1' }}, 'hold')
             end }} }} }}"
     )));
     step_until(&mut s, |t| {
         t.agents[t.seat(scout).unwrap()].fallen.is_some()
     });
+    let heard = |s: &Stream| s.cache.slot.refused().map(|r| r.reason.clone());
+    assert!(heard(&s).is_some_and(|why| why.contains("nobody#1")));
+    // The valley hears nothing of what they do to each other.
+    let at = s.cache.traffic().unwrap().body(0).unwrap();
+    let other_foe = striker(&mut s, [at.x + 3., at.z + 3.]);
+    strike(&mut s, &foe, crate::harm::Target::Person(other_foe.clone())).unwrap();
+    let given = s.cache.orders().count();
+    step_until(&mut s, |t| {
+        t.agents[t.seat(&other_foe).unwrap()].fallen.is_some()
+    });
+    assert!(s.cache.orders().count() > given, "their own voice does");
     assert!(s.cache.slot.failed().is_none(), "the rule went wrong");
     assert!(s.cache.untold(scout).unwrap().is_none());
     assert_eq!(s.cache.lost_news(), std::slice::from_ref(scout));
@@ -2730,17 +2761,19 @@ fn a_script_finds_a_way_again_once_a_gate_opens() {
         assert_eq!(on_foot(&mut s, 5, [98., -68.]).is_none(), lost > 0);
         s.execute(Action::Step { ticks: 120 }).unwrap();
         let now = s.cache.trial_tick().unwrap();
-        let mut held = 0;
+        let (mut asked, mut held) = (0, 0);
         for told in s.cache.orders().rev().take_while(|o| o.tick + 120 > now) {
             match told.order {
                 Action::Reorder { units, .. } => {
                     assert_eq!(*units, lost + 1, "{lost} of them have no way");
+                    asked += 1;
                 }
                 Action::Group { .. } => held += 1,
                 Action::GateClosure { .. } => {}
                 other => panic!("{other:?}"),
             }
         }
+        assert!(asked >= 2, "once in each interval");
         assert_eq!(held > 0, lost > 0, "nor has whoever is out there");
     }
 }
@@ -2846,6 +2879,27 @@ fn what_is_remembered_of_a_way_that_someone_closes_changes_no_answer() {
         s.cache.worker.run(|sim, _, _| sim.floods)
     });
     assert_eq!(floods[1..], [floods[0]; 2]);
+
+    // The player reads who is in the way of their own order, and not of one
+    // that a script gave.
+    let own = who(&mut s, 4);
+    let give = |s: &mut Stream, order: &str| {
+        s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+            "return {{ version = 2, every = 60, tick = function(event, ask, order)
+                if not ask.person('{own}').off then order.duty('{own}', false) end
+                {order}
+            end }}"
+        )));
+        s.execute(Action::Step { ticks: 60 }).unwrap();
+        s.cache.slot.refused().map(|r| r.reason.clone())
+    };
+    for order in [
+        format!("order.send('{own}', 98, -68)"),
+        format!("order.group({{'{own}'}}, 'go', 98, -68)"),
+    ] {
+        let why = give(&mut s, &order).expect("no way there");
+        assert!(!why.contains("stranger"), "{order}: {why}");
+    }
 }
 
 #[test]
