@@ -25,17 +25,18 @@ pub enum GroupOrder {
 }
 
 /// What makes someone one of a group.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct Called {
     pub group: u16,
     /// Where someone without work here was before the group's first order.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub left: Option<End>,
     /// They were off the job before it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub was_off: bool,
 }
+
+crate::state::state!(Called { kept: group, left, was_off; });
 
 /// Somebody who cannot follow an order, and why.
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
@@ -148,8 +149,7 @@ pub struct Group {
 
 /// Somebody a delivery took out of their group as it ended, or as the next
 /// one began: their seat was in it.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Parted {
     pub group: u16,
     pub resident: PersonId,
@@ -158,6 +158,8 @@ pub struct Parted {
     /// Whether another delivery began, or this one only ended.
     pub next: bool,
 }
+
+crate::state::state!(Parted { kept: group, resident, site, next; });
 
 impl Traffic {
     /// Give several people one order, or say who cannot follow it. Then the

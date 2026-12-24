@@ -3,7 +3,7 @@
 //! own the exact geometric predicate and any ordering used for tie breaks.
 use glam::DVec2;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(crate) struct Bounds {
     pub min: DVec2,
     pub max: DVec2,

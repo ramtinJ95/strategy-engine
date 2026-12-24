@@ -31,7 +31,8 @@ fn unattended(workers: &u16) -> bool {
 }
 
 /// A batch whose inputs are used up and whose output is not there yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Batch {
     Runs {
         due: u64,
@@ -80,10 +81,13 @@ pub struct Station {
     #[serde(skip)]
     pub(in crate::traffic) crew: Option<usize>,
     #[serde(skip)]
-    pub(super) inputs: Vec<usize>,
+    pub(in crate::traffic) inputs: Vec<usize>,
     #[serde(skip)]
-    pub(super) output: usize,
+    pub(in crate::traffic) output: usize,
 }
+
+crate::state::state!(plain Process, Batch);
+crate::state::state!(Station { kept: process, finished, batch, crew, inputs, output; });
 
 // Whether a batch waits and how many people it takes are suffixes of their
 // sections: a process that runs by itself has neither.

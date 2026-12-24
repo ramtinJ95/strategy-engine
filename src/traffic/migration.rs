@@ -22,6 +22,8 @@ pub(super) struct Tail {
     pub traversal: Option<usize>,
 }
 
+crate::state::state!(Tail { kept: leg, remaining, count, distance_um, traversal; });
+
 impl Agent {
     // Take only the path fields: movement mutates the manifest and level
     // buffers while using this leg's samples.

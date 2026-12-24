@@ -7,6 +7,7 @@ use super::{
     supply::Request,
     walk::{Phase as Going, Place, Walk, Ways},
 };
+use crate::state::state;
 use crate::{
     Kind,
     barrier::Takes,
@@ -33,7 +34,7 @@ pub enum Job {
     Repair { id: String, part: String },
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum Phase {
     /// Not all goods are there yet.
@@ -73,7 +74,7 @@ impl Phase {
 }
 
 /// Where a load is set down: off the road beside a point of it.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Drop {
     pub road: DVec2,
     pub side: DVec2,
@@ -110,6 +111,11 @@ pub struct Build {
     #[serde(skip)]
     pub(crate) requests: Vec<usize>,
 }
+
+state!(plain Job, Phase, Drop);
+state!(Build {
+    kept: id, work, takes, from, drop, spot, worker, ordered, phase, resting, house, look, requests;
+});
 
 impl Build {
     pub fn open(&self) -> bool {

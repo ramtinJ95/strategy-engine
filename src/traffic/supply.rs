@@ -11,14 +11,20 @@ use super::{
     Cargo, Flow, Lane, Leg, MAX_AGENTS, MAX_FLOWS, Manifest, State, Traffic, TrafficStatus, WIDTH,
     custody::Reassignment,
 };
-use crate::script::{Arrival, News};
+use crate::{
+    script::{Arrival, News},
+    state::state,
+};
 use arrayvec::ArrayVec;
 use needs::{MISSES, Miss, Taken};
 pub use needs::{Need, Schedule, Use};
 pub use production::{Amount, Batch, Process, Station};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -150,11 +156,13 @@ pub(crate) struct Job<'a> {
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug)]
 pub(super) struct Released {
+    /// How many edits of the layout came before that one.
+    edit: usize,
     tick: u64,
     /// The units ordered and those nobody had claimed.
-    orders: Vec<(usize, u32, u32)>,
-    needs: Vec<(usize, Use)>,
-    stock: Vec<(usize, u32)>,
+    pub(super) orders: Vec<(usize, u32, u32)>,
+    pub(super) needs: Vec<(usize, Use)>,
+    pub(super) stock: Vec<(usize, u32)>,
 }
 
 /// Why a building stays in a delivery.
@@ -319,7 +327,10 @@ pub struct Supply {
     pub fair: bool,
     // Preserve the initializer without hashing on every supply start.
     #[serde(skip)]
-    initial_stock: Vec<Stock>,
+    pub(super) initial_stock: Vec<Stock>,
+    /// The units brought to each bin from outside since.
+    #[serde(skip)]
+    pub(super) restocked: BTreeMap<usize, u64>,
     pub stock: Vec<Stock>,
     pub requests: Vec<Request>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -347,7 +358,10 @@ pub struct Supply {
     pub(super) choices: Vec<Vec<usize>>,
     /// What edits took out, the latest last.
     #[serde(skip)]
-    released: Vec<Released>,
+    pub(super) released: Vec<Released>,
+    /// The units of each bin that went with an edit nobody can take back.
+    #[serde(skip)]
+    pub(super) discarded: BTreeMap<usize, u64>,
     #[serde(skip)]
     pub(super) wake: bool,
     #[serde(skip)]
@@ -363,13 +377,27 @@ pub struct Supply {
     pub(crate) rule_refusals: VecDeque<crate::script::Refused>,
     /// The request and units of each load credited on the last tick.
     #[serde(skip)]
-    arrived: ArrayVec<(usize, u32), MAX_FLOWS>,
+    pub(super) arrived: ArrayVec<(usize, u32), MAX_FLOWS>,
     /// The loads that whoever carried them let fall.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) lost: Vec<super::strike::Loss>,
 }
 
 crate::fingerprint::record!(Delivery: request, credited);
+
+state!(plain Stock, Demand);
+state!(Request {
+    kept: demand, unclaimed, delivered, closed, initial_units, source, target, route;
+});
+state!(Delivery { kept: request, credited; });
+state!(Released { kept: edit, tick, orders, needs, stock; });
+state!(Supply {
+    kept: right_of_way, fair, initial_stock, stock, requests, production, needs, next_need,
+        misses, misses_dropped, next_due, pending_output, choices, released, wake, total,
+        scripted, rule_failures, rule_refusals, arrived, lost, restocked = BTreeMap::new(),
+        works = Vec::new(), discarded = BTreeMap::new();
+    made: #[cfg(test)] refuse_crew = None;
+});
 
 impl Lane {
     /// How many of its people take a load.
@@ -454,7 +482,9 @@ impl Supply {
         let Self {
             #[cfg(test)]
                 refuse_crew: _,
-            lost: _, // With the custody it ended.
+            lost: _,      // With the custody it ended.
+            restocked: _, // In the stock.
+            discarded: _, // No more in it.
             right_of_way,
             fair,
             initial_stock,
@@ -531,12 +561,14 @@ impl Supply {
             "released.v1".feed(ledger);
             released.len().feed(ledger);
             for Released {
+                edit,
                 tick,
                 orders,
                 needs,
                 stock,
             } in released
             {
+                edit.feed(ledger);
                 tick.feed(ledger);
                 orders.len().feed(ledger);
                 for (id, units, unclaimed) in orders {
@@ -747,6 +779,7 @@ impl Traffic {
             right_of_way,
             fair,
             initial_stock: Vec::new(),
+            restocked: BTreeMap::new(),
             production,
             needs: Vec::new(),
             works: Vec::new(),
@@ -759,6 +792,7 @@ impl Traffic {
             requests,
             choices,
             released: Vec::new(),
+            discarded: BTreeMap::new(),
             wake: true,
             total: 0,
             scripted: false,
@@ -804,6 +838,7 @@ impl Traffic {
         }
         let board = self.supply.as_mut().ok_or("start a supply trial first")?;
         let bin = board.add_stock(&item)?;
+        *board.restocked.entry(bin).or_default() += u64::from(item.units);
         board.wake = true;
         self.status = TrafficStatus::Running;
         Ok(bin)
@@ -835,14 +870,16 @@ impl Traffic {
     }
 
     /// Take a building out of the delivery: its orders close, it uses nothing
-    /// up any more, and what lies there goes with it. Returns whether the
-    /// delivery had to do with it.
-    pub(crate) fn release(&mut self, id: &str) -> Result<bool, Bound> {
+    /// up any more, and what lies there goes with it. `edit` says how many
+    /// edits came before the one that takes it. Returns whether the delivery
+    /// had to do with it.
+    pub(crate) fn release(&mut self, id: &str, edit: usize) -> Result<bool, Bound> {
         self.keeps(id)?;
         let Some(board) = self.supply.as_mut().filter(|board| board.holds(id)) else {
             return Ok(false);
         };
         board.released.push(Released {
+            edit,
             tick: self.tick,
             orders: (board.requests.iter().enumerate())
                 .filter(|(_, r)| r.demand.to == id && !r.closed)
@@ -882,13 +919,13 @@ impl Traffic {
         Ok(true)
     }
 
-    /// Give back what the latest release took. A need goes on with the wait
-    /// it had left: nobody was there to use anything up meanwhile.
-    pub(crate) fn rejoin(&mut self) -> Result<(), String> {
+    /// Give back what this edit took out, if it did. A need goes on with the
+    /// wait it had left: nobody was there to use anything up meanwhile.
+    pub(crate) fn rejoin(&mut self, edit: usize) -> Result<(), String> {
         let Some(board) = &mut self.supply else {
             return Ok(());
         };
-        let Some(was) = board.released.pop() else {
+        let Some(was) = board.released.pop_if(|was| was.edit == edit) else {
             return Ok(());
         };
         for (id, units, unclaimed) in was.orders {
@@ -910,10 +947,13 @@ impl Traffic {
         Ok(())
     }
 
-    /// Drop what the latest release took: the edit has no undo.
+    /// What the latest release took is gone for good: the edit has no undo.
     pub(crate) fn forget_release(&mut self) {
-        if let Some(board) = &mut self.supply {
-            board.released.pop();
+        let Some(board) = &mut self.supply else {
+            return;
+        };
+        for (bin, units) in board.released.pop().into_iter().flat_map(|was| was.stock) {
+            *board.discarded.entry(bin).or_default() += u64::from(units);
         }
     }
 

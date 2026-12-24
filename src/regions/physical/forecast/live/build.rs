@@ -356,7 +356,6 @@ pub(in crate::regions) fn stand(
             revision,
             preview: None,
             fitted: None,
-            released: false,
         };
         // If the place is not free now, the next look may find it so.
         let _not_yet = find_people(&stage, build, &mut prepared, &people, sim, store);
