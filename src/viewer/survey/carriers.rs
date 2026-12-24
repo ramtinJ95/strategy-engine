@@ -349,6 +349,8 @@ impl Survey {
         {
             facts.push(("Told by", by));
         }
+        let seen = self.untold(self.person(id)?);
+        facts.extend(seen.map(|seen| ("Has seen", seen)));
         let person = self.live.cache.person(self.person(id)?).ok()?;
         facts.insert(0, ("Kind", capital(person.kind.name())));
         let site = |id: Option<String>| id.map(|id| self.site_name(&id));
@@ -509,6 +511,7 @@ impl Survey {
         };
         egui::Grid::new("carrier")
             .spacing([14., 6.])
+            .max_col_width(260.)
             .show(ui, |ui| {
                 for (label, value) in facts {
                     ui.colored_label(MUTED, label);

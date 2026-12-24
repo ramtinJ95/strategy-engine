@@ -75,6 +75,7 @@ impl Cache {
     /// still being heard. It waits this long at most, or until it is there.
     pub(crate) fn hear_out(&mut self, patience: Option<Duration>) -> Result<bool, String> {
         let Some(hearing) = &self.hearing else {
+            self.notice()?;
             return Ok(true);
         };
         let heard = match patience {
@@ -94,6 +95,7 @@ impl Cache {
             self.ordered(&order);
         }
         self.giver = None;
+        self.notice()?;
         Ok(true)
     }
 

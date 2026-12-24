@@ -931,7 +931,8 @@ A kind of actor is an entry of `kinds` in `assets/villagers.json`: a body, its
 colours, a gait (the steepest slope and the price of open ground) and what it
 `can` do. `carry` is asked before someone joins a crew, `work` before they make
 something at a building, `home` before they get a house and `see` before anyone
-asks what they see. Nothing asks `strike` yet. The first entry is the villager.
+asks what they see. Who can `tell` reports what they saw, and it is those who
+cannot that they report. Nothing asks `strike` yet. The first entry is the villager.
 
 Under **Scenario**, **Put on the ground** and a click put one there. Before the
 click a ring shows where they would stand, or a cross and why not; Escape or
@@ -1009,6 +1010,40 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-sight.jsonl > target/sig
 jq -c 'select(.editor_error)' target/sight.jsonl
 jq -c 'select(.sees) | .sees.point' target/sight.jsonl
 jq -c 'select(.png_base64) | .sight | select(.) | [.name, .seen_m2, .hidden_m2, .dark_m2]' target/sight.jsonl
+```
+
+### Hear from a scout who was seen where
+
+Whoever is off the job looks around as they go and remembers whom they saw of
+a kind that does not `tell`, where, and when. Their card says **Not told yet**.
+The valley knows nothing of it until they come to a house or the store. Then a
+pin stands where the others were last seen, with how long ago that was; it
+does not follow them. Once somebody tells that the place was seen empty, the
+pin says so. If the delivery ends while someone is on the way home, nobody
+hears what they saw, and a notice says that.
+
+**Map** lists each sighting with the hour it was seen and the hour it was told.
+Ground nobody has told of is dark there, and ground told of gets darker with
+age. It never says that ground is safe. **Reported ground** under **Overlays**
+shows the same in the scene.
+
+As a control: `{"op":"control","control":"reports","shown":true}`. To ask, send
+`{"op":"sightings","at":[112,0]}`. `sightings` in the reply holds for each
+person seen the place, who saw them, the `seen` and `reported` moments (`tick`,
+and `minute` of the clock) and `age_minutes`; `at` is `unseen`, `clear` or
+`taken`. With `"person":"plot12.2"` it is what that person has yet to tell. A
+trace waits for a report with
+`{"op":"wait_for","until":{"state":"reported","person":"stranger#1"},"max_frames":1500}`.
+How often people look, how far and who does is in `assets/sightings.json`, and
+`reports` in `assets/buildings.json` says which buildings take reports.
+
+The trace sends a scout past the palisade to three strangers, saves, and walks
+the scout home. Then it loads, closes the gate behind the scout and waits for
+the same report again.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-sightings.jsonl > target/sightings.jsonl
+jq -c 'select(.sightings) | .sightings | [.now.tick, .at, (.sightings[] | [.who, .seen.tick, .reported.tick, .age_minutes])]' target/sightings.jsonl
 ```
 
 ### Take the miller off work in the streamed valley

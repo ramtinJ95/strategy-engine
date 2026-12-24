@@ -141,6 +141,7 @@ impl Survey {
         let previous = std::mem::replace(&mut self.live, live);
         self.live.entrances_changed = true;
         self.scene_dirty = true;
+        self.catch_up();
         super::controls::Stage::set_selected(self, None);
         previous
     }

@@ -9,7 +9,11 @@
 //! the rules that made them, not out of a second description of them.
 //! Damage is one of those commands. Planting and scripts have no live state
 //! yet, so no section.
-use super::{Action, Area, Cache, storage};
+//!
+//! What people saw is state, like the clock: nothing in a delivery follows
+//! from it, and looking again could tell another machine or a later version
+//! of the game something else.
+use super::{Action, Area, Cache, sightings::Kept, storage};
 use crate::{
     Environment, Trial,
     fingerprint::{Canonical, Section},
@@ -323,8 +327,8 @@ impl Cache {
             if t.supply.as_ref().is_some_and(|board| board.scripted))
     }
 
-    pub(crate) fn save_slot(&self, slot: &str) -> Result<SlotReport, String> {
-        let dir = self.slots()?;
+    pub(crate) fn save_slot(&mut self, slot: &str) -> Result<SlotReport, String> {
+        let dir = self.slots()?.to_owned();
         if (self.edits.iter()).any(|(edit, _)| matches!(edit, Action::Save { .. })) {
             return Err(
                 "This session has written changes into its package; open it again to save".into(),
@@ -349,6 +353,7 @@ impl Cache {
             }),
             (Some(_), None) => return Err("A solo walk is not saved; clear it first".into()),
         };
+        let sightings = section(self.keep()?)?;
         let plan = self.plan()?;
         let layout = delivery.as_ref().map_or(&self.edits, |d| &d.played.layout);
         let people = delivery.as_ref().map_or(&self.people, |d| &d.played.people);
@@ -358,12 +363,13 @@ impl Cache {
             "clock": section(self.environment)?,
             "layout": section(layout)?,
             "delivery": section(&delivery)?,
+            "sightings": sightings,
             "outcome": section(self.outcome(&plan.plan)?)?,
         });
         let payload = serde_json::to_vec(&sections).map_err(|e| e.to_string())?;
         let manifest = serde_json::to_string(&plan).map_err(|e| e.to_string())?;
         Ok(SlotReport {
-            written: scenario::store(dir, slot, &manifest, &payload)?,
+            written: scenario::store(&dir, slot, &manifest, &payload)?,
             slot: slot.into(),
             plan: plan.plan,
             seed: plan.seed,
@@ -424,6 +430,16 @@ impl Cache {
         let delivery: Option<Delivery> =
             (read(&mut sections, "delivery")).map_err(|e| if older { OLDER.into() } else { e })?;
         let older = older && delivery.is_some();
+        // A valley from before it had a time of its own knows of nobody.
+        let kept = if sections.contains_key("sightings") {
+            read(&mut sections, "sightings")?
+        } else {
+            let tick = delivery.as_ref().map(|d| d.tick);
+            Kept::from_delivery(tick, clock)
+        };
+        if !kept.fits(self.side) {
+            return Err("This save's sightings are of other land".into());
+        }
         if let Some(name) = sections.keys().next() {
             return Err(format!(
                 "This save holds {name}, which this version of the game cannot restore"
@@ -441,6 +457,8 @@ impl Cache {
             cache.scratch = Some(scratch);
             cache.navigation_enabled = true;
             cache.saves = Some(dir);
+            // What people saw comes from the save, whatever they would see now.
+            cache.sightings.asleep = true;
             let mut next = S::over(cache);
             play(&mut next, layout, people, delivery).map_err(|e| {
                 if older {
@@ -452,6 +470,10 @@ impl Cache {
             let cache = next.as_mut();
             cache.people.restore_names(names, cache.source.0.seed);
             cache.environment = clock;
+            if !kept.names_only(|id| cache.people.name(id).is_some()) {
+                return Err("This save's sightings are of people it does not know".into());
+            }
+            cache.put_back(kept);
             let mut now = cache.outcome(&here.plan)?;
             if !named {
                 now.retain(|part, _| part != "people" && part != "delivery people");

@@ -79,6 +79,10 @@ pub enum Milestone {
     Fed {
         id: String,
     },
+    /// The valley was told where this person was seen.
+    Reported {
+        person: PersonId,
+    },
     Shortage,
     Complete,
     /// The script in force has been at the news of a tick for this long. Only
@@ -95,6 +99,10 @@ impl Milestone {
         use crate::traffic::TrafficStatus;
         use glam::Vec3Swizzles;
         let cache = &survey.live.cache;
+        if let Self::Reported { person } = self {
+            let told = cache.told(None, None)?;
+            return Ok(told.sightings.iter().any(|s| s.who == *person));
+        }
         let t = cache.delivery().ok_or("wait_for requires a delivery")?;
         let seat = |id: &PersonId| {
             t.seat(id)
@@ -152,6 +160,7 @@ impl Milestone {
                 let mut uses = b.uses(id).peekable();
                 uses.peek().is_some() && uses.all(|(n, ..)| n.met != 0 && !n.lacked)
             }),
+            Self::Reported { .. } => unreachable!("answered without a delivery"),
             Self::Shortage => t.status == TrafficStatus::Shortage,
             Self::Complete => t.status == TrafficStatus::Complete,
             Self::Hearing { ms } => {
@@ -192,6 +201,14 @@ pub enum Action {
         viewer: crate::regions::Viewer,
         at: Option<[f64; 2]>,
         height: Option<f64>,
+    },
+    /// The last known place of everyone the valley was told of, newest first:
+    /// when they were seen and by whom, when it was told, and how old that
+    /// is. With a person, what they have seen and not told yet. `at` also
+    /// asks whether that ground was told of. Never repaints or advances.
+    Sightings {
+        person: Option<PersonId>,
+        at: Option<[f64; 2]>,
     },
     /// Read GPU probe support, pressure and errors, and the GPU time of each
     /// scene pass, without painting or waiting.
@@ -377,6 +394,12 @@ struct View<'a> {
     /// The answer to a `sight` question.
     #[serde(skip_serializing_if = "Option::is_none")]
     sees: Option<serde_json::Value>,
+    /// The answer to a `sightings` question.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sightings: Option<crate::Told>,
+    /// Whether the ground is shaded by who has told of it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    reports: bool,
     /// The valley brush while its Paint section is open: where a stroke
     /// would land, drawn on the ground as its footprint.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -715,6 +738,7 @@ impl Driver {
         let mut png_base64 = None;
         let mut wav_base64 = None;
         let mut sees = None;
+        let mut sightings = None;
         let mut gpu = None;
         let mut replay_state = None;
         let serial = self.viewer.recording.serial;
@@ -764,6 +788,12 @@ impl Driver {
                     return Err("sight requires the live valley".into());
                 };
                 sees = Some(s.ask_sight(&viewer, at, height)?);
+            }
+            Action::Sightings { person, at } => {
+                let Mode::Survey(s) = &self.viewer.mode else {
+                    return Err("sightings requires the live valley".into());
+                };
+                sightings = Some(s.live.cache.told(person.as_ref(), at)?);
             }
             Action::GpuStatus {} => gpu = Some(&self.probes),
             Action::ReplayState {} => {
@@ -1095,6 +1125,8 @@ impl Driver {
                     Mode::Edit(_) => None,
                 },
                 sees,
+                sightings,
+                reports: matches!(&v.mode, Mode::Survey(s) if s.reports_shown()),
                 brush: match &v.mode {
                     Mode::Edit(w) => w.brush.as_ref(),
                     Mode::Survey(s) => s.brush.as_ref(),
@@ -1589,6 +1621,8 @@ fn view_without_a_slot_omits_saved() {
         effects_off: Vec::new(),
         heatmap: None,
         sight: None,
+        sightings: None,
+        reports: false,
         sees: None,
         brush: None,
         minute: crate::Environment::NOON,

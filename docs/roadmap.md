@@ -80,7 +80,7 @@ A new part may use stand-in looks until the day runs. A second kind of actor can
 - [x] **Sight:** Answer what an actor or a tower sees through terrain, parts, crowns, night and weather, and show the answer as an overlay. A breach changes the answer. A roof that the camera lifts does not.
   - *Done (#408).* Default valley: an overlay and a typed question say what a carrier or a tower sees through terrain, standing parts, rubble, decks and leaves, by day, by lamplight, in mist and rain. In `tests/traces/live-sight.jsonl` the view opens past the gate, through a broken palisade panel until undo, and stays the same with a roof lifted and after a load. A script cannot ask yet (A5).
 - [ ] **Dated sightings:** A sighting is a record with the tick it was seen and the tick it was reported. The actor who made it carries it and delivers it on arrival. The map shows the last known place and the age, and tells unseen ground from safe ground.
-  - *Not started.*
+  - *In progress.* Default valley: a scout off the job sees people of another kind, carries that home, and only on arrival do the scene and the map show the last known place and its age. The map adds the hours it was seen and told, and `--drive` both ticks. A closed gate on the way back makes the report later and older; a save keeps what is still untold. Ground nobody has told of stays dark. Missing: a script does not hear of a sighting (A5).
 
 **Exit check:** Send a person across open ground to the trees. The person sees the group there and walks home, and only then does the map show the place, with both ticks. Close the crossing on the way back. The report arrives later, and its age says so.
 
