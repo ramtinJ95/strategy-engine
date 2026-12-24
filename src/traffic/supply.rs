@@ -361,6 +361,9 @@ pub struct Supply {
     /// The request and units of each load credited on the last tick.
     #[serde(skip)]
     arrived: ArrayVec<(usize, u32), MAX_FLOWS>,
+    /// The loads that whoever carried them let fall.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) lost: Vec<super::strike::Loss>,
 }
 
 crate::fingerprint::record!(Delivery: request, credited);
@@ -374,7 +377,7 @@ state!(Released { kept: edit, tick, orders, needs, stock; });
 state!(Supply {
     kept: right_of_way, fair, initial_stock, stock, requests, production, needs, next_need,
         misses, misses_dropped, next_due, pending_output, choices, released, wake, total,
-        scripted, rule_failures, rule_refusals, arrived;
+        scripted, rule_failures, rule_refusals, arrived, lost;
     made: #[cfg(test)] refuse_crew = None;
 });
 
@@ -426,6 +429,7 @@ impl Supply {
         let Self {
             #[cfg(test)]
                 refuse_crew: _,
+            lost: _, // With the custody it ended.
             right_of_way,
             fair,
             initial_stock,
@@ -574,6 +578,13 @@ pub struct SupplyTotals {
     pub processing: usize,
     pub consumed: u64,
     pub produced: u64,
+    /// Units that lie where their carrier fell.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub lost: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 fn bin(stock: &mut Vec<Stock>, site: &str, good: &str) -> usize {
@@ -748,6 +759,7 @@ impl Traffic {
             rule_failures: Vec::new(),
             rule_refusals: VecDeque::new(),
             arrived: ArrayVec::new(),
+            lost: Vec::new(),
         });
         for need in needs {
             let Need {
@@ -1307,6 +1319,12 @@ impl Supply {
         Ok(index)
     }
 
+    /// One unit of this request is lost on the way, and to be brought again.
+    pub(super) fn lose(&mut self, request: usize) {
+        self.requests[request].unclaimed += 1;
+        self.total -= 1;
+    }
+
     pub(super) fn settle(
         &mut self,
         lanes: &mut [Lane],
@@ -1358,6 +1376,7 @@ impl Supply {
                 s.reserved += m.at_source;
             }
         }
+        s.lost = self.lost.len();
         s.available = self.stock.iter().map(|b| b.units).sum();
         for job in &self.production {
             s.processing += usize::from(job.batch.is_some());

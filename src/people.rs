@@ -7,11 +7,12 @@ use crate::{
     Kind, Role,
     fingerprint::{Canonical, Section},
     generate::Stream,
+    harm::Condition,
     motion::End,
     state::state,
-    traffic::{group::Called, walk::Place},
+    traffic::{group::Called, strike::Fallen, walk::Place},
 };
-use glam::{DVec2, DVec3};
+use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -143,6 +144,13 @@ pub(crate) struct Person {
     /// Put on the ground rather than in a house. A trial that runs knows
     /// better where they are by now.
     pub out: Option<Out>,
+    /// The harm done to them. Whoever has taken all that their kind takes has
+    /// fallen, and lies where `out` says.
+    pub hurt: u32,
+    /// Who struck them last.
+    pub struck_by: Option<PersonId>,
+    /// How they lie once they have fallen.
+    pub lies: Option<Box<Fallen>>,
 }
 
 /// Where someone is on the ground, and where they are on their way to.
@@ -177,6 +185,16 @@ impl Person {
     fn away(&self) -> bool {
         self.home.is_none() && self.work.is_none() && self.out.is_none()
     }
+
+    pub(crate) fn condition(&self) -> Condition {
+        Condition::after(self.hurt, self.kind.takes())
+    }
+
+    /// Whether they lie on the ground. They keep their name, their house and
+    /// what their work was, and nobody counts on them for it.
+    pub(crate) fn fallen(&self) -> bool {
+        self.condition().spent()
+    }
 }
 
 /// Where someone is: inside a building, or out on the ground.
@@ -206,6 +224,18 @@ pub struct Listed {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub makes: Option<String>,
     pub at: At,
+    /// Null for whoever is whole.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub condition: Option<Condition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub struck_by: Option<PersonId>,
+}
+
+impl Listed {
+    #[cfg(feature = "viewer")]
+    pub(crate) fn fallen(&self) -> bool {
+        self.condition.is_some_and(Condition::spent)
+    }
 }
 
 /// Where someone lived and worked before an edit.
@@ -232,7 +262,7 @@ impl Moved {
 pub(crate) struct People(BTreeMap<PersonId, Person>);
 
 state!(Job { kept: site, makes; });
-state!(Person { kept: kind, name, home, work, out; });
+state!(Person { kept: kind, name, home, work, out, hurt, struck_by, lies; });
 state!(Out { kept: at, to, called; });
 state!(Was { kept: home, work; });
 state!(around Moved, People);
@@ -277,9 +307,27 @@ impl People {
         match self.get(id) {
             None => Err(format!("nobody here is {id}")),
             Some(p) if p.home.is_some() => Err(format!("{id} lives here")),
-            Some(p) if p.out.is_none() => Err(format!("{id} works here")),
+            Some(p) if p.out.is_none() || p.work.is_some() => Err(format!("{id} works here")),
             Some(_) => Ok(()),
         }
+    }
+
+    /// Harm to someone here, and what it leaves of them.
+    pub(crate) fn hurt(&mut self, id: &PersonId, harm: u32, by: PersonId) -> Condition {
+        let person = self.0.get_mut(id).expect("someone here");
+        person.hurt = person.hurt.saturating_add(harm);
+        person.struck_by = Some(by);
+        person.condition()
+    }
+
+    /// They lie there from now on, whatever is delivered.
+    pub(crate) fn lay(&mut self, id: &PersonId, fallen: &Fallen, called: Option<Called>) {
+        let person = self.0.get_mut(id).expect("someone here");
+        person.out = Some(Out {
+            called,
+            ..Out::at(End::Here(fallen.at.xz()))
+        });
+        person.lies = Some(Box::new(fallen.clone()));
     }
 
     /// As if they had never been put here.
@@ -336,6 +384,9 @@ impl People {
                 home: None,
                 work: None,
                 out: None,
+                hurt: 0,
+                struck_by: None,
+                lies: None,
             };
             self.0.insert(id.clone(), person);
         }
@@ -366,7 +417,7 @@ impl People {
         let homeless = |works: bool| {
             (self.0.iter())
                 .filter(move |(_, p)| p.home.is_none() && p.work.is_some() == works)
-                .filter(|(_, p)| p.kind.lives_in_houses())
+                .filter(|(_, p)| p.kind.lives_in_houses() && !p.fallen())
                 .map(|(id, _)| id.clone())
         };
         let mut waiting = (homeless(true).chain(homeless(false)))
@@ -515,7 +566,9 @@ impl People {
             }
             crew.sort();
         }
-        self.0.values_mut().for_each(|p| p.work = None);
+        // Whoever has fallen keeps the name of their work, and has no seat.
+        let up = self.0.values_mut().filter(|p| !p.fallen());
+        up.for_each(|p| p.work = None);
         for ((job, _), crew) in crews.iter().zip(&seats) {
             for id in crew {
                 self.0.get_mut(id).expect("registered").work = Some(job.clone());

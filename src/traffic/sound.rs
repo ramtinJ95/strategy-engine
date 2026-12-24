@@ -24,7 +24,9 @@ impl Traffic {
             })?;
         }
         for (i, a) in self.agents.iter().enumerate() {
-            let walks = (a.walk.as_ref()).map_or(a.lane.is_some(), |walk| walk.fits(all));
+            let walks = (a.walk.as_ref()).map_or(a.lane.is_some() || a.fallen.is_some(), |walk| {
+                walk.fits(all)
+            });
             check(walks, || format!("person {i} is on no way of their own"))?;
         }
         check(people.iter().all(|a| a.lane.is_none()), || {

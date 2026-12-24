@@ -26,6 +26,12 @@ impl<T> Passing for Option<T> {
     }
 }
 
+impl<T> Passing for Vec<T> {
+    fn over(&self) -> bool {
+        self.is_empty()
+    }
+}
+
 impl Passing for bool {
     fn over(&self) -> bool {
         !self
@@ -230,6 +236,7 @@ pub(crate) use state;
 state!(plain u16, u32, u64, usize, bool, f64, String);
 state!(plain [String; 2], [i32; 2]);
 state!(plain glam::DVec2, glam::DVec3, std::time::Duration);
+state!(plain std::num::NonZeroU32, crate::harm::Blow, crate::harm::Condition, crate::harm::Target);
 state!(plain crate::Environment, crate::Kind, crate::PersonId, crate::regions::Action);
 state!(plain crate::script::Giver, crate::script::Task);
 state!(plain crate::sightings::Moment, crate::sightings::Glimpse);
@@ -339,23 +346,17 @@ impl Saved for Raw {
 }
 tuples!((A 0, B 1), (A 0, B 1, C 2));
 
-impl<K, V: Saved> Saved for std::collections::BTreeMap<K, V>
-where
-    K: Ord + std::fmt::Display + std::str::FromStr<Err: std::fmt::Display>,
-{
+impl<K: Saved + Ord, V: Saved> Saved for std::collections::BTreeMap<K, V> {
     fn write(&self) -> Result<Value, String> {
-        let mut out = Fields::default();
-        for (key, value) in self {
-            out.put(&key.to_string(), value)?;
-        }
-        Ok(out.done())
-    }
-    fn read(from: Value) -> Result<Self, String> {
-        (Fields::of(from)?.0.into_iter())
+        (self.iter())
             .map(|(key, value)| {
-                let at = key.parse().map_err(|e| format!("{key}: {e}"))?;
-                Ok((at, V::read(value).map_err(|e| within(key, e))?))
+                let key = key.write()?;
+                let value = value.write().map_err(|e| within(&key, e))?;
+                Ok(Value::Array(vec![key, value]))
             })
             .collect()
+    }
+    fn read(from: Value) -> Result<Self, String> {
+        Ok(read_list(from)?.into_iter().collect())
     }
 }

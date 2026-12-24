@@ -3,11 +3,29 @@
 use super::villager::Rig;
 use super::{BodyVertex, Load, Rigid, Vec3};
 use crate::kit::vehicles::{VEHICLES, Vehicle};
-use crate::kit::villagers::{Recipe, VILLAGERS};
+use crate::kit::villagers::{Beam, Kind, Part, Recipe, Swatch, VILLAGERS};
 use std::ops::Range;
 
+const fn slat(from: [f32; 3], to: [f32; 3], size: [f32; 2]) -> Beam {
+    Beam {
+        from,
+        to,
+        size,
+        paint: Swatch::Plain([226, 194, 140]),
+    }
+}
+
+/// Pale splinters, in metres, whatever it is that was hit.
+const GASH: [Beam; 4] = [
+    slat([-0.4, -0.6, 0.], [0.34, 0.66, 0.08], [0.26, 0.16]),
+    slat([0.4, -0.66, 0.], [-0.24, 0.44, 0.14], [0.22, 0.14]),
+    slat([0.04, -0.2, -0.05], [0.24, 0.1, 0.6], [0.18, 0.16]),
+    slat([-0.24, 0.16, -0.05], [-0.44, 0.4, 0.5], [0.16, 0.16]),
+];
+
 impl Rigid {
-    /// One run per vehicle and load, vehicle-major, appended to the shared
+    /// One run per vehicle and load, vehicle-major, then each load on the
+    /// ground and each kind of body lying there, appended to the shared
     /// template buffer.
     pub(in crate::render) fn templates(vertices: &mut Vec<BodyVertex>) -> Vec<Range<u32>> {
         let mut ranges = Vec::with_capacity(VEHICLES.len() * Load::count());
@@ -23,7 +41,42 @@ impl Rigid {
                 ranges.push(start..vertices.len() as u32);
             }
         }
+        let loads = VILLAGERS.recipes().map(|(_, recipe)| Rig::dropped(recipe));
+        let still = std::iter::once(Vec::new())
+            .chain(loads)
+            .chain(Kind::all().map(Rig::lying));
+        let still = still.chain([GASH
+            .iter()
+            .fold(Rig::default(), |mut rig, slat| {
+                rig.shape(Vec3::ZERO, &Part::Beam(*slat), 1.);
+                rig
+            })
+            .vertices]);
+        for thing in still {
+            let start = vertices.len() as u32;
+            vertices.extend(thing);
+            ranges.push(start..vertices.len() as u32);
+        }
         ranges
+    }
+
+    /// The run of a load by itself on the ground.
+    pub(in crate::render) fn dropped(load: Load) -> Load {
+        Load(VEHICLES.len() * Load::count() + load.0)
+    }
+
+    /// The run of a body that lies on the ground.
+    pub(in crate::render) fn lying(kind: Kind) -> Load {
+        Load((VEHICLES.len() + 1) * Load::count() + kind.index())
+    }
+
+    /// The run of a fresh break in the face of something, looking to +Z.
+    pub(in crate::render) fn gash() -> Load {
+        Load((VEHICLES.len() + 1) * Load::count() + Kind::all().count())
+    }
+
+    pub(in crate::render) fn runs() -> usize {
+        Self::gash().0 + 1
     }
 }
 

@@ -1,0 +1,340 @@
+//! What the blows of a delivery do. They land between two ticks: a part that
+//! can take no more breaks by the player's own command, and a body falls. The
+//! record of orders has the order to strike and nothing of what follows from
+//! it.
+use super::{Action, Cache, physical, worker::LiveResult};
+use crate::{
+    Trial,
+    harm::{Blow, Condition, Outcome, Target},
+    people::PersonId,
+    state::state,
+    traffic::{Traffic, strike::Swing},
+};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::mpsc::{Receiver, RecvTimeoutError},
+    time::Duration,
+};
+
+/// How many blows stay on record.
+const LOG: usize = 64;
+/// How long after a part would not come down it is tried again, at first and
+/// at most.
+const RETRY: [u64; 2] = [30, 600];
+
+/// A part of a site by their names.
+type Part = (String, String);
+
+#[derive(Clone, Default)]
+pub(super) struct Harm {
+    /// Every part that was hit and stands, and who struck it last.
+    pub(super) parts: BTreeMap<Part, (Condition, PersonId)>,
+    /// Those of them that can take no more, and why they have not come down.
+    giving: BTreeMap<Part, Giving>,
+    log: VecDeque<Blow>,
+    /// Where each of them shows it, for what was left when that was looked up.
+    #[cfg(feature = "viewer")]
+    marks: std::cell::RefCell<BTreeMap<Part, (u32, Marks)>>,
+}
+
+/// Places on a part, and the way out of it there.
+#[cfg(feature = "viewer")]
+type Marks = Vec<[glam::DVec3; 2]>;
+
+/// The most fresh breaks a part shows before it comes down.
+#[cfg(feature = "viewer")]
+const MARKS: f32 = 12.;
+
+#[derive(Clone, Default)]
+struct Giving {
+    next: u64,
+    tries: u32,
+    why: String,
+}
+
+state!(Harm {
+    kept: parts, giving, log;
+    made: #[cfg(feature = "viewer")] marks = Default::default();
+});
+state!(Giving { kept: next, tries, why; });
+
+/// A part that was hit and stands.
+#[derive(Clone, Copy)]
+pub(crate) struct Harmed<'a> {
+    pub site: &'a str,
+    pub part: &'a str,
+    pub left: Condition,
+    pub struck_by: &'a PersonId,
+    /// Why it has not come down, if it can take no more.
+    pub waits: Option<&'a str>,
+}
+
+impl Harm {
+    /// The ticks of another delivery begin.
+    pub fn restart(&mut self) {
+        self.log.clear();
+        self.giving = (self.parts.iter())
+            .filter(|(_, (left, _))| left.spent())
+            .map(|(part, _)| (part.clone(), Giving::default()))
+            .collect();
+    }
+
+    /// The next tick after this one that a part is tried again on.
+    pub fn next(&self, tick: u64) -> Option<u64> {
+        (self.giving.values().map(|g| g.next.max(tick + 1))).min()
+    }
+
+    /// Whether anything of it went.
+    fn forget(&mut self, gone: impl Fn(&str, &str) -> bool) {
+        self.parts.retain(|(site, part), _| !gone(site, part));
+        self.giving.retain(|(site, part), _| !gone(site, part));
+        #[cfg(feature = "viewer")]
+        (self.marks.get_mut()).retain(|(site, part), _| !gone(site, part));
+    }
+
+    #[cfg(feature = "viewer")]
+    pub fn list(&self) -> impl Iterator<Item = Harmed<'_>> {
+        self.parts.iter().map(|(at, (left, by))| Harmed {
+            site: &at.0,
+            part: &at.1,
+            left: *left,
+            struck_by: by,
+            waits: self.giving.get(at).map(|g| g.why.as_str()),
+        })
+    }
+
+    pub fn blows(&self) -> &VecDeque<Blow> {
+        &self.log
+    }
+}
+
+/// Somebody's way to whom they strike, while it is looked for.
+pub(super) struct Following {
+    action: Action,
+    found: Receiver<LiveResult>,
+}
+
+impl Cache {
+    pub(super) fn harm(&self) -> &Harm {
+        &self.harm
+    }
+
+    #[cfg(feature = "viewer")]
+    pub(crate) fn harmed(&self) -> impl Iterator<Item = Harmed<'_>> {
+        self.harm.list()
+    }
+
+    /// Draw what blows did to the parts that stand where the land is loaded.
+    #[cfg(feature = "viewer")]
+    pub(super) fn show_harm(&self, frame: &mut crate::render::Frame) {
+        let mut marks = self.harm.marks.borrow_mut();
+        for (at, (left, _)) in &self.harm.parts {
+            let Some(site) = self.loaded_site(&at.0) else {
+                continue;
+            };
+            if marks.get(at).is_none_or(|(then, _)| *then != left.left) {
+                let Some(ground) = self.rest(site.center) else {
+                    continue;
+                };
+                let count = (left.worn() * MARKS).ceil() as usize;
+                let faces = site.bulk(&at.1, ground).faces(count);
+                let places = faces.into_iter().map(|(p, out)| [p, out]).collect();
+                marks.insert(at.clone(), (left.left, places));
+            }
+            for [p, out] in &marks[at].1 {
+                frame.push_gash(*p, *out);
+            }
+        }
+    }
+
+    fn struck_in(&mut self) -> Option<&mut Traffic> {
+        match self.prepared.as_mut().map(|p| &mut p.trial) {
+            Some(Trial::Traffic(t)) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// All that the last tick left to do about blows.
+    pub(super) fn strikes(&mut self) -> Result<(), String> {
+        let Some(t) = self.struck_in() else {
+            return Ok(());
+        };
+        let (tick, swings, seeks) = (t.tick, t.swings(), t.seeks());
+        for swing in swings {
+            self.land(tick, swing);
+        }
+        let due: Vec<Part> = (self.harm.giving.iter())
+            .filter(|(_, g)| g.next <= tick)
+            .map(|(part, _)| part.clone())
+            .collect();
+        for part in due {
+            // Another one may have taken it along.
+            if self.harm.giving.contains_key(&part) {
+                self.bring_down(tick, part);
+            }
+        }
+        // All of that ends orders, and maybe theirs.
+        let trial = self.struck_in();
+        let seeks = seeks.filter(|&seat| trial.is_some_and(|t| t.agents[seat].strikes()));
+        if let Some(seat) = seeks {
+            let action = Action::Follow { seat };
+            let found = self.ask(&action)?;
+            self.following = Some(Following { action, found });
+        }
+        Ok(())
+    }
+
+    /// Whether somebody's way to whom they strike is still looked for. The
+    /// delivery stands at that tick meanwhile, and nothing else does.
+    pub(crate) fn follows(&self) -> bool {
+        self.following.is_some()
+    }
+
+    /// Send them that way if it is found. Whether nobody waits for one.
+    pub(super) fn follow_out(&mut self, patience: Option<Duration>) -> Result<bool, String> {
+        let Some(following) = &self.following else {
+            return Ok(true);
+        };
+        let found = match patience {
+            None => (following.found.recv()).map_err(|_| RecvTimeoutError::Disconnected),
+            Some(wait) => following.found.recv_timeout(wait),
+        };
+        let found = match found {
+            Err(RecvTimeoutError::Timeout) => return Ok(false),
+            Err(RecvTimeoutError::Disconnected) => Err("the region worker stopped".into()),
+            Ok(found) => found,
+        };
+        let Following { action, .. } = self.following.take().expect("one");
+        self.follow_from(action, found)?;
+        Ok(true)
+    }
+
+    fn land(&mut self, tick: u64, swing: Swing) {
+        let t = self.struck_in().expect("a delivery with blows");
+        let a = &t.agents[swing.by];
+        let Some(by) = a.person.clone() else {
+            return;
+        };
+        // A blow before it on this tick may have ended their order: it took
+        // the target, or them. The first seat goes first.
+        if a.strike.as_ref().is_none_or(|s| s.target != swing.target) {
+            return;
+        }
+        let (condition, outcome) = match &swing.target {
+            Target::Person(who) => match self.hurt(who, swing.force, &by) {
+                Some(left) => left,
+                None => return,
+            },
+            Target::Part { site, part } => {
+                let takes = swing.takes.expect("a part takes so much");
+                let key = (site.clone(), part.clone());
+                let (left, last) = (self.harm.parts.entry(key.clone()))
+                    .or_insert_with(|| (Condition::after(0, takes), by.clone()));
+                if left.spent() {
+                    return;
+                }
+                last.clone_from(&by);
+                left.left = left.left.saturating_sub(swing.force);
+                let left = *left;
+                let outcome = if !left.spent() {
+                    Outcome::Holds
+                } else if self.bring_down(tick, key) {
+                    Outcome::Breaks
+                } else {
+                    Outcome::Gives
+                };
+                (left, outcome)
+            }
+        };
+        if self.harm.log.len() == LOG {
+            self.harm.log.pop_front();
+        }
+        self.harm.log.push_back(Blow {
+            tick,
+            by,
+            target: swing.target,
+            harm: swing.force,
+            condition,
+            outcome,
+        });
+    }
+
+    fn hurt(&mut self, who: &PersonId, force: u32, by: &PersonId) -> Option<(Condition, Outcome)> {
+        // A part that broke on this tick may have sent them indoors.
+        let t = self.struck_in()?;
+        let seat = t.seat(who).filter(|&seat| t.agents[seat].at().is_some())?;
+        let left = self.people.hurt(who, force, by.clone());
+        if !left.spent() {
+            return Some((left, Outcome::Holds));
+        }
+        let t = self.struck_in().expect("a delivery with blows");
+        t.fall(seat);
+        t.hold_all(|target| matches!(target, Target::Person(p) if p == who));
+        let a = &t.agents[seat];
+        let fallen = a.fallen.as_deref().expect("they fell").clone();
+        let called = a.called.as_deref().cloned();
+        self.people.lay(who, &fallen, called);
+        self.silence(who);
+        Some((left, Outcome::Falls))
+    }
+
+    /// Break a part that can take no more, as the player would. If that is
+    /// refused, whoever only stands there goes clear, and it is tried again.
+    fn bring_down(&mut self, tick: u64, at: Part) -> bool {
+        let (id, part) = at.clone();
+        let Err(why) = self.derive(Action::Break { id, part }) else {
+            return true;
+        };
+        let giving = self.harm.giving.entry(at.clone()).or_default();
+        giving.next = tick + (RETRY[0] << giving.tries.min(8)).min(RETRY[1]);
+        giving.tries += 1;
+        giving.why = why;
+        self.derive(Action::StandClear { id: at.0 }).ok();
+        false
+    }
+
+    /// Do what follows from an order that is on record, and so is not. It waits for whatever is being looked at.
+    fn derive(&mut self, action: Action) -> Result<(), String> {
+        // Nobody still looks at the land before it.
+        self.await_look()?;
+        let answer = self.ask(&action)?;
+        self.follow_from(action, answer.recv().map_err(|e| e.to_string()).flatten())
+    }
+
+    fn ask(&self, action: &Action) -> Result<Receiver<LiveResult>, String> {
+        (self.worker).follow_up(self.revision, action.clone(), self.prepared.as_ref())
+    }
+
+    fn follow_from(&mut self, action: Action, answer: LiveResult) -> Result<(), String> {
+        let waiting = self.requested.replace(action);
+        self.derives = true;
+        let done = self.apply_live(answer).map(drop);
+        self.derives = false;
+        self.requested = waiting;
+        done
+    }
+
+    /// Parts that no longer stand, or stand anew after an edit, are as good
+    /// as whole once they do, and nobody strikes them.
+    pub(super) fn mend(&mut self, gone: impl Fn(&str, &str) -> bool) {
+        self.harm.forget(&gone);
+        if let Some(t) = self.struck_in() {
+            t.hold_all(|target| matches!(target, Target::Part { site, part } if gone(site, part)));
+        }
+    }
+
+    /// The same for all that one break took.
+    pub(super) fn mend_broken(&mut self, id: &str, broken: &physical::Broken) {
+        let mut gone = vec![(id.to_owned(), broken.part.clone())];
+        gone.extend(
+            broken
+                .dropped
+                .iter()
+                .map(|name| match name.rsplit_once('/') {
+                    Some((prop, part)) => (format!("{id}/{prop}"), part.to_owned()),
+                    None => (id.to_owned(), name.clone()),
+                }),
+        );
+        self.mend(|site, part| gone.iter().any(|(s, p)| s == site && p == part));
+    }
+}

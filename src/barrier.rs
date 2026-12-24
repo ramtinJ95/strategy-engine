@@ -145,6 +145,9 @@ pub(crate) struct Kit {
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Rubble {
+    /// How much harm a part of this takes before it breaks, on the scale of
+    /// the force of a strike.
+    pub takes: std::num::NonZeroU32,
     /// Length, height and depth of a common chunk.
     pub chunk: [f32; 3],
     /// The share of the fallen volume that lies there.

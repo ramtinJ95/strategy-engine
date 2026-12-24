@@ -1084,7 +1084,7 @@ fn the_kit_check_refuses_what_a_wall_command_could_not_lay() {
                 "tower": {{ "size": {tower}, "top": "roofed", "form": {{ "frame": {{ "post": 0.4, "deck": 3, "eave": 2, "roof": 1, "breastwork": [] }} }},
                   "parts": {{ "frame": {fall}, "breastwork": {{ "name": "part", "on": ["frame"], "falls": "bits" }}, "roof": {{ "name": "part", "on": ["frame"], "falls": "bits" }} }} }},
                 "opening": {opening},
-                "rubble": {{ "bits": {{ "chunk": [0.5, 0.2, 0.2], "bulk": 1, "most": 9, "height": 0.2, "way": 9, "spread": 0 }} }},
+                "rubble": {{ "bits": {{ "takes": 1, "chunk": [0.5, 0.2, 0.2], "bulk": 1, "most": 9, "height": 0.2, "way": 9, "spread": 0 }} }},
                 "section": []
             }}}}"#
         )

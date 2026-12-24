@@ -125,6 +125,11 @@ struct Person {
     work: Option<String>,
     /// The good they make there, unless they carry.
     makes: Option<String>,
+    /// The harm done to them, and how much of it their kind takes.
+    harm: u32,
+    takes: u32,
+    /// They took all of it, and follow no order.
+    fallen: bool,
 }
 
 /// Where someone is and what they are about.
@@ -139,6 +144,8 @@ struct Whereabouts {
     off: bool,
     /// The building they were sent to.
     to: Option<String>,
+    /// They follow no order, whatever else is said of them.
+    fallen: bool,
     /// Who last told them what to do in this delivery, as their card has it:
     /// `player`, or a script by its name. One script runs at a time, so that
     /// is the one that asks or one that it took over from.
@@ -240,6 +247,9 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                     home: p.home.clone(),
                     work: p.work.as_ref().map(|job| job.site.clone()),
                     makes: p.work.as_ref().and_then(|job| job.makes.clone()),
+                    harm: p.condition().harm(),
+                    takes: p.condition().of,
+                    fallen: p.fallen(),
                 };
                 person.facts()
             });
@@ -266,6 +276,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 doing: found.doing,
                 off: found.off,
                 to: found.to,
+                fallen: found.fallen,
             };
             Ok(whereabouts.facts())
         },
@@ -642,6 +653,9 @@ facts!(Person {
     home: Option<String>,
     work: Option<String>,
     makes: Option<String>,
+    harm: u32,
+    takes: u32,
+    fallen: bool,
 });
 facts!(Whereabouts {
     site: Option<String>,
@@ -650,6 +664,7 @@ facts!(Whereabouts {
     doing: Doing,
     off: bool,
     to: Option<String>,
+    fallen: bool,
     told_by: Option<String>,
 });
 facts!(Way {

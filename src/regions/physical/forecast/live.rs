@@ -16,6 +16,7 @@ use crate::{
     traffic::{
         Bound, SupplyMap,
         group::{GroupOrder, GroupOutlook, Grouped, Refused, WayThere},
+        strike::Wait,
     },
 };
 use glam::DVec2;
@@ -24,6 +25,7 @@ use std::{collections::BTreeMap, sync::Arc};
 mod barrier;
 mod bend;
 mod plots;
+pub(super) mod strike;
 mod undo;
 mod valley;
 mod ways;
@@ -68,6 +70,10 @@ pub(in crate::regions) enum Update {
     Duty(Prepared, crate::traffic::recall::Duty),
     /// The delivery with one of those off the job sent somewhere.
     Send(Prepared, crate::traffic::walk::Sent),
+    /// The delivery with one of them ordered to strike, or to stop.
+    Strike(Prepared, crate::traffic::strike::Order),
+    /// The delivery with whoever had to go somewhere for what goes on in it.
+    Moved(Prepared),
     /// The delivery with one order given to several people.
     Group(Prepared, crate::traffic::group::Grouped),
     GroupPreview(Box<crate::traffic::group::GroupOutlook>),
@@ -776,7 +782,12 @@ pub(in crate::regions) fn prepare(
     }
     if matches!(
         action,
-        Action::Duty { .. } | Action::Send { .. } | Action::PutPerson { .. }
+        Action::Duty { .. }
+            | Action::Send { .. }
+            | Action::PutPerson { .. }
+            | Action::Strike { .. }
+            | Action::Follow { .. }
+            | Action::StandClear { .. }
     ) {
         if sim.revision != revision {
             return Err("stale physical read".into());
@@ -799,6 +810,11 @@ pub(in crate::regions) fn prepare(
         let Trial::Traffic(t) = &mut prepared.trial else {
             return Err("start a supply trial first".into());
         };
+        if matches!(action, Action::Strike { .. } | Action::Follow { .. }) {
+            // Many ask again and again for one place: only the first without
+            // a way is dear.
+            super::Closed::keep(&mut sim.closed, nav, revision);
+        }
         let mut map = stage.map(sim, store);
         map.owners = (*prepared.owners).clone();
         let given = carrier_order(t, &mut map, &action)?;
@@ -807,6 +823,8 @@ pub(in crate::regions) fn prepare(
             Given::Duty(duty) => Update::Duty(prepared, duty),
             Given::Send(sent) => Update::Send(prepared, sent),
             Given::Put(at) => Update::Put(prepared, at),
+            Given::Strike(order) => Update::Strike(prepared, order),
+            Given::Moved => Update::Moved(prepared),
         });
     }
     if let Action::PreviewRoadWidth { id, width } = action {
@@ -997,6 +1015,9 @@ enum Given {
     Send(crate::traffic::walk::Sent),
     /// Somebody new on the ground, and where.
     Put(crate::motion::End),
+    Strike(crate::traffic::strike::Order),
+    /// Whoever had to, by themselves.
+    Moved,
 }
 
 /// Take an order to one person, whoever gives it.
@@ -1006,21 +1027,43 @@ fn carrier_order(
     order: &Action,
 ) -> Result<Given, String> {
     let seat = |t: &crate::traffic::Traffic, id| {
-        t.seat(id)
-            .ok_or_else(|| format!("{id} has no work in this delivery"))
+        let seat = (t.seat(id)).ok_or_else(|| format!("{id} has no work in this delivery"))?;
+        if t.agents[seat].fallen.is_some() {
+            return Err(format!("{id} has fallen"));
+        }
+        Ok(seat)
     };
     let given = match order {
+        // Either one ends an order to strike, and one with others.
         Action::Duty { resident, on } => {
             let seat = seat(t, resident)?;
             let duty = t.duty(seat, *on, map)?;
+            t.hold(seat);
             t.leave_group(seat);
             Given::Duty(duty)
         }
         Action::Send { resident, to } => {
             let seat = seat(t, resident)?;
             let sent = t.send(seat, to.clone(), map)?;
+            t.hold(seat);
             t.leave_group(seat);
             Given::Send(sent)
+        }
+        Action::Strike { resident, target } => {
+            let seat = seat(t, resident)?;
+            let order = map.strike(t, seat, target.clone())?;
+            t.leave_group(seat);
+            Given::Strike(order)
+        }
+        Action::Follow { seat } => {
+            let waits = (map.reach_for(t, *seat)).map_or(Some(Wait::Way), |found| found.1);
+            t.sought(*seat, waits);
+            map.cost.visits = 0;
+            Given::Moved
+        }
+        Action::StandClear { id } => {
+            map.stand_clear(t, id)?;
+            Given::Moved
         }
         Action::PutPerson { kind, at } => Given::Put(t.put(*kind, *at, map)?),
         _ => unreachable!("an order to one person"),

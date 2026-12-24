@@ -131,6 +131,8 @@ pub struct Mustered {
     pub holds: bool,
     /// Whether they have no way there, be they out or still indoors.
     pub stopped: bool,
+    /// Whether they lie there and follow no order any more.
+    pub fallen: bool,
     /// The work they left: where, and what they make there unless they carry.
     pub site: Option<String>,
     pub makes: Option<String>,
@@ -171,13 +173,18 @@ impl Traffic {
         let mut refused = Vec::new();
         let mut seats = Vec::new();
         for who in people.iter().collect::<BTreeSet<_>>() {
-            match self.seat(who) {
-                Some(seat) => seats.push(seat),
-                None => refused.push(Refused {
-                    resident: who.clone(),
-                    why: "They have no work in this delivery".into(),
-                }),
-            }
+            let why = match self.seat(who) {
+                Some(seat) if self.agents[seat].fallen.is_none() => {
+                    seats.push(seat);
+                    continue;
+                }
+                Some(_) => "They have fallen",
+                None => "They have no work in this delivery",
+            };
+            refused.push(Refused {
+                resident: who.clone(),
+                why: why.into(),
+            });
         }
         let were_off = |t: &Self, seats: &[usize], was: &dyn Fn(&Agent) -> bool| {
             let off = seats.iter().map(|&seat| &t.agents[seat]);
@@ -211,6 +218,10 @@ impl Traffic {
         }
         if !refused.is_empty() {
             return Err(refused);
+        }
+        // As an order to one of them does.
+        for seat in seats {
+            self.hold(seat);
         }
         Ok(Grouped {
             tick: self.tick,
@@ -351,7 +362,7 @@ impl Traffic {
         let a = &self.agents[seat];
         match &a.walk {
             Some(walk) => walk.phase == Phase::Stands && !walk.barred,
-            None => a.position.is_none(),
+            None => a.position.is_none() && a.fallen.is_none(),
         }
     }
 
@@ -388,6 +399,7 @@ impl Traffic {
             doing: self.doing(seat).ok()?,
             holds: self.holds_there(seat),
             stopped: self.no_way_there(seat),
+            fallen: a.fallen.is_some(),
             site: a.lane.map(|lane| self.lanes[lane].flow.from.clone()),
             makes: job.map(|job| job.process.output.good.clone()),
             waits,
