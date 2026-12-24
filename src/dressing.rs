@@ -438,8 +438,10 @@ fn swing((door, start): (DVec2, DVec2)) -> Rect {
 /// Door leaves are left to [`swing`]. All lie in the plot's own frame.
 fn low_parts(site: &PlacedSite, floor: f32, proud: f64) -> Vec<(Bounds, [f64; 2])> {
     let floor = f64::from(floor);
-    let props = DRESSING.yards.get(&site.shape()).into_iter().flatten();
-    let tall = props.flatten().map(|name| DRESSING.props[name].top());
+    let tall = groups(site)
+        .iter()
+        .flatten()
+        .map(|name| DRESSING.props[name].top());
     let top = floor + tall.fold(0., f64::max);
     // A yard is laid out once, for the whole building: what breaks later
     // moves nothing beside it.
@@ -473,6 +475,12 @@ fn heaps(site: &PlacedSite, floor: f32) -> Vec<DVec2> {
         .collect()
 }
 
+/// The groups of props a building's shape sets out round it.
+fn groups(site: &Site) -> &'static [Vec<String>] {
+    let kit = crate::kit::kit().expect("building kit validated at placement");
+    &kit.building(site.shape()).yard
+}
+
 /// Set out the yard of one building standing at `floor`.
 pub(crate) fn yard(
     id: &str,
@@ -485,10 +493,10 @@ pub(crate) fn yard(
     let Some(door) = site.door else {
         return;
     };
-    let archetype = site.shape();
-    let Some(groups) = DRESSING.yards.get(&archetype) else {
+    let groups = groups(site);
+    if groups.is_empty() {
         return;
-    };
+    }
     let clear = &clear.near(site.setback());
     let mut roll = Stream::new(seed(id, site), SLOT);
     // Set out in the upright plot and turned with it.

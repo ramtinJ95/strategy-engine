@@ -11,7 +11,7 @@ impl Navigation {
             id.into(),
             Entrance {
                 #[cfg(feature = "viewer")]
-                role: crate::Role::of(crate::Archetype::House),
+                role: crate::Role::of(crate::kit::shape("house")),
                 side: Side::West,
                 disconnected: false,
                 approach: None,

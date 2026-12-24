@@ -151,7 +151,7 @@ fn open_hall_omits_only_the_roof_section_at_each_orientation() {
 fn walker_reaches_home_past_the_waterwheel() {
     let mut world = World::default();
     let mut mill = Site::new([9., -4.], [6., 7.], Some(Side::West));
-    kit().unwrap().roll(&mut mill, Archetype::Watermill, 73);
+    kit().unwrap().roll(&mut mill, shape("watermill"), 73);
     world.place("mill".into(), mill).unwrap();
     world
         .place_road(
@@ -174,7 +174,7 @@ fn walker_reaches_home_past_the_waterwheel() {
 fn loaded_walker_reaches_the_watermill_across_its_landing() {
     let mut world = World::default();
     let mut mill = Site::new([0., 0.], [5., 5.], Some(Side::East));
-    kit().unwrap().roll(&mut mill, Archetype::Watermill, 73);
+    kit().unwrap().roll(&mut mill, shape("watermill"), 73);
     mill.door_angle = Some(90.);
     world.place("mill".into(), mill).unwrap();
     world
@@ -200,7 +200,7 @@ fn loaded_walker_reaches_the_watermill_across_its_landing() {
 fn loaded_walker_reaches_the_store_under_the_canopy_but_roads_clear_its_posts() {
     let mut world = World::default();
     let mut store = Site::new([0., 0.], [5., 5.], Some(Side::South));
-    kit().unwrap().loading_store(&mut store, 73);
+    kit().unwrap().roll_fitted(&mut store, shape("store"), 73);
     store.door_angle = Some(90.);
     world.place("store".into(), store).unwrap();
     let lane = |z| vec![[1., z].into(), [5., z].into()];
@@ -245,12 +245,19 @@ fn invalid_parts_and_edits_have_named_errors() {
         ("/town_eave_lip", json!(0.17), "town_eave_lip"),
         ("/gable/overhang", json!(0.8), "overhang"),
         ("/gable/overhang", json!(0.33), "sails"),
-        ("/house/rise_cm", json!([105, 400]), "eaves"),
-        ("/house/roofs", json!(["gable", "open"]), "cannot generate"),
-        ("/house/wall_cm", json!([490, 300]), "wall_cm"),
-        ("/mill/tiles", json!([]), "mill.tiles"),
-        ("/store/side_bays", json!([]), "store.side_bays"),
-        ("/mill/front_bays", json!(["absent"]), "absent"),
+        ("/shapes/0/rise_cm", json!([105, 400]), "eaves"),
+        (
+            "/shapes/0/roofs",
+            json!(["gable", "open"]),
+            "cannot generate",
+        ),
+        ("/shapes/0/wall_cm", json!([490, 300]), "wall_cm"),
+        ("/shapes/1/tiles", json!([]), "mill: tiles"),
+        ("/shapes/3/side_bays", json!([]), "store: side_bays"),
+        ("/shapes/1/front_bays", json!(["absent"]), "absent"),
+        ("/shapes/2/rise_cm", json!([120, 260]), "Loft"),
+        ("/shapes/2/carries/0/rotor", json!("absent"), "absent"),
+        ("/shapes/2/carries/0/dry", json!("absent"), "absent"),
         ("/frame", json!("unknown"), "unknown"),
     ] {
         let mut data: Value =
@@ -320,8 +327,8 @@ fn roll_filters_are_not_save_constraints() {
     let bytes = serde_json::to_vec(&s.world).unwrap();
     let mut data: Value =
         serde_json::from_str(include_str!("../../assets/buildings.json")).unwrap();
-    data["mill"]["tiles"] = json!(["tile"]);
-    data["mill"]["wall_cm"] = json!([510, 520]);
+    data["shapes"][1]["tiles"] = json!(["tile"]);
+    data["shapes"][1]["wall_cm"] = json!([510, 520]);
     let narrowed = BuildingKit::load(&data.to_string()).unwrap();
     let plan: crate::Plan = serde_json::from_slice(&bytes).unwrap();
     for site in plan.sites.values() {
@@ -351,7 +358,7 @@ fn roll_filters_are_not_save_constraints() {
         })
         .unwrap();
     for seed in 0..100 {
-        narrowed.roll(&mut edited, Archetype::Mill, seed);
+        narrowed.roll(&mut edited, shape("mill"), seed);
         let c = edited.construction.unwrap();
         assert!((5.1..=5.2).contains(&edited.wall_height.unwrap()));
         assert_eq!(c.tile, Finish::Tile);
@@ -366,9 +373,9 @@ fn roll_filters_are_not_save_constraints() {
 fn landmarks_never_select_an_archetype() {
     let mut s = street(recipe().seed);
     for (id, kind) in [
-        ("mill", Archetype::Mill),
-        ("home1", Archetype::House),
-        ("store", Archetype::Store),
+        ("mill", shape("mill")),
+        ("home1", shape("house")),
+        ("store", shape("store")),
     ] {
         let mut original = s.world.sites[id].plan.clone();
         assert_eq!(original.construction.unwrap().archetype, kind);
@@ -900,7 +907,7 @@ fn separate_building_copies() {
 fn model_clearance_rechecks_eaves_and_new_attachments_against_existing_crowns() {
     // The oak clears the close eaves by 5 cm, but not a new axle.
     let mut home = Site::new([0.; 2], [4.; 2], Some(Side::South));
-    kit().unwrap().roll(&mut home, Archetype::House, 25);
+    kit().unwrap().roll(&mut home, shape("house"), 25);
     home.construction.as_mut().unwrap().eave_lip = Some(kit().unwrap().town_eave_lip);
     let mut oak = Site::new([4.3, 0.], [4.; 2], None);
     oak.prop = Some(crate::Prop::Oak);
@@ -949,7 +956,7 @@ fn model_clearance_rechecks_eaves_and_new_attachments_against_existing_crowns() 
 fn only_the_resolved_lip_controls_door_clearance() {
     let kit = kit().unwrap();
     let mut site = Site::new([0.; 2], [4.; 2], Some(Side::South));
-    kit.roll(&mut site, Archetype::House, 19);
+    kit.roll(&mut site, shape("house"), 19);
     site.wall_height = Some(2.6);
     site.roof_rise = Some(2.);
     let mut c = site.construction.unwrap();
@@ -1074,7 +1081,7 @@ fn joined_wings_stand_outside_the_body_under_its_eaves() {
     }
     // Nor may a wing stand where a watermill's wheel turns.
     let mut mill = plain.clone();
-    kit.roll(&mut mill, Archetype::Watermill, 73);
+    kit.roll(&mut mill, shape("watermill"), 73);
     let m = mill.construction.unwrap();
     for (side, ok) in [(Flank::Right, false), (Flank::Left, true)] {
         assert_eq!(fits(&mill, m, &[wing(side, 0., 2.5, 3.)]), ok, "{side:?}");

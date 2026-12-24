@@ -2,7 +2,7 @@
 use super::{Model, Paint, Part, STONE, Site, TIMBER, Vec3, ground, painted, turned};
 use crate::{
     Bay, Finish, Landmark, Roof, Side,
-    kit::{BuildingKit, PLATE},
+    kit::{BuildingKit, Fixture, PLATE},
 };
 use glam::DVec2;
 
@@ -234,23 +234,21 @@ pub(super) fn clear(joins: &[[f32; 2]], i: u32, count: u32, length: f32) -> bool
 }
 
 impl Site {
+    /// Whether it stands on courses of stone, for what it carries or takes in.
     pub(crate) fn workshop(&self) -> bool {
-        self.watermill() || self.bakery() || self.loading_bay()
+        self.loading_bay() || !self.carries().is_empty()
+    }
+
+    /// The parts its shape carries.
+    pub(crate) fn carries(&self) -> &'static [Fixture] {
+        let kit = crate::kit::kit().expect("building kit validated at placement");
+        self.construction
+            .map_or(&[], |c| &kit.building(c.archetype).carries)
     }
 
     pub(crate) fn loading_bay(&self) -> bool {
         self.construction
             .is_some_and(|c| c.front_bay == Bay::Loading)
-    }
-
-    pub(crate) fn bakery(&self) -> bool {
-        self.construction
-            .is_some_and(|c| c.archetype == crate::Archetype::Bakery)
-    }
-
-    pub(crate) fn watermill(&self) -> bool {
-        self.construction
-            .is_some_and(|c| c.archetype == crate::Archetype::Watermill)
     }
 
     // Outward normal and jamb centre of the paired opening, relative to
@@ -437,15 +435,23 @@ impl Model {
             if let Some(landmark) = site.landmark {
                 let deep = frame.axis.dot(front).abs() > 0.5;
                 m.span(TURRETS[usize::from(deep)], |m| {
-                    m.landmark(landmark, &frame, site, tile)
+                    m.landmark(landmark, &frame, kit, site, tile)
                 });
             }
-            if site.watermill() {
-                m.mill_roof(&frame, kit, front, tile);
-            } else if site.bakery() {
-                m.oven_stacks(&frame, kit, front);
-            } else if let Some(back) = hearth
+            let carries = site.carries();
+            for part in carries {
+                match part {
+                    Fixture::Gables => m.dressed_gables(&frame, front, tile),
+                    Fixture::Flue => m.flue(&frame, kit),
+                    Fixture::Loft => m.hoist_loft(&frame, tile),
+                    &Fixture::Stack { at, taller } => m.stack(&frame, kit, front, at, taller),
+                    // Built with the walls.
+                    Fixture::Wheel { .. } | Fixture::Wheat => {}
+                }
+            }
+            if let Some(back) = hearth
                 && site.landmark.is_none()
+                && !carries.iter().any(Fixture::vents)
             {
                 let height = rise + 0.85;
                 let frame = (

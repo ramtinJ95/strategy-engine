@@ -1,0 +1,35 @@
+{"op":"settle"}
+{"op":"click","label":"Production"}
+{"op":"advance","frames":1}
+{"op":"click","label":"Kiln"}
+{"op":"world_pointer","at":[124,6],"action":"hover"}
+{"op":"settle"}
+{"op":"world_pointer","at":[124,6],"action":"click"}
+{"op":"settle"}
+{"op":"control","control":"select","id":"site1"}
+{"op":"advance","frames":1}
+{"op":"click","label":"Start again…"}
+{"op":"advance","frames":1}
+{"op":"click","label":"Start work again"}
+{"op":"settle"}
+{"op":"control","control":"speed","rate":4}
+{"op":"wait_for","until":{"state":"working","id":"site1"},"max_frames":1500}
+{"op":"control","control":"select","id":"site1"}
+{"op":"advance","frames":2}
+{"op":"capture"}
+{"op":"advance","frames":100}
+{"op":"control","control":"break","id":"site1","part":"roof_back"}
+{"op":"settle"}
+{"op":"control","control":"speed","rate":0}
+{"op":"settle"}
+{"op":"control","control":"save","slot":"slot1"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"speed","rate":4}
+{"op":"control","control":"break","id":"site1","part":"wall_left"}
+{"op":"settle"}
+{"op":"control","control":"load","slot":"slot1"}
+{"op":"settle"}
+{"op":"control","control":"speed","rate":4}
+{"op":"advance","frames":900}
+{"op":"capture"}

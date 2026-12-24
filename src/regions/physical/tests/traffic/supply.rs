@@ -254,7 +254,7 @@ fn a_refit_reserves_the_new_wheel_before_publishing_the_door() {
     let Reply::SiteRefitted(fit) = s.execute(action(compact)).unwrap() else {
         unreachable!()
     };
-    assert_eq!(fit.shell, crate::Archetype::Watermill);
+    assert_eq!(fit.shell, crate::kit::shape("watermill"));
     plan.size = glam::DVec2::splat(4.);
     plan.door = Some(crate::Side::East);
     assert_eq!(

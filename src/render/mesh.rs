@@ -2659,7 +2659,7 @@ mod tests {
         // A workshop's solids are instanced, so only its flues count here.
         let mut bakery = World::default();
         let kit = crate::kit::kit().unwrap();
-        let kinds = kit.variants(crate::Archetype::Bakery, crate::Side::East);
+        let kinds = kit.variants(crate::kit::shape("bakery"), crate::Side::East);
         let (_, site) = kinds.unwrap().swap_remove(0);
         bakery.place("bakery".into(), site).unwrap();
         let mut sites: Vec<_> = (bakery.sites.iter())

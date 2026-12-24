@@ -1,7 +1,7 @@
 //! Check what was assembled, not a second version of the builder's dimensions.
 use crate::geometry::{Cast, Model, Paint, Shape};
 use crate::{
-    Archetype, Bay, Landmark, Part, Roof, Side, Site,
+    Bay, Landmark, Part, Roof, Side, Site,
     kit::{BuildingKit, kit},
 };
 use glam::DVec3 as V;
@@ -635,9 +635,13 @@ fn layouts(full: bool, legacy: bool) -> Vec<Site> {
             .enumerate()
             {
                 for (r, roof) in [Roof::Gable, Roof::Hip].into_iter().enumerate() {
-                    for (a, kind) in [Archetype::House, Archetype::Mill, Archetype::Store]
-                        .into_iter()
-                        .enumerate()
+                    for (a, kind) in [
+                        crate::kit::shape("house"),
+                        crate::kit::shape("mill"),
+                        crate::kit::shape("store"),
+                    ]
+                    .into_iter()
+                    .enumerate()
                     {
                         if legacy && (r != 0 || a != 0) {
                             continue;
@@ -763,7 +767,9 @@ fn check_layouts(sites: Vec<Site>, legacy: bool, elevation: f32) {
 #[test]
 fn rain_cannot_slip_behind_closed_jamb() {
     let mut site = Site::new([0.; 2], [4.; 2], Some(Side::South));
-    kit().unwrap().roll(&mut site, Archetype::House, 0);
+    kit()
+        .unwrap()
+        .roll(&mut site, crate::kit::shape("house"), 0);
     site.construction.as_mut().unwrap().roof = Roof::Gable;
     site.wall_height = Some(3.);
     site.roof_rise = Some(2.);
@@ -787,7 +793,9 @@ fn closed_boards_share_an_exact_seam_off_origin() {
         for center in translations().chain([0.136, -0.317, 15.99, -255.98, 9999.8].map(|x| [x, 0.]))
         {
             let mut site = Site::new(center, [4.; 2], Some(side));
-            kit().unwrap().roll(&mut site, Archetype::House, 0);
+            kit()
+                .unwrap()
+                .roll(&mut site, crate::kit::shape("house"), 0);
             site.door_angle = Some(0.);
             let model = Model::build("b", &site, 0., 0.);
             let t = if matches!(side, Side::North | Side::South) {
@@ -847,7 +855,9 @@ fn translations() -> impl Iterator<Item = [f64; 2]> {
 
 fn sample(center: [f64; 2], side: Side, bay: Bay) -> Site {
     let mut site = Site::new(center, [4.; 2], Some(side));
-    kit().unwrap().roll(&mut site, Archetype::House, 25);
+    kit()
+        .unwrap()
+        .roll(&mut site, crate::kit::shape("house"), 25);
     site.door_angle = Some(0.);
     site.wall_height = Some(3.);
     site.roof_rise = Some(1.5);

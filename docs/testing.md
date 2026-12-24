@@ -659,7 +659,14 @@ role during a delivery, once nobody is on the way to it: its orders and needs
 end, and what lies there goes with it. **Undo** gives all of it back, and a need
 goes on with the wait it had left. A new role in `assets/roles.json` needs no Rust: name
 its shape, goods and process, and it is in the build bar and the **Role** menu.
-The workshop is such a role. The [roles trace](../tests/traces/live-roles.jsonl)
+A shape is an entry of `shapes` in `assets/buildings.json`: the size of its
+plot, ranges for its walls and roof, its bays and finishes, the props of its
+yard and the parts it `carries`, such as a wheel, a loft or a stack. What a part
+needs, such as a 4 m wall for a wheel, holds for every shape that names it. A shape
+needs at least one role. Without one of its own id, plans and saves name its role.
+The kiln in its shed is made that way, as a stand-in; the
+[shapes trace](../tests/traces/live-shapes.jsonl) puts one to work, breaks its
+canopy and saves it. The workshop is a role alone. The [roles trace](../tests/traces/live-roles.jsonl)
 places it and a second mill, starts work again, and shows both staffed and at
 work:
 
@@ -1207,7 +1214,7 @@ not moved or refitted until the break is undone. Lifting the roof only hides it.
 
 What is set out beside a building or a street breaks the same way: click a
 stall, barrel, sign, well or lamp post. `assets/props.json` gives each prop its `parts`,
-the rubble they fall as (`nothing` for water) and the `yards` that list them; a
+the rubble they fall as (`nothing` for water), and the `yard` of a building's shape lists them; a
 part that rests on `wall` hangs from the wall it is set out at and falls with
 it. The shapes and lights are in `assets/parts.json`, each `of` one part. A prop
 takes one shape at its `size`, more of them `with` it, or both: a stack is

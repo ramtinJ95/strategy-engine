@@ -1528,7 +1528,8 @@ impl RefitSite {
             site.size = size.into();
         }
         if let Some(role) = self.role {
-            fit_shell(site, role, seed)?;
+            // Before any footprint or loaded-path check.
+            crate::kit::kit()?.fit(site, role, site.asset_seed.unwrap_or(seed));
         }
         crate::validate_site(site)?;
         let resized = self.size.is_some() || self.role.is_some();
@@ -1542,23 +1543,6 @@ impl RefitSite {
         }
         Ok(removed)
     }
-}
-
-// Fit the river kit before any footprint or loaded-path check. The lantern
-// belongs to the loading store, not to the underlying plot.
-fn fit_shell(site: &mut crate::Site, role: crate::Role, seed: u32) -> Result<(), String> {
-    let kit = crate::kit::kit()?;
-    let seed = site.asset_seed.unwrap_or(seed);
-    let shape = role.entry().shape;
-    if shape == crate::Archetype::Store {
-        site.landmark = Some(crate::Landmark::Lantern);
-        kit.loading_store(site, seed);
-    } else {
-        site.landmark = None;
-        kit.roll(site, shape, seed);
-    }
-    site.role = Some(role).filter(|&role| role != crate::Role::of(shape));
-    Ok(())
 }
 
 impl Navigation {
@@ -1639,10 +1623,12 @@ impl Navigation {
         // A door named alone faces its side of the grid.
         let turn = turn.unwrap_or(if facing.is_none() { street } else { 0. });
         let door = facing.unwrap_or_else(|| front(turn, to));
-        let mut site = crate::Site::new(at.to_array(), [5., 5.], Some(door));
+        let kit = crate::kit::kit()?;
+        let size = kit.plot(role.entry().shape, door);
+        let mut site = crate::Site::new(at.to_array(), size, Some(door));
         site.turn = turn;
         site.door_angle = Some(90.);
-        fit_shell(&mut site, role, seed)?;
+        kit.fit(&mut site, role, seed);
         crate::validate_site(&site)?;
         Ok(site)
     }
