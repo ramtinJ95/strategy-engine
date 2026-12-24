@@ -1,14 +1,14 @@
 {"op":"settle"}
 {"op":"wait_for","until":{"state":"carrying","units":2},"max_frames":800}
-{"op":"advance","frames":40}
+{"op":"advance","frames":60}
 {"op":"control","control":"speed","rate":0}
-{"op":"pointer","at":[919,266],"action":"click"}
+{"op":"pointer","at":[860,288],"action":"click"}
 {"op":"advance","frames":1}
 {"op":"capture"}
 {"op":"control","control":"save","slot":"slot1"}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":1}
-{"op":"advance","frames":145}
+{"op":"advance","frames":125}
 {"op":"control","control":"speed","rate":0}
 {"op":"pointer","at":[492,427],"action":"click"}
 {"op":"advance","frames":1}

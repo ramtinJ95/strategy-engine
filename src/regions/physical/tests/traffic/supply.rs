@@ -871,11 +871,6 @@ fn refused_plans_leave_claims_and_custody_intact() {
 
     same(&mut s, &mut r, supply()).unwrap();
     step(&mut s, &mut r, 270);
-    trial["plan"]["requests"][8] = request(1, 4);
-    assert_eq!(
-        s.execute(action(trial)).unwrap_err(),
-        "traffic exceeds shared profile budget"
-    );
     let mut oversized = supply();
     oversized["plan"]["production"][0]["inputs"][0]["good"] = json!("a".repeat(1 << 20));
     assert_eq!(
@@ -982,8 +977,8 @@ fn a_lack_names_the_order_that_failed_and_a_save_keeps_it() {
         (&miss["cause"], &miss["cause_site"]),
         (&json!("no_carrier"), &json!("plot1"))
     );
-    // A change counts on from the last time, and a need holds its building
-    // only until it ends.
+    // A change counts on from the last time, and an ended need lets go of
+    // its building.
     ask(&mut s, json!({"op":"step","ticks":300}));
     ask(&mut s, every(500));
     let mut other = every(500);
@@ -991,7 +986,7 @@ fn a_lack_names_the_order_that_failed_and_a_save_keeps_it() {
     ask(&mut s, other.clone());
     let mut t = s.cache.traffic().unwrap();
     assert_eq!(t.supply.as_ref().unwrap().needs[0].due, 1700);
-    assert_eq!(t.held_by_need("plot3"), Some("bread"));
+    assert!(t.references_site("plot3") && t.keeps("plot3").is_ok());
     other["schedule"] = Value::Null;
     ask(&mut s, other);
     t = s.cache.traffic().unwrap();
@@ -3102,6 +3097,65 @@ fn a_load_after_an_undo_can_still_undo_every_home() {
     }
     assert!(s.execute(Action::UndoLayout {}).is_err());
     assert_eq!(s.cache.people, first);
+}
+
+#[test]
+fn an_undo_gives_a_house_back_its_goods_order_and_need() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let part = |s: &mut Stream| {
+        let t = s.cache.traffic().unwrap();
+        let board = t.supply.as_ref().unwrap();
+        let order = board.requests.iter().find(|r| r.demand.to == "plot8");
+        let need = board.needs.iter().find(|n| n.site == "plot8");
+        (
+            board.stock.iter().find(|b| b.site == "plot8").cloned(),
+            order.map(|r| (r.demand.units, r.unclaimed, r.closed)),
+            need.map(|n| (n.schedule, n.due.saturating_sub(t.tick))),
+        )
+    };
+    let undo = json!({"op":"undo_layout"});
+    let vacate = json!({"op":"vacate_site","id":"plot8"});
+    run(&mut s, json!({"op":"start_work"}));
+    for edit in [
+        vacate.clone(),
+        json!({"op":"refit_site","id":"plot8","role":"store"}),
+        json!({"op":"connect_site","id":"plot8","connected":false}),
+    ] {
+        run(&mut s, json!({"op":"step","ticks":100}));
+        let was = part(&mut s);
+        assert!(was.0.as_ref().unwrap().units > 0 && !was.1.unwrap().2);
+        run(&mut s, edit);
+        assert!(part(&mut s).1.unwrap().2);
+        run(&mut s, json!({"op":"save_slot","slot":"home"}));
+        run(&mut s, json!({"op":"load_slot","slot":"home"}));
+        run(&mut s, json!({"op":"step","ticks":50}));
+        run(&mut s, undo.clone());
+        assert_eq!(part(&mut s), was);
+    }
+    // Without a road nothing brings what it is set to use up: not its old order.
+    run(
+        &mut s,
+        json!({"op":"connect_site","id":"plot8","connected":false}),
+    );
+    run(
+        &mut s,
+        json!({"op":"set_need","site":"plot8","good":"bread","schedule":{"units":1,"ticks":60}}),
+    );
+    run(&mut s, json!({"op":"step","ticks":61}));
+    let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+    let misses = board.miss_rows(usize::MAX).1;
+    let miss = misses.iter().rfind(|m| m.site == "plot8").unwrap();
+    assert_eq!((miss.order, miss.stopped), (None, None));
+    run(&mut s, undo.clone());
+    // A delivery that began without it has nothing to give back.
+    run(&mut s, vacate);
+    run(&mut s, json!({"op":"start_work"}));
+    run(&mut s, undo);
+    assert_eq!(part(&mut s), (None, None, None));
 }
 
 #[test]

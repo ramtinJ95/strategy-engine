@@ -189,10 +189,9 @@ fn a_script_that_thinks_holds_the_clock_and_not_the_view() {
 #[ignore = "live play in the viewer requires a wgpu adapter"]
 fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
     let end = |f: &Value| {
-        (
-            f["traffic"]["tick"].clone(),
-            f["traffic"]["supply"]["stock"].clone(),
-        )
+        let requests = f["traffic"]["supply"]["requests"].as_array().unwrap();
+        let delivered = requests.iter().map(|r| r["delivered"].as_u64().unwrap());
+        (f["traffic"]["tick"].clone(), delivered.collect::<Vec<_>>())
     };
     let shortage = r#"{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}"#;
     let built_in = play(shortage);
@@ -219,9 +218,11 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
         after["playing"] == true
             && after["traffic"]["tick"].as_u64() > before["traffic"]["tick"].as_u64()
     );
-    let last = frames.last().unwrap();
-    assert_eq!(end(last).1, end(&built_in[0]).1);
-    assert!(end(last).0.as_u64() > end(&built_in[0]).0.as_u64());
+    // A slower rule brings the same loaves, though not to the same houses.
+    let ((late, slow), (tick, own)) = (end(frames.last().unwrap()), end(&built_in[0]));
+    assert_eq!(slow[..3], own[..3]);
+    assert_eq!(slow.iter().sum::<u64>(), own.iter().sum::<u64>());
+    assert!(late.as_u64() > tick.as_u64());
 
     // An arrival leads to an order, a wrong type is refused with its line,
     // and a loop that never ends gives way to the script before it.
@@ -245,13 +246,14 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
     // they are back. Then the script orders what it lacks.
     let frames = play(include_str!("traces/live-needs.jsonl"));
     assert!(frames.iter().all(|f| f["editor_error"].is_null()));
-    let lacks = frames.last().unwrap()["unmet"]["latest"]
-        .as_array()
-        .unwrap();
-    assert_eq!(
-        (&lacks[0]["site"], &lacks[0]["order"], &lacks[0]["cause"]),
-        (&json!("plot4"), &json!(3), &json!("no_carrier"))
-    );
+    // Every house misses the same meal, each for want of a carrier on its order.
+    let short = |f: &&Value| f["unmet"]["latest"].is_array();
+    let first = frames.iter().find(short).unwrap();
+    for lack in first["unmet"]["latest"].as_array().unwrap() {
+        let order = lack["order"].as_u64().unwrap() as usize;
+        let to = &first["traffic"]["supply"]["requests"][order]["to"];
+        assert_eq!((to, &lack["cause"]), (&lack["site"], &json!("no_carrier")));
+    }
     let orders = frames.last().unwrap()["script"]["orders"]
         .as_array()
         .unwrap();
@@ -269,8 +271,16 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
     let ordered = |f: &Value| f["traffic"]["supply"]["requests"][3]["units"].as_u64();
     let before = ordered(&frames[clicked - 1]).unwrap();
     assert_eq!(ordered(&frames[clicked]), Some(before + 1));
-    let delivered = |f: &Value| f["traffic"]["supply"]["requests"][3]["delivered"].as_u64();
-    assert!(delivered(frames.last().unwrap()) > Some(2));
+    // The next loaves go to those who have had none yet.
+    let delivered = |to: &str| {
+        let requests = &frames.last().unwrap()["traffic"]["supply"]["requests"];
+        let mut requests = requests.as_array().unwrap().iter();
+        requests
+            .find(|r| r["to"] == to && r["good"] == "bread")
+            .unwrap()["delivered"]
+            .as_u64()
+    };
+    assert!(delivered("plot4") == Some(2) && delivered("plot5") > Some(0));
 }
 
 /// The built viewer, offscreen.

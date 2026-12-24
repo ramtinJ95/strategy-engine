@@ -178,6 +178,7 @@ fn fingerprint_tracks_each_supply_field() {
         board,
         fields!(Supply(v) {
             right_of_way ["initializer", "supply"] => *v = !*v,
+            fair ["initializer", "supply"] => *v = !*v,
             initial_stock ["initializer"] => v.swap(0, 1),
             stock ["supply"] => v.swap(0, 1),
             requests ["initializer", "supply"] => v.swap(0, 1),
@@ -185,6 +186,12 @@ fn fingerprint_tracks_each_supply_field() {
             next_due ["production"] => *v = Some(864),
             pending_output ["production"] => *v += 1,
             choices ["supply"] => v[0][0] = 1,
+            released ["supply"] => v.push(Released {
+                tick: 360,
+                orders: vec![(0, 2, 1)],
+                needs: vec![],
+                stock: vec![(0, 5)],
+            }),
             wake ["supply"] => *v = !*v,
             total ["supply"] => *v += 1,
             ; skip refuse_crew, scripted, rule_failures, rule_refusals, arrived,
@@ -213,6 +220,7 @@ fn fingerprint_tracks_each_supply_field() {
             demand ["supply"] => v.units += 1,
             unclaimed ["supply"] => *v -= 1,
             delivered ["supply"] => *v += 1,
+            closed ["supply"] => *v = true,
             initial_units ["initializer"] => *v += 1,
             source ["supply"] => *v = 2,
             target ["supply"] => *v = 3,

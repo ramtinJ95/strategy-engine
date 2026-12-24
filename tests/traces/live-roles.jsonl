@@ -1,0 +1,35 @@
+{"op":"settle"}
+{"op":"click","label":"Production"}
+{"op":"advance","frames":1}
+{"op":"click","label":"Workshop"}
+{"op":"world_pointer","at":[124,6],"action":"hover"}
+{"op":"settle"}
+{"op":"world_pointer","at":[124,6],"action":"click"}
+{"op":"settle"}
+{"op":"control","control":"select","id":"site1"}
+{"op":"advance","frames":2}
+{"op":"capture"}
+{"op":"click","label":"Production"}
+{"op":"advance","frames":1}
+{"op":"click","label":"Mill"}
+{"op":"world_pointer","at":[147.5,3],"action":"hover"}
+{"op":"settle"}
+{"op":"world_pointer","at":[147.5,3],"action":"click"}
+{"op":"settle"}
+{"op":"control","control":"select","id":"site2"}
+{"op":"advance","frames":1}
+{"op":"click","label":"Start again…"}
+{"op":"advance","frames":1}
+{"op":"click","label":"Start work again"}
+{"op":"settle"}
+{"op":"control","control":"speed","rate":4}
+{"op":"wait_for","until":{"state":"working","id":"site2"},"max_frames":1500}
+{"op":"control","control":"select","id":"site2"}
+{"op":"advance","frames":2}
+{"op":"capture"}
+{"op":"wait_for","until":{"state":"working","id":"site1"},"max_frames":1500}
+{"op":"control","control":"select","id":"site1"}
+{"op":"advance","frames":2}
+{"op":"capture"}
+{"op":"advance","frames":200}
+{"op":"capture"}

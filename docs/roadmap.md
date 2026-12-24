@@ -38,7 +38,7 @@ A new part may use stand-in looks until the day runs. A second kind of actor can
 - [ ] **Interrupt & reassign a working carrier:** Support reassigning an active carrier before pickup, in transit, and after hand-off (releasing reservations, tracking dropped/held cargo, and keeping the resident's identity across jobs).
   - *Partly.* Default valley: any carrier can be taken off the job before pickup, in transit or after hand-off, and put back to work. What was set aside is free again, a load in hand goes back to its source for the next free carrier, or is delivered first where there is no room to turn. Off the job they go where they are sent and are still themselves. Missing: giving them another job.
 - [ ] **Staffed work:** A process runs only while the workers its role names are at the site. Taking a worker away stops the output and shows why.
-  - *Partly.* Default valley: the miller and the baker walk to work from home, and their batch runs only while they are there. Off the job, it waits, the building's card and pin say for whom, and the custody list traces a missing loaf to the empty mill. Put back, the same person goes on with the same batch. Missing: the role that names the workers (A2); the count is in the supply plan.
+  - *Partly.* Default valley: the miller and the baker walk to work from home, and their batch runs only while they are there. Off the job, it waits, the building's card and pin say for whom, and the custody list traces a missing loaf to the empty mill. Put back, the same person goes on with the same batch. How many it takes is in the role.
 - [ ] **Needs and consumption:** Any site can use up goods on a schedule set by data or by script. Record an unmet need with its tick, site and good, so that a missing meal traces back to the delivery that failed.
   - *Partly.* Default valley: a house keeps bread and eats it on a schedule that its card, `--drive` or a script can set. Pips over the roof show what it has, and a gold ring that it went short. The custody list names the tick, the site, the good, the order that should have brought it and what that waited for. A script hears it and can reorder. Missing: needs of a person, and an order for a house that no request serves.
 
@@ -50,7 +50,7 @@ A new part may use stand-in looks until the day runs. A second kind of actor can
 
 **To build:**
 - [ ] **Roles and goods as data:** A building's role (what it stores, what it makes and who works there) is an entry in `assets/`. The valley's supply plan follows from the layout. A new workshop is data.
-  - *Not started.* Roles are the five variants of `Archetype`. `viewer/survey.rs` names the store, mill and bakery and starts one fixed bread plan.
+  - *Partly.* Default valley: `assets/roles.json` holds the goods and roles, **Start work** makes the plan from the layout and splits each order evenly in lots among the suppliers a road reaches that have or are sent the good (the nearest get the remainder), a second mill grinds, and a workshop added in data alone is placed, staffed, supplied and works. Missing: a new building joins only when work starts again, and a role's shape is still one of the five built in Rust.
 - [ ] **Build and repair as work:** A placed or broken part can become a request for goods and labour, and stands when both have arrived. Instant placement stays as the editor's mode.
   - *Not started.* Place, Wall and the undo of a break act at once and cost nothing.
 

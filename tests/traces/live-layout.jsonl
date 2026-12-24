@@ -85,7 +85,7 @@
 {"op":"settle"}
 {"op":"control","control":"select","id":null}
 {"op":"click","label":"Scenario"}
-{"op":"click","label":"Make bread"}
+{"op":"click","label":"Start work"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Clear…"}
@@ -98,7 +98,6 @@
 {"op":"settle"}
 {"op":"key","key":"Enter"}
 {"op":"settle"}
-{"op":"control","control":"select","id":null}
-{"op":"click","label":"Scenario"}
+{"op":"control","control":"select","id":"plot3"}
 {"op":"settle"}
 {"op":"capture"}

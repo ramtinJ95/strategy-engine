@@ -187,6 +187,12 @@ fn a_stall_and_a_lost_focus_pause_without_playing_the_gap() {
     assert_eq!(frame(10., 10.05, false), (false, tick));
 }
 
+/// The orders that still take units, by their place in the plan.
+fn open_orders(board: &crate::traffic::Supply) -> Vec<usize> {
+    let open = (board.requests.iter().enumerate()).filter(|(_, r)| !r.closed);
+    open.map(|(i, _)| i).collect()
+}
+
 fn order_buttons(ui: &mut Ui, source: &Stock) -> (Option<Stock>, bool) {
     ui.horizontal(|ui| {
         let restock = ui
@@ -769,7 +775,14 @@ impl Playback {
             return;
         };
         let Some(board) = &t.supply else { return };
-        self.request = self.request.min(board.requests.len() - 1);
+        let open = open_orders(board);
+        if !open.contains(&self.request) {
+            let Some(&first) = open.first() else {
+                ui.label("No order is open");
+                return;
+            };
+            self.request = first;
+        }
         let label = |i: usize| {
             let r = &board.requests[i];
             format!(
@@ -784,7 +797,7 @@ impl Playback {
             .selected_text(label(self.request))
             .width(250.)
             .show_ui(ui, |ui| {
-                for i in 0..board.requests.len() {
+                for i in open {
                     ui.selectable_value(&mut self.request, i, label(i));
                 }
             });
@@ -851,7 +864,14 @@ impl Playback {
         let Some(board) = &t.supply else {
             return;
         };
-        self.request = self.request.min(board.requests.len() - 1);
+        let open = open_orders(board);
+        if !open.contains(&self.request) {
+            let Some(&first) = open.first() else {
+                ui.label("No order is open");
+                return;
+            };
+            self.request = first;
+        }
         let mut restock = None;
         let mut reorder = false;
         ui.add_enabled_ui(enabled, |ui| {
@@ -869,11 +889,11 @@ impl Playback {
             };
             let selected = self.request;
             let choices = |ui: &mut Ui| {
-                for id in 0..board.requests.len() {
+                for &id in &open {
                     ui.selectable_value(&mut self.request, id, label(id));
                 }
             };
-            if board.requests.len() > 3 {
+            if open.len() > 3 {
                 egui::ComboBox::from_id_salt("request")
                     .selected_text(label(selected))
                     .show_ui(ui, choices);

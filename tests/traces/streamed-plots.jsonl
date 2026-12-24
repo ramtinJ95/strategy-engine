@@ -45,7 +45,7 @@
 {"op":"click","label":"Clear…"}
 {"op":"click","label":"End delivery"}
 {"op":"settle"}
-{"op":"click","label":"First stop"}
+{"op":"click","label":"To"}
 {"op":"click","label":"Store 2"}
 {"op":"click","label":"Deliver 2 grain"}
 {"op":"click","label":"Scenario"}

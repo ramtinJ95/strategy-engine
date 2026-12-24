@@ -10,7 +10,7 @@
 {"op":"key","key":"P"}
 {"op":"advance","frames":100}
 {"op":"capture"}
-{"op":"click","label":"Make bread"}
+{"op":"click","label":"Start work"}
 {"op":"settle"}
 {"op":"advance","frames":20}
 {"op":"capture"}
@@ -19,7 +19,11 @@
 {"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}
 {"op":"advance","frames":50}
 {"op":"capture"}
-{"op":"click","label":"Add 1 fuel"}
+{"op":"click","label":"Clear…"}
+{"op":"click","label":"End delivery"}
+{"op":"settle"}
+{"op":"click","label":"Deliver 2 grain"}
+{"op":"settle"}
 {"op":"wait_for","until":{"state":"complete"},"max_frames":3600}
 {"op":"advance","frames":50}
 {"op":"control","control":"drawer","panel":null}

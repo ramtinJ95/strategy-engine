@@ -207,6 +207,23 @@ impl Supply {
         Ok(())
     }
 
+    pub(super) fn end_needs(&mut self, site: &str) {
+        for need in self.needs.iter_mut().filter(|n| n.site == site) {
+            (need.schedule, need.lacked) = (None, false);
+        }
+        self.plan_needs();
+    }
+
+    /// Take up needs again as they were, `away` ticks later.
+    pub(super) fn resume_needs(&mut self, needs: Vec<(usize, Use)>, away: u64) {
+        for (id, mut need) in needs {
+            need.due += away;
+            need.since += away;
+            self.needs[id] = need;
+        }
+        self.plan_needs();
+    }
+
     fn plan_needs(&mut self) {
         let due = self.needs.iter().filter(|n| n.schedule.is_some());
         self.next_need = due.map(|n| n.due).min();
@@ -239,10 +256,11 @@ impl Supply {
         }
     }
 
-    /// The order that brings goods to a bin: the first in the plan with a
+    /// The open order that brings goods to a bin: the first in the plan with a
     /// carrier on it, or else the first with units to come, or else the last.
     fn bringing(&self, bin: usize) -> Option<usize> {
-        let to = || (self.requests.iter().enumerate()).filter(|(_, r)| r.target == bin);
+        let open = |r: &Request| r.target == bin && !r.closed;
+        let to = || (self.requests.iter().enumerate()).filter(|(_, r)| open(r));
         (to().find(|(_, r)| r.coming() > r.unclaimed))
             .or_else(|| to().find(|(_, r)| r.coming() != 0))
             .or_else(|| to().next_back())
@@ -426,6 +444,21 @@ impl Supply {
         let units = takes.saturating_sub(self.stock[need.bin].units);
         let now = self.trace(tick, need.bin, units);
         (self.row(&now), self.coming_to(need.bin))
+    }
+
+    /// The needs that no open order brings anything for.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn unserved(&self) -> impl Iterator<Item = &Use> {
+        let mut on = self.needs.iter().filter(|n| n.schedule.is_some());
+        std::iter::from_fn(move || on.find(|n| self.bringing(n.bin).is_none()))
+    }
+
+    /// The first order with units to come, and what those wait for.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn waits(&self, tick: u64) -> Option<MissRow<'_>> {
+        let mut open = self.requests.iter().filter(|r| !r.closed);
+        let r = open.find(|r| r.coming() != 0)?;
+        Some(self.row(&self.trace(tick, r.target, r.coming())))
     }
 
     /// What a site uses up, each with the units it has of it and whether it
