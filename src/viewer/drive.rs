@@ -394,6 +394,12 @@ struct View<'a> {
     /// The picked carrier of the live valley's delivery.
     #[serde(skip_serializing_if = "Option::is_none")]
     carrier: Option<super::survey::Picked<'a>>,
+    /// Whom the player chose for one order.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    chosen: &'a [crate::PersonId],
+    /// The live valley's groups, with who left which work and what waits.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<crate::traffic::group::Group>,
     /// Who lives and works in the live valley's selected building.
     #[serde(skip_serializing_if = "Option::is_none")]
     household: Option<super::survey::Household>,
@@ -1111,6 +1117,14 @@ impl Driver {
                     Mode::Survey(s) => s.picked(),
                     Mode::Edit(_) => None,
                 },
+                chosen: match &v.mode {
+                    Mode::Survey(s) => s.chosen(),
+                    Mode::Edit(_) => &[],
+                },
+                groups: match &v.mode {
+                    Mode::Survey(s) => s.live.cache.groups(),
+                    Mode::Edit(_) => Vec::new(),
+                },
                 household: match &v.mode {
                     Mode::Survey(s) => s.household(),
                     Mode::Edit(_) => None,
@@ -1597,6 +1611,8 @@ fn view_without_a_slot_omits_saved() {
         playing: false,
         speed: 1,
         carrier: None,
+        chosen: &[],
+        groups: Vec::new(),
         household: None,
         people: None,
         profiler: false,

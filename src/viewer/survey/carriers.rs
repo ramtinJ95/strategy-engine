@@ -93,9 +93,12 @@ impl Survey {
     /// their ids.
     pub(super) fn with_names(&self, text: &str) -> String {
         let named = text.split(' ').map(|word| {
-            let id = word.parse().ok();
+            let bare = word.trim_end_matches([',', ':']);
+            let id = bare.parse().ok();
             let id = id.filter(|id| self.live.cache.name(id).is_some());
-            id.map_or(word.into(), |id| self.carrier_called(&id))
+            id.map_or(word.into(), |id| {
+                self.carrier_called(&id) + &word[bare.len()..]
+            })
         });
         named.collect::<Vec<_>>().join(" ")
     }
@@ -186,8 +189,8 @@ impl Survey {
                     if agent.off {
                         line += " · Off the job";
                     }
-                    if ui.link(line).on_hover_text("Click for details").clicked() {
-                        control = Some(Control::SelectCarrier { id: person.id });
+                    if ui.link(line).on_hover_text(super::groups::PICK).clicked() {
+                        control = Some(self.pick_or_add(ui.ctx(), person.id));
                     }
                 } else {
                     ui.label(line);
@@ -213,8 +216,10 @@ impl Survey {
     pub(super) fn stop_sending(&mut self) -> bool {
         self.live.roads.send_preview = None;
         self.live.roads.put_preview = None;
+        self.live.roads.group_preview = None;
         let putting = self.putting.take().is_some();
-        self.sending.take().is_some() || putting
+        let group = self.group.drop_tool();
+        self.sending.take().is_some() || putting || group
     }
 
     /// The place a click there names: a building, or a point of the ground.
@@ -338,6 +343,7 @@ impl Survey {
         if self.carrier.is_some() && self.carrier().is_none() {
             super::controls::Stage::set_selected(self, None);
         }
+        self.check_group();
     }
 
     /// What a carrier's card says, a label and its text on each row.
@@ -351,6 +357,9 @@ impl Survey {
         }
         let person = self.live.cache.person(self.person(id)?).ok()?;
         facts.insert(0, ("Kind", capital(person.kind.name())));
+        if let Some(called) = &agent.called {
+            facts.push(("Group", super::groups::title(called.group)));
+        }
         let site = |id: Option<String>| id.map(|id| self.site_name(&id));
         facts.push(("Home", site(person.home).unwrap_or("No house".into())));
         facts.push(("Works at", site(person.work).unwrap_or("Nowhere".into())));
@@ -520,6 +529,7 @@ impl Survey {
         if let Some(control) = sight {
             self.control(control);
         }
+        self.group_button(ui, id);
         let following = self.navigation.leading();
         let (off, crew) = (self.live.cache.delivery())
             .and_then(|t| t.agents.get(id))

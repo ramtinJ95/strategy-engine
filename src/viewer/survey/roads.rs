@@ -493,6 +493,9 @@ impl Survey {
         if let Some(why) = reason.strip_prefix("cannot undo: ") {
             return format!("Not undone · {}", self.blocker(why));
         }
+        if reason.contains(crate::traffic::group::CANNOT) {
+            return self.group_blocker(reason);
+        }
         let reason = self.with_names(reason);
         let reason = reason.as_str();
         let named = (reason.strip_prefix("road ")).and_then(|r| r.split_once(": "));
@@ -632,8 +635,9 @@ impl Survey {
         let delivery = self.live.cache.delivery();
         let mut anchor = None;
         let mut subject = Rect::NOTHING;
-        let send =
-            (self.sending()).map(|id| format!("Click to send {} here", self.carrier_name(id)));
+        let send = (self.sending().map(|id| self.carrier_name(id)))
+            .or_else(|| (self.group.sending).then(|| self.chosen_called()))
+            .map(|who| format!("Click to send {who} here"));
         if let Some(camera) = self.displayed {
             if let Some(preview) = &roads.preview
                 && let Some(site) = &preview.plan
@@ -774,7 +778,7 @@ impl Survey {
                 {
                     let at = Rect::from_center_size(pos, egui::Vec2::ZERO);
                     let name = self.carrier_name(id);
-                    let text = format!("{name}\nClick for details");
+                    let text = format!("{name}\n{}", super::groups::PICK);
                     hint = Some((at, text, egui::Color32::WHITE));
                 }
             }
@@ -866,6 +870,13 @@ impl Survey {
                     // In place of the card of what is under the pointer.
                     hint = Some((bounds, self.send_text(aim), color));
                 }
+            }
+            if let Some(aim) = self.group_overlay(p, camera, &pixel, &stroke) {
+                // The card keeps off the places the click is about.
+                if aim.0.intersects(rect) {
+                    subject = aim.0;
+                }
+                hint = Some(aim);
             }
             if let Some(aim) = &roads.put_preview {
                 let refused = aim.landing.refusal.is_some();
