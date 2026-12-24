@@ -655,6 +655,13 @@ impl Traffic {
     }
 
     fn close_build(&mut self, build: usize, ways: &mut impl Ways) {
+        let on_it = |r: usize| self.builds()[build].requests.contains(&r);
+        debug_assert!(
+            !(self.lanes.iter()).any(
+                |l| l.under_way() != 0 && l.delivery.as_ref().is_some_and(|d| on_it(d.request))
+            ),
+            "a load is on the way to work that ends"
+        );
         let board = self.supply.as_mut().expect("supply trial");
         let b = &board.works[build];
         let id = b.id.clone();

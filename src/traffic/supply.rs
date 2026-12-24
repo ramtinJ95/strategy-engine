@@ -1322,12 +1322,21 @@ impl Supply {
         self.stock.iter().find(bin).map(|s| s.units)
     }
 
+    /// Whether more can be ordered on a request. Work has all that it needs on
+    /// order from the start, and a load that is lost is brought again: more
+    /// would still be on the way when the work is done.
+    pub(crate) fn takes_more(&self, request: usize) -> bool {
+        let work = self.works.iter().any(|b| b.requests.contains(&request));
+        !work && self.requests.get(request).is_some_and(|r| !r.closed)
+    }
+
     pub(crate) fn reorder(&mut self, request: usize, units: u32) -> Result<(), String> {
         if units == 0 {
             return Err("reorder needs positive units".into());
         }
+        let takes_more = self.takes_more(request);
         let r = self.requests.get_mut(request).ok_or("unknown request")?;
-        if r.closed {
+        if !takes_more {
             return Err(format!("{} takes no more orders", r.demand.to));
         }
         r.demand.units = r
