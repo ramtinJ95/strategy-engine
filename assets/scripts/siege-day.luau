@@ -6,27 +6,33 @@
 -- At dawn they go back, and the levy goes back to its work.
 -- A script remembers nothing from one call to the next: it goes by the hour,
 -- by where people are and by who told them last. Whoever had their last order
--- from the player is left alone.
+-- from the player is left alone, the levy until the first dawn that finds them
+-- at work.
 
 -- Civil minutes: when each part of the day begins.
 local DAWN, DUSK, NIGHT = 360, 1080, 1320
--- What the houses eat, every how many ticks, and how many units each. A house
--- with 0 eats nothing; one that is not here eats as the valley has it. It is
--- settled at dawn.
-local MEAL = { good = "bread", ticks = 3600 }
+-- What the houses eat by day: so many units each, every so many ticks. With 0 a
+-- house eats nothing. House 1 lives on what the mill and the bakery make that
+-- day, the others on what they have. A change here holds from the next dawn on.
+local MEAL = "bread"
 local EATS = {
-	{ site = "plot4", units = 1 },
-	{ site = "plot5", units = 1 },
-	{ site = "plot6", units = 1 },
-	{ site = "plot7", units = 1 },
-	{ site = "plot8", units = 1 },
-	{ site = "plot9", units = 1 },
-	{ site = "plot10", units = 1 },
-	{ site = "plot11", units = 1 },
-	{ site = "plot12", units = 1 },
+	{ site = "plot4", units = 1, ticks = 5400 },
+	{ site = "plot5", units = 1, ticks = 10800 },
+	{ site = "plot6", units = 1, ticks = 10800 },
+	{ site = "plot7", units = 1, ticks = 10800 },
+	{ site = "plot8", units = 1, ticks = 10800 },
+	{ site = "plot9", units = 1, ticks = 10800 },
+	{ site = "plot10", units = 1, ticks = 10800 },
+	{ site = "plot11", units = 1, ticks = 10800 },
+	{ site = "plot12", units = 1, ticks = 10800 },
 }
--- Who musters, and where. News older than this many minutes calls nobody.
-local LEVY = { ["plot4.1"] = true, ["plot4.3"] = true, ["plot5.2"] = true }
+-- Whoever went short looks for a meal again after so many ticks.
+local HUNGRY = 1800
+-- The last meal is this many minutes before dusk.
+local LAST = 10
+-- Who musters, and where. News calls them until it is this many minutes old:
+-- what is told at dawn holds until the night begins.
+local LEVY = { "plot4.1", "plot4.3", "plot5.2" }
 local GATE = { x = 134, z = -27, within = 10 }
 local STALE = 960
 -- Who comes at night, from where, through what and how far.
@@ -43,6 +49,7 @@ local STRIKERS, WAVE = 4, 8
 -- Ticks between two looks at the levy, and at raiders who are not yet there.
 local AGAIN = 300
 
+type House = { site: string, units: number, ticks: number }
 type Spot = { x: number, z: number, within: number }
 type Raider = { id: string, x: number, z: number, walks: boolean }
 
@@ -54,18 +61,33 @@ local function by_night(minute: number): boolean
 	return minute >= NIGHT or minute < DAWN
 end
 
+-- Only a meal that is set can be ended, so it is set first.
+local function feed(order: Order, house: House, units: number)
+	order.set_need(house.site, MEAL, if units > 0 then units else 1, house.ticks)
+	if units == 0 then
+		order.set_need(house.site, MEAL, 0, house.ticks)
+	end
+end
+
 local function near(now: Raider, spot: Spot): boolean
 	local x, z = now.x - spot.x, now.z - spot.z
 	return x * x + z * z <= spot.within * spot.within
 end
 
--- One order to all of them, or to the others if some have no way.
-local function go(order: Order, names: { string }, to: Spot)
+-- To one place, or back to what they left. One order to all of them, or to the
+-- others if some cannot follow it.
+local function give(order: Order, names: { string }, to: Spot?)
+	local function group(those: { string }): { Cannot }
+		if to then
+			return order.group(those, "go", to.x, to.z)
+		end
+		return order.group(those, "stand_down")
+	end
 	if #names == 0 then
 		return
 	end
 	local kept: { [string]: boolean } = {}
-	for _, one in order.group(names, "go", to.x, to.z) do
+	for _, one in group(names) do
 		kept[one.person] = true
 	end
 	local rest = {}
@@ -75,7 +97,7 @@ local function go(order: Order, names: { string }, to: Spot)
 		end
 	end
 	if #rest > 0 and #rest < #names then
-		order.group(rest, "go", to.x, to.z)
+		group(rest)
 	end
 end
 
@@ -88,16 +110,20 @@ local function told(ask: Ask): boolean
 	return false
 end
 
--- Those of the levy who are at work, or those who were called from it.
-local function levy(ask: Ask, off: boolean): { string }
+-- Those of the levy who are at work, or those who were called from it, by the
+-- player's order or by another.
+local function levy(ask: Ask, off: boolean, player: boolean?): { string }
 	local names = {}
-	for _, one in ask.people() do
-		if LEVY[one.id] and not one.fallen then
-			local now = ask.person(one.id)
-			-- Between deliveries they are at home and have no work to leave.
-			if now.off == off and now.doing ~= "home" and now.told_by ~= "player" then
-				names[#names + 1] = one.id
-			end
+	for _, id in LEVY do
+		local now = ask.person(id)
+		-- Between deliveries they are at home and have no work to leave.
+		if
+			not now.fallen
+			and now.off == off
+			and now.doing ~= "home"
+			and (now.told_by == "player") == (player == true)
+		then
+			names[#names + 1] = id
 		end
 	end
 	return names
@@ -124,7 +150,7 @@ local function move(ask: Ask, order: Order, to: Spot, all: boolean)
 			names[#names + 1] = one.id
 		end
 	end
-	go(order, names, to)
+	give(order, names, to)
 end
 
 return {
@@ -136,32 +162,40 @@ return {
 		if request and event.coming < event.units then
 			order.reorder(request, event.units - event.coming)
 		end
+		for _, house in EATS do
+			if house.site == event.site and event.good == MEAL then
+				order.set_need(house.site, MEAL, house.units, HUNGRY)
+			end
+		end
 	end,
 	sighting = function(event, ask, order)
 		if not by_day(event.minute) and told(ask) then
-			go(order, levy(ask, false), GATE)
+			give(order, levy(ask, false), GATE)
 		end
 	end,
 	strike = function(event, ask, order)
 		if event.site == SITE and event.part == PART and event.outcome == "breaks" then
 			move(ask, order, BEYOND, true)
+		elseif not by_day(event.minute) then
+			-- The blows call whom no news has called.
+			give(order, levy(ask, false), GATE)
 		end
 	end,
 	tick = function(event, ask, order)
-		if event.minute == DAWN then
+		if event.minute == DAWN or event.minute == DUSK - LAST then
 			for _, house in EATS do
-				order.set_need(house.site, MEAL.good, house.units, MEAL.ticks)
+				feed(order, house, if event.minute == DAWN then house.units else 0)
 			end
+		elseif event.minute == DAWN + 1 then
+			-- Whom the player told something and who is at work again.
+			give(order, levy(ask, false, true))
 		end
 		-- The two take turns, for want of steps.
 		if event.tick % AGAIN == 0 then
 			if by_day(event.minute) then
-				local names = levy(ask, true)
-				if #names > 0 then
-					order.group(names, "stand_down")
-				end
+				give(order, levy(ask, true))
 			elseif told(ask) then
-				go(order, levy(ask, false), GATE)
+				give(order, levy(ask, false), GATE)
 			end
 		elseif by_night(event.minute) and ask.part(SITE, PART) then
 			local given = 0

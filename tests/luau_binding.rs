@@ -319,13 +319,24 @@ fn one_script_runs_a_siege_day_from_the_report_to_the_repair() {
     };
     assert!(seen["sightings"][0]["reported"].is_null());
     assert!(list(&unknown["sightings"]).is_empty());
-    assert_eq!(list(&told["sightings"]).len(), 3);
-    for one in list(&told["sightings"]) {
+    let placed = list(&morning["people"]).into_iter();
+    let placed: Vec<_> = placed.filter(|p| p["kind"] == "stranger").collect();
+    let told = list(&told["sightings"]);
+    assert!(
+        !placed.is_empty()
+            && placed
+                .iter()
+                .all(|p| told.iter().any(|s| s["who"] == p["id"]))
+    );
+    for one in told {
         assert!(one["seen"]["tick"].as_u64() < one["reported"]["tick"].as_u64());
     }
 
-    // Day: the missing loaf leads to the mill that its miller was called from.
-    let lack = &short["unmet"]["latest"][0];
+    // Day: one house goes short, and its missing loaf leads to the mill that the
+    // miller was called from.
+    let lacks = list(&short["unmet"]["latest"]);
+    assert!(lacks.iter().all(|l| l["site"] == "plot4"), "{lacks:?}");
+    let lack = &lacks[0];
     assert_eq!(
         (&lack["cause"], &lack["cause_site"]),
         (&json!("no_worker"), &json!("plot2"))
