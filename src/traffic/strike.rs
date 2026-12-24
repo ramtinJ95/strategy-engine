@@ -51,7 +51,9 @@ pub struct Strike {
 }
 
 /// Why somebody who strikes has no place in reach of their target.
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, JsonSchema, Ord, PartialEq, PartialOrd, Serialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Wait {
     /// Others stand or walk wherever there is one.
@@ -60,8 +62,9 @@ pub enum Wait {
     Way,
 }
 
-/// How far along somebody is who strikes.
+/// How far along somebody is who strikes, the furthest first.
 #[cfg(feature = "viewer")]
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Closing {
     Strikes,
     Goes,
@@ -473,6 +476,15 @@ impl Traffic {
     /// The loads that lie on the ground.
     pub(crate) fn losses(&self) -> &[Loss] {
         self.supply.as_ref().map_or(&[], |board| &board.lost)
+    }
+
+    /// Where the blows on a part of this land, if somebody strikes it.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn struck_at(&self, id: &str) -> Option<DVec3> {
+        let strikes = self.agents.iter().filter_map(|a| a.strike.as_ref());
+        let mut on =
+            strikes.filter(|s| matches!(&s.target, Target::Part { site, .. } if site == id));
+        on.find_map(|s| self.aim(&s.target, s.hit))
     }
 
     /// How far along with it somebody who strikes is.

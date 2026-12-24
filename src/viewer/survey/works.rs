@@ -291,7 +291,7 @@ impl Survey {
 
     /// Everyone who has a mark over them or is at an open order, whoever works
     /// there or stands in the way, and whether it is a mark.
-    pub(super) fn kept_clear(&self) -> impl Iterator<Item = (glam::DVec3, bool)> {
+    pub(in crate::viewer) fn kept_clear(&self) -> impl Iterator<Item = (glam::DVec3, bool)> {
         let seats = (self.live.cache.delivery().into_iter())
             .flat_map(|t| (0..t.agents.len()).map(move |seat| (t, seat)));
         let at = seats.filter_map(|(t, seat)| {

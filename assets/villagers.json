@@ -3,7 +3,7 @@
     {
       "name": "villager",
       "many": "villagers",
-      "mark": {"color": [120,190,255], "corners": 4},
+      "mark": {"color": [120,190,255], "corners": 4, "shows": "under_orders"},
       "can": {"carry": true, "work": true, "home": true, "strike": null, "see": true, "tell": true},
       "takes": 100,
       "gait": {"wide": 0.6, "slope": 0.5, "open": 1.5, "steps": 1},
@@ -29,7 +29,7 @@
     {
       "name": "stranger",
       "many": "strangers",
-      "mark": {"color": [255,158,66], "corners": 3},
+      "mark": {"color": [255,158,66], "corners": 3, "shows": "always"},
       "can": {"carry": false, "work": false, "home": false, "strike": {"reach": 2.6, "force": 40, "ticks": 40}, "see": true, "tell": false},
       "takes": 100,
       "gait": {"wide": 0.6, "slope": 0.5, "open": 0.5, "steps": 1},

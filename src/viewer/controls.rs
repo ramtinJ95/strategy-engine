@@ -76,7 +76,7 @@ pub enum Control {
     TurnSite { id: String, turn: Option<f64> },
     /// Lift one roof (or reveal one tunnel), or lower it again with null.
     Cutaway { id: Option<String> },
-    /// Centre the shown scene's camera on one loaded site.
+    /// Centre the shown scene's camera on one site.
     Focus { id: String },
     /// Draw or skip one presentation effect in the shown scene.
     Effect { effect: Effect, on: bool },
@@ -311,6 +311,10 @@ pub(super) trait Stage {
     fn busy(&self) -> bool;
     /// A placed site, or None when it is unknown or not loaded.
     fn site(&self, id: &str) -> Option<&Site>;
+    /// Where the camera goes to show a site, which need not be loaded yet.
+    fn stands_at(&self, id: &str) -> Option<glam::DVec2> {
+        self.site(id).map(|site| site.center)
+    }
     /// Height the camera should rest on for a loaded site.
     fn elevation(&self, id: &str) -> f32;
     /// What can be heard where the camera looks.
@@ -529,11 +533,9 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         }
         Control::Effect { effect, on } => stage.effects().set(effect, on),
         Control::Focus { id } => {
-            let site = stage
-                .site(&id)
-                .ok_or_else(|| format!("no loaded site: {id}"))?;
+            let at = (stage.stands_at(&id)).ok_or_else(|| format!("no site: {id}"))?;
             return Ok(Some(Look {
-                target: site.center.as_vec2().to_array(),
+                target: at.as_vec2().to_array(),
                 elevation: stage.elevation(&id),
             }));
         }

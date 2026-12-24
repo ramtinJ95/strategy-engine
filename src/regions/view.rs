@@ -497,6 +497,13 @@ impl Live {
             .flat_map(|nav| nav.gates().map(|(id, gate)| (id.as_str(), gate.center)))
     }
 
+    /// Where a building or a piece of a wall stands, loaded or not.
+    pub fn stands_at(&self, id: &str) -> Option<DVec2> {
+        let nav = self.cache.worker.navigation.as_deref()?;
+        let piece = nav.passages.get(id).map(|site| site.center);
+        piece.or_else(|| Some(nav.paths.get(id)?.center))
+    }
+
     pub fn snap(&self, at: DVec2) -> DVec2 {
         // Prefer exact path junctions, then the nearest road centreline.
         let nav = self.cache.worker.navigation().expect("live navigation");

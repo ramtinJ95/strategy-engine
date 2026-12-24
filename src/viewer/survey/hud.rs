@@ -161,11 +161,13 @@ struct Waits {
 
 impl Survey {
     /// What stands first in the notice, whatever else it says: who strikes,
-    /// then which breaches the player has not looked at. Below them stands
-    /// what just happened, for a moment, and then what the delivery waits for.
+    /// then which breaches the player has not looked at, then who cannot get
+    /// to what they are to strike. Below them stands what just happened, for a
+    /// moment, and then what the delivery waits for.
     pub(super) fn pressing(&self) -> Vec<Pressing> {
-        let mut lines = self.strikes();
+        let (mut lines, shut_out) = self.strikes();
         lines.extend(self.unseen_breaches());
+        lines.extend(shut_out);
         lines
     }
 
@@ -177,20 +179,15 @@ impl Survey {
         self.hud.looked.extend(looks.cloned());
     }
 
-    /// What brings a piece of a wall into view, with its card.
+    /// What brings a piece of a wall into view, with its card if its land is
+    /// loaded.
     pub(super) fn show_site(&self, id: &str) -> Vec<Control> {
+        let mut show = vec![Control::Focus { id: id.into() }];
         if self.site(id).is_some() {
-            let id = id.to_owned();
-            return vec![
-                Control::Focus { id: id.clone() },
-                Control::Select { id: Some(id) },
-            ];
+            let id = Some(id.into());
+            show.push(Control::Select { id });
         }
-        // Its land is not loaded before the view is there.
-        let mut places = self.places().into_iter();
-        let is = |p: &super::map::Place| matches!(&p.thing, super::map::Thing::Site(s) if s == id);
-        let there = places.find(is).map(|p| Control::GoTo { place: p.name });
-        there.into_iter().collect()
+        show
     }
 
     /// The panel of the notice: the pressing lines, and `rest` below them.

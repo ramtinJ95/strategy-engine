@@ -13,6 +13,7 @@ pub(crate) type Dye = [u8; 3];
 pub(crate) struct VillagerKit {
     /// What there is to be. Whoever is registered for a house or a crew is of
     /// the first, and so is everyone in a save from before there were others.
+    #[serde(deserialize_with = "named")]
     kinds: Vec<Entry>,
     pub gaits: Gaits,
     pub sleeve: Block,
@@ -24,6 +25,20 @@ pub(crate) struct VillagerKit {
     /// Keyed by good. Any other good shows the unknown load, never nothing.
     pub loads: BTreeMap<String, Recipe>,
     pub unknown: Recipe,
+}
+
+/// Each kind by itself, so that what is wrong with one says whose it is.
+fn named<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Entry>, D::Error> {
+    let kinds = Vec::<serde_json::Value>::deserialize(from)?;
+    let kind = |kind: serde_json::Value| {
+        let name = kind["name"]
+            .as_str()
+            .unwrap_or("a kind without a name")
+            .to_owned();
+        let entry = serde_json::from_value(kind);
+        entry.map_err(|e| serde::de::Error::custom(format!("{name}: {e}")))
+    };
+    kinds.into_iter().map(kind).collect()
 }
 
 #[derive(Deserialize)]
@@ -44,13 +59,25 @@ struct Entry {
     cap: Vec<Part>,
 }
 
-/// What stands over one of a kind who follows an order. The shape alone tells
-/// the kinds apart: a regular one, with a corner down at whom it is over.
+/// What stands over one of a kind. The shape alone tells the kinds apart: a
+/// regular one, with a corner down at whom it is over.
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Mark {
     pub color: Dye,
     pub corners: u8,
+    #[cfg_attr(not(feature = "viewer"), allow(dead_code))]
+    pub shows: Shows,
+}
+
+/// Who of a kind has its mark, as long as they are on their feet.
+#[derive(Clone, Copy, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Shows {
+    /// Whoever follows an order.
+    UnderOrders,
+    /// Everyone, so that nobody takes them for another kind.
+    Always,
 }
 
 /// What a body of a kind is able to do. Whoever has to know asks [`Kind`].
@@ -406,7 +433,7 @@ impl Entry {
         if self.tunics.is_empty() || self.caps.is_empty() {
             return Err("tunics and caps need at least one dye".into());
         }
-        let Mark { color, corners } = self.mark;
+        let Mark { color, corners, .. } = self.mark;
         // With more of them they all read as a disc, and in the dark as none.
         if !(3..=6).contains(&corners) || color.iter().all(|c| *c < 128) || self.many.is_empty() {
             return Err(

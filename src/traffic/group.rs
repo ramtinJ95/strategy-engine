@@ -132,8 +132,6 @@ pub struct Mustered {
     pub holds: bool,
     /// Whether they have no way there, be they out or still indoors.
     pub stopped: bool,
-    /// Whether they strike, or are on their way to it.
-    pub strikes: bool,
     /// Whether they lie there and follow no order any more.
     pub fallen: bool,
     /// The work they left: where, and what they make there unless they carry.
@@ -433,7 +431,6 @@ impl Traffic {
             doing: self.doing(seat).ok()?,
             holds: self.holds_there(seat),
             stopped: self.no_way_there(seat),
-            strikes: a.strikes(),
             fallen: a.fallen.is_some(),
             site: a.lane.map(|lane| self.lanes[lane].flow.from.clone()),
             makes: job.map(|job| job.process.output.good.clone()),

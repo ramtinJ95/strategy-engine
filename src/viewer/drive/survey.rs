@@ -1872,7 +1872,7 @@ fn live_group_musters_from_work_and_goes_back_to_it() {
             14 => {
                 let kind = crate::Kind::all().nth(1).unwrap();
                 assert!(groups[0].people.iter().all(|p| p.kind == kind));
-                assert!(says("12 people chosen") && says("1 Stranger without an order"));
+                assert!(says("12 people chosen") && says("11 Strangers hold · 1 without an order"));
             }
             _ => unreachable!(),
         }
@@ -1888,6 +1888,15 @@ fn live_night_says_who_is_who_who_strikes_and_where_the_wall_is_open() {
     for line in include_str!("../../../tests/traces/live-night.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert!(f.view.editor_error.is_none(), "{line}");
+        if line.contains("\"broken\"") {
+            // Their order ended with the wall, not who they are. Of the
+            // villagers only those under orders have a mark.
+            let crate::viewer::Mode::Survey(survey) = &driver.viewer.mode else {
+                unreachable!()
+            };
+            assert_eq!(survey.kept_clear().filter(|who| who.1).count(), 6);
+            continue;
+        }
         if f.view.png_base64.is_none() {
             continue;
         }
@@ -1897,6 +1906,9 @@ fn live_night_says_who_is_who_who_strikes_and_where_the_wall_is_open() {
         let strikes = strikes.filter(|a| a.strikes()).count();
         // The line of the notice has the wall as its button, the pin more.
         let told = f.view.labels.iter().any(|l| l.0 == "Watch 2 wall");
+        let says = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
+        let at = glam::Vec2::from(f.view.camera.unwrap().target);
+        let off = at.distance(glam::vec2(107., -66.));
         let kinds = |group: usize| {
             let people = f.view.groups[group].people.iter();
             people.map(|p| p.kind.name()).collect::<Vec<_>>()
@@ -1914,10 +1926,18 @@ fn live_night_says_who_is_who_who_strikes_and_where_the_wall_is_open() {
             // Looked at, and after a load not yet.
             5 | 6 => assert!(open.len() == 1 && told == (shot == 6), "{shot}"),
             7 => assert!(open.is_empty() && !told),
+            // Whoever strikes is of no group, yet has an order.
+            8 => assert!(says("1 Villager holds · 1 Stranger comes to strike")),
+            // The notice brings a whole panel into view whose land is not
+            // loaded.
+            9 => assert!(off > 200.),
+            10 => assert!(off < 20.),
+            // The way to somebody was shut behind the order.
+            11 => assert!(says("1 Stranger finds no way to strike")),
             _ => unreachable!(),
         }
     }
-    assert_eq!(shot, 7);
+    assert_eq!(shot, 11);
 }
 
 #[test]

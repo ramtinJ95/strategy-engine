@@ -84,6 +84,15 @@ impl Stage for Survey {
     fn site(&self, id: &str) -> Option<&crate::Site> {
         self.live.cache.loaded_site(id)
     }
+    fn stands_at(&self, id: &str) -> Option<glam::DVec2> {
+        let site = self.site(id).map(|site| site.center);
+        // What is no building and no wall, as a tree, is known by its blows.
+        let struck = || {
+            let at = self.live.cache.delivery()?.struck_at(id)?;
+            Some(glam::dvec2(at.x, at.z))
+        };
+        site.or_else(|| self.live.stands_at(id)).or_else(struck)
+    }
     // The streamed camera rests its target on the loaded terrain each frame.
     fn elevation(&self, _id: &str) -> f32 {
         0.
