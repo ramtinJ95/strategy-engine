@@ -1776,8 +1776,9 @@ fn live_crews_leave_the_road_where_it_is_shut() {
         let off = at.is_some_and(|p| p.x > 143.5 && p.z > -27. && p.z < -12.);
         let says = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
         let roads = f.view.roads.as_ref().unwrap();
-        // The way of the first one who carries flour over the bridge.
-        let flour = t.crew_legs()[2].as_ref().unwrap().length();
+        // The way of the flour over the bridge, by the one of its crew who
+        // is still at the door: whoever is past the wall keeps theirs.
+        let flour = t.crew_legs()[3].as_ref().unwrap().length();
         match shot {
             1 => assert!(!off && !says("open ground")),
             2 => {
