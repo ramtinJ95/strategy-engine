@@ -97,6 +97,8 @@ pub(super) struct Sightings {
     began: Option<Moment>,
     pub(super) book: Book,
     look: Option<Look>,
+    /// Nobody has looked or told yet on the tick it is now.
+    unnoticed: bool,
     /// What was never told when the last delivery ended.
     lost: BTreeMap<PersonId, Account>,
     /// While a save is played back nobody looks: it holds what they saw.
@@ -197,10 +199,14 @@ impl Cache {
     }
 
     /// Let time pass: the time of day, the trial if there is one, and what
-    /// people see and tell meanwhile.
+    /// people see and tell meanwhile. Stops at a tick whose news a rule still
+    /// hears: what it orders comes before anybody looks or tells.
     pub(super) fn pass(&mut self, ticks: u32) -> Result<(), String> {
         let goal = self.sightings.now.tick + u64::from(ticks);
         while self.sightings.now.tick < goal {
+            if !self.hear_out(self.patience)? {
+                return Ok(());
+            }
             let ticks = (self.next_stop(goal) - self.sightings.now.tick) as u32;
             let (passed, result) = match self.prepared.as_mut().map(|p| &mut p.trial) {
                 None => (ticks, Ok(())),
@@ -219,7 +225,11 @@ impl Cache {
             };
             self.environment.advance(passed);
             (self.sightings.now).pass(passed.into(), self.environment);
+            self.sightings.unnoticed = true;
             result?;
+            if self.hearing.is_some() {
+                return Ok(());
+            }
             self.notice()?;
         }
         Ok(())
@@ -241,9 +251,10 @@ impl Cache {
         goal.min(next).min(due.max(s.now.tick + 1))
     }
 
-    /// Take the look that is due, hear whoever came to tell, look again.
-    fn notice(&mut self) -> Result<(), String> {
-        if self.sightings.asleep {
+    /// Take the look that is due, hear whoever came to tell, look again. Once
+    /// on each tick.
+    pub(super) fn notice(&mut self) -> Result<(), String> {
+        if !std::mem::take(&mut self.sightings.unnoticed) || self.sightings.asleep {
             return Ok(());
         }
         let now = self.now();
@@ -304,7 +315,7 @@ impl Cache {
     /// stays out on the ground still has it to tell.
     pub(super) fn gather(&mut self, delivery: bool) {
         let now = self.now();
-        self.sightings.look = None;
+        (self.sightings.look, self.sightings.unnoticed) = (None, false);
         self.sightings.began = delivery.then_some(now);
         let out = |id: &PersonId| self.people.get(id).is_some_and(|p| p.out.is_some());
         let (stay, lost): (_, BTreeMap<_, _>) = std::mem::take(&mut self.sightings.book.carried)

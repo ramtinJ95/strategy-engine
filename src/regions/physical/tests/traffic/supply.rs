@@ -1960,6 +1960,23 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
             order.send('{sent}', 'plot8')
         end }}"
     );
+    // Whom a rule takes off the job on the tick of a look is among those who
+    // look then.
+    let off = "return { version = 1, every = 60, tick = function(event, ask, order)
+        for _, one in ask.people() do
+            if ask.person(one.id).doing == 'carrying' then
+                order.duty(one.id, false)
+                return
+            end
+        end
+    end }";
+    let look = |patience| {
+        let kept = play(Some(off), patience, 100).cache.keep().unwrap();
+        serde_json::to_value(kept).unwrap()["due"].clone()
+    };
+    let waited = look(None);
+    assert!(waited["glimpses"][0]["by"].is_string(), "{waited}");
+    assert_eq!(look(Some(std::time::Duration::ZERO)), waited);
     let mut hasty = play(Some(&rule), Some(std::time::Duration::ZERO), 600);
     let hurried = told(&mut hasty);
     drop(hasty);
