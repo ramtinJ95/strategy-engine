@@ -360,7 +360,6 @@ pub(super) fn hear(hearing: Hearing, stage: &Stage<'_>, mut map: Map<'_>) -> Res
             trial: Trial::Traffic(valley.traffic),
             owners: land.owners.into(),
             hired: None,
-            since: None,
         },
         slot,
         orders,

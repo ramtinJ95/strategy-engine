@@ -1758,12 +1758,24 @@ The reply names the slot, plan revision, seed and tick. A `--regions
 its saves in `saves/` beside the package. The viewer keeps them in
 `$XDG_DATA_HOME/strategy-engine/saves`.
 
-A save holds the clock, the layout edits and the delivery with every order it
-took, each in its own versioned section. Loading plays these again on a copy of
-the package beside the running valley, so it takes longer the longer the
-delivery has run. The valley changes only after the result matches the save.
-Another seed, changed land or a save that no longer plays out the same is
-refused with the reason, and the running valley stays as it is.
+A save holds the valley as it stands: everyone and where they are, crews,
+walks, loads, stock, needs, blows, news told and untold, the clock, and the
+layout edits. Loading takes the edits again on a copy of the package beside the
+running valley, reads the rest back and plays nothing again, so a save still
+loads after a rule or the engine changed. The orders of the delivery are in it
+as a record. Saving first waits for whatever is still being looked at, and
+keeps what the slot had unless the new save reads back as it was written.
+Another seed, changed land, a building or road that no longer fits, or a save
+that does not add up is refused with the reason, and the running valley stays
+as it is. So is a save from before saves held state.
+
+`src/state.rs` says how each struct states what a save keeps of it. A new field
+on one of them needs one word there: `kept: field = value`, with what an older
+save gets, `made` with the call that makes it again, or `passing` if a save has
+to wait for it. A field that goes is named under `gone`. Neither raises
+`FORMAT` in `src/regions/saves.rs`. A new thing that lasts gets an order in
+`a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved`, not a save
+test of its own.
 
 ## Let time run
 
@@ -1969,9 +1981,8 @@ tick, reason and what it failed at. An order that the engine refuses is no
 failure: the script stays, and a notice, the panel and `script.order_refused`
 say why.
 
-Saves refuse while a script is applied, and once one has loaded a crew in the
-delivery: they have no place for it yet. A script that only gave orders leaves
-them in the log, so the delivery can be saved on the built-in rule.
+Saves refuse while a script is applied: they have no place for it yet. On the
+built-in rule a delivery is saved with whatever a script did in it before.
 
 ## Apply a local dispatch draft
 

@@ -199,6 +199,7 @@ fn fingerprint_tracks_each_supply_field() {
             pending_output ["production"] => *v += 1,
             choices ["supply"] => v[0][0] = 1,
             released ["supply"] => v.push(Released {
+                edit: 0,
                 tick: 360,
                 orders: vec![(0, 2, 1)],
                 needs: vec![],
@@ -207,7 +208,8 @@ fn fingerprint_tracks_each_supply_field() {
             wake ["supply"] => *v = !*v,
             total ["supply"] => *v += 1,
             ; skip refuse_crew, scripted, rule_failures, rule_refusals, arrived,
-                needs, works, next_need, misses, misses_dropped, lost
+                needs, works, next_need, misses, misses_dropped, lost,
+                restocked, discarded
         }),
     );
     p.check(

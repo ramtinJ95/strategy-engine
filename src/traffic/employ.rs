@@ -11,6 +11,7 @@ use crate::{
     Kind,
     motion::End,
     people::{Job, PersonId},
+    state::state,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -80,6 +81,9 @@ pub(crate) struct Handovers {
     pub(super) kept: VecDeque<Handed>,
     pub(super) dropped: Option<u64>,
 }
+
+state!(Handed { kept: tick, seat, who; });
+state!(Handovers { kept: kept, dropped; });
 
 impl Handovers {
     pub(super) fn note(&mut self, handed: Handed) {

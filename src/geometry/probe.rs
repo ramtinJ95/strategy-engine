@@ -3,10 +3,10 @@
 use super::Shape;
 use crate::{Part, World};
 use glam::{DVec2, DVec3};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Hit {
     pub site: String,
     pub part: Part,

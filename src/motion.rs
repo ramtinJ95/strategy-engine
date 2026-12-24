@@ -300,7 +300,7 @@ impl Route {
 }
 
 #[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum MotionStatus {
     Moving,
@@ -391,12 +391,21 @@ struct Change {
     boundary: Boundary,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 enum Boundary {
     Start,
     Stairs { up: bool },
     Grade(Bounds),
 }
+
+crate::state::state!(Motion {
+    kept: tick, speed, size, between, points, position, level, levels, distance, status, next,
+        leg_start, stop, ribbons;
+});
+crate::state::state!(Stop { kept: next, hit; });
+crate::state::state!(Levels { kept: changes, has_grade; });
+crate::state::state!(Change { kept: start, level, boundary; });
+crate::state::state!(plain Boundary);
 
 // Immutable lane forecasts include the exact level transitions and collision cursor.
 crate::fingerprint::record!(Motion: tick, speed, size, between, points, position, level, levels,

@@ -57,6 +57,10 @@ struct Cut {
     xz: [i32; 2],
 }
 
+crate::state::state!(Ledger { kept: closed, lanes, remaining_routes, remaining_cuts; });
+crate::state::state!(Traversal { kept: closed, to, returning, avoid, cuts, retired; });
+crate::state::state!(Cut { kept: end, level, xz; });
+
 // The remaining budgets follow from vector lengths. Retired detours may no
 // longer have a live forecast; keep their directed, ordered cut tables.
 impl Canonical for Ledger {

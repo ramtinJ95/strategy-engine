@@ -5,7 +5,7 @@
 use super::{
     Agent, SPEED, State, Traffic, TrafficStatus, custody, priority, stand::Stand, walk::Phase,
 };
-use crate::{harm::Target, people::PersonId};
+use crate::{harm::Target, people::PersonId, state::state};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -51,7 +51,7 @@ pub struct Strike {
 }
 
 /// Why somebody who strikes has no place in reach of their target.
-#[derive(Clone, Copy, Debug, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Wait {
     /// Others stand or walk wherever there is one.
@@ -115,6 +115,12 @@ pub(super) struct Strikes {
     /// When somebody last looked for one.
     pub(super) sought: u64,
 }
+
+state!(plain Wait, Fallen);
+state!(Hit { kept: at, takes; });
+state!(Strike { kept: target, hit, look, lost, waits; });
+state!(Loss { kept: tick, ticket, good, at, by; });
+state!(Strikes { kept: sought; passing: swings, seeks; });
 
 /// Whether somebody never struck.
 pub(super) fn never(ready: &u64) -> bool {
