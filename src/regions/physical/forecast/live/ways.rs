@@ -24,7 +24,7 @@ use glam::{DVec2, DVec3};
 const NEAR: f64 = 16.;
 /// How far from a point of open ground, if others stand on it: room for some
 /// sixty people.
-const AROUND: f64 = 12.;
+pub(super) const AROUND: f64 = 12.;
 /// How far off a point nobody can stand on they still mean the ground by it.
 const MEANT: f64 = 1.;
 /// How far off a road's edge or anything else that has to stay free the
@@ -33,7 +33,7 @@ const CLEAR: f64 = 0.65;
 
 /// How far apart two people stand: a third gets through between them, on the
 /// grid a way is looked for on. So no crowd shuts anyone in.
-const APART: f64 = 2. * PAST + CELL;
+pub(super) const APART: f64 = 2. * PAST + CELL;
 
 impl Navigation {
     /// The road someone who points here means, and the point on it.
@@ -149,7 +149,7 @@ impl Map<'_> {
 }
 
 /// The points round one, the nearest first.
-fn around(at: DVec2, reach: f64) -> impl Iterator<Item = DVec2> {
+pub(super) fn around(at: DVec2, reach: f64) -> impl Iterator<Item = DVec2> {
     let n = (reach / STATION) as i32;
     let mut near: Vec<_> = (-n..=n)
         .flat_map(|z| (-n..=n).map(move |x| glam::IVec2::new(x, z)))
@@ -186,6 +186,9 @@ impl Ways for Map<'_> {
     }
 
     fn stop(&mut self, kind: Kind, place: &Place, others: &Claims) -> Result<End, String> {
+        if let (Some(within), Place::Ground(at)) = (self.within.take(), place) {
+            return self.within(kind, *at, &within, others);
+        }
         let nav = self.nav;
         let (road, at) = match place {
             Place::Site(id) => {

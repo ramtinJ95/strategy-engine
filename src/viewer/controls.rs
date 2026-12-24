@@ -162,6 +162,12 @@ pub enum Control {
     AimPut { kind: crate::Kind, at: [f64; 2] },
     /// Take somebody who was put on the ground away again.
     RemovePerson { carrier: PersonId },
+    /// Order somebody who is off the job to strike a person or a part of a
+    /// site until told otherwise, or to stop with null.
+    Strike {
+        carrier: PersonId,
+        target: Option<crate::harm::Target>,
+    },
     /// Turn all sound on or off, in every scene.
     Sound { on: bool },
     /// Set how loud all sound is, in percent.
@@ -313,6 +319,13 @@ pub(super) trait Stage {
     fn remove_person(&mut self, _carrier: PersonId) -> Result<(), String> {
         Err("taking people away requires the live valley".into())
     }
+    fn strike(
+        &mut self,
+        _carrier: PersonId,
+        _target: Option<crate::harm::Target>,
+    ) -> Result<(), String> {
+        Err("striking requires the live valley".into())
+    }
     fn set_need(
         &mut self,
         _site: String,
@@ -457,6 +470,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::PutPerson { kind, at } => stage.put_person(kind, at)?,
         Control::AimPut { kind, at } => stage.aim_put(kind, at)?,
         Control::RemovePerson { carrier } => stage.remove_person(carrier)?,
+        Control::Strike { carrier, target } => stage.strike(carrier, target)?,
         // The viewer owns the sound, whatever scene it shows.
         Control::Sound { .. } | Control::Volume { .. } => {
             return Err("sound is set on the viewer".into());

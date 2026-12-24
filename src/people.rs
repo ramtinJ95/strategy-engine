@@ -7,6 +7,7 @@ use crate::{
     Kind,
     fingerprint::{Canonical, Section},
     generate::Stream,
+    harm::Condition,
     motion::End,
     traffic::walk::Place,
 };
@@ -173,6 +174,14 @@ pub(crate) struct Person {
     /// better where they are by now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out: Option<Out>,
+    /// The harm done to them. Whoever has taken all that their kind takes has
+    /// fallen, and lies where `out` says.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hurt: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// Where someone is on the ground, and where they are on their way to.
@@ -198,6 +207,16 @@ impl Person {
     /// stays, so that whoever comes back is the same person.
     fn away(&self) -> bool {
         self.home.is_none() && self.work.is_none() && self.out.is_none()
+    }
+
+    pub(crate) fn condition(&self) -> Condition {
+        Condition::after(self.hurt, self.kind.takes())
+    }
+
+    /// Whether they lie on the ground. They keep their name, their house and
+    /// what their work was, and nobody counts on them for it.
+    pub(crate) fn fallen(&self) -> bool {
+        self.condition().spent()
     }
 }
 
@@ -228,6 +247,9 @@ pub struct Listed {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub makes: Option<String>,
     pub at: At,
+    /// Null for whoever is whole.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub condition: Option<Condition>,
 }
 
 /// Where someone lived and worked before an edit.
@@ -296,9 +318,16 @@ impl People {
         match self.get(id) {
             None => Err(format!("nobody here is {id}")),
             Some(p) if p.home.is_some() => Err(format!("{id} lives here")),
-            Some(p) if p.out.is_none() => Err(format!("{id} works here")),
+            Some(p) if p.out.is_none() || p.work.is_some() => Err(format!("{id} works here")),
             Some(_) => Ok(()),
         }
+    }
+
+    /// Harm to someone here, and what it leaves of them.
+    pub(crate) fn hurt(&mut self, id: &PersonId, harm: u32) -> Condition {
+        let person = self.0.get_mut(id).expect("someone here");
+        person.hurt = person.hurt.saturating_add(harm);
+        person.condition()
     }
 
     /// As if they had never been put here.
@@ -348,6 +377,7 @@ impl People {
                 home: None,
                 work: None,
                 out: None,
+                hurt: 0,
             };
             self.0.insert(id.clone(), person);
         }
@@ -391,7 +421,7 @@ impl People {
         let homeless = |works: bool| {
             (self.0.iter())
                 .filter(move |(_, p)| p.home.is_none() && p.work.is_some() == works)
-                .filter(|(_, p)| p.kind.lives_in_houses())
+                .filter(|(_, p)| p.kind.lives_in_houses() && !p.fallen())
                 .map(|(id, _)| id.clone())
         };
         let mut waiting = (homeless(true).chain(homeless(false)))
@@ -536,7 +566,9 @@ impl People {
             }
             crew.sort();
         }
-        self.0.values_mut().for_each(|p| p.work = None);
+        // Whoever has fallen keeps the name of their work, and has no seat.
+        let up = self.0.values_mut().filter(|p| !p.fallen());
+        up.for_each(|p| p.work = None);
         for ((job, _), crew) in crews.iter().zip(&seats) {
             for id in crew {
                 self.0.get_mut(id).expect("registered").work = Some(job.clone());
@@ -547,7 +579,7 @@ impl People {
 }
 
 // Of the first kind and in a house, as everyone once was: else see `People`.
-crate::fingerprint::record!(Person: home, work; skip kind, name, out);
+crate::fingerprint::record!(Person: home, work; skip kind, name, out, hurt);
 crate::fingerprint::record!(Was: home, work);
 
 impl Canonical for Job {
@@ -589,6 +621,12 @@ impl Canonical for People {
                     }
                 }
             }
+        }
+        // Optional: nobody was ever hurt.
+        for (id, person) in self.0.iter().filter(|(_, p)| p.hurt > 0) {
+            "harm.v1".feed(out);
+            id.feed(out);
+            person.hurt.feed(out);
         }
     }
 }

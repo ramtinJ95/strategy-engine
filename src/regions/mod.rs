@@ -1,6 +1,7 @@
 //! A bounded working set over existing Highlands recipes. Baking and explicit
 //! save/settle are barriers; focus and pump never wait for the storage worker.
 mod decode;
+mod harm;
 mod large;
 mod navigation;
 mod physical;
@@ -631,6 +632,27 @@ pub enum Action {
         resident: PersonId,
         to: traffic::walk::Place,
     },
+    /// Order somebody to strike a person or a part of a site until they are
+    /// told otherwise, or to stop with a null target. They walk to where they
+    /// reach it. A part that takes no more breaks as by `break`, and whoever
+    /// takes no more falls.
+    Strike {
+        resident: PersonId,
+        target: Option<crate::harm::Target>,
+    },
+    /// What the session does by itself for whoever is out of reach of what
+    /// they strike. It is no command.
+    #[serde(skip)]
+    #[schemars(skip)]
+    Follow {
+        seat: usize,
+    },
+    /// The same for everyone who stands where a part of a site comes down.
+    #[serde(skip)]
+    #[schemars(skip)]
+    StandClear {
+        id: String,
+    },
     /// Put somebody new of a kind on the ground at a point, [x,z], or as near
     /// to it as there is room. They belong to no house and no crew, and can
     /// be sent anywhere their kind can walk.
@@ -908,6 +930,12 @@ pub enum Reply<'a> {
         #[serde(flatten)]
         sent: traffic::walk::Sent,
     },
+    Strike {
+        resident: PersonId,
+        name: String,
+        #[serde(flatten)]
+        order: traffic::strike::Order,
+    },
     /// Who was put on the ground, and where they stand.
     PersonPut {
         resident: PersonId,
@@ -1112,6 +1140,10 @@ pub(crate) struct Cache {
     prepared: Option<physical::Prepared>,
     /// Everyone registered in this valley.
     people: People,
+    /// What is left of the parts that were hit.
+    harm: harm::Harm,
+    /// Whether what is done now follows from an order on record.
+    derives: bool,
     /// How `prepared` was played, unless it is a solo walk.
     played: Option<saves::Played>,
     /// Decides what every crew loads. Not part of the delivery itself, so
@@ -1221,6 +1253,8 @@ impl Cache {
         render: bool,
     ) -> Result<Self, String> {
         let mut cache = Self {
+            harm: Default::default(),
+            derives: false,
             #[cfg(feature = "viewer")]
             overview: render
                 .then(|| store.overview().map_err(|e| e.to_string()))
@@ -1354,7 +1388,9 @@ impl Cache {
             home,
             work,
             out,
+            hurt,
         } = person.clone();
+        let condition = (hurt > 0).then(|| person.condition());
         let (work, makes) = work.map(|job| (job.site, job.makes)).unzip();
         let at = match seat {
             Some((t, seat)) => t.whereabouts(seat)?,
@@ -1371,6 +1407,7 @@ impl Cache {
             work,
             makes: makes.flatten(),
             at,
+            condition,
         })
     }
 
@@ -1673,6 +1710,22 @@ impl Cache {
                     sent,
                 }
             }
+            physical::Update::Moved(p) => {
+                self.prepared = Some(p);
+                self.reply_trial()
+            }
+            physical::Update::Strike(p, order) => {
+                self.prepared = Some(p);
+                self.ordered(&action);
+                let Action::Strike { resident, .. } = action else {
+                    unreachable!("the answer to an order to strike")
+                };
+                Reply::Strike {
+                    name: self.name(&resident).expect("somebody here").into(),
+                    resident,
+                    order,
+                }
+            }
             physical::Update::Put(mut p, at) => {
                 let Action::PutPerson { kind, .. } = action else {
                     unreachable!("the answer to putting somebody down")
@@ -1684,7 +1737,12 @@ impl Cache {
                     // It began with them.
                     let plan = traffic::SupplyPlan::nobody();
                     let start = Action::Supply { plan };
-                    self.played = Some(saves::Played::new(&self.edits, &self.people, start));
+                    self.played = Some(saves::Played::new(
+                        &self.edits,
+                        &self.people,
+                        &self.harm,
+                        start,
+                    ));
                     self.slot.opened(t);
                 }
                 let out = Out { at, to: None };
@@ -1729,6 +1787,7 @@ impl Cache {
                 remaining,
             } => {
                 self.commit(navigation, prepared, action);
+                self.mend(|site, _| removed.iter().any(|id| id == site));
                 self.retain(|key| !dirty.contains(key));
                 self.layout += 1;
                 Reply::LayoutUndone {
@@ -1873,6 +1932,10 @@ impl Cache {
                 self.retain(|key| !dirty.contains(key));
                 self.window.plot = self.window.plot.max(2. * plot_reach);
                 self.layout += 1;
+                match &broken {
+                    Some(broken) => self.mend_broken(&report.id, broken),
+                    None => self.mend(|site, _| added.iter().chain(&removed).any(|id| id == site)),
+                }
                 match broken {
                     Some(physical::Broken { part, dropped }) => Reply::Broken(Broken {
                         id: report.id,
@@ -1916,8 +1979,15 @@ impl Cache {
         self.worker.navigation = Some(navigation);
     }
 
+    fn reply_trial(&self) -> Reply<'_> {
+        Reply::trial(&self.prepared.as_ref().expect("a delivery").trial)
+    }
+
     /// Note a command the delivery took, on the tick it took it.
     fn ordered(&mut self, action: &Action) {
+        if self.derives {
+            return;
+        }
         match (self.trial_tick(), &mut self.played) {
             (Some(tick), Some(played)) => played.order(tick, action.clone(), self.giver.clone()),
             _ => self.played = None,
@@ -1938,7 +2008,12 @@ impl Cache {
             }
             (Some(_), None) => {}
             (None, played) => {
-                *played = Some(saves::Played::new(&self.edits, &self.people, start));
+                *played = Some(saves::Played::new(
+                    &self.edits,
+                    &self.people,
+                    &self.harm,
+                    start,
+                ));
             }
         }
         if let Some(people) = prepared.hired.take() {
@@ -1951,6 +2026,7 @@ impl Cache {
             }
             self.slot.opened(t);
         }
+        self.harm.restart();
         Reply::trial(&self.prepared.insert(prepared).trial)
     }
 
@@ -2158,6 +2234,9 @@ impl Cache {
                 }
             }
             Action::Inspect {} => {}
+            Action::Follow { .. } | Action::StandClear { .. } => {
+                return Err("nobody can order this".into());
+            }
             Action::Forecast(request) => {
                 if !self.navigation_enabled {
                     return Err("forecast requires --regions --navigation".into());
@@ -2202,6 +2281,7 @@ impl Cache {
             | Action::Break { .. }
             | Action::Duty { .. }
             | Action::Send { .. }
+            | Action::Strike { .. }
             | Action::PutPerson { .. }
             | Action::PreviewPut { .. }
             | Action::PreviewSend { .. } => {
@@ -2234,6 +2314,9 @@ impl Cache {
                 let t = self.traffic()?;
                 let seat = (t.seat(&resident)).ok_or("start a supply trial first")?;
                 t.take_away(seat);
+                t.hold_all(
+                    |target| matches!(target, crate::harm::Target::Person(p) if *p == resident),
+                );
                 let nobody = t.agents.is_empty();
                 let name = self.name(&resident).expect("somebody here").into();
                 self.people.remove(&resident);

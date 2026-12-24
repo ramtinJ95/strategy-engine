@@ -4,6 +4,7 @@ use super::{
     controls::{self, Control, Stage},
     egui,
 };
+use crate::harm::Target;
 use crate::viewer::hud::{self, APPLY, BACK, CANCEL, MOVE, ROTATE, TURN, UNDO, VACATE};
 use crate::{
     Archetype, Side,
@@ -425,6 +426,7 @@ impl Survey {
             if let Some(state) = super::barriers::state(site) {
                 ui.colored_label(GOLD, state);
             }
+            self.harm_lines(ui, id);
             ui.colored_label(
                 if connected { MUTED } else { GOLD },
                 match self.live.roads.reaches.get(id) {
@@ -808,6 +810,22 @@ impl Survey {
                 response.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                 let carrier = self.person(carrier).expect("a picked carrier").clone();
                 if self.ordered {
+                    return;
+                }
+                if self.striking {
+                    match self.target_at(camera, at.as_dvec2()) {
+                        Some(target) if clicked => {
+                            let target = Some(target);
+                            self.control(Control::Strike { carrier, target });
+                            response.ctx.request_repaint();
+                        }
+                        Some(Target::Person(who)) => {
+                            let t = self.live.cache.delivery();
+                            self.hovered_carrier = t.and_then(|t| t.seat(&who));
+                        }
+                        Some(Target::Part { site, .. }) => self.hovered = Some(site),
+                        None => {}
+                    }
                     return;
                 }
                 let to = self.place_at(camera, at.as_dvec2());

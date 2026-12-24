@@ -22,10 +22,13 @@ impl Cache {
             if t.tick >= goal {
                 return Ok(());
             }
-            self.slot.advance(t, goal)?;
+            // A part that can take no more is tried again on its own tick.
+            let until = self.harm.next(t.tick).map_or(goal, |next| next.min(goal));
+            self.slot.advance(t, until)?;
             if self.slot.listens() {
                 news.extend(t.news());
             }
+            self.strikes();
             for (n, news) in news.drain(..).enumerate() {
                 let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) else {
                     unreachable!("an order does not end a delivery")
@@ -70,6 +73,7 @@ impl Cache {
                     | Action::Send { .. }
                     | Action::PutPerson { .. }
                     | Action::RemovePerson { .. }
+                    | Action::Strike { .. }
             )
         })
     }
@@ -88,6 +92,9 @@ impl Cache {
         }
         trace.orders = (self.orders().rev()).take(limit.unwrap_or(64)).collect();
         trace.orders.reverse();
+        let blows = self.harm().blows();
+        trace.blows = (blows.iter().rev()).take(limit.unwrap_or(64)).collect();
+        trace.blows.reverse();
         Ok(trace)
     }
 }

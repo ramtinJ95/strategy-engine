@@ -821,7 +821,7 @@ impl Live {
 
     fn whereabouts(&self, who: &crate::people::PersonId) -> Option<DVec3> {
         let t = self.cache.delivery()?;
-        t.agents[t.seat(who)?].at()
+        t.body(t.seat(who)?)
     }
 
     /// The first wall id no road, loaded site or session wall uses, even
@@ -1075,6 +1075,7 @@ impl Live {
             | Action::Break { .. }
             | Action::Duty { .. }
             | Action::Send { .. }
+            | Action::Strike { .. }
             | Action::PutPerson { .. } => {
                 let undone = (matches!(action, Action::UndoLayout {}))
                     .then(|| Some(edit_name(&self.cache.edits.last()?.0)));
@@ -1092,8 +1093,17 @@ impl Live {
                 self.cache.execute(action, None)?;
                 self.clear_feedback();
             }
-            Action::Step { .. }
-            | Action::Restock { .. }
+            Action::Step { .. } => {
+                let layout = self.cache.layout;
+                self.cache.execute(action, None)?;
+                // Something came down while it played.
+                if self.cache.layout != layout {
+                    self.refresh_layout();
+                    self.publish_road = true;
+                    self.roads.undo_depth = self.cache.edits.len().min(super::LAYOUT_HISTORY);
+                }
+            }
+            Action::Restock { .. }
             | Action::Reorder { .. }
             | Action::RemovePerson { .. }
             | Action::SetNeed { .. } => {
@@ -1673,6 +1683,7 @@ impl Cache {
                 self.window.bounds[0],
             );
         }
+        self.show_harm(frame);
     }
 
     pub(crate) fn on_deck(&self, p: DVec2) -> bool {

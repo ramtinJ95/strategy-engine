@@ -407,6 +407,23 @@ impl Worker {
         })
     }
 
+    /// The answer to what follows from a tick, after all that was asked
+    /// before it: a preview that is still out must not change what happens.
+    pub fn follow_up(
+        &self,
+        revision: i64,
+        action: super::Action,
+        prepared: Option<&Prepared>,
+    ) -> LiveResult {
+        let nav = (self.navigation.clone()).ok_or("package has no navigation section")?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        let prepared = prepared.cloned().map(Box::new);
+        (self.jobs)
+            .send(Job::Live(revision, action, nav, prepared, tx))
+            .map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())?
+    }
+
     fn request_setup<T>(
         &self,
         job: impl FnOnce(Arc<super::Navigation>, SyncSender<T>) -> Job,

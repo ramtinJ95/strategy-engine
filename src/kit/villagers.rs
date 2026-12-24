@@ -4,7 +4,7 @@
 use super::{Deserialize, LazyLock, Stream};
 use schemars::JsonSchema;
 use serde::Serialize;
-use std::{collections::BTreeMap, fmt, str::FromStr};
+use std::{collections::BTreeMap, fmt, num::NonZeroU32, str::FromStr};
 
 pub(crate) type Dye = [u8; 3];
 
@@ -31,6 +31,8 @@ pub(crate) struct VillagerKit {
 struct Entry {
     name: String,
     can: Can,
+    /// How much harm a body takes before it falls.
+    takes: NonZeroU32,
     /// Out alone with nothing to carry.
     gait: Gait,
     tunics: Vec<Dye>,
@@ -46,11 +48,20 @@ struct Can {
     carry: bool,
     work: bool,
     home: bool,
-    /// Null until there is harm: it needs a reach, what a strike does and how
-    /// long one takes.
-    #[expect(dead_code, reason = "a place for harm to fill")]
-    strike: Option<()>,
+    strike: Option<Strike>,
     see: bool,
+}
+
+/// What a blow of a kind's bare hands or arms is.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Strike {
+    /// From the middle of the body to the nearest of what it hits, in metres.
+    pub reach: f64,
+    /// The harm one blow does.
+    pub force: NonZeroU32,
+    /// From one blow to the next.
+    pub ticks: NonZeroU32,
 }
 
 /// What someone is: an entry of the kit, known by its name.
@@ -100,6 +111,15 @@ impl Kind {
     /// Whether they have a home in a house with room.
     pub(crate) fn lives_in_houses(self) -> bool {
         self.entry().can.home
+    }
+
+    /// How they strike, if they can.
+    pub(crate) fn strike(self) -> Option<&'static Strike> {
+        self.entry().can.strike.as_ref()
+    }
+
+    pub(crate) fn takes(self) -> NonZeroU32 {
+        self.entry().takes
     }
 
     /// The ground they cross when they are out alone.
@@ -348,6 +368,11 @@ impl Entry {
             return Err("tunics and caps need at least one dye".into());
         }
         self.gait.check()?;
+        // Two bodies never come nearer than this.
+        let near = crate::traffic::walk::PAST;
+        if (self.can.strike.as_ref()).is_some_and(|s| !(near..=16.).contains(&s.reach)) {
+            return Err("a strike has to reach past the bodies, and no farther than 16 m".into());
+        }
         check_parts("outfit", &self.outfit)?;
         check_parts("cap", &self.cap)
     }

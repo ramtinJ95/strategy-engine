@@ -248,6 +248,18 @@ impl Custody {
         });
     }
 
+    /// The load is gone for good. The next to take that unit out has another.
+    pub(super) fn lose(&mut self, tick: u64, resident: usize) -> Ticket {
+        let load = self.active[resident].expect("a load");
+        self.reusable.push(load.ticket);
+        self.record(Event {
+            tick,
+            stage: Stage::Lost,
+            ..load
+        });
+        load.ticket
+    }
+
     pub(super) fn reserve_one(&mut self, tick: u64, resident: usize, request: usize) -> Ticket {
         let ticket = self.issue(request);
         self.record(Event {
@@ -376,6 +388,12 @@ pub struct Trace<'a> {
     /// session keeps who gave them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub orders: Vec<Ordered<'a>>,
+    /// The loads that lie where their carrier fell, oldest first.
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    pub lost: &'a [super::strike::Loss],
+    /// The latest blows that landed, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub blows: Vec<&'a crate::harm::Blow>,
 }
 
 fn is_zero(n: &u64) -> bool {
@@ -515,6 +533,8 @@ impl Traffic {
             unmet,
             unmet_dropped,
             orders: Vec::new(),
+            lost: self.losses(),
+            blows: Vec::new(),
         })
     }
 }

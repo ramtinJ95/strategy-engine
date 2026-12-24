@@ -147,7 +147,9 @@ pub(in crate::viewer) fn facts(of: &impl serde::Serialize, names: &Names) -> Str
                     out.push(name);
                     words(value, names, out);
                 }
-                serde_json::Value::String(id) if name == "site" || name == "resident" => {
+                serde_json::Value::String(id)
+                    if ["site", "resident", "person"].contains(&&*name) =>
+                {
                     out.push(format!("{name} {}", names.of(id)));
                 }
                 serde_json::Value::String(text) => out.push(format!("{name} {text}")),

@@ -6,9 +6,12 @@ use super::{
     controls::{Control, Stage},
     egui,
 };
+use crate::harm::{Condition, Target};
+use crate::regions::view::Drawn;
 use crate::traffic::{
     Resident, State, TrafficStatus,
     recall::Phase,
+    strike::Closing,
     walk::{self, Place},
 };
 use crate::viewer::playback::custody::Names;
@@ -183,7 +186,9 @@ impl Survey {
                 let mut line = format!("{} · {tie} · {at}", person.name);
                 let seat = delivery.and_then(|t| Some(&t.agents[t.seat(&person.id)?]));
                 if let Some(agent) = seat {
-                    if agent.off {
+                    if agent.fallen.is_some() {
+                        line += " · Fallen";
+                    } else if agent.off {
                         line += " · Off the job";
                     }
                     if ui.link(line).on_hover_text("Click for details").clicked() {
@@ -214,6 +219,7 @@ impl Survey {
         self.live.roads.send_preview = None;
         self.live.roads.put_preview = None;
         let putting = self.putting.take().is_some();
+        self.striking = false;
         self.sending.take().is_some() || putting
     }
 
@@ -345,10 +351,76 @@ impl Survey {
         let mut facts = self.errand(id)?;
         let person = self.live.cache.person(self.person(id)?).ok()?;
         facts.insert(0, ("Kind", capital(person.kind.name())));
+        let whole = "Unhurt".to_owned();
+        let condition = person.condition.map_or(whole, |left| {
+            self.condition(left, |target| *target == Target::Person(person.id.clone()))
+        });
+        facts.insert(1, ("Condition", condition));
         let site = |id: Option<String>| id.map(|id| self.site_name(&id));
         facts.push(("Home", site(person.home).unwrap_or("No house".into())));
         facts.push(("Works at", site(person.work).unwrap_or("Nowhere".into())));
         Some(facts)
+    }
+
+    /// What is left of somebody or something that was hit, and by whom last.
+    pub(super) fn condition(&self, left: Condition, on: impl Fn(&Target) -> bool) -> String {
+        let by = (self.live.cache.last_blow(on))
+            .map(|blow| format!(" · Last struck by {}", self.carrier_called(&blow.by)));
+        format!("{} of {}{}", left.left, left.of, by.unwrap_or_default())
+    }
+
+    /// What somebody strikes is called.
+    fn target_name(&self, target: &Target) -> String {
+        match target {
+            Target::Person(who) => self.carrier_called(who),
+            Target::Part { site, part } => {
+                let part = (self.live.cache.loaded_site(site))
+                    .map_or_else(|| part.clone(), |plan| plan.part_called(part));
+                let of = if self.is_barrier(site) {
+                    self.barrier_name(site)
+                } else {
+                    self.site_name(site)
+                };
+                format!("the {part} of {of}")
+            }
+        }
+    }
+
+    /// Whom or what a click there would strike: whoever is under the pointer,
+    /// or the nearest part that stands on the ground by itself.
+    pub(super) fn target_at(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<Target> {
+        let cache = &self.live.cache;
+        let cutaway = self.cutaway.as_deref();
+        let person = |seat| self.person(seat).cloned().map(Target::Person);
+        let site = match cache.pick(camera, pixel, cutaway) {
+            Some(Drawn::Carrier(seat)) => return person(seat),
+            Some(Drawn::Site(id)) => id,
+            None => {
+                let near = cache.carrier_near(camera, pixel, cutaway);
+                return match near {
+                    Some(seat) => person(seat),
+                    None => self.part_of(self.gate_at(camera, pixel)?),
+                };
+            }
+        };
+        self.part_of(site)
+    }
+
+    /// The part of a site that whoever is sent would strike.
+    fn part_of(&self, site: String) -> Option<Target> {
+        let cache = &self.live.cache;
+        let plan = cache.loaded_site(&site)?;
+        let ground = cache.rest(plan.center)?;
+        let from = cache.delivery()?.body(self.sending()?)?;
+        let far = |part: &str| {
+            let near = plan.bulk(part, ground).nearest(from);
+            near.map_or(f64::INFINITY, |p| p.distance(from))
+        };
+        let parts = plan.standing_parts().into_iter();
+        let part = (parts.filter(|part| plan.founded(part)))
+            .min_by(|a, b| far(a).total_cmp(&far(b)))?
+            .to_owned();
+        Some(Target::Part { site, part })
     }
 
     /// What a place someone is sent to is called.
@@ -369,6 +441,24 @@ impl Survey {
         let name = |id| self.carrier_name(id);
         let t = self.live.cache.delivery()?;
         let r = t.resident(id).ok()?;
+        if r.agent.fallen.is_some() {
+            let mut facts = vec![("Now", "Fallen · Lies where they fell".into())];
+            let load = t.losses().iter().find(|loss| loss.by == r.agent.person);
+            facts.extend(load.map(|loss| ("Load", format!("1 {} lies beside them", loss.good))));
+            return Some(facts);
+        }
+        if let Some(strike) = r.agent.strike.as_deref() {
+            let target = self.target_name(&strike.target);
+            let now = match t.closing(id) {
+                Closing::Strikes => format!("Strikes {target}"),
+                Closing::Goes if !self.playback.playing() => {
+                    format!("Goes to strike {target} · Press Play")
+                }
+                Closing::Goes => format!("Goes to strike {target}"),
+                Closing::Waits => format!("Finds no way to strike {target} · Tries again"),
+            };
+            return Some(vec![("Now", now), ("Then", "Until told to stop".into())]);
+        }
         let site = |id: &str| self.site_name(id);
         // Whoever is on no crew comes from nowhere in particular.
         let end = |id: Option<&str>| id.map_or("nowhere".into(), site);
@@ -518,6 +608,10 @@ impl Survey {
         let (off, crew) = (self.live.cache.delivery())
             .and_then(|t| t.agents.get(id))
             .map_or((false, false), |a| (a.off, a.lane.is_some()));
+        let agent = (self.live.cache.delivery()).and_then(|t| t.agents.get(id));
+        let fallen = agent.is_some_and(|a| a.fallen.is_some());
+        let strikes = agent.is_some_and(|a| a.strike.is_some());
+        let can_strike = agent.is_some_and(|a| a.kind.strike().is_some());
         ui.horizontal(|ui| {
             let button = egui::Button::new("Follow").selected(following);
             if ui
@@ -537,14 +631,15 @@ impl Survey {
                     "They bring back what they carry, and their work waits",
                 )
             };
-            if crew && ui.button(label).on_hover_text(hint).clicked() {
+            if crew && !fallen && ui.button(label).on_hover_text(hint).clicked() {
                 self.control(Control::Duty {
                     carrier: person.clone(),
                     on: off,
                 });
             }
-            let sending = self.sending() == Some(id);
+            let sending = self.sending() == Some(id) && !self.striking;
             if off
+                && !fallen
                 && ui
                     .add(egui::Button::new("Send").selected(sending))
                     .on_hover_text("Then click a building or the ground · They wait there")
@@ -552,6 +647,30 @@ impl Survey {
             {
                 self.stop_sending();
                 self.sending = (!sending).then(|| person.clone());
+            }
+            let striking = self.sending() == Some(id) && self.striking;
+            if off
+                && !fallen
+                && can_strike
+                && ui
+                    .add(egui::Button::new("Strike").selected(striking))
+                    .on_hover_text("Then click a person, a wall, a building or what stands by it")
+                    .clicked()
+            {
+                self.stop_sending();
+                self.sending = (!striking).then(|| person.clone());
+                self.striking = !striking;
+            }
+            if strikes
+                && (ui.button("Stop"))
+                    .on_hover_text("Strike no more")
+                    .clicked()
+            {
+                self.stop_sending();
+                self.control(Control::Strike {
+                    carrier: person.clone(),
+                    target: None,
+                });
             }
             if !crew
                 && (ui.button("Remove"))

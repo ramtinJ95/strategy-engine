@@ -388,6 +388,10 @@ impl Traffic {
         use glam::Vec3Swizzles;
         let under = area.expanded(crate::routes::PATH_RADIUS);
         for (i, member, a) in self.members() {
+            // Nobody waits for good on whoever lies there.
+            if a.fallen.is_some() {
+                continue;
+            }
             let Some(stand) = self.stands(a, member) else {
                 continue;
             };

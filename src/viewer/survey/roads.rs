@@ -632,8 +632,14 @@ impl Survey {
         let delivery = self.live.cache.delivery();
         let mut anchor = None;
         let mut subject = Rect::NOTHING;
-        let send =
-            (self.sending()).map(|id| format!("Click to send {} here", self.carrier_name(id)));
+        let send = (self.sending()).map(|id| {
+            let who = self.carrier_name(id);
+            if self.striking {
+                format!("Click what {who} is to strike")
+            } else {
+                format!("Click to send {who} here")
+            }
+        });
         if let Some(camera) = self.displayed {
             if let Some(preview) = &roads.preview
                 && let Some(site) = &preview.plan

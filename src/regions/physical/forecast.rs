@@ -67,6 +67,8 @@ struct Map<'a> {
     yards: BTreeMap<Key, Vec<Placed>>,
     /// The ground under people who climb this much, as far as anyone asked.
     survey: Vec<(f64, super::ground::Survey<'a>)>,
+    /// What the next place to stand has to do besides being free.
+    within: Option<live::strike::Within>,
 }
 
 impl Forecast {
@@ -268,6 +270,14 @@ fn seat_again(map: &mut Map, t: &mut Traffic, people: &People) -> Result<(), Str
         .chain(seek)
         .try_for_each(|(person, kind, out)| {
             map.cost.visits = 0;
+            if people
+                .get(person)
+                .is_some_and(crate::people::Person::fallen)
+            {
+                let at = crate::traffic::walk::Ways::ground(map, out.point())?;
+                t.lay(person.clone(), kind, at);
+                return Ok(());
+            }
             t.seat_again((person.clone(), kind), out, map)
                 .map_err(|e| format!("{person}: {e}"))
         })
@@ -386,6 +396,7 @@ impl<'a> Map<'a> {
             clear: None,
             yards: BTreeMap::new(),
             survey: Vec::new(),
+            within: None,
         }
     }
 

@@ -325,6 +325,16 @@ impl Stage for Survey {
     fn remove_person(&mut self, resident: PersonId) -> Result<(), String> {
         self.live.after_preview(Action::RemovePerson { resident })
     }
+    fn strike(
+        &mut self,
+        resident: PersonId,
+        target: Option<crate::harm::Target>,
+    ) -> Result<(), String> {
+        self.live
+            .after_preview(Action::Strike { resident, target })?;
+        self.ordered = true;
+        Ok(())
+    }
     fn aim_send(
         &mut self,
         resident: PersonId,
@@ -427,6 +437,8 @@ pub(super) struct Survey {
     carrier: Option<PersonId>,
     /// Whom the next click on the map sends somewhere, while still picked.
     sending: Option<PersonId>,
+    /// Whether they go there to strike what the click hits.
+    striking: bool,
     /// The kind the next click puts on the ground.
     putting: Option<crate::Kind>,
     /// Their order is on its way. A refusal leaves the tool in hand.
@@ -550,6 +562,7 @@ impl Survey {
             selected: None,
             carrier: None,
             sending: None,
+            striking: false,
             putting: None,
             ordered: false,
             refitting: false,

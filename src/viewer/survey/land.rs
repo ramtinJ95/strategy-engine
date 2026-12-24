@@ -228,7 +228,13 @@ impl Survey {
             State::Solving { .. } => "solving",
             State::Preview { .. } => "preview",
         };
+        let harm = self.live.cache.harmed().map(|(site, part, left, waits)| {
+            serde_json::json!({
+                "site": site, "part": part, "condition": left, "waits": waits,
+            })
+        });
         Some(serde_json::json!({
+            "harm": harm.collect::<Vec<_>>(),
             "phase": phase,
             "draft": valley.draft,
             "undo": valley.undo,

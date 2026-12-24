@@ -20,6 +20,7 @@ use std::{collections::BTreeMap, sync::Arc};
 mod barrier;
 mod bend;
 mod plots;
+pub(super) mod strike;
 mod undo;
 mod ways;
 use plots::Plots;
@@ -61,6 +62,10 @@ pub(in crate::regions) enum Update {
     Duty(Prepared, crate::traffic::recall::Duty),
     /// The delivery with one of those off the job sent somewhere.
     Send(Prepared, crate::traffic::walk::Sent),
+    /// The delivery with one of them ordered to strike, or to stop.
+    Strike(Prepared, crate::traffic::strike::Order),
+    /// The delivery with whoever had to go somewhere for what goes on in it.
+    Moved(Prepared),
     /// The delivery with somebody new on the ground, and where.
     Put(Prepared, crate::motion::End),
     /// The way someone would take, or why they would not.
@@ -753,7 +758,12 @@ pub(in crate::regions) fn prepare(
     }
     if matches!(
         action,
-        Action::Duty { .. } | Action::Send { .. } | Action::PutPerson { .. }
+        Action::Duty { .. }
+            | Action::Send { .. }
+            | Action::PutPerson { .. }
+            | Action::Strike { .. }
+            | Action::Follow { .. }
+            | Action::StandClear { .. }
     ) {
         if sim.revision != revision {
             return Err("stale physical read".into());
@@ -779,22 +789,43 @@ pub(in crate::regions) fn prepare(
         let mut map = stage.map(sim, store);
         map.owners = (*prepared.owners).clone();
         let seat = |t: &crate::traffic::Traffic, id| {
-            t.seat(id)
-                .ok_or_else(|| format!("{id} has no work in this delivery"))
+            let seat = (t.seat(id)).ok_or_else(|| format!("{id} has no work in this delivery"))?;
+            if t.agents[seat].fallen.is_some() {
+                return Err(format!("{id} has fallen"));
+            }
+            Ok(seat)
         };
         // Each says what became of it once the trial is whole again.
         let done: Box<dyn FnOnce(Prepared) -> Update> = match action {
             Action::Duty { resident, on } => {
-                let duty = t.duty(seat(t, &resident)?, on, &mut map)?;
+                let seat = seat(t, &resident)?;
+                let duty = t.duty(seat, on, &mut map)?;
+                t.hold(seat);
                 Box::new(|p| Update::Duty(p, duty))
             }
             Action::Send { resident, to } => {
-                let sent = t.send(seat(t, &resident)?, to, &mut map)?;
+                let seat = seat(t, &resident)?;
+                let sent = t.send(seat, to, &mut map)?;
+                t.hold(seat);
                 Box::new(|p| Update::Send(p, sent))
             }
             Action::PutPerson { kind, at } => {
                 let at = t.put(kind, at, &mut map)?;
                 Box::new(move |p| Update::Put(p, at))
+            }
+            Action::Strike { resident, target } => {
+                let order = map.strike(t, seat(t, &resident)?, target)?;
+                Box::new(|p| Update::Strike(p, order))
+            }
+            Action::Follow { seat } => {
+                let found = map.reach_for(t, seat).is_ok();
+                t.sought(seat, found);
+                map.cost.visits = 0;
+                Box::new(Update::Moved)
+            }
+            Action::StandClear { id } => {
+                map.stand_clear(t, &id)?;
+                Box::new(Update::Moved)
             }
             _ => unreachable!("an order to one person"),
         };

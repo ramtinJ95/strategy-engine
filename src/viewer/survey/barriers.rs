@@ -7,6 +7,7 @@ use super::{
     egui,
     preview::{self, BLOCKED, CLEAR},
 };
+use crate::harm::Target;
 use crate::viewer::hud::{self, BACK, CANCEL, VACATE};
 use crate::{
     ClosureAction, Site,
@@ -230,6 +231,7 @@ impl Survey {
         let hung = !is_gate || site.can_close();
         let state = state(&site).map_or_else(String::new, |s| format!(" · {s}"));
         ui.colored_label(MUTED, format!("{}{state}", title(kit)));
+        self.harm_lines(ui, id);
         let line = line_of(id).0;
         let shut = |id: &str| self.live.roads.gates.get(id) == Some(&true);
         let line_shut = (self.live.roads.gates.keys()).any(|g| line_of(g).0 == line && shut(g));
@@ -295,6 +297,30 @@ impl Survey {
         }
     }
 
+    /// Every part of a site that was hit and stands: what is left of it, who
+    /// struck it last, and why it does not come down when nothing is.
+    pub(super) fn harm_lines(&self, ui: &mut Ui, id: &str) {
+        let Some(plan) = self.live.cache.loaded_site(id) else {
+            return;
+        };
+        for (site, part, left, waits) in self.live.cache.harmed() {
+            if site != id {
+                continue;
+            }
+            let condition = self.condition(left, |target| {
+                matches!(target, Target::Part { site: s, part: p } if s == site && p == part)
+            });
+            let name = title(&plan.part_called(part));
+            ui.colored_label(GOLD, format!("{name} · {condition}"));
+            if let Some(why) = waits {
+                ui.colored_label(
+                    GOLD,
+                    format!("About to come down · {}", self.with_names(why)),
+                );
+            }
+        }
+    }
+
     /// What is set out beside a building or a street, to look at and break.
     pub(super) fn prop_controls(&mut self, ui: &mut Ui, id: &str) {
         self.card_title(ui, self.site_name(id));
@@ -307,6 +333,7 @@ impl Survey {
         );
         let state = state(site).map_or_else(String::new, |s| format!(" · {s}"));
         ui.colored_label(MUTED, format!("{beside}{state}"));
+        self.harm_lines(ui, id);
         let (mut control, mut falling) = (None, Vec::new());
         ui.horizontal(|ui| {
             (control, falling) = break_menu(ui, &self.live.cache, id, site);
