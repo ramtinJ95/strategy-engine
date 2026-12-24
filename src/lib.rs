@@ -629,9 +629,9 @@ impl Site {
                 .is_some_and(|b| b.piece == Piece::Tower && b.top() == Top::Crenellated)
     }
 
-    /// What the building is built as; a plain shell is a house.
+    /// What the building is built as; a plain shell is the first shape.
     pub(crate) fn shape(&self) -> Archetype {
-        self.construction.map_or(Archetype::House, |c| c.archetype)
+        self.construction.map(|c| c.archetype).unwrap_or_default()
     }
 
     /// What the building does.

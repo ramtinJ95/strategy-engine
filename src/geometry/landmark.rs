@@ -33,15 +33,16 @@ impl RoofFrame {
 }
 
 impl Model {
-    // Stagger the ovens on both door axes so the two stacks read
-    // from all four sides. The feet sit inside even the 4 m plan. Each
-    // stands on the roof face under it, its foot cut in steps to the tiles, so
-    // that nothing hangs into the room.
-    pub(super) fn oven_stacks(
+    // A brick stack with two pots, `right` and `near` the door from the
+    // middle of the roof. It stands on the roof face under it, its foot cut
+    // in steps to the tiles, so that nothing hangs into the room.
+    pub(super) fn stack(
         &mut self,
         roof: &RoofFrame,
         kit: &crate::kit::BuildingKit,
         front: Vec3,
+        [right, near]: [f32; 2],
+        taller: f32,
     ) {
         const STEPS: u8 = 6;
         let along = UP.cross(front);
@@ -49,54 +50,53 @@ impl Model {
         let fireclay = painted("stone", [174, 107, 72]);
         let coping = painted("stone", [184, 162, 133]);
         let soot = painted("plain", [45, 37, 33]);
-        for sign in [-1., 1.] {
-            let start = self.pieces.len();
-            let at = (along * 0.9 - front * 0.62) * sign;
-            let foot = roof.eaves + at;
-            let h = roof.rise + 1.0 + sign * 0.17;
-            let mut course = |y, w, height, paint| {
-                self.block(foot + UP * y, Vec3::new(w, height, w), paint);
-            };
-            course((roof.rise + h) * 0.5, 0.91, h - roof.rise + 0.1, brick);
-            course(roof.rise + 0.02, 1.05, 0.2, coping);
-            course(h - 0.21, 1.01, 0.17, fireclay);
-            course(h, 1.15, 0.23, coping);
-            // The foot steps down the slope with the tiles under it.
-            let out = roof.face_at(kit, at).1;
-            let (deep, wide) = (1.16 / f32::from(STEPS), UP.cross(out).abs() * 1.16);
-            for step in 0..STEPS {
-                let mid = out * ((f32::from(step) + 0.5) * deep - 0.58);
-                let low = [-0.5, 0.5]
-                    .into_iter()
-                    .flat_map(|x| [-0.5, 0.5].map(|z| wide * x + out * (deep * z)))
-                    .map(|corner| roof.face_at(kit, at + mid + corner).0)
-                    .fold(roof.rise, f32::min)
-                    - 0.06;
-                self.block(
-                    foot + mid + UP * ((low + roof.rise) * 0.5),
-                    wide + out.abs() * deep + UP * (roof.rise - low),
-                    brick,
-                );
-            }
-            for side in [-1., 1.] {
-                let root = foot + UP * h + along * (side * 0.26);
-                let pot = (
-                    root + UP * 0.41,
-                    [Vec3::X, UP, Vec3::Z],
-                    Vec3::new(0.24, 0.34, 0.24),
-                );
-                if self.carry(kit, kit.oven_pot.as_ref(), pot) {
-                    self.block(root + UP * 0.75, Vec3::new(0.31, 0.03, 0.31), soot);
-                }
-            }
-            self.mark(on_side(STACKS, front, roof.face_at(kit, at).1), start);
+        let start = self.pieces.len();
+        let at = along * right + front * near;
+        let foot = roof.eaves + at;
+        let h = roof.rise + 1.0 + taller;
+        let mut course = |y, w, height, paint| {
+            self.block(foot + UP * y, Vec3::new(w, height, w), paint);
+        };
+        course((roof.rise + h) * 0.5, 0.91, h - roof.rise + 0.1, brick);
+        course(roof.rise + 0.02, 1.05, 0.2, coping);
+        course(h - 0.21, 1.01, 0.17, fireclay);
+        course(h, 1.15, 0.23, coping);
+        // The foot steps down the slope with the tiles under it.
+        let out = roof.face_at(kit, at).1;
+        let (deep, wide) = (1.16 / f32::from(STEPS), UP.cross(out).abs() * 1.16);
+        for step in 0..STEPS {
+            let mid = out * ((f32::from(step) + 0.5) * deep - 0.58);
+            let low = [-0.5, 0.5]
+                .into_iter()
+                .flat_map(|x| [-0.5, 0.5].map(|z| wide * x + out * (deep * z)))
+                .map(|corner| roof.face_at(kit, at + mid + corner).0)
+                .fold(roof.rise, f32::min)
+                - 0.06;
+            self.block(
+                foot + mid + UP * ((low + roof.rise) * 0.5),
+                wide + out.abs() * deep + UP * (roof.rise - low),
+                brick,
+            );
         }
+        for side in [-1., 1.] {
+            let root = foot + UP * h + along * (side * 0.26);
+            let pot = (
+                root + UP * 0.41,
+                [Vec3::X, UP, Vec3::Z],
+                Vec3::new(0.24, 0.34, 0.24),
+            );
+            if self.carry(kit, kit.oven_pot.as_ref(), pot) {
+                self.block(root + UP * 0.75, Vec3::new(0.31, 0.03, 0.31), soot);
+            }
+        }
+        self.mark(on_side(STACKS, front, roof.face_at(kit, at).1), start);
     }
 
     pub(super) fn landmark(
         &mut self,
-        kit: Landmark,
+        mark: Landmark,
         roof: &RoofFrame,
+        kit: &crate::kit::BuildingKit,
         site: &super::Site,
         tile: Paint,
     ) {
@@ -108,7 +108,7 @@ impl Model {
             ..
         } = *roof;
         let ridge = eaves + UP * rise;
-        match kit {
+        match mark {
             Landmark::Sails => {
                 let end = ridge + axis * (length * 0.5);
                 self.sails(end, roof);
@@ -137,7 +137,7 @@ impl Model {
             }
             Landmark::Lantern => {
                 let peak = if site.loading_bay() { 0.88 } else { 1.72 };
-                self.lantern(ridge, roof, super::lantern_tile(site, tile), peak);
+                self.lantern(ridge, roof, super::lantern_tile(kit, site, tile), peak);
             }
         }
     }

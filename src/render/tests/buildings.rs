@@ -106,7 +106,7 @@ fn unroof(s: &mut crate::Session) {
 #[test]
 fn watermill_moves_with_its_door_and_keeps_the_wheel_when_the_roof_falls() {
     let mut site = load("river").sites["plot2"].plan.body().into_owned();
-    assert!(site.watermill());
+    assert!(site.rotor().is_some());
     assert_eq!(site.construction.unwrap().tile, crate::Finish::Tile);
     site.center = glam::DVec2::new(1., -2.);
     site.size = glam::DVec2::new(6., 5.);
@@ -134,7 +134,7 @@ fn watermill_moves_with_its_door_and_keeps_the_wheel_when_the_roof_falls() {
 #[test]
 fn bakery_stacks_turn_with_the_door_and_lift_with_the_roof() {
     let mut site = load("river").sites["plot3"].plan.clone();
-    assert!(site.bakery());
+    assert!(site.carries().iter().any(crate::kit::Fixture::vents));
     site.center = glam::DVec2::ZERO;
     site.door = Some(crate::Side::South);
     let ridge = f64::from(site.wall_height.unwrap() + site.rise());

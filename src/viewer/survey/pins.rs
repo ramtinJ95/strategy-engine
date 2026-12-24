@@ -7,6 +7,7 @@ use super::{
     controls::{Control, Stage},
     egui,
     map::{Place, Sign, Thing, apart},
+    preview::BLOCKED,
 };
 use crate::harm::Target;
 use crate::viewer::hud::{ACCENT, MARGIN, SMALL};
@@ -49,6 +50,13 @@ pub(super) fn glyph(p: &egui::Painter, at: Pos2, sign: &Sign) {
         for y in [-3.2, 3.2] {
             p.line_segment([at + Vec2::new(-1.4, y), tip], line);
         }
+        return;
+    }
+    if matches!(sign, Sign::Breached) {
+        // A crack from top to bottom.
+        p.circle_filled(at, 6.5, BLOCKED);
+        let crack = [(1.5, -6.), (-2., -1.8), (2., 1.6), (-1.5, 6.)];
+        p.line(crack.map(|(x, y)| at + Vec2::new(x, y)).to_vec(), line);
         return;
     }
     p.circle_filled(at, 6.5, GOLD);
@@ -175,19 +183,20 @@ impl Survey {
             })
             .collect();
         // Who keeps a name where there is no room for all.
-        spots.sort_by_key(|(_, selected, place)| (!selected, place.sign.is_none(), place.minor()));
+        spots.sort_by_key(|(_, selected, place)| (!selected, place.rank(), place.minor()));
         let p = ui.painter_at(rect);
         let safe = rect.shrink(MARGIN);
         let hover = ui.input(|i| i.pointer.hover_pos());
         let over = |r: Rect| hover.is_some_and(|at| r.contains(at));
         let mut taken = self.hud.panels.clone();
-        // No name covers whoever works on an order or stands in its way.
-        let people = self.by_works().map(|(at, called)| {
+        // No name covers whoever has a mark, works on an order or stands in
+        // its way.
+        let people = self.kept_clear().map(|(at, marked)| {
             let [feet, head] = [-1., 1.].map(|y| pixel(at.xz().as_vec2(), at.y as f32 + y));
             let mut body = Rect::from_two_pos(feet, head);
             body = body.expand2(Vec2::new(0.25 * (feet.y - head.y), 2.));
-            if called {
-                body |= super::groups::mark(head);
+            if marked {
+                body |= super::groups::Mark::over(head);
             }
             body
         });
@@ -217,7 +226,7 @@ impl Survey {
         spots.retain(|(at, selected, place)| {
             // Close in, whom the player picked is still one of many alike.
             let picked = *selected && matches!(place.thing, Thing::Carrier(_));
-            (camera.span > NEAR || picked) && rect.contains(*at)
+            (camera.span > NEAR || picked || place.breached()) && rect.contains(*at)
         });
         for (at, _, place) in &spots {
             if let Thing::Site(id) = &place.thing
@@ -265,7 +274,9 @@ impl Survey {
                 let mut open = ways
                     .map(|(way, stem)| plate(*at, way, stem, name.3))
                     .filter(|r| free(&taken, r));
-                let first = open.clone().next().filter(|_| place.sign.is_some());
+                // But old news gives way to whoever is there now.
+                let now = place.sign.is_some() && !matches!(place.sign, Some(Sign::Seen { .. }));
+                let first = open.clone().next().filter(|_| now);
                 let spot = open.find(|r| free(&people, r)).or(first);
                 taken.extend(spot);
                 spot
@@ -313,6 +324,10 @@ impl Survey {
             if *selected {
                 let line = Stroke::new(1.5, ACCENT);
                 p.rect_stroke(plate, 4., line, egui::StrokeKind::Inside);
+            }
+            if place.breached() {
+                let line = Stroke::new(1.5, BLOCKED);
+                p.rect_stroke(plate, 4., line, egui::StrokeKind::Outside);
             }
             if let Some(sign) = &place.sign {
                 glyph(

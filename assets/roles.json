@@ -61,6 +61,15 @@
         "ticks": 600, "batches": 4, "workers": 1
       },
       "carriers": 1
+    },
+    {
+      "id": "kiln", "name": "Kiln", "shape": "shed", "group": "Production",
+      "purpose": "Chars timber into fuel",
+      "makes": {
+        "inputs": [{ "good": "timber", "units": 1 }], "output": { "good": "fuel", "units": 1 },
+        "ticks": 480, "batches": 3, "workers": 1
+      },
+      "carriers": 1
     }
   ]
 }
