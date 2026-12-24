@@ -49,7 +49,7 @@ pub(super) enum Sign {
     /// It goes on by itself. What happens now.
     Goes(String),
     /// It cannot go on, for this reason.
-    Blocked(&'static str),
+    Blocked(String),
     /// Someone was seen here, so long ago. `faded` is 1 once that is old.
     Seen {
         age: String,
@@ -268,7 +268,7 @@ impl Survey {
                 at: glam::vec2(at.x as f32, at.z as f32),
                 span: 32.,
                 thing: Thing::Carrier(a.person.clone()?),
-                sign: Some(Sign::Blocked("blocked")),
+                sign: Some(Sign::Blocked("blocked".into())),
             })
         }));
         spots.extend(self.work_places());
