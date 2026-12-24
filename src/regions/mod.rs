@@ -798,7 +798,7 @@ pub enum Action {
         script: crate::Script,
     },
     /// Save this session under a name, over what the slot held: its clock,
-    /// layout edits and delivery, and the plan revision it runs on. The
+    /// layout edits, delivery and rule, and the plan revision it runs on. The
     /// package is not written. Requires --navigation.
     SaveSlot {
         slot: String,
@@ -1325,8 +1325,9 @@ pub(crate) struct Cache {
 // The root of a save. What is made is the land under the package, the layout
 // as its edits were taken again, and the view.
 state!(over Cache {
-    kept: prepared, people, harm, played, parted, environment, sightings, edits;
-    made: worker, baked, navigation_enabled, slot, patience, saves, stood,
+    kept: prepared, people, harm, played, parted, environment, sightings, edits,
+        slot = Default::default();
+    made: worker, baked, navigation_enabled, patience, saves, stood,
         #[cfg(feature = "viewer")] overview, #[cfg(feature = "viewer")] reserved_ids,
         #[cfg(feature = "viewer")] spillway, window, side, revision, focus, pins, wanted,
         published, evicted, discarded, layout, #[cfg(feature = "viewer")] id, source, land,
@@ -2387,18 +2388,29 @@ impl Cache {
     /// next delivery. The one way a session's rule changes.
     pub(crate) fn apply_rule(&mut self, rule: traffic::Dispatcher) -> crate::Rule {
         let now = self.trial_tick();
-        if self.slot.apply(rule, now)
-            && let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial)
-        {
-            t.rule_changed();
+        if self.slot.apply(rule, now) {
+            self.rule_changed();
         }
         self.rule()
+    }
+
+    fn rule_changed(&mut self) {
+        if let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) {
+            t.rule_changed();
+        }
+    }
+
+    /// The scripts of a loaded save that were refused, until another rule is
+    /// applied.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn rules_unfit(&self) -> &[crate::script::Unfit] {
+        self.slot.unfit()
     }
 
     /// The last script that failed, until another rule is applied or a
     /// delivery starts.
     #[cfg(feature = "viewer")]
-    pub(crate) fn rule_failed(&self) -> Option<&crate::script::Failure> {
+    pub(crate) fn rule_failed(&self) -> Option<&crate::script::Failed> {
         self.slot.failed()
     }
 

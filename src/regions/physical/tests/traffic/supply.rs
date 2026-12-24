@@ -1479,15 +1479,12 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         s.execute(action(line)).unwrap();
     }
     s.execute(bread(1)).unwrap();
-    // A rule that orders more once, and is gone again.
-    s.cache.apply_rule(crate::dispatch::Draft::fixture(
-        "return { version = 1, every = 60, tick = function(event, ask, order)
+    // A rule that orders more once, and is there when the next one fails.
+    let first = "return { version = 1, every = 60, tick = function(event, ask, order)
             if event.tick < 120 then order.reorder(0, 1) end
-        end }",
-    ));
+        end }";
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(first));
     s.execute(action(step(180))).unwrap();
-    s.execute(action(json!({"op":"apply_script","script":"built_in"})))
-        .unwrap();
     // The first of them is on the stairs, and has to finish there.
     step_until(&mut s, |t| {
         (t.agents.iter()).any(|a| a.position.is_some_and(|at| at.z < -30.))
@@ -1495,6 +1492,30 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     let seats = [0, 4, 5, 3].map(|seat| who(&mut s, seat));
     let [struck, two @ .., scout] = &seats;
     let [carrier, miller] = [1, 6].map(|seat| who(&mut s, seat));
+    // The rule of the first two saves gives every order a script can give.
+    // Another is refused, and past the second save it fails.
+    let since = s.cache.traffic().unwrap().tick;
+    let (one, hand) = ("stranger#1", who(&mut s, 2));
+    let second = format!(
+        "return {{ version = 1, every = 60,
+            load = function(job)
+                local units = if job.free < job.unclaimed then job.free else job.unclaimed
+                return if units < job.capacity then units else job.capacity
+            end,
+            tick = function(event, ask, order)
+                local at = event.tick - {since}
+                if at == 60 then order.reorder(1, 1) end
+                if at == 120 then order.set_need('plot4', 'bread', 1, 400) end
+                if at == 180 then order.duty('{hand}', false) end
+                if at == 240 then order.duty('{hand}', true) end
+                if at == 300 then order.send('{one}', 112, 20) end
+                if at == 600 then order.strike('{one}', 'watch2-b5', 'stakes') end
+                if at == 1800 then order.group({{'{one}'}}, 'hold') end
+                if at == 1860 then order.reorder(99, 1) end
+                if at == 2040 then order.nobody() end
+            end }}"
+    );
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(&second));
     let mut parts = [
         vec![
             json!({"op":"group","people":two,"order":{"go":{"ground":[98,-68]}}}),
@@ -1562,6 +1583,13 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         s.execute(action(json!({"op":"save_slot","slot":slot})))
             .unwrap();
         assert!(whole(&mut s) == held, "{slot}: a save changed something");
+        let rule = s.cache.rule().source.unwrap();
+        let failed = s.cache.slot.failed().map(|f| f.text.source.clone());
+        match slot {
+            "one" | "two" => assert!(rule == second && failed.is_none(), "{slot}"),
+            _ => assert!(rule == first && failed.as_ref() == Some(&second), "{slot}"),
+        }
+        assert_eq!(s.cache.slot.refused().is_some(), slot == "two");
         hit = hit.max(s.cache.harm().parts.len());
         (slot, held)
     })
@@ -1569,6 +1597,11 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     let moves = |s: &mut Stream| s.cache.traffic().unwrap().agents[1].moves;
     assert_eq!(moves(&mut s), Some(6));
     // There was something to lose.
+    let given: std::collections::BTreeSet<_> = (s.cache.orders())
+        .filter(|o| o.by.is_some())
+        .map(|o| serde_json::to_value(o.order).unwrap()["op"].to_string())
+        .collect();
+    assert_eq!(given.len(), 6, "{given:?}");
     assert!(saved.iter().any(|(_, held)| held[3].contains("Tail {")));
     let news = s.cache.told(Some(scout), None).unwrap().sightings.len();
     let fallen = s.cache.people.get(struck).unwrap().fallen();
@@ -1660,6 +1693,8 @@ fn a_save_kept_from_the_first_engine_that_saved_state_still_loads() {
     crate::scenario::store(&slots.0, "kept", &kept["header"].to_string(), &state).unwrap();
     s.execute(action(json!({"op":"load_slot","slot":"kept"})))
         .unwrap();
+    // From before a save held a rule.
+    assert_eq!(s.cache.rule().name, "built_in");
     for ticks in [0, 600] {
         s.execute(Action::Step { ticks }).unwrap();
         s.cache.sound().unwrap();
@@ -1938,8 +1973,6 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
             }
         }
     };
-    // Applying the rule that runs already leaves nothing a save cannot hold,
-    // and neither does a script that never decided a load.
     let kept = |s: &mut Stream| {
         let slot = json!({"op":"save_slot","slot":"ford"});
         s.execute(action(slot)).unwrap();
@@ -1982,9 +2015,9 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
     let one = play(&mut s);
     assert_eq!(one.1, built_in.1, "the same goods end in the same places");
     assert!(one.0 > built_in.0 && one.2 < built_in.2, "{one:?}");
-    // A save has no place for the script yet. What it did is kept without it.
-    let save = action(json!({"op":"save_slot","slot":"ford"}));
-    assert!(s.execute(save).is_err());
+    // It is in the save, with the last moment of what it did.
+    kept(&mut s);
+    assert_eq!(s.cache.rule().name, "one_carrier");
     s.execute(back()).unwrap();
     kept(&mut s);
 
@@ -1999,7 +2032,7 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
     };
     let failures = |s: &mut Stream| {
         assert_eq!(s.cache.rule().name, "built_in");
-        let last = s.cache.slot.failed().cloned();
+        let last = s.cache.slot.failed().map(|f| f.failure.clone());
         let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
         assert_eq!(board.rule_failures.last(), last.as_ref());
         (board.rule_failures.iter())
@@ -2075,15 +2108,46 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     assert_eq!(orders.as_array().unwrap().len(), 1, "{orders}");
     assert_eq!(orders[0]["order"]["op"], "reorder");
     assert_eq!(orders[0]["by"]["on"]["arrival"]["tick"], orders[0]["tick"]);
-    // Refused while the script is in force. Without it the log is enough:
-    // no load was the script's to decide.
+    // Its rule comes with the save, whatever was applied since.
     let slot = |op: &str| action(json!({"op":op,"slot":"ford"}));
-    assert!(s.execute(slot("save_slot")).is_err());
-    s.execute(action(json!({"op":"apply_script","script":"built_in"})))
-        .unwrap();
+    let back = || action(json!({"op":"apply_script","script":"built_in"}));
+    let rule = s.cache.rule();
     s.execute(slot("save_slot")).unwrap();
+    s.execute(back()).unwrap();
     s.execute(slot("load_slot")).unwrap();
     assert_eq!((delivered(&mut s), givers(&mut s)), (alone + 1, orders));
+    assert_eq!(s.cache.rule(), rule);
+    // A save whose script this engine refuses loads on the built-in rule and
+    // says why. One whose text is not what was saved is damaged.
+    let (_, header, state) = crate::scenario::fetch(&slots.0, "ford").unwrap();
+    let mut state: Value = serde_json::from_slice(&state).unwrap();
+    let later = "return { version = 99 }";
+    state["slot"]["rule"]["source"] = json!(later);
+    let store = |state: &Value| {
+        let state = serde_json::to_vec(state).unwrap();
+        crate::scenario::store(&slots.0, "ford", &header, &state).unwrap()
+    };
+    store(&state);
+    assert!(s.execute(slot("load_slot")).is_err());
+    assert_eq!(s.cache.rule(), rule);
+    state["slot"]["rule"]["identity"] = json!(crate::script::identity(later));
+    store(&state);
+    let Reply::SlotLoaded(report) = s.execute(slot("load_slot")).unwrap() else {
+        panic!("another reply");
+    };
+    let [unfit] = &report.unfit[..] else {
+        panic!("{:?}", report.unfit);
+    };
+    assert!(unfit.in_force && unfit.text.source == later && unfit.reason.is_some());
+    let lost = report.unfit.clone();
+    assert_eq!(s.cache.rule().name, "built_in");
+    // A save over it does not lose the text.
+    s.execute(slot("save_slot")).unwrap();
+    s.execute(slot("load_slot")).unwrap();
+    assert_eq!(s.cache.slot.unfit(), lost);
+    assert_eq!(delivered(&mut s), alone + 1);
+    s.execute(back()).unwrap();
+    assert!(s.cache.slot.unfit().is_empty());
     drop(s);
 
     // Of two orders the second is refused, so neither is taken; the script
@@ -2120,7 +2184,7 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     assert_eq!(delivered(&mut s), alone);
     assert_eq!(s.cache.rule().name, "built_in");
     let failed = s.cache.slot.failed().unwrap();
-    assert!(matches!(failed.at, crate::script::Task::News(_)));
+    assert!(matches!(failed.failure.at, crate::script::Task::News(_)));
     assert_eq!(givers(&mut s), serde_json::Value::Null);
     s.execute(action(supply())).unwrap();
     assert!(s.cache.slot.failed().is_none());
@@ -2211,8 +2275,6 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
     let given = orders(&mut s);
     assert_eq!(given.as_array().unwrap().len(), 2, "{given}");
     assert_eq!(given[1]["by"]["on"]["tick"]["tick"], given[1]["tick"]);
-    s.execute(action(json!({"op":"apply_script","script":"built_in"})))
-        .unwrap();
     for op in ["save_slot", "load_slot"] {
         s.execute(action(json!({"op":op,"slot":"watch"}))).unwrap();
     }
