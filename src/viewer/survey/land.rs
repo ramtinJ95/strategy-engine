@@ -169,7 +169,9 @@ impl Survey {
             Err(mpsc::RecvTimeoutError::Disconnected) => Err("Valley worker stopped".into()),
         };
         let current = Inputs::of(self.live.cache.land.expect("river land"));
-        let next = land.and_then(|land| self.live.on_land(land, Some(renderer)));
+        let next = land
+            .and_then(|land| self.live.on_land(land, Some(renderer)))
+            .map_err(|why| self.with_sites(&self.with_names(&why)));
         let valley = self.valley.as_mut().unwrap();
         valley.state = State::Idle;
         match next {
@@ -192,7 +194,10 @@ impl Survey {
             Err(error) => {
                 let draft = valley.draft.relief.seed;
                 valley.error = Some(
-                    if matches!(action, Solve::Preview) && draft != current.relief.seed {
+                    if matches!(action, Solve::Preview)
+                        && draft != current.relief.seed
+                        && self.live.cache.hands_free().is_ok()
+                    {
                         if error.starts_with("spillway cannot sustain") {
                             format!(
                                 "The river cannot flow safely downhill on seed {draft}. Valley unchanged. Try Next or lower the peak."

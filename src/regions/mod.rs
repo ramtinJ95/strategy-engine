@@ -1553,7 +1553,7 @@ impl Cache {
     /// Refuse to end a delivery while somebody has a load in hand that lay on
     /// the ground. It is in no stock, and who is on a crew leaves the ground
     /// with the delivery: the load would be gone.
-    fn hands_free(&self) -> Result<(), String> {
+    pub(crate) fn hands_free(&self) -> Result<(), String> {
         let full =
             (self.walked()).and_then(|t| (0..t.agents.len()).find_map(|seat| t.hands_full(seat)));
         full.map_or(Ok(()), Err)
@@ -2488,7 +2488,6 @@ impl Cache {
         hydrology: crate::Hydrology,
         renderer: Option<&Renderer>,
     ) -> Result<(), String> {
-        self.hands_free()?;
         let land = self.bake_land(relief, hydrology)?()?;
         *self = self.on_land(land, renderer)?;
         Ok(())
@@ -2552,12 +2551,14 @@ impl Cache {
 
     /// This session on baked land: its view and clock kept, its trial
     /// ended, and its edits taken again in order, the way the session
-    /// finishes any edit. Fails if any edit no longer fits.
+    /// finishes any edit. Fails if any edit no longer fits, or while somebody
+    /// has a load in hand, which would end with the trial.
     pub(crate) fn on_land<S: saves::Retake>(
         &self,
         land: Land,
         renderer: Option<&Renderer>,
     ) -> Result<S, String> {
+        self.hands_free()?;
         let mut next = Self::open(&land.0.0.join("regions.sqlite"), renderer)?;
         next.navigation_enabled = true;
         if let Some(at) = self.focus {
