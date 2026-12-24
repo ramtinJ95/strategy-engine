@@ -170,6 +170,22 @@ pub enum Control {
         carrier: PersonId,
         to: crate::traffic::walk::Place,
     },
+    /// Choose these people, instead of whoever is chosen, for one order to
+    /// all of them. An empty list chooses nobody.
+    ChoosePeople { people: Vec<PersonId> },
+    /// Give several people one order: to a place, to hold, or to stand down.
+    /// All of them follow it, or nobody does.
+    Group {
+        people: Vec<PersonId>,
+        order: crate::traffic::group::GroupOrder,
+    },
+    /// Show the ways they would take, or who cannot follow the order.
+    AimGroup {
+        people: Vec<PersonId>,
+        order: crate::traffic::group::GroupOrder,
+    },
+    /// Take the notice of whom a delivery took out of their group as read.
+    ReadParted {},
     /// Put somebody new of a kind on the ground at a point, [x,z].
     PutPerson { kind: crate::Kind, at: [f64; 2] },
     /// Show where they would stand, or why nobody would be put there.
@@ -354,6 +370,23 @@ pub(super) trait Stage {
     ) -> Result<(), String> {
         Err("taking a carrier off the job requires the live valley".into())
     }
+    fn choose_people(&mut self, _people: Vec<PersonId>) -> Result<(), String> {
+        Err("choosing people requires the live valley".into())
+    }
+    fn order_group(
+        &mut self,
+        _people: Vec<PersonId>,
+        _order: crate::traffic::group::GroupOrder,
+    ) -> Result<(), String> {
+        Err("ordering people requires the live valley".into())
+    }
+    fn aim_group(
+        &mut self,
+        _people: Vec<PersonId>,
+        _order: crate::traffic::group::GroupOrder,
+    ) -> Result<(), String> {
+        Err("ordering people requires the live valley".into())
+    }
     fn apply_script(&mut self, _script: crate::Script) -> Result<(), String> {
         Err("scripts during play require the live valley".into())
     }
@@ -373,6 +406,9 @@ pub(super) trait Stage {
     fn set_sight(&mut self, _viewer: Option<crate::regions::Viewer>) -> Result<(), String> {
         Err("sight requires the live valley".into())
     }
+    fn read_parted(&mut self) -> Result<(), String> {
+        Err("groups require the live valley".into())
+    }
     fn set_reports(&mut self, _shown: bool) -> Result<(), String> {
         Err("reported ground requires the live valley".into())
     }
@@ -389,6 +425,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
                 | Control::Heatmap { .. }
                 | Control::Sight { .. }
                 | Control::Reports { .. }
+                | Control::ReadParted {}
                 | Control::Drawer { .. }
                 | Control::Interface { .. }
                 | Control::Home {}
@@ -481,6 +518,10 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::Reorder { request, units } => stage.reorder(request, units)?,
         Control::Send { carrier, to } => stage.send(carrier, to)?,
         Control::AimSend { carrier, to } => stage.aim_send(carrier, to)?,
+        Control::ChoosePeople { people } => stage.choose_people(people)?,
+        Control::Group { people, order } => stage.order_group(people, order)?,
+        Control::AimGroup { people, order } => stage.aim_group(people, order)?,
+        Control::ReadParted {} => stage.read_parted()?,
         Control::PutPerson { kind, at } => stage.put_person(kind, at)?,
         Control::AimPut { kind, at } => stage.aim_put(kind, at)?,
         Control::RemovePerson { carrier } => stage.remove_person(carrier)?,

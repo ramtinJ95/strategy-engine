@@ -1112,7 +1112,7 @@ impl Traffic {
         Ok(true)
     }
 
-    fn head_for(
+    pub(super) fn head_for(
         &mut self,
         id: usize,
         to: Option<Place>,

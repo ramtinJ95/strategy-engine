@@ -154,7 +154,6 @@ impl Station {
         })
     }
 
-    #[cfg(feature = "viewer")]
     pub(crate) fn missing(&self, stock: &[Stock]) -> Option<&Amount> {
         if self.batch.is_some() || self.finished == self.process.batches {
             return None;

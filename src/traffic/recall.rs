@@ -318,12 +318,20 @@ impl Traffic {
     /// An order with stock to load that nobody at work takes from there, how
     /// much of it waits, and by seat whoever would take it but is off the job.
     pub(crate) fn unstaffed(&self) -> Option<(&super::Demand, u32, Vec<usize>)> {
-        let board = self.supply.as_ref()?;
+        let first = self.unstaffed_orders().into_iter().next()?;
+        Some((first.1, first.2, first.3))
+    }
+
+    /// The same for every such order, by its place in the plan.
+    pub(super) fn unstaffed_orders(&self) -> Vec<(usize, &super::Demand, u32, Vec<usize>)> {
+        let Some(board) = &self.supply else {
+            return Vec::new();
+        };
         let mut people = self.agents.as_slice();
         let crews: Vec<_> = (self.lanes.iter())
             .map(|l| l.hands(people.split_off(..usize::from(l.flow.count)).unwrap()))
             .collect();
-        (board.requests.iter().enumerate()).find_map(|(id, r)| {
+        let waits = (board.requests.iter().enumerate()).filter_map(|(id, r)| {
             let units = r.unclaimed.min(board.stock[r.source].units);
             let served =
                 || (board.choices.iter().zip(&crews)).any(|(c, &n)| n > 0 && c.contains(&id));
@@ -331,14 +339,14 @@ impl Traffic {
                 let takes = |lane: usize| board.choices.get(lane).is_some_and(|c| c.contains(&id));
                 let off = (self.agents.iter().enumerate())
                     .filter(|(_, a)| a.off && a.lane.is_some_and(takes));
-                (&r.demand, units, off.map(|(seat, _)| seat).collect())
+                (id, &r.demand, units, off.map(|(seat, _)| seat).collect())
             })
-        })
+        });
+        waits.collect()
     }
 
     /// Everyone a process waits for, by their seat. Those on the way to it
     /// count once all it needs is there, or somebody is off the job.
-    #[cfg(feature = "viewer")]
     pub(crate) fn waits_for(&self, job: &super::Station) -> Vec<usize> {
         let (Some(crew), Some(board)) = (job.crew, &self.supply) else {
             return Vec::new();

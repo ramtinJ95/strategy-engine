@@ -640,6 +640,22 @@ pub enum Action {
         resident: PersonId,
         to: traffic::walk::Place,
     },
+    /// Give several people one order: to a place, to hold, or to stand down.
+    /// If one of them cannot follow it, it is refused with everyone who
+    /// cannot, and nothing changes. Undo takes back layout edits alone;
+    /// standing down takes back this.
+    Group {
+        people: Vec<PersonId>,
+        order: traffic::group::GroupOrder,
+    },
+    /// The ways they would take, by the same order given to a copy of the
+    /// delivery, or everyone who cannot follow it.
+    PreviewGroup {
+        people: Vec<PersonId>,
+        order: traffic::group::GroupOrder,
+    },
+    /// Every group, with who left which work for it and what waits for them.
+    Groups {},
     /// Put somebody new of a kind on the ground at a point, [x,z], or as near
     /// to it as there is room. They belong to no house and no crew, and can
     /// be sent anywhere their kind can walk.
@@ -926,6 +942,11 @@ pub enum Reply<'a> {
         #[serde(flatten)]
         sent: traffic::walk::Sent,
     },
+    Group(traffic::group::Grouped),
+    GroupPreview(Box<traffic::group::GroupOutlook>),
+    Groups {
+        groups: Vec<traffic::group::Group>,
+    },
     /// Who was put on the ground, and where they stand.
     PersonPut {
         resident: PersonId,
@@ -1141,6 +1162,8 @@ pub(crate) struct Cache {
     /// How long a step waits for that before it leaves the rest to a later
     /// one. None is until it is there: only a window has frames to draw.
     pub(crate) patience: Option<std::time::Duration>,
+    /// Whom a delivery took out of their group as it ended or began.
+    parted: Vec<traffic::group::Parted>,
     /// Who gives the orders taken now, when it is not the player.
     giver: Option<crate::script::Giver>,
     /// Where this valley's named saves are kept.
@@ -1274,6 +1297,7 @@ impl Cache {
             slot: Default::default(),
             hearing: None,
             patience: None,
+            parted: Vec::new(),
             giver: None,
             saves: None,
             environment: crate::Environment::default(),
@@ -1692,6 +1716,7 @@ impl Cache {
                 | Action::PreviewRoadWidth { .. }
                 | Action::PreviewWall { .. }
                 | Action::PreviewSend { .. }
+                | Action::PreviewGroup { .. }
         );
         if !looks {
             self.await_look()?;
@@ -1738,6 +1763,23 @@ impl Cache {
                     sent,
                 }
             }
+            physical::Update::Group(p, given) => {
+                let before = self.group_numbers();
+                self.prepared = Some(p);
+                self.ordered(&action);
+                let Action::Group { people, .. } = action else {
+                    unreachable!("the answer to a group order")
+                };
+                // News of a group that stood down, or whose number another
+                // one has now, is old.
+                let now = self.group_numbers();
+                self.parted.retain(|p| {
+                    before.contains(&p.group) == now.contains(&p.group)
+                        && !people.contains(&p.resident)
+                });
+                Reply::Group(given)
+            }
+            physical::Update::GroupPreview(p) => Reply::GroupPreview(p),
             physical::Update::Put(mut p, at) => {
                 let Action::PutPerson { kind, .. } = action else {
                     unreachable!("the answer to putting somebody down")
@@ -1753,7 +1795,7 @@ impl Cache {
                     self.played = Some(saves::Played::new(&self.edits, &self.people, start));
                     self.slot.opened(t);
                 }
-                let out = Out { at, to: None };
+                let out = Out::at(at);
                 let at = out.point().to_array();
                 let resident = self.people.put(kind, out.at, self.source.0.seed);
                 t.introduce(resident.clone());
@@ -1986,6 +2028,51 @@ impl Cache {
         self.strike();
     }
 
+    fn group_numbers(&self) -> BTreeSet<u16> {
+        let called = self.walked().into_iter().flat_map(|t| t.called());
+        called.map(|(_, group, _)| group).collect()
+    }
+
+    /// Every group, also one that a delivery took everyone out of.
+    pub(crate) fn groups(&self) -> Vec<traffic::group::Group> {
+        let mut groups = self.walked().map_or_else(Vec::new, |t| t.groups());
+        for parted in &self.parted {
+            let at = groups.binary_search_by_key(&parted.group, |g| g.group);
+            let at = at.unwrap_or_else(|at| {
+                let group = traffic::group::Group {
+                    group: parted.group,
+                    people: Vec::new(),
+                    parted: Vec::new(),
+                };
+                groups.insert(at, group);
+                at
+            });
+            groups[at].parted.push(parted.clone());
+        }
+        groups
+    }
+
+    /// Note who is in a group now and not in the trial after this one: their
+    /// seat was in the delivery that ends.
+    fn part(&mut self, next: Option<&traffic::Traffic>) {
+        let stay: BTreeSet<_> = (next.into_iter().flat_map(|t| t.called()))
+            .map(|(who, ..)| who)
+            .collect();
+        let begins = next.is_some_and(|t| !t.crews().is_empty());
+        let gone: Vec<_> = (self.walked().into_iter().flat_map(|t| t.called()))
+            .filter(|(who, ..)| !stay.contains(who))
+            .map(|(who, group, site)| traffic::group::Parted {
+                group,
+                resident: who.clone(),
+                site: site.map(Into::into),
+                next: begins,
+            })
+            .collect();
+        self.parted
+            .retain(|old| !gone.iter().any(|new| new.resident == old.resident));
+        self.parted.extend(gone);
+    }
+
     /// Note a command the delivery took, on the tick it took it.
     fn ordered(&mut self, action: &Action) {
         match (self.trial_tick(), &mut self.played) {
@@ -1999,6 +2086,9 @@ impl Cache {
             // They went on since it was asked for, and it has them back there.
             Some(people) => self.people.note_as_in(people),
             None => self.people = self.everyone(),
+        }
+        if let Trial::Traffic(t) = &prepared.trial {
+            self.part(Some(t));
         }
         let scripted = self.scripted();
         match (prepared.since.take(), &mut self.played) {
@@ -2279,6 +2369,8 @@ impl Cache {
             | Action::Break { .. }
             | Action::Duty { .. }
             | Action::Send { .. }
+            | Action::Group { .. }
+            | Action::PreviewGroup { .. }
             | Action::PutPerson { .. }
             | Action::PreviewPut { .. }
             | Action::PreviewSend { .. } => {
@@ -2407,6 +2499,11 @@ impl Cache {
                 self.ordered(&Action::Convoy { lane, action });
                 return Ok(Reply::Traffic(self.traffic()?));
             }
+            Action::Groups {} => {
+                return Ok(Reply::Groups {
+                    groups: self.groups(),
+                });
+            }
             Action::Census {} => {
                 if !self.navigation_enabled {
                     return Err("census requires --regions --navigation".into());
@@ -2479,6 +2576,7 @@ impl Cache {
                 if let Some(rest) = self.after_delivery() {
                     return self.execute(rest, renderer).map(|_| Reply::Applied);
                 }
+                self.part(None);
                 self.prepared = None;
                 self.played = None;
                 // Whatever a rule still answers is about a delivery that is over.

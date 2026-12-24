@@ -163,10 +163,14 @@ impl Survey {
         });
         let mut lines: Vec<_> = told.collect();
         let lost = self.live.cache.lost_news();
-        lines.extend(lost.iter().map(|id| {
-            let who = self.person_name(id);
-            format!("{who} never came home to tell what they saw")
-        }));
+        if !lost.is_empty() {
+            // They may well be home: a delivery ended before they told it.
+            let who: Vec<_> = lost.iter().map(|id| self.person_name(id)).collect();
+            lines.push(format!(
+                "Never told, and lost · What {} saw",
+                who.join(", ")
+            ));
+        }
         if !lines.is_empty() {
             self.note(lines.join("\n"));
         }
