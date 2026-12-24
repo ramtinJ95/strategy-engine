@@ -5040,20 +5040,21 @@ fn a_repair_stands_by_the_clock_and_a_load_and_an_undo_agree_on_it() {
 }
 
 #[test]
-fn the_last_timber_goes_to_the_older_of_two_repairs() {
+fn the_last_of_a_good_goes_to_the_older_of_two_repairs() {
     use crate::traffic::build::Phase;
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let mut s = pkg.stream();
     let mut run = |cmd| s.execute(action(cmd)).map(drop).unwrap();
     run(json!({"op":"start_work"}));
-    // The store has four, and each takes three of them.
+    // Each takes three, and the store gets four.
     for id in ["watch2-b3", "watch2-b4"] {
         run(json!({"op":"break","id":id,"part":"stakes"}));
         run(
             json!({"op":"order_work","work":{"kind":"repair","id":id,"part":"stakes"},
-            "takes":{"goods":[{"good":"timber","units":3}],"ticks":60}}),
+            "takes":{"goods":[{"good":"planks","units":3}],"ticks":60}}),
         );
     }
+    run(json!({"op":"restock","stock":{"site":"plot1","good":"planks","units":4}}));
     step_until(&mut s, |t| {
         matches!(t.builds()[0].phase, Phase::Stands { .. })
     });
@@ -5290,4 +5291,123 @@ fn work_that_finds_nobody_free_gets_whoever_is_free_next() {
         { workers }.all(|who| t.seat(who).is_none() != out.contains(who))
     });
     assert!(s.cache.people.get(&lost).unwrap().out.is_some());
+}
+
+/// What is ordered bars nobody and houses nobody until it stands, keeps its
+/// place against other edits, waits for whoever is on it, and comes through a
+/// save.
+#[test]
+fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop);
+    let line = [[148, -41], [148, -34], [148, -27]];
+    let house = json!({"kind":"building","id":"site1","role":"house","center":[125.2,6.9]});
+    let order =
+        |work: Value| json!({"op":"order_work","work":work,"takes":{"goods":[],"ticks":600}});
+    run(&mut s, json!({"op":"start_work"})).unwrap();
+    run(
+        &mut s,
+        order(json!({"kind":"wall","id":"wall1","kit":"palisade","points":line})),
+    )
+    .unwrap();
+    run(&mut s, order(house.clone())).unwrap();
+    let stood = |s: &Stream| {
+        let laid = |(edit, _): &(Action, _)| matches!(edit, Action::Wall { .. });
+        let nav = s.navigation().unwrap();
+        (
+            s.cache.edits.iter().any(laid),
+            nav.paths.contains_key("site1"),
+        )
+    };
+    assert_eq!(stood(&s), (false, false));
+    // Neither a second order nor an edit at once takes their place.
+    let on_it = json!({"op":"wall","id":"wall2","kit":"palisade",
+        "points":[[149,-41],[149,-34],[149,-27]]});
+    for takes_it in [
+        order(house),
+        json!({"op":"place_site","id":"site2","role":"house","center":[126.2,6.9]}),
+        order(json!({"kind":"wall","id":"wall2","kit":"palisade",
+            "points":[[149,-41],[149,-34],[149,-27]]})),
+        on_it.clone(),
+    ] {
+        assert!(run(&mut s, takes_it).is_err());
+    }
+    // Its door path crosses the outline. It has a way round once that stands.
+    let beyond = json!({"op":"place_site","id":"site2","role":"house","center":[156,-34],
+        "door":"west"});
+    assert!(run(&mut s, beyond.clone()).is_err());
+    // One with a gate in it, for which timber has to come.
+    run(
+        &mut s,
+        json!({"op":"order_work","work":{"kind":"wall","id":"wall3","kit":"palisade",
+            "points":[[107,-80],[107,-74],[107,-58]],"openings":[[107,-70]]}}),
+    )
+    .unwrap();
+    assert!(
+        !s.cache.traffic().unwrap().builds()[2]
+            .takes
+            .goods
+            .is_empty()
+    );
+    let by = striker(&mut s, [148., -30.]);
+    run(&mut s, json!({"op":"save_slot","slot":"ordered"})).unwrap();
+    let saved = told(&mut s);
+    let rest = |s: &mut Stream| {
+        step_until(s, |t| matches!(t.builds()[0].phase, Phase::Held { .. }));
+        assert!(!stood(s).0);
+        let away = json!({"op":"send","resident":by,"to":{"ground":[140.,-36.]}});
+        run(s, away).unwrap();
+        step_until(s, |t| {
+            let stands = |b: &crate::traffic::build::Build| matches!(b.phase, Phase::Stands { .. });
+            t.builds()[..2].iter().all(stands)
+        });
+        assert_eq!(stood(s), (true, true));
+        let lives_there = |p: &crate::people::Person| p.home.as_deref() == Some("site1");
+        assert!(s.cache.people.iter().any(|(_, p)| lives_there(p)));
+        told(s)
+    };
+    // Called off, the place is free again.
+    run(&mut s, json!({"op":"cancel_work","order":"build#1"})).unwrap();
+    let away = json!({"op":"send","resident":by,"to":{"ground":[140.,-36.]}});
+    run(&mut s, away).unwrap();
+    stops(&mut s, std::slice::from_ref(&by));
+    run(&mut s, on_it).unwrap();
+    // The save still has the order, and ends the same every time.
+    run(&mut s, json!({"op":"load_slot","slot":"ordered"})).unwrap();
+    assert_eq!(told(&mut s), saved);
+    let ends = rest(&mut s);
+    run(&mut s, json!({"op":"load_slot","slot":"ordered"})).unwrap();
+    assert_eq!(rest(&mut s), ends);
+    run(&mut s, beyond).unwrap();
+}
+
+/// An ordered building stands where its outline is, and one of the last
+/// places in the town is its own.
+#[test]
+fn an_ordered_house_keeps_its_exact_place_and_a_slot_in_the_town() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop);
+    let house = |id: &str, center: [f64; 2]| json!({"op":"place_site","id":id,"role":"house","center":center});
+    run(&mut s, json!({"op":"start_work"})).unwrap();
+    let order = json!({"op":"order_work","work":{"kind":"building","id":"site1","role":"house",
+        "center":[112,-42]},"takes":{"goods":[],"ticks":60}});
+    run(&mut s, order).unwrap();
+    // A quarter of a metre too near.
+    assert!(run(&mut s, house("near", [118.25, -42.])).is_err());
+    // Twelve stand, and one is ordered.
+    for (id, at) in [("a", [148., -30.]), ("b", [124., -6.]), ("c", [136., -66.])] {
+        run(&mut s, house(id, at)).unwrap();
+    }
+    assert!(run(&mut s, house("d", [124.2, 6.9])).is_err());
+    step_until(&mut s, |t| {
+        matches!(t.builds()[0].phase, Phase::Stands { .. })
+    });
+    let door = &s.navigation().unwrap().paths["site1"];
+    assert_eq!(door.center, glam::DVec2::new(112., -42.));
 }

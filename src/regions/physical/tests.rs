@@ -145,7 +145,10 @@ fn streamed_door_approach_goes_round_the_abutment() {
         turn: None,
     };
     let Update::Preview(p) = prepare(
-        Action::PreviewSite { edit },
+        Action::PreviewSite {
+            edit,
+            ordered: false,
+        },
         None,
         &mut sim,
         &mut store,
@@ -1583,7 +1586,10 @@ fn a_streamed_wall_lays_fits_and_comes_down_as_one_undoable_edit() {
             kit: crate::barrier::default_kit(),
             top: None,
         };
-        let Ok(Reply::WallPreview(p)) = stream.execute(Action::PreviewWall { edit }) else {
+        let Ok(Reply::WallPreview(p)) = stream.execute(Action::PreviewWall {
+            edit,
+            ordered: false,
+        }) else {
             panic!("no preview")
         };
         *p

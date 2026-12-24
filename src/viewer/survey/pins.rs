@@ -88,7 +88,7 @@ impl Survey {
     /// selected, otherwise go there.
     fn pick(&self, place: &Place) -> Control {
         match &place.thing {
-            Thing::Site(id) if self.site(id).is_some() => Control::Select {
+            Thing::Site(id) if self.site(id).is_some() || self.open_order(id) => Control::Select {
                 id: Some(id.clone()),
             },
             Thing::Road(id) => Control::SelectRoad { id: id.clone() },

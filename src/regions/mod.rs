@@ -494,6 +494,9 @@ pub enum Action {
     /// Stage a building edit without publishing its layout or traffic.
     PreviewSite {
         edit: SiteEdit,
+        /// It would be ordered as work: whoever is there now is not in its
+        /// way.
+        ordered: bool,
     },
     /// Fit a new 5 m building. Without a door or turn it faces the closest
     /// road squarely; a door alone faces its side of the grid.
@@ -592,6 +595,8 @@ pub enum Action {
     /// Check a wall as far as it is drawn, or a gate, without publishing it.
     PreviewWall {
         edit: WallEdit,
+        /// As for a building.
+        ordered: bool,
     },
     /// Take down one wall piece or opening, or with line every piece of the
     /// line it belongs to.
