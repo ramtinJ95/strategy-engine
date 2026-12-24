@@ -49,11 +49,11 @@
       ]
     } } },
     "rubble": {
-      "logs": { "chunk": [1.3, 0.2, 0.22], "bulk": 0.5, "most": 34, "height": 0.6, "way": 2.1, "spread": 0.9 },
-      "sticks": { "chunk": [0.9, 0.09, 0.12], "bulk": 0.5, "most": 6, "height": 0.2, "way": 2.1, "spread": 0.9 },
-      "boards": { "chunk": [1.3, 0.08, 0.24], "bulk": 0.8, "most": 9, "height": 0.2, "way": 2.1, "spread": 0.9 },
-      "shingles": { "chunk": [0.7, 0.07, 0.4], "bulk": 1, "most": 50, "height": 0.6, "way": 0, "spread": 1.0 },
-      "wreck": { "chunk": [1.6, 0.26, 0.28], "bulk": 0.7, "most": 40, "height": 1.3, "way": 0, "spread": 0.8 }
+      "logs": { "takes": 480, "chunk": [1.3, 0.2, 0.22], "bulk": 0.5, "most": 34, "height": 0.6, "way": 2.1, "spread": 0.9 },
+      "sticks": { "takes": 80, "chunk": [0.9, 0.09, 0.12], "bulk": 0.5, "most": 6, "height": 0.2, "way": 2.1, "spread": 0.9 },
+      "boards": { "takes": 240, "chunk": [1.3, 0.08, 0.24], "bulk": 0.8, "most": 9, "height": 0.2, "way": 2.1, "spread": 0.9 },
+      "shingles": { "takes": 320, "chunk": [0.7, 0.07, 0.4], "bulk": 1, "most": 50, "height": 0.6, "way": 0, "spread": 1.0 },
+      "wreck": { "takes": 900, "chunk": [1.6, 0.26, 0.28], "bulk": 0.7, "most": 40, "height": 1.3, "way": 0, "spread": 0.8 }
     },
     "section": [
       { "part": "stakes", "layers": [
@@ -105,11 +105,11 @@
       "lamp_b": { "name": "lantern", "end": "last", "on": ["jamb_b"], "falls": "boards" }
     } },
     "rubble": {
-      "masonry": { "chunk": [0.58, 0.34, 0.44], "bulk": 0.5, "most": 110, "height": 1.6, "way": 2.1, "spread": 1.2, "ragged": 0.4 },
-      "blocks": { "chunk": [0.46, 0.28, 0.36], "bulk": 0.6, "most": 24, "height": 0.8, "way": 2.1, "spread": 1.0 },
-      "boards": { "chunk": [1.2, 0.08, 0.22], "bulk": 0.8, "most": 9, "height": 0.2, "way": 2.1, "spread": 0.9 },
-      "tiles": { "chunk": [0.55, 0.08, 0.38], "bulk": 1, "most": 70, "height": 2.6, "way": 0, "spread": 1.2 },
-      "wreck": { "chunk": [0.62, 0.38, 0.48], "bulk": 0.3, "most": 160, "height": 2.4, "way": 0, "spread": 1.2, "ragged": 0.6 }
+      "masonry": { "takes": 3600, "chunk": [0.58, 0.34, 0.44], "bulk": 0.5, "most": 110, "height": 1.6, "way": 2.1, "spread": 1.2, "ragged": 0.4 },
+      "blocks": { "takes": 1800, "chunk": [0.46, 0.28, 0.36], "bulk": 0.6, "most": 24, "height": 0.8, "way": 2.1, "spread": 1.0 },
+      "boards": { "takes": 240, "chunk": [1.2, 0.08, 0.22], "bulk": 0.8, "most": 9, "height": 0.2, "way": 2.1, "spread": 0.9 },
+      "tiles": { "takes": 320, "chunk": [0.55, 0.08, 0.38], "bulk": 1, "most": 70, "height": 2.6, "way": 0, "spread": 1.2 },
+      "wreck": { "takes": 900, "chunk": [0.62, 0.38, 0.48], "bulk": 0.3, "most": 160, "height": 2.4, "way": 0, "spread": 1.2, "ragged": 0.6 }
     },
     "section": [
       { "part": "wall", "layers": [

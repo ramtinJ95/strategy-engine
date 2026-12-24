@@ -18,6 +18,7 @@ mod priority;
 pub(crate) mod recall;
 mod space;
 mod stand;
+pub mod strike;
 use stand::Member;
 mod supply;
 pub mod walk;
@@ -55,6 +56,8 @@ pub(crate) const ALONE: DVec3 = DVec3::new(LOADED_WIDTH, HEIGHT, LOADED_WIDTH);
 // Keep one tick of travel per body in reserve, including at a corner.
 // Neither body can cross that margin between consecutive samples.
 const RESERVE: f64 = 2. * SPEED / TICK_HZ as f64;
+/// How far from the middle of whoever fell their load lies.
+const DROPPED: f64 = 0.75;
 /// The road a walker covers in the next second. Whoever follows keeps out of
 /// it at a turn, so round one a crew is at least this far apart.
 const TURN_ROOM: f64 = SPEED;
@@ -297,6 +300,9 @@ impl Lane {
             walk: None,
             called: None,
             person: None,
+            strike: None,
+            ready: 0,
+            fallen: None,
         }
     }
 
@@ -356,6 +362,9 @@ impl Lane {
             next.walk = a.walk.take();
             next.called = a.called.take();
             next.person = a.person.take();
+            next.strike = a.strike.take();
+            next.ready = a.ready;
+            next.fallen = a.fallen.take();
             if keep_roster {
                 next.state = if a.state == State::Arrived {
                     State::Queued
@@ -884,6 +893,15 @@ pub struct Agent {
     /// Who they are. A load trial walks nobody in particular.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub person: Option<PersonId>,
+    /// Whom or what they strike, until told otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strike: Option<Box<strike::Strike>>,
+    /// No blow of theirs lands before this tick, whatever they are told.
+    #[serde(skip_serializing_if = "crate::traffic::strike::never")]
+    pub ready: u64,
+    /// They fell, and lie there. Then they are off the job and walk nowhere.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallen: Option<Box<strike::Fallen>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -953,6 +971,8 @@ pub struct Traffic {
     workers_last_tick: u32,
     #[serde(skip)]
     task_workers_last_tick: u32,
+    #[serde(skip)]
+    strikes: strike::Strikes,
 }
 
 // A viewer reset resumes a cloned trial. String::clone does not preserve
@@ -973,6 +993,7 @@ impl Clone for Traffic {
             pool: self.pool,
             workers_last_tick: self.workers_last_tick,
             task_workers_last_tick: self.task_workers_last_tick,
+            strikes: self.strikes.clone(),
         };
         copy.reserve_names();
         copy
@@ -1075,6 +1096,7 @@ impl Traffic {
             districts,
             lanes,
             agents,
+            strikes: Default::default(),
         };
         traffic.reserve_names();
         Ok(traffic)
@@ -1133,7 +1155,8 @@ impl Traffic {
 
     /// Where someone is, on the ground or in a building.
     pub(crate) fn whereabouts(&self, id: usize) -> Result<At, String> {
-        Ok(match self.resident(id)?.agent.at() {
+        self.resident(id)?;
+        Ok(match self.body(id) {
             Some(at) => At::ground(at),
             None => At::Site(self.inside(id)?.into()),
         })
@@ -1398,6 +1421,7 @@ impl Traffic {
             pool: _,
             workers_last_tick: _,
             task_workers_last_tick: _,
+            strikes: _,
         } = self;
         assert_eq!(*tick, other.tick);
         assert_eq!(*status, other.status);
@@ -1428,6 +1452,9 @@ impl Traffic {
             self.update(self.tick + 1, parallel, rule)?;
             // What the rule orders on this news counts from the next tick.
             if rule.listens() && self.supply.as_ref().is_some_and(|b| b.news(self.tick)) {
+                break;
+            }
+            if self.struck() {
                 break;
             }
         }
@@ -1464,13 +1491,14 @@ impl Traffic {
         if self.supply.is_some() {
             self.take_back();
             self.walked();
+            self.swing();
         }
         if let Some(board) = &mut self.supply {
             self.workers_last_tick = mask.count_ones();
             self.status = board.settle(&mut self.lanes, arrived, progress);
             // Nobody moves, yet someone has not got where they were sent.
             if self.status != TrafficStatus::Running && self.agents.iter().any(Agent::under_way) {
-                self.status = if self.agents.iter().any(Agent::hesitates) {
+                self.status = if self.agents.iter().any(|a| a.hesitates() || a.strikes()) {
                     TrafficStatus::Running
                 } else {
                     TrafficStatus::Stalled
@@ -1610,6 +1638,17 @@ impl Traffic {
     ) {
         let visible = camera.reaching_view(floor, output.shadow_direction());
         for (id, i, a) in self.members() {
+            if let Some(fallen) = &a.fallen {
+                if visible(fallen.at, 0.) {
+                    let under = fallen.at - DVec3::Y * (HEIGHT * 0.5);
+                    output.push_fallen(a.kind, fallen.look, under, fallen.facing);
+                    if let Some(good) = &fallen.load {
+                        let side = DVec3::new(-fallen.facing.z, 0., fallen.facing.x) * DROPPED;
+                        output.push_dropped(under + side, fallen.facing, Load::for_good(good));
+                    }
+                }
+                continue;
+            }
             // Else still behind the door it walks out of.
             let Some(stand) = self.stands(a, i) else {
                 continue;
@@ -1771,7 +1810,8 @@ fn move_agents(
         offset += group.agents.len();
     }
     for (i, a) in (offset..).zip(loose) {
-        let walk = a.walk.as_mut().expect("out on the ground");
+        // Whoever has fallen lies there, and others step over them.
+        let Some(walk) = &mut a.walk else { continue };
         progress |= walk.step(|p| grid.occupied(i, p, ALONE));
         grid.set(i, walk.position, ALONE);
     }

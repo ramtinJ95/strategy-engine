@@ -5,7 +5,7 @@ use super::{BODY_CLEARANCE, FLOOR, Model, Paint, Placement, Rotor, Section, Shap
 use crate::{
     Part, Site,
     barrier::{Kit, Piece, Rubble, seat::Seat},
-    spatial::Bounds,
+    spatial::{Bounds, Frame, Rect},
     support::Parts,
 };
 use glam::{DVec2, DVec3, Vec2, Vec3, Vec3Swizzles};
@@ -777,6 +777,78 @@ impl Seat {
     }
 }
 
+/// What there is of a part, as a box round each of its pieces in the frame of
+/// its plot.
+#[derive(Clone)]
+pub(crate) struct Bulk {
+    frame: Frame,
+    boxes: Vec<[DVec3; 2]>,
+}
+
+impl Bulk {
+    /// Nothing but these points.
+    pub(crate) fn points(at: impl IntoIterator<Item = DVec3>) -> Self {
+        Self {
+            frame: Frame::UPRIGHT,
+            boxes: at.into_iter().map(|p| [p, p]).collect(),
+        }
+    }
+
+    /// The nearest of it to a point.
+    pub(crate) fn nearest(&self, p: DVec3) -> Option<DVec3> {
+        let flat = |v: DVec2| DVec3::new(v.x, p.y, v.y);
+        let local = flat(self.frame.local(p.xz()));
+        let on = self.boxes.iter().map(|[lo, hi]| local.clamp(*lo, *hi));
+        let near = on.min_by(|a, b| a.distance(local).total_cmp(&b.distance(local)))?;
+        let at = self.frame.world(near.xz());
+        Some(DVec3::new(at.x, near.y, at.y))
+    }
+
+    /// The ground all of it is over.
+    pub(crate) fn over(&self) -> Option<Bounds> {
+        let first = self.boxes.first()?;
+        let whole = (self.boxes.iter()).fold(*first, |[lo, hi], b| [lo.min(b[0]), hi.max(b[1])]);
+        let local = Bounds {
+            min: whole[0].xz(),
+            max: whole[1].xz(),
+        };
+        let frame = self.frame;
+        Some(Rect { frame, local }.bounds())
+    }
+
+    /// So many places all over it, each on the faces to both sides, with the
+    /// way that face looks.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn faces(&self, count: usize) -> Vec<(DVec3, DVec3)> {
+        // Spread evenly however many there are, and the same every time.
+        let share = |i: usize, by: f64| ((i as f64 + 0.5) * by).fract();
+        let place = |(i, side): (usize, f64)| {
+            let [lo, hi] = self.boxes[(share(i, 0.618034) * self.boxes.len() as f64) as usize];
+            let (mid, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
+            let along = 2. * share(i, 0.7549) - 1.;
+            let (off, normal) = if half.z <= half.x {
+                (DVec2::new(half.x * along, half.z * side), DVec2::Y * side)
+            } else {
+                (DVec2::new(half.x * side, half.z * along), DVec2::X * side)
+            };
+            let at = self.frame.world(mid.xz() + off);
+            let up = lo.y + (hi.y - lo.y) * (0.3 + 0.6 * share(i, 0.5698));
+            let normal = self.frame.turn(normal);
+            (
+                DVec3::new(at.x, up, at.y),
+                DVec3::new(normal.x, 0., normal.y),
+            )
+        };
+        if self.boxes.is_empty() {
+            return Vec::new();
+        }
+        (0..count)
+            .flat_map(|i| [(i, -1.), (i, 1.)])
+            .map(place)
+            .collect()
+    }
+}
+
 impl Site {
     /// What its kit says holds up each of its parts, if it has any.
     fn held(&self) -> Option<&'static Parts> {
@@ -823,6 +895,37 @@ impl Site {
             Some(crate::Prop::Kit(prop)) => Some(prop.kit()),
             _ => None,
         }
+    }
+
+    /// How much harm a part takes that stands.
+    pub(crate) fn takes(&self, part: &str) -> Option<std::num::NonZeroU32> {
+        if !self.standing_parts().contains(&part) {
+            return None;
+        }
+        let rubble = match &self.barrier {
+            Some(barrier) => &barrier.kit.kit().rubble,
+            None if self.dressing().is_some() => &crate::kit::dressing::DRESSING.rubble,
+            None => &crate::kit::kit().ok()?.rubble,
+        };
+        Some(rubble[self.held()?.falls(part)?].takes)
+    }
+
+    /// All that is drawn of a part, on ground this high.
+    pub(crate) fn bulk(&self, part: &str, elevation: f32) -> Bulk {
+        let model = Model::build("", &self.mended(), elevation, 0.);
+        let frame = self.frame();
+        let spans = model.spans.iter().filter(|span| span.name == part);
+        let boxes = spans
+            .flat_map(|span| &model.pieces[span.range.clone()])
+            .map(|&(shape, _)| Model::extent_in(frame, std::iter::once(shape)))
+            .collect();
+        Bulk { frame, boxes }
+    }
+
+    /// Whether a part stands on the ground by itself.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn founded(&self, part: &str) -> bool {
+        self.held().is_some_and(|held| held.founded(part))
     }
 
     /// Whether a part its kit names is up, for whatever rests on it.

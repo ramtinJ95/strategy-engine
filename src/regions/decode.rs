@@ -315,6 +315,10 @@ enum Operation {
     RemovePerson {
         resident: crate::people::PersonId,
     },
+    Strike {
+        resident: crate::people::PersonId,
+        target: Option<crate::harm::Target>,
+    },
     SupplyPlan {},
     CustodyTrace {
         since: Option<u64>,
@@ -488,6 +492,7 @@ impl<'de> Deserialize<'de> for Action {
             Operation::PutPerson { kind, at } => Self::PutPerson { kind, at },
             Operation::PreviewPut { kind, at } => Self::PreviewPut { kind, at },
             Operation::RemovePerson { resident } => Self::RemovePerson { resident },
+            Operation::Strike { resident, target } => Self::Strike { resident, target },
             Operation::SupplyPlan {} => Self::SupplyPlan {},
             Operation::CustodyTrace { since, limit } => Self::CustodyTrace { since, limit },
             Operation::Probe { query } => Self::Probe { query },

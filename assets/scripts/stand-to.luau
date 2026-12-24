@@ -5,7 +5,8 @@
 -- of that kind is too old, or its place was seen empty since.
 -- A script remembers nothing from one call to the next, but the orders are on
 -- record. Whoever had their last one from the player is left alone, at work or
--- off it. Whoever is off by a script's is put back, also by that of a script
+-- off it, and so is whoever has fallen: an order to one of them would be refused
+-- with all the others. Whoever is off by a script's is put back, also by that of a script
 -- which ran before: this text as it was before an edit, for one.
 local KIND = "stranger"
 local POSTS: { [string]: { x: number, z: number } } = {
@@ -27,7 +28,7 @@ end
 local function stand_to(ask: Ask, order: Order)
 	for _, one in ask.people() do
 		local post = POSTS[one.id]
-		if post then
+		if post and not one.fallen then
 			local now = ask.person(one.id)
 			-- Between deliveries they are at home and have no work to leave.
 			if not now.off and now.doing ~= "home" and now.told_by ~= "player" then
@@ -41,7 +42,7 @@ end
 local function stand_down(ask: Ask, order: Order)
 	for _, one in ask.people() do
 		local now = ask.person(one.id)
-		if now.off and now.told_by ~= "player" then
+		if now.off and not one.fallen and now.told_by ~= "player" then
 			order.duty(one.id, true)
 		end
 	end

@@ -1,6 +1,7 @@
 //! A bounded working set over existing Highlands recipes. Baking and explicit
 //! save/settle are barriers; focus and pump never wait for the storage worker.
 mod decode;
+mod harm;
 mod large;
 mod navigation;
 mod physical;
@@ -638,6 +639,27 @@ pub enum Action {
         resident: PersonId,
         to: traffic::walk::Place,
     },
+    /// Order somebody to strike a person or a part of a site until they are
+    /// told otherwise, or to stop with a null target. They walk to where they
+    /// reach it. A part that takes no more breaks as by `break`, and whoever
+    /// takes no more falls.
+    Strike {
+        resident: PersonId,
+        target: Option<crate::harm::Target>,
+    },
+    /// What the session does by itself for whoever is out of reach of what
+    /// they strike. It is no command.
+    #[serde(skip)]
+    #[schemars(skip)]
+    Follow {
+        seat: usize,
+    },
+    /// The same for everyone who stands where a part of a site comes down.
+    #[serde(skip)]
+    #[schemars(skip)]
+    StandClear {
+        id: String,
+    },
     /// Give several people one order: to a place, to hold, or to stand down.
     /// If one of them cannot follow it, it is refused with everyone who
     /// cannot, and nothing changes. Undo takes back layout edits alone;
@@ -781,9 +803,9 @@ impl Action {
     /// Whom an order is about: one person, a group, or nobody.
     pub(crate) fn told(&self) -> &[PersonId] {
         match self {
-            Self::Duty { resident, .. } | Self::Send { resident, .. } => {
-                std::slice::from_ref(resident)
-            }
+            Self::Duty { resident, .. }
+            | Self::Send { resident, .. }
+            | Self::Strike { resident, .. } => std::slice::from_ref(resident),
             Self::Group { people, .. } => people,
             _ => &[],
         }
@@ -950,6 +972,12 @@ pub enum Reply<'a> {
         name: String,
         #[serde(flatten)]
         sent: traffic::walk::Sent,
+    },
+    Strike {
+        resident: PersonId,
+        name: String,
+        #[serde(flatten)]
+        order: traffic::strike::Order,
     },
     Group(traffic::group::Grouped),
     GroupPreview(Box<traffic::group::GroupOutlook>),
@@ -1160,6 +1188,10 @@ pub(crate) struct Cache {
     prepared: Option<physical::Prepared>,
     /// Everyone registered in this valley.
     people: People,
+    /// What is left of the parts that were hit.
+    harm: harm::Harm,
+    /// Whether what is done now follows from an order on record.
+    derives: bool,
     /// How `prepared` was played, unless it is a solo walk.
     played: Option<saves::Played>,
     /// Decides what every crew loads. Not part of the delivery itself, so
@@ -1168,6 +1200,10 @@ pub(crate) struct Cache {
     /// The rule hears the news of the tick the delivery is at. It goes on
     /// from there with what comes back, and until then nothing changes it.
     hearing: Option<rules::Hearing>,
+    following: Option<harm::Following>,
+    /// Nobody has told yet what they saw by the last tick, nor has the rule
+    /// heard of it.
+    untold: bool,
     /// How long a step waits for that before it leaves the rest to a later
     /// one. None is until it is there: only a window has frames to draw.
     pub(crate) patience: Option<std::time::Duration>,
@@ -1285,6 +1321,8 @@ impl Cache {
         render: bool,
     ) -> Result<Self, String> {
         let mut cache = Self {
+            harm: Default::default(),
+            derives: false,
             #[cfg(feature = "viewer")]
             overview: render
                 .then(|| store.overview().map_err(|e| e.to_string()))
@@ -1305,6 +1343,8 @@ impl Cache {
             played: None,
             slot: Default::default(),
             hearing: None,
+            following: None,
+            untold: false,
             patience: None,
             parted: Vec::new(),
             giver: None,
@@ -1437,7 +1477,11 @@ impl Cache {
             home,
             work,
             out,
+            hurt,
+            struck_by,
+            lies: _,
         } = person.clone();
+        let condition = (hurt > 0).then(|| person.condition());
         let (work, makes) = work.map(|job| (job.site, job.makes)).unzip();
         let at = match seat {
             Some((t, seat)) => t.whereabouts(seat)?,
@@ -1454,6 +1498,8 @@ impl Cache {
             work,
             makes: makes.flatten(),
             at,
+            condition,
+            struck_by,
         })
     }
 
@@ -1776,6 +1822,22 @@ impl Cache {
                     sent,
                 }
             }
+            physical::Update::Moved(p) => {
+                self.prepared = Some(p);
+                self.reply_trial()
+            }
+            physical::Update::Strike(p, order) => {
+                self.prepared = Some(p);
+                self.ordered(&action);
+                let Action::Strike { resident, .. } = action else {
+                    unreachable!("the answer to an order to strike")
+                };
+                Reply::Strike {
+                    name: self.name(&resident).expect("somebody here").into(),
+                    resident,
+                    order,
+                }
+            }
             physical::Update::Group(p, given) => {
                 let before = self.group_numbers();
                 self.prepared = Some(p);
@@ -1805,7 +1867,12 @@ impl Cache {
                     // It began with them.
                     let plan = traffic::SupplyPlan::nobody();
                     let start = Action::Supply { plan };
-                    self.played = Some(saves::Played::new(&self.edits, &self.people, start));
+                    self.played = Some(saves::Played::new(
+                        &self.edits,
+                        &self.people,
+                        &self.harm,
+                        start,
+                    ));
                     self.slot.opened(t);
                 }
                 let out = Out::at(at);
@@ -1853,6 +1920,7 @@ impl Cache {
                 remaining,
             } => {
                 self.commit(navigation, prepared, action);
+                self.mend(|site, _| removed.iter().any(|id| id == site));
                 self.retain(|key| !dirty.contains(key));
                 self.layout += 1;
                 Reply::LayoutUndone {
@@ -1997,6 +2065,10 @@ impl Cache {
                 self.retain(|key| !dirty.contains(key));
                 self.window.plot = self.window.plot.max(2. * plot_reach);
                 self.layout += 1;
+                match &broken {
+                    Some(broken) => self.mend_broken(&report.id, broken),
+                    None => self.mend(|site, _| added.iter().chain(&removed).any(|id| id == site)),
+                }
                 match broken {
                     Some(physical::Broken { part, dropped }) => Reply::Broken(Broken {
                         id: report.id,
@@ -2039,6 +2111,10 @@ impl Cache {
         }
         self.worker.navigation = Some(navigation);
         self.strike();
+    }
+
+    fn reply_trial(&self) -> Reply<'_> {
+        Reply::trial(&self.prepared.as_ref().expect("a delivery").trial)
     }
 
     fn group_numbers(&self) -> BTreeSet<u16> {
@@ -2088,6 +2164,9 @@ impl Cache {
 
     /// Note a command the delivery took, on the tick it took it.
     fn ordered(&mut self, action: &Action) {
+        if self.derives {
+            return;
+        }
         match (self.trial_tick(), &mut self.played) {
             (Some(tick), Some(played)) => played.order(tick, action.clone(), self.giver.clone()),
             _ => self.played = None,
@@ -2104,6 +2183,7 @@ impl Cache {
             self.part(Some(t));
         }
         let scripted = self.scripted();
+        self.untold = false;
         match (prepared.since.take(), &mut self.played) {
             // Walks go on from the trial before, so a save plays both.
             (Some(tick), Some(played)) => {
@@ -2111,7 +2191,12 @@ impl Cache {
             }
             (Some(_), None) => {}
             (None, played) => {
-                *played = Some(saves::Played::new(&self.edits, &self.people, start));
+                *played = Some(saves::Played::new(
+                    &self.edits,
+                    &self.people,
+                    &self.harm,
+                    start,
+                ));
             }
         }
         if let Some(people) = prepared.hired.take() {
@@ -2124,6 +2209,7 @@ impl Cache {
             }
             self.slot.opened(t);
         }
+        self.harm.restart();
         self.prepared = Some(prepared);
         self.gather(true);
         Reply::trial(&self.prepared.as_ref().expect("just begun").trial)
@@ -2313,6 +2399,16 @@ impl Cache {
         renderer: Option<&mut Renderer>,
     ) -> Result<Reply<'_>, String> {
         let inspect = matches!(action, Action::Inspect {});
+        // Light changes nothing about a way, and play waits as long as it may.
+        if !matches!(
+            action,
+            Action::Step { .. }
+                | Action::SetTime { .. }
+                | Action::SetDayLength { .. }
+                | Action::Hold { .. }
+        ) {
+            self.follow_out(None)?;
+        }
         match action {
             Action::Focus { at, pins } => {
                 if pins.len() > 4 {
@@ -2337,6 +2433,9 @@ impl Cache {
                 }
             }
             Action::Inspect {} => {}
+            Action::Follow { .. } | Action::StandClear { .. } => {
+                return Err("nobody can order this".into());
+            }
             Action::Forecast(request) => {
                 if !self.navigation_enabled {
                     return Err("forecast requires --regions --navigation".into());
@@ -2383,6 +2482,7 @@ impl Cache {
             | Action::Break { .. }
             | Action::Duty { .. }
             | Action::Send { .. }
+            | Action::Strike { .. }
             | Action::Group { .. }
             | Action::PreviewGroup { .. }
             | Action::PutPerson { .. }
@@ -2426,6 +2526,9 @@ impl Cache {
                 let t = self.traffic()?;
                 let seat = (t.seat(&resident)).ok_or("start a supply trial first")?;
                 t.take_away(seat);
+                t.hold_all(
+                    |target| matches!(target, crate::harm::Target::Person(p) if *p == resident),
+                );
                 let nobody = t.agents.is_empty();
                 let name = self.name(&resident).expect("somebody here").into();
                 self.people.remove(&resident);
@@ -2594,7 +2697,7 @@ impl Cache {
                 self.prepared = None;
                 self.played = None;
                 // Whatever a rule still answers is about a delivery that is over.
-                self.hearing = None;
+                (self.hearing, self.untold) = (None, false);
                 self.gather(false);
                 return Ok(Reply::Applied);
             }

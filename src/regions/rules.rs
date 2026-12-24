@@ -64,9 +64,17 @@ impl Cache {
         Ok(())
     }
 
-    /// Go on from what the rule ordered, if it is through. Whether nothing is
-    /// still being heard. It waits this long at most, or until it is there.
+    /// Go on from the way found for whoever follows somebody, and from what
+    /// the rule ordered, if it is through. Whether nothing is still being
+    /// looked for or heard. It waits this long at most, or until it is there.
     pub(crate) fn hear_out(&mut self, patience: Option<Duration>) -> Result<bool, String> {
+        if !self.follow_out(patience)? {
+            return Ok(false);
+        }
+        if std::mem::take(&mut self.untold) {
+            let told = self.tell()?;
+            self.spread(told)?;
+        }
         let Some(hearing) = &self.hearing else {
             self.look()?;
             return Ok(true);
@@ -113,6 +121,7 @@ impl Cache {
                     | Action::Group { .. }
                     | Action::PutPerson { .. }
                     | Action::RemovePerson { .. }
+                    | Action::Strike { .. }
             )
         })
     }
@@ -143,6 +152,9 @@ impl Cache {
         }
         trace.orders = (self.orders().rev()).take(limit.unwrap_or(64)).collect();
         trace.orders.reverse();
+        let blows = self.harm().blows();
+        trace.blows = (blows.iter().rev()).take(limit.unwrap_or(64)).collect();
+        trace.blows.reverse();
         Ok(trace)
     }
 }

@@ -96,6 +96,7 @@ pub(crate) struct Found {
     pub off: bool,
     /// The building they were sent to.
     pub to: Option<String>,
+    pub fallen: bool,
     /// Who gave them their last order, if anyone did.
     pub told_by: Option<String>,
 }
@@ -167,6 +168,12 @@ impl<'a> Valley<'a> {
         {
             return Err(format!("{id} does not tell the valley what they see"));
         }
+        // Nor does anybody who has fallen see a thing.
+        if let Viewer::Person(id) = &viewer
+            && self.people.get(id).is_some_and(|p| p.fallen())
+        {
+            return Ok(Seen::default());
+        }
         let missing = viewer.missing();
         let (Some(land), Some(asked)) = (&self.land, self.asked) else {
             return Ok(Seen::default());
@@ -212,6 +219,7 @@ impl<'a> Valley<'a> {
                 Some(Place::Site(site)) => Some(site.clone()),
                 _ => None,
             },
+            fallen: person.fallen(),
         })
     }
 

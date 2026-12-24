@@ -28,6 +28,7 @@ pub(crate) use house::wall_facing;
 pub(crate) use house::{FLOOR, RoomWall, bays, building_parts, wing_clears, wing_room};
 pub(crate) use probe::{Cast, Standing, contact_order};
 pub use probe::{Doorway, Hit};
+pub(crate) use rubble::Bulk;
 pub(crate) use rubble::drawn_parts;
 use std::ops::Range;
 
