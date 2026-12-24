@@ -69,6 +69,19 @@ fn a_closed_gate_cuts_only_the_road_under_its_leaves() {
     same(&mut s, &mut r, route("plot4")).unwrap();
     same(&mut s, &mut r, gate("watch-gate1", "open")).unwrap();
     same(&mut s, &mut r, route("plot2")).unwrap();
+
+    // A day that starts with the gate shut brings its bread all the same.
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    for line in [gate("watch-gate1", "close"), json!({"op":"start_work"})] {
+        s.execute(action(line)).unwrap();
+    }
+    step_until(&mut s, |t| {
+        let board = t.supply.as_ref().unwrap();
+        let house = |to: &str| board.needs.iter().any(|n| n.site == to);
+        (board.requests.iter())
+            .any(|r| r.demand.good == "bread" && house(&r.demand.to) && r.delivered > 0)
+    });
 }
 
 #[test]
