@@ -1,0 +1,101 @@
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "scroll", "at": [640, 360], "delta": -90}
+{"op": "settle"}
+{"op": "control", "control": "put_person", "kind": "stranger", "at": [112, 0]}
+{"op": "settle"}
+{"op": "control", "control": "put_person", "kind": "stranger", "at": [112, 4]}
+{"op": "settle"}
+{"op": "control", "control": "put_person", "kind": "stranger", "at": [108, 2]}
+{"op": "settle"}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "control", "control": "duty", "carrier": "plot12.2", "on": false}
+{"op": "settle"}
+{"op": "control", "control": "send", "carrier": "plot12.2", "to": {"ground": [108, -34]}}
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "wait_for", "until": {"state": "standing", "agent": "plot12.2"}, "max_frames": 700}
+{"op": "advance", "frames": 30}
+{"op": "control", "control": "break", "id": "watch2-b3", "part": "stakes"}
+{"op": "settle"}
+{"op": "control", "control": "order_work", "work": {"kind": "repair", "id": "watch2-b3", "part": "stakes"}}
+{"op": "settle"}
+{"op": "control", "control": "send", "carrier": "plot12.2", "to": {"site": "plot12"}}
+{"op": "settle"}
+{"op": "control", "control": "apply_script", "script": {"source": "--!strict\n-- While news of people of this kind is young, the people named here leave\n-- their work and hold at one place, by one order to all of them. If somebody\n-- has no way there, the others go without them. They stand down together once\n-- the newest sighting is too old, or its place was seen empty since.\n-- Whoever had their last order from the player is left alone.\nlocal KIND = \"stranger\"\nlocal NAMED = { [\"plot4.1\"] = true, [\"plot4.2\"] = true, [\"plot5.1\"] = true, [\"plot9.1\"] = true }\nlocal PLACE = { x = 134, z = -27 }\n-- Civil minutes.\nlocal STALE = 60\n\nlocal function young(ask: Ask): boolean\n\tfor _, seen in ask.sightings() do\n\t\tif seen.kind == KIND and seen.age <= STALE and not seen.gone then\n\t\t\treturn true\n\t\tend\n\tend\n\treturn false\nend\n\n-- Those of them who are at work, or those who were called from it.\nlocal function named(ask: Ask, off: boolean): { string }\n\tlocal names = {}\n\tfor _, one in ask.people() do\n\t\tif NAMED[one.id] and not one.fallen then\n\t\t\tlocal now = ask.person(one.id)\n\t\t\t-- Between deliveries they are at home and have no work to leave.\n\t\t\tif now.off == off and now.doing ~= \"home\" and now.told_by ~= \"player\" then\n\t\t\t\tnames[#names + 1] = one.id\n\t\t\tend\n\t\tend\n\tend\n\treturn names\nend\n\nlocal function muster(ask: Ask, order: Order)\n\tlocal names = named(ask, false)\n\tif #names == 0 then\n\t\treturn\n\tend\n\tlocal kept: { [string]: boolean } = {}\n\tfor _, one in order.group(names, \"go\", PLACE.x, PLACE.z) do\n\t\tkept[one.person] = true\n\tend\n\tlocal rest = {}\n\tfor _, id in names do\n\t\tif not kept[id] then\n\t\t\trest[#rest + 1] = id\n\t\tend\n\tend\n\tif #rest > 0 and #rest < #names then\n\t\torder.group(rest, \"go\", PLACE.x, PLACE.z)\n\tend\nend\n\nreturn {\n\tversion = 1,\n\tevery = 300,\n\tsighting = function(event, ask, order)\n\t\tif young(ask) then\n\t\t\tmuster(ask, order)\n\t\tend\n\tend,\n\ttick = function(event, ask, order)\n\t\tif young(ask) then\n\t\t\tmuster(ask, order)\n\t\t\treturn\n\t\tend\n\t\tlocal names = named(ask, true)\n\t\tif #names > 0 then\n\t\t\torder.group(names, \"stand_down\")\n\t\tend\n\tend,\n}\n"}}
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 60}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "inspect"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 60}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "inspect"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 60}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "inspect"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 60}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "inspect"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 60}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "inspect"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 60}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "inspect"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 60}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "inspect"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 60}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "inspect"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 60}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "inspect"}
+{"op": "control", "control": "select", "id": "watch2-b3"}
+{"op": "settle"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "control", "control": "select", "id": null}
+{"op": "advance", "frames": 1}
+{"op": "control", "control": "select_carrier", "id": "plot9.1"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "control", "control": "select", "id": null}
+{"op": "advance", "frames": 1}
