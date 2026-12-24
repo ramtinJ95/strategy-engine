@@ -39,6 +39,7 @@ void lua_rawset(lua_State*, int);
 void lua_rawseti(lua_State*, int, int);
 void lua_rawsetfield(lua_State*, int, const char*);
 int lua_rawgetfield(lua_State*, int, const char*);
+int lua_rawgeti(lua_State*, int, int);
 void lua_setreadonly(lua_State*, int, int);
 int lua_next(lua_State*, int);
 
@@ -156,18 +157,39 @@ const Value* push_all(lua_State* state, const Value* at) {
     return at;
 }
 
-// Every host function: its row is its upvalue.
+// What a host function takes: four values, and as many items as this in lists.
+constexpr int ARGS = 4;
+constexpr int ITEMS = 64;
+
+// Every host function: its row is its upvalue. A table is laid out as a LIST
+// of its items from 1 on. Their text stays valid, as the table holds them.
 int host(lua_State* state) {
     auto& call = *static_cast<Call*>(lua_getthreaddata(state));
     const auto row = size_t(lua_tonumberx(state, GLOBALS - 1, nullptr));
-    Value args[4];
+    Value args[ARGS + ITEMS];
     const int count = lua_gettop(state);
-    if (count > 4)
+    if (count > ARGS)
         luaL_errorL(state, "too many arguments");
-    for (int i = 0; i < count; ++i)
-        args[i] = peek(state, i + 1);
+    int used = 0;
+    for (int at = 1; at <= count; ++at) {
+        if (lua_type(state, at) != TTABLE) {
+            args[used++] = peek(state, at);
+            continue;
+        }
+        Value& list = args[used++];
+        list = {LIST, 0, nullptr, 0};
+        for (int i = 1; lua_rawgeti(state, at, i) != TNIL; ++i) {
+            // Room for the arguments that are still to come.
+            if (used == ITEMS + at)
+                luaL_errorL(state, "a list holds at most %d", ITEMS);
+            args[used++] = peek(state, -1);
+            list.number = i;
+            lua_settop(state, count);
+        }
+        lua_settop(state, count);
+    }
     size_t length = 0;
-    const Value* reply = call.answer(call.context, row, args, size_t(count), &call.fuel, &length);
+    const Value* reply = call.answer(call.context, row, args, size_t(used), &call.fuel, &length);
     charge(state, length - 1);
     push_all(state, reply);
     return 1;

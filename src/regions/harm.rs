@@ -15,14 +15,14 @@ use std::{
     time::Duration,
 };
 
-/// How many blows stay on record.
+/// How many blows stay on record, and all of the last tick with any.
 const LOG: usize = 64;
 /// How long after a part would not come down it is tried again, at first and
 /// at most.
 const RETRY: [u64; 2] = [30, 600];
 
 /// A part of a site by their names.
-type Part = (String, String);
+pub(super) type Part = (String, String);
 
 #[derive(Clone, Default)]
 pub(super) struct Harm {
@@ -113,6 +113,12 @@ impl Harm {
 
     pub fn blows(&self) -> &VecDeque<Blow> {
         &self.log
+    }
+
+    /// What is left of every part that was hit and stands.
+    pub fn left(&self) -> BTreeMap<Part, Condition> {
+        let left = self.parts.iter().map(|(at, (left, _))| (at.clone(), *left));
+        left.collect()
     }
 }
 
@@ -254,7 +260,8 @@ impl Cache {
                 (left, outcome)
             }
         };
-        if self.harm.log.len() == LOG {
+        // A rule still hears of all that landed on this tick.
+        if self.harm.log.len() >= LOG && self.harm.log[0].tick < tick {
             self.harm.log.pop_front();
         }
         self.harm.log.push_back(Blow {

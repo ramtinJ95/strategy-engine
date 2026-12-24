@@ -869,7 +869,7 @@ impl Site {
 
     /// Every part this site has when whole, and whether it still stands, but
     /// for those that would leave nothing: they are no part to a player.
-    fn parts(&self) -> Vec<(Part, &'static str, bool)> {
+    pub(crate) fn parts(&self) -> Vec<(Part, &'static str, bool)> {
         let Some(held) = self.held() else {
             return Vec::new();
         };

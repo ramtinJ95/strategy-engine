@@ -2177,6 +2177,76 @@ fn a_script_goes_on_without_who_fell_and_knows_who_ordered_a_strike() {
     assert!(s.cache.slot.refused().is_none() && s.cache.slot.failed().is_none());
 }
 
+/// The shipped script has strangers strike a palisade until it is down, hears
+/// the blow that broke it and sends them through by one order. A group order
+/// that one of them cannot follow names them and moves nobody, and the rest
+/// may still be ordered; any other refused order drops the lot.
+#[cfg(all(feature = "luau-dispatch", feature = "viewer"))]
+#[test]
+fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    bread_without(&mut s, []);
+    let raid = [[112., 0.], [112., 4.], [108., 2.]].map(|at| striker(&mut s, at));
+    let working = who(&mut s, 0);
+    let off = |s: &mut Stream| {
+        let t = s.cache.traffic().unwrap();
+        t.agents[t.seat(&working).unwrap()].off
+    };
+    let part = "ask.part('watch2-b3', 'stakes')";
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+        "return {{ version = 1, every = 60, tick = function(event, ask, order)
+            local no = order.group({{'{working}', 'stranger#77'}}, 'go', 134, -27)
+            if #no ~= 1 or no[1].person ~= 'stranger#77' or {part}.left ~= {part}.takes
+            then no.wrong() end
+            order.group({{'{}'}}, 'hold')
+        end }}",
+        raid[0]
+    )));
+    s.execute(Action::Step { ticks: 60 }).unwrap();
+    let given: Vec<_> = s.cache.orders().map(|o| o.order.told().to_vec()).collect();
+    assert_eq!(given.last().unwrap(), &raid[..1]);
+    assert!(s.cache.slot.refused().is_some() && !off(&mut s));
+
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+        "return {{ version = 1, every = 60, tick = function(event, ask, order)
+            order.group({{'{working}'}}, 'hold')
+            order.strike('{working}', 'watch2-b3', 'stakes')
+            for _, one in order.group({{'{working}'}}, 'hold') do one.wrong() end
+        end }}"
+    )));
+    s.execute(Action::Step { ticks: 60 }).unwrap();
+    assert!(
+        s.cache.slot.failed().is_none(),
+        "{:?}",
+        s.cache.slot.failed()
+    );
+    assert!(s.cache.slot.refused().is_some() && !off(&mut s));
+    assert_eq!(s.cache.orders().count(), given.len());
+
+    s.cache
+        .apply_rule(crate::dispatch::Draft::shipped("breach"));
+    let through = |t: &crate::traffic::Traffic| {
+        raid.iter().all(|id| {
+            let seat = t.seat(id).unwrap();
+            stands(t, seat) && t.agents[seat].at().unwrap().x > 120.
+        })
+    };
+    step_until(&mut s, through);
+    assert!(
+        s.cache.slot.failed().is_none(),
+        "{:?}",
+        s.cache.slot.failed()
+    );
+    let orders: Vec<_> = s.cache.orders().collect();
+    let last = orders.last().unwrap();
+    let Some(crate::script::News::Strike(news)) = last.by.map(|by| &by.on) else {
+        panic!("{last:?}");
+    };
+    assert_eq!(news.blow.outcome, crate::harm::Outcome::Breaks);
+    assert_eq!((news.blow.tick, last.order.told()), (last.tick, &raid[..]));
+}
+
 /// An aim that the player drops while a rule is being heard stays dropped. An
 /// order given meanwhile waits, and has no answer yet.
 #[cfg(all(feature = "luau-dispatch", feature = "viewer"))]

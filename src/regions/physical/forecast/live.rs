@@ -953,6 +953,9 @@ pub(in crate::regions) fn prepare(
     result
 }
 
+/// Why an order to several people without any is refused.
+const NOBODY: &str = "Choose somebody first";
+
 /// An order to several people on this copy of the delivery, or everyone who
 /// cannot follow it.
 fn group_order(
@@ -967,7 +970,7 @@ fn group_order(
         return Err("stale physical read".into());
     }
     if people.is_empty() {
-        return Err("Choose somebody first".into());
+        return Err(NOBODY.into());
     }
     let mut prepared = prepared.ok_or("start a supply trial first")?;
     let Trial::Traffic(t) = &mut prepared.trial else {

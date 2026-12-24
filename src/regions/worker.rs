@@ -96,6 +96,7 @@ pub(super) struct Hearing {
     pub now: crate::sightings::Moment,
     pub book: crate::sightings::Book,
     pub tellers: crate::script::Tellers,
+    pub harm: std::collections::BTreeMap<super::harm::Part, crate::harm::Condition>,
     pub asked: super::sight::Asked,
 }
 

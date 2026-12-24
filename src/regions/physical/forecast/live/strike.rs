@@ -15,6 +15,7 @@ use crate::{
     },
 };
 use glam::{DVec2, Vec3Swizzles};
+use std::num::NonZeroU32;
 
 /// How far off a plot a part of it may come down on somebody: what lies
 /// there too high to walk over, and half a body.
@@ -74,12 +75,28 @@ pub(in crate::regions::physical::forecast) enum Within {
 impl Map<'_> {
     /// A site or a prop as it is now.
     fn target(&mut self, id: &str) -> Result<Site, String> {
-        let found = if crate::dressing::is_prop(id) {
-            self.prop(id)?
+        self.find(id)?.ok_or_else(|| format!("there is no {id}"))
+    }
+
+    fn find(&mut self, id: &str) -> Result<Option<Site>, String> {
+        if crate::dressing::is_prop(id) {
+            self.prop(id)
         } else {
-            self.site(id)?
+            self.site(id)
+        }
+    }
+
+    /// How much harm a part takes when whole. None if it does not stand.
+    #[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+    pub(super) fn takes(&mut self, id: &str, part: &str) -> Result<Option<NonZeroU32>, String> {
+        let Some(site) = self.find(id)? else {
+            return Ok(None);
         };
-        found.ok_or_else(|| format!("there is no {id}"))
+        // Only what its kit names can ever have stood.
+        if !site.parts().iter().any(|(_, name, _)| *name == part) {
+            return Err(format!("{id} has no part {part}"));
+        }
+        Ok(site.takes(part))
     }
 
     /// Order somebody to strike a target, or to stop.

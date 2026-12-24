@@ -29,7 +29,9 @@ pub(super) enum Value<'a> {
     Text(&'a str),
     Flag(bool),
     Function,
-    /// A table, or text that is not UTF-8.
+    /// What a table has from 1 on.
+    List(&'a [Value<'a>]),
+    /// Text that is not UTF-8, or a table within one.
     Other,
 }
 
@@ -49,7 +51,7 @@ pub(super) enum Answer {
 impl From<Value<'_>> for Answer {
     fn from(value: Value<'_>) -> Self {
         match value {
-            Value::Nil | Value::Function | Value::Other => Self::Nil,
+            Value::Nil | Value::Function | Value::List(_) | Value::Other => Self::Nil,
             Value::Number(n) => Self::Number(n),
             Value::Flag(on) => Self::Flag(on),
             Value::Text(text) => Self::Text(text.into()),
@@ -93,7 +95,7 @@ impl Value<'_> {
             Self::Text(text) => (2, 0., text),
             Self::Flag(on) => (3, f64::from(u8::from(on)), ""),
             Self::Function => (4, 0., ""),
-            Self::Other => (5, 0., ""),
+            Self::List(_) | Self::Other => (5, 0., ""),
         };
         Raw {
             kind,
@@ -194,7 +196,8 @@ struct Context<'a, 'b> {
 
 /// # Safety
 /// vm.cpp calls it during `dispatch_call`, with the context of that call and
-/// `count` values from the script's stack. A panic here aborts.
+/// `count` values from the script's stack: up to four, and what the lists
+/// among them hold after each. A panic here aborts.
 unsafe extern "C" fn answer(
     context: *mut c_void,
     row: usize,
@@ -213,13 +216,26 @@ unsafe extern "C" fn answer(
         };
         (&mut *context.cast::<Context>(), args, &mut *fuel)
     };
-    let mut args = [Value::Nil; 4];
-    for (arg, raw) in args.iter_mut().zip(raw) {
-        // SAFETY: the text is on the script's stack until this returns.
-        *arg = unsafe { raw.value() };
+    // SAFETY: the text is on the script's stack until this returns.
+    let values: Vec<_> = raw.iter().map(|raw| unsafe { raw.value() }).collect();
+    let mut args: ArrayVec<Value<'_>, 4> = ArrayVec::new();
+    let mut at = 0;
+    while at < count && !args.is_full() {
+        let items = if raw[at].kind == 7 {
+            raw[at].number as usize
+        } else {
+            0
+        };
+        let held = &values[at + 1..][..items];
+        args.push(if raw[at].kind == 7 {
+            Value::List(held)
+        } else {
+            values[at]
+        });
+        at += 1 + items;
     }
     context.laid.clear();
-    context.last = (context.asked)(row, &args[..count.min(4)], fuel);
+    context.last = (context.asked)(row, &args, fuel);
     match &context.last {
         Ok(answer) => answer.lay(&mut context.laid),
         // Raises this reason in the script.

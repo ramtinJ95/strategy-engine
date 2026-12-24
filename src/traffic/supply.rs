@@ -221,7 +221,9 @@ impl Tryout {
         });
         let told = crate::script::Report::imagined(people).map(News::Sighting);
         let news = arrivals.chain(t.if_unmet().map(News::UnmetNeed));
-        for news in news.chain(told).chain([tick]) {
+        let struck = crate::script::Struck::imagined(people);
+        let struck = struck.into_iter().map(News::Strike);
+        for news in news.chain(struck).chain(told).chain([tick]) {
             // Only whether the script fails counts here, and a refused order
             // is no failure.
             let _refused = script.hear(&valley, &news, true)?;
