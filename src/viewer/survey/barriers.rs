@@ -812,7 +812,7 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
         "This wall has gaps · Remove it and draw it again"
     } else if has(" before taking it down") {
         "Reopen the gate first"
-    } else if has("no road connection from ") {
+    } else if has("no road connection from ") || has("no open way from ") {
         "A delivery needs this way"
     } else if has("is broken and cannot be laid again") {
         "The wall is broken here · Remove the broken piece first"

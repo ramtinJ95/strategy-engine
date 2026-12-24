@@ -507,6 +507,7 @@ impl<'a> Valley<'a> {
             trial: Trial::Traffic(copy.traffic.clone()),
             owners: land.owners.clone().into(),
             hired: None,
+            must: false,
         };
         let after = match order {
             Action::Duty { .. }
@@ -656,6 +657,7 @@ pub(super) fn hear(
             trial: Trial::Traffic(valley.traffic),
             owners: land.owners.into(),
             hired: None,
+            must: false,
         },
         slot,
         orders,
