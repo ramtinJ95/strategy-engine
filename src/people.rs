@@ -331,8 +331,9 @@ impl People {
 
     /// What everyone registered is called and what they are, also whoever
     /// is away by now: news of them, or that they told, outlasts their stay.
-    pub(crate) fn known_as(&self, id: &PersonId) -> Option<(&str, Kind)> {
-        self.0.get(id).map(|p| (p.name.as_str(), p.kind))
+    pub(crate) fn called(&self, id: &PersonId) -> Result<(&str, Kind), String> {
+        let known = self.0.get(id).map(|p| (p.name.as_str(), p.kind));
+        known.ok_or_else(|| format!("nobody is known as {id}"))
     }
 
     /// A name for someone new from `list`. The seed and their id say where

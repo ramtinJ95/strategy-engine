@@ -42,7 +42,19 @@ pub(super) enum Answer {
     Text(String),
     List(Vec<Answer>),
     /// Fields by name.
-    Record(Vec<(String, Answer)>),
+    Record(Vec<(&'static str, Answer)>),
+}
+
+/// What only a script can hold is nothing to the engine.
+impl From<Value<'_>> for Answer {
+    fn from(value: Value<'_>) -> Self {
+        match value {
+            Value::Nil | Value::Function | Value::Other => Self::Nil,
+            Value::Number(n) => Self::Number(n),
+            Value::Flag(on) => Self::Flag(on),
+            Value::Text(text) => Self::Text(text.into()),
+        }
+    }
 }
 
 impl Answer {
@@ -117,7 +129,6 @@ struct Call {
     fuel: u64,
     handler: *const c_char,
     facts: *const Raw,
-    fact_values: usize,
     hosts: *const Raw,
     questions: usize,
     orders: usize,
@@ -225,8 +236,8 @@ unsafe extern "C" fn answer(
 /// One call of a handler.
 pub(super) struct Ask<'a> {
     pub handler: &'a CStr,
-    /// The table it is given: names and values by turns.
-    pub facts: &'a [Value<'a>],
+    /// The table it is given.
+    pub facts: &'a Answer,
     /// The host functions it may use: the questions, then the orders. With
     /// neither it is given only the facts.
     pub questions: &'a [&'a str],
@@ -438,7 +449,8 @@ impl Vm {
         budget: &mut Budget,
         answer: &mut Asked<'_>,
     ) -> Result<Option<f64>, String> {
-        let facts: ArrayVec<Raw, 32> = ask.facts.iter().map(|v| v.raw()).collect();
+        let mut facts = Vec::new();
+        ask.facts.lay(&mut facts);
         let hosts: ArrayVec<Raw, 32> = (ask.questions.iter().chain(ask.orders))
             .map(|&name| Value::Text(name).raw())
             .collect();
@@ -465,7 +477,6 @@ impl Vm {
             fuel: budget.steps,
             handler,
             facts: facts.as_ptr(),
-            fact_values: facts.len(),
             hosts: hosts.as_ptr(),
             questions,
             orders,

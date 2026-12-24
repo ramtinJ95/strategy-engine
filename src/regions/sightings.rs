@@ -5,6 +5,7 @@
 use super::{Cache, sight::Asked};
 use crate::{
     At, PersonId, Trial,
+    script::Report,
     sightings::{Account, Book, Glimpse, Moment, Told, rules},
     traffic::walk::{Phase, Place},
 };
@@ -97,8 +98,8 @@ pub(super) struct Sightings {
     began: Option<Moment>,
     pub(super) book: Book,
     look: Option<Look>,
-    /// Nobody has looked or told yet on the tick it is now.
-    unnoticed: bool,
+    /// Nobody has looked yet on the tick it is now.
+    unlooked: bool,
     /// What was never told when the last delivery ended.
     lost: BTreeMap<PersonId, Account>,
     /// While a save is played back nobody looks: it holds what they saw.
@@ -199,8 +200,10 @@ impl Cache {
     }
 
     /// Let time pass: the time of day, the trial if there is one, and what
-    /// people see and tell meanwhile. Stops at a tick whose news a rule still
-    /// hears: what it orders comes before anybody looks or tells.
+    /// people see and tell meanwhile. After each tick, what is built through
+    /// stands. Then a rule hears the news, also what somebody just told, and
+    /// what it orders comes before anybody looks. Stops at a tick that still
+    /// waits for either.
     pub(super) fn pass(&mut self, ticks: u32) -> Result<(), String> {
         let goal = self.sightings.now.tick + u64::from(ticks);
         while self.sightings.now.tick < goal {
@@ -213,26 +216,23 @@ impl Cache {
                 Some(trial) => {
                     let before = trial.tick();
                     let result = match trial {
-                        Trial::Traffic(_) => self.play(ticks),
+                        Trial::Traffic(t) => self.slot.advance(t, before + u64::from(ticks)),
                         Trial::Solo(_) => {
                             let rule = &mut crate::traffic::Dispatcher::Native;
                             trial.advance(ticks, false, rule).map(drop)
                         }
                     };
-                    let trial = &self.prepared.as_ref().expect("the trial played").trial;
                     (trial.passed(before, ticks, result.is_err()), result)
                 }
             };
             self.environment.advance(passed);
             (self.sightings.now).pass(passed.into(), self.environment);
-            self.sightings.unnoticed = true;
             result?;
-            if self.awaited.is_some() {
-                return Ok(());
-            }
-            self.notice()?;
+            self.sightings.unlooked = true;
+            let told = self.tell()?;
+            self.unheard = Some(told);
         }
-        Ok(())
+        self.hear_out(self.patience).map(drop)
     }
 
     /// The next tick on which somebody may look or have something to tell.
@@ -251,11 +251,11 @@ impl Cache {
         goal.min(next).min(due.max(s.now.tick + 1))
     }
 
-    /// Take the look that is due, hear whoever came to tell, look again. Once
-    /// on each tick.
-    pub(super) fn notice(&mut self) -> Result<(), String> {
-        if !std::mem::take(&mut self.sightings.unnoticed) || self.sightings.asleep {
-            return Ok(());
+    /// Take the look that is due and hear whoever came to tell. No rule is at
+    /// the news of a tick now, so the look can read the land.
+    fn tell(&mut self) -> Result<Vec<Report>, String> {
+        if self.sightings.asleep {
+            return Ok(Vec::new());
         }
         let now = self.now();
         if self
@@ -274,7 +274,15 @@ impl Cache {
             }
             self.strike();
         }
-        self.hear(now);
+        self.hear(now)
+    }
+
+    /// Look, once on each tick that somebody may look on.
+    pub(super) fn look(&mut self) -> Result<(), String> {
+        if !std::mem::take(&mut self.sightings.unlooked) || self.sightings.asleep {
+            return Ok(());
+        }
+        let now = self.now();
         let rules = rules();
         if now.tick.is_multiple_of(rules.every) && self.sightings.look.is_none() {
             let ground = now.tick.is_multiple_of(rules.ground.every);
@@ -315,7 +323,7 @@ impl Cache {
     /// stays out on the ground still has it to tell.
     pub(super) fn gather(&mut self, delivery: bool) {
         let now = self.now();
-        (self.sightings.look, self.sightings.unnoticed) = (None, false);
+        (self.sightings.look, self.sightings.unlooked) = (None, false);
         self.sightings.began = delivery.then_some(now);
         let out = |id: &PersonId| self.people.get(id).is_some_and(|p| p.out.is_some());
         let (stay, lost): (_, BTreeMap<_, _>) = std::mem::take(&mut self.sightings.book.carried)
@@ -398,16 +406,43 @@ impl Cache {
         role.is_some_and(|role| role.entry().reports)
     }
 
-    /// Everyone with news who is where it is handed in tells it.
-    fn hear(&mut self, now: Moment) {
-        let there = |id: &&PersonId| self.door_of(id).is_some_and(|s| self.takes_reports(&s));
-        let told: Vec<_> = (self.sightings.book.carried.keys())
-            .filter(there)
-            .cloned()
-            .collect();
-        for by in &told {
-            self.sightings.book.hand_in(by, now);
+    /// Everyone with news who is where it is handed in tells it, by id. What
+    /// each told of people that the valley did not know.
+    fn hear(&mut self, now: Moment) -> Result<Vec<Report>, String> {
+        let there = |id: &PersonId| {
+            let site = self.door_of(id).filter(|site| self.takes_reports(site))?;
+            Some((id.clone(), site))
+        };
+        let carried = self.sightings.book.carried.keys();
+        let there: Vec<_> = carried.filter_map(there).collect();
+        let mut reports = Vec::new();
+        for (by, site) in there {
+            let news = self.sightings.book.hand_in(&by, now);
+            if news.is_empty() || !self.slot.listens() {
+                continue;
+            }
+            let mut people = (self.sightings.book.known).list(now, |id| self.people.called(id))?;
+            people.retain(|s| news.contains(&s.who));
+            reports.push(Report {
+                tick: self.trial_tick().unwrap_or(0),
+                minute: now.minute,
+                time: now.minutes(),
+                by,
+                site,
+                people,
+            });
         }
+        Ok(reports)
+    }
+
+    /// What someone has yet to tell, as their card says it.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn untold(
+        &self,
+        person: &PersonId,
+    ) -> Result<Option<crate::sightings::Untold>, String> {
+        let book = &self.sightings.book;
+        book.untold(person, self.now(), |id| self.people.called(id))
     }
 
     /// What the valley knows, or what one person has yet to tell.
@@ -433,10 +468,7 @@ impl Cache {
         Ok(Told {
             now,
             began: s.began,
-            sightings: account.list(now, |id| {
-                let known = self.people.known_as(id);
-                known.ok_or_else(|| format!("nobody is known as {id}"))
-            })?,
+            sightings: account.list(now, |id| self.people.called(id))?,
             squares: account.told_of(),
             square: account.square(),
             at: at.map(|at| account.ground_at(at.into(), now)),

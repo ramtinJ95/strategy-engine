@@ -11,6 +11,7 @@ use crate::{
     Camera, PersonId,
     environment::hour,
     regions::sightings::Territory,
+    script::News,
     sightings::{Moment, Sighting, rules},
 };
 use glam::{DVec2, Vec2, Vec3};
@@ -35,6 +36,8 @@ pub(super) struct Reports {
     pub shown: bool,
     /// When everyone the player has heard of was seen.
     heard: BTreeMap<PersonId, Moment>,
+    /// The last notice of news, and the news.
+    said: Option<(String, Vec<Sighting>)>,
 }
 
 /// Civil minutes as a player reads them.
@@ -76,6 +79,12 @@ impl Survey {
             name: self.carrier_called(&s.who),
             ..s
         }
+    }
+
+    /// Whoever was seen, in as few words as a notice has room for.
+    pub(super) fn seen(&self, people: &[Sighting]) -> String {
+        let people: Vec<_> = people.iter().map(|s| self.titled(s.clone())).collect();
+        who(&people)
     }
 
     /// The last known places, newest first, each of all who were seen there
@@ -124,16 +133,13 @@ impl Survey {
 
     /// What someone has seen and still has to tell, for their card.
     pub(super) fn untold(&self, person: &PersonId) -> Option<String> {
-        let told = self.live.cache.told(Some(person), None).ok()?;
-        if told.sightings.is_empty() && told.squares[0] == 0 {
-            return None;
-        }
-        let mut seen: Vec<_> = (told.sightings.iter().take(3))
+        let untold = self.live.cache.untold(person).ok()??;
+        let mut seen: Vec<_> = (untold.people.into_iter())
+            .map(|s| self.titled(s))
             .map(|s| format!("{} {}", s.name, ago(s.age_minutes)))
             .collect();
-        let more = told.sightings.len() - seen.len();
-        if more > 0 {
-            seen.push(format!("{more} more"));
+        if untold.more > 0 {
+            seen.push(format!("{} more", untold.more));
         }
         if seen.is_empty() {
             seen.push("Nobody".into());
@@ -152,16 +158,17 @@ impl Survey {
             return;
         };
         let mut news: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        for s in told.sightings.into_iter().filter(fresh) {
+        let told: Vec<_> = told.sightings.into_iter().filter(fresh).collect();
+        for s in told.iter().cloned() {
             news.entry(s.by_name.clone().unwrap_or("Someone".into()))
                 .or_default()
                 .push(self.titled(s));
         }
-        let told = news.iter().map(|(by, seen)| {
+        let lines = news.iter().map(|(by, seen)| {
             let (who, were) = (who(seen), were(seen));
             format!("{by} tells: {who} {were} seen {}", span(seen))
         });
-        let mut lines: Vec<_> = told.collect();
+        let mut lines: Vec<_> = lines.collect();
         let lost = self.live.cache.lost_news();
         if !lost.is_empty() {
             // They may well be home: a delivery ended before they told it.
@@ -172,8 +179,23 @@ impl Survey {
             ));
         }
         if !lines.is_empty() {
-            self.note(lines.join("\n"));
+            let note = lines.join("\n");
+            self.reports.said = Some((note.clone(), told));
+            self.note(note);
         }
+    }
+
+    /// The notice of the news that a script was at, if there was one.
+    pub(super) fn said(&self, on: &News) -> Option<&str> {
+        let News::Sighting(report) = on else {
+            return None;
+        };
+        let (note, told) = self.reports.said.as_ref()?;
+        let same = |s: &Sighting| {
+            let mut told = told.iter();
+            told.any(|t| (&t.who, t.reported) == (&s.who, s.reported))
+        };
+        report.people.iter().any(same).then_some(note)
     }
 
     /// Take what the valley knows as heard, as after a load.

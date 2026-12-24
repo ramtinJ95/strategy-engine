@@ -9,6 +9,7 @@ use super::{
 use crate::{
     Hit, PlacedSite, Support, Water,
     geometry::{Cast, contact_order},
+    sight::Tile,
     terrain::Lattice,
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
@@ -26,7 +27,7 @@ pub(crate) use forecast::live::{Doing, Valley};
 pub(super) use forecast::live::{
     Heard, RoadChange, SiteChange, Undo, Update, hear, prepare, stand,
 };
-pub(super) use forecast::{Folk, Request, Walks, probe_props, stands::tile};
+pub(super) use forecast::{Folk, Request, Walks, probe_props};
 #[cfg(test)]
 mod tests;
 
@@ -295,6 +296,8 @@ pub(super) struct Stats {
     pub forecast: forecast::Cost,
 }
 
+type Tiles = std::collections::BTreeMap<Key, Arc<Tile>>;
+
 pub(super) struct Simulation {
     side: i32,
     pub revision: i64,
@@ -308,6 +311,9 @@ pub(super) struct Simulation {
     tracts: Option<ground::Tracts>,
     /// Where there is no way in the published layout, as far as a rule asked.
     closed: Option<forecast::Closed>,
+    /// What stands on the ground of a layout and a save revision, for sight,
+    /// as far as anyone has looked.
+    tiles: Option<(Arc<super::Navigation>, i64, Tiles)>,
     /// How many searches for a way went through all the land they can reach.
     #[cfg(test)]
     floods: usize,
@@ -326,6 +332,7 @@ impl Simulation {
             ground: None,
             tracts: None,
             closed: None,
+            tiles: None,
             #[cfg(test)]
             floods: 0,
             laid: Arc::new(Laid {
@@ -399,6 +406,29 @@ impl Simulation {
             self.pages.back().unwrap()
         };
         Ok(page)
+    }
+
+    /// What stands on one region's ground, worked out once for a layout.
+    pub(super) fn tile(
+        &mut self,
+        store: &Store,
+        nav: &Arc<super::Navigation>,
+        revision: i64,
+        key: Key,
+    ) -> std::result::Result<Arc<Tile>, String> {
+        let same = |held: &&mut (Arc<_>, i64, _)| Arc::ptr_eq(&held.0, nav) && held.1 == revision;
+        if let Some((.., tiles)) = self.tiles.as_mut().filter(same) {
+            if let Some(tile) = tiles.get(&key) {
+                return Ok(tile.clone());
+            }
+        } else {
+            self.tiles = None;
+        }
+        let tile = Arc::new(forecast::stands::tile(self, store, nav, revision, key)?);
+        let new = || (nav.clone(), revision, Tiles::new());
+        let (.., tiles) = self.tiles.get_or_insert_with(new);
+        tiles.insert(key, tile.clone());
+        Ok(tile)
     }
 
     /// Where a wall's tower stands, and its plan. None if it does not.

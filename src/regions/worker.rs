@@ -4,7 +4,7 @@
 use super::{
     Change, Chunk, Key, Probe, Reading,
     physical::{Owners, Prepared, Request, Simulation, Stats},
-    sight::Watcher,
+    sight::{Asked, Ground, Watcher},
     storage::{Header, Store},
 };
 use crate::{render::RegionMeshes, sight::Tile};
@@ -73,25 +73,21 @@ enum Job {
 /// time, for which the queue keeps a place.
 pub(super) struct Stands(SyncSender<Job>);
 
+impl Ground for Stands {
+    fn tile(&mut self, key: Key, asked: &Asked) -> Result<Arc<Tile>, String> {
+        self.get(|tx| Job::Tile(key, asked.layout.clone(), asked.revision, tx))
+    }
+
+    fn tower(&mut self, id: &str, revision: i64) -> Result<Option<(DVec2, DVec2)>, String> {
+        self.get(|tx| Job::Tower(id.into(), revision, tx))
+    }
+}
+
 impl Stands {
     fn get<T>(&self, job: impl FnOnce(SyncSender<Result<T, String>>) -> Job) -> Result<T, String> {
         let (tx, rx) = mpsc::sync_channel(1);
         self.0.send(job(tx)).map_err(|e| e.to_string())?;
         rx.recv().map_err(|e| e.to_string())?
-    }
-
-    pub fn tile(
-        &self,
-        key: Key,
-        layout: &Arc<super::Navigation>,
-        revision: i64,
-    ) -> Result<Arc<Tile>, String> {
-        self.get(|tx| Job::Tile(key, layout.clone(), revision, tx))
-    }
-
-    /// Where a wall's tower stands, and its plan. None if it does not.
-    pub fn tower(&self, id: &str, revision: i64) -> Result<Option<(DVec2, DVec2)>, String> {
-        self.get(|tx| Job::Tower(id.into(), revision, tx))
     }
 }
 
@@ -103,8 +99,12 @@ pub(super) struct Hearing {
     pub slot: crate::script::Slot,
     pub prepared: Prepared,
     pub people: crate::people::People,
-    pub navigation: Arc<super::Navigation>,
-    pub revision: i64,
+    /// The valley's time, what it was told by then, and the layout and the
+    /// air that anybody looks at.
+    pub now: crate::sightings::Moment,
+    pub book: crate::sightings::Book,
+    pub tellers: crate::script::Tellers,
+    pub asked: super::sight::Asked,
 }
 
 pub(super) struct Worker {
@@ -255,25 +255,7 @@ impl Worker {
                             let _ = reply.send(update);
                         }
                         Some(Job::Hear(hearing, reply)) => {
-                            let Hearing {
-                                news,
-                                slot,
-                                prepared,
-                                people,
-                                navigation,
-                                revision,
-                            } = *hearing;
-                            let heard = super::physical::hear(
-                                &news,
-                                slot,
-                                prepared,
-                                &people,
-                                &mut sim,
-                                &store,
-                                &navigation,
-                                &header,
-                                revision,
-                            );
+                            let heard = super::physical::hear(*hearing, &mut sim, &store, &header);
                             let _ = reply.send(heard);
                         }
                         Some(Job::Load(key)) => {
@@ -292,8 +274,7 @@ impl Worker {
                             }
                         }
                         Some(Job::Tile(key, nav, revision, reply)) => {
-                            let tile = super::physical::tile(&mut sim, &store, &nav, revision, key);
-                            let _ = reply.send(tile.map(Arc::new));
+                            let _ = reply.send(sim.tile(&store, &nav, revision, key));
                         }
                         Some(Job::Tower(id, revision, reply)) => {
                             let _ = reply.send(sim.tower(&store, &id, revision));

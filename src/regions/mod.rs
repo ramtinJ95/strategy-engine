@@ -811,6 +811,17 @@ fn route_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
 }
 
 impl Action {
+    /// Whom an order is about: one person, a group, or nobody.
+    pub(crate) fn told(&self) -> &[PersonId] {
+        match self {
+            Self::Duty { resident, .. } | Self::Send { resident, .. } => {
+                std::slice::from_ref(resident)
+            }
+            Self::Group { people, .. } => people,
+            _ => &[],
+        }
+    }
+
     pub fn schema() -> schemars::Schema {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<NavigationReply>();
@@ -1196,8 +1207,8 @@ pub(crate) struct Cache {
     /// the news of it. It goes on from there with what comes back, and until
     /// then nothing changes it.
     awaited: Option<rules::Awaited>,
-    /// The minute of that tick, while the rule has not heard of it.
-    unheard: Option<u16>,
+    /// What was told on that tick, while the rule has not heard of it.
+    unheard: Option<Vec<crate::script::Report>>,
     /// What the clock put up, until whoever shows it has taken note.
     stood: Vec<Reply<'static>>,
     /// How long a step waits for that before it leaves the rest to a later
@@ -1497,11 +1508,15 @@ impl Cache {
 
     /// The census: everyone who lives or works here, by id.
     pub(crate) fn listing(&self) -> Result<Vec<Listed>, String> {
-        let seats: BTreeMap<_, _> = (self.walked().into_iter())
+        Self::census(&self.people, self.walked())
+    }
+
+    fn census(people: &People, walked: Option<&traffic::Traffic>) -> Result<Vec<Listed>, String> {
+        let seats: BTreeMap<_, _> = (walked.into_iter())
             .flat_map(|t| t.agents.iter().enumerate().map(move |(i, a)| (i, a, t)))
             .filter_map(|(i, a, t)| Some((a.person.as_ref()?, (t, i))))
             .collect();
-        (self.people.iter())
+        (people.iter())
             .map(|(id, person)| Self::listed(id, person, seats.get(id).copied()))
             .collect()
     }
@@ -2243,6 +2258,7 @@ impl Cache {
             traffic: Box::new(self.walked()?.clone()),
             people: self.people.clone(),
             navigation: self.worker.navigation.clone()?,
+            side: self.side,
         })
     }
 
