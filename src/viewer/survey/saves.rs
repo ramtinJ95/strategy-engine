@@ -156,13 +156,10 @@ impl Survey {
             Next::Saved(mut live, report) => {
                 live.clear_feedback();
                 live.cache.lay_base(renderer)?;
-                let rule = if self.live.cache.rule().source.is_some() {
-                    " · Crews follow the built-in rule"
-                } else {
-                    ""
-                };
+                let before = self.live.cache.rule();
                 self.show_live(*live);
                 self.began_from(label(&report.slot));
+                let rule = self.loaded_rule(&before);
                 self.playback.pause();
                 self.autoplay = false;
                 self.hovered = None;
@@ -194,7 +191,7 @@ impl Survey {
         } else {
             ui.horizontal(|ui| {
                 let save = ui.button("Save").clicked();
-                ui.colored_label(MUTED, "Keeps layout, delivery and time");
+                ui.colored_label(MUTED, "Keeps layout, delivery, rule and time");
                 save
             })
             .inner

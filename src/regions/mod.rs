@@ -652,6 +652,20 @@ pub enum Action {
         resident: PersonId,
         on: bool,
     },
+    /// Give somebody a job: a place where a good is made at a site, or without
+    /// one a seat among those who carry from it. They leave the work they have
+    /// as by `duty` and walk to the new one. The place has to be free, or of
+    /// somebody off the job whom `instead_of` names and who loses it.
+    Employ {
+        resident: PersonId,
+        site: String,
+        makes: Option<String>,
+        instead_of: Option<PersonId>,
+    },
+    /// The same with what the register knows of them. It is no command.
+    #[serde(skip)]
+    #[schemars(skip)]
+    Hire(Box<traffic::employ::Hire>),
     /// Send a carrier who is off the job to a place, where they wait beside
     /// the road until they are sent on or put back to work.
     Send {
@@ -784,7 +798,7 @@ pub enum Action {
         script: crate::Script,
     },
     /// Save this session under a name, over what the slot held: its clock,
-    /// layout edits and delivery, and the plan revision it runs on. The
+    /// layout edits, delivery and rule, and the plan revision it runs on. The
     /// package is not written. Requires --navigation.
     SaveSlot {
         slot: String,
@@ -845,6 +859,7 @@ impl Action {
     pub(crate) fn told(&self) -> &[PersonId] {
         match self {
             Self::Duty { resident, .. }
+            | Self::Employ { resident, .. }
             | Self::Send { resident, .. }
             | Self::Strike { resident, .. } => std::slice::from_ref(resident),
             Self::Group { people, .. } => people,
@@ -1008,6 +1023,12 @@ pub enum Reply<'a> {
         name: String,
         #[serde(flatten)]
         duty: traffic::recall::Duty,
+    },
+    Employed {
+        resident: PersonId,
+        name: String,
+        #[serde(flatten)]
+        employed: traffic::employ::Employed,
     },
     Send {
         resident: PersonId,
@@ -1304,8 +1325,9 @@ pub(crate) struct Cache {
 // The root of a save. What is made is the land under the package, the layout
 // as its edits were taken again, and the view.
 state!(over Cache {
-    kept: prepared, people, harm, played, parted, environment, sightings, edits;
-    made: worker, baked, navigation_enabled, slot, patience, saves, stood,
+    kept: prepared, people, harm, played, parted, environment, sightings, edits,
+        slot = Default::default();
+    made: worker, baked, navigation_enabled, patience, saves, stood,
         #[cfg(feature = "viewer")] overview, #[cfg(feature = "viewer")] reserved_ids,
         #[cfg(feature = "viewer")] spillway, window, side, revision, focus, pins, wanted,
         published, evicted, discarded, layout, #[cfg(feature = "viewer")] id, source, land,
@@ -1496,9 +1518,14 @@ impl Cache {
     /// Everyone, with those out on the ground as far as they have come.
     fn everyone(&self) -> People {
         let mut people = self.people.clone();
+        // A delivery has everyone who is out, until they are home.
+        let Some(t) = self.walked().filter(|t| t.supply.is_some()) else {
+            return people;
+        };
         for (id, ..) in self.people.out() {
-            if let Some(now) = self.walked().and_then(|t| t.out(id)) {
-                people.note(id, now);
+            match t.out(id) {
+                Some(now) => people.note(id, now),
+                None => people.went_home(id),
             }
         }
         people
@@ -1843,10 +1870,24 @@ impl Cache {
         }
         let requested = action.clone();
         let pending = match action {
+            Action::Employ {
+                resident,
+                site,
+                makes,
+                instead_of,
+            } => {
+                let hire = traffic::employ::Hire {
+                    who: self.known(resident)?,
+                    job: crate::people::Job { site, makes },
+                    instead_of: instead_of.map(|id| self.known(id)).transpose()?,
+                };
+                let hire = Action::Hire(Box::new(hire));
+                (self.worker).live(self.revision, hire, self.prepared.as_ref())
+            }
             Action::OrderWork { .. } => {
                 let mut prepared = self.prepared.clone();
                 if let Some(p) = &mut prepared {
-                    p.hired = Some(Box::new(self.people.clone()));
+                    p.hired = Some(Box::new(self.everyone()));
                 }
                 self.worker.live(self.revision, action, prepared.as_ref())
             }
@@ -1859,6 +1900,16 @@ impl Cache {
         }?;
         self.requested = Some(requested);
         Ok(pending)
+    }
+
+    /// What an order about somebody's work has to know of them.
+    fn known(&self, id: PersonId) -> Result<traffic::employ::Known, String> {
+        let person = (self.people.get(&id)).ok_or_else(|| format!("nobody here is {id}"))?;
+        Ok(traffic::employ::Known {
+            kind: person.kind,
+            home: person.home.clone(),
+            id,
+        })
     }
 
     /// Both the CLI barrier and viewer poll publish a complete snapshot. None
@@ -1892,6 +1943,34 @@ impl Cache {
                     name: self.name(&resident).expect("a carrier").into(),
                     resident,
                     sent,
+                }
+            }
+            physical::Update::Employed(p, employed) => {
+                self.prepared = Some(p);
+                self.ordered(&action);
+                let Action::Employ {
+                    resident,
+                    site,
+                    makes,
+                    ..
+                } = action
+                else {
+                    unreachable!("the answer to an order about work")
+                };
+                // Whoever fell keeps the name of the work they had.
+                let loses = (employed.instead_of.as_ref())
+                    .filter(|id| self.people.get(id).is_some_and(|p| !p.fallen()));
+                if let Some(id) = loses {
+                    let out = self.walked().and_then(|t| t.out(id));
+                    self.people.let_go(id, out);
+                }
+                let job = crate::people::Job { site, makes };
+                self.people.employ(&resident, job);
+                self.edits.iter_mut().for_each(|(_, m)| m.forget_work());
+                Reply::Employed {
+                    name: self.name(&resident).expect("somebody here").into(),
+                    resident,
+                    employed,
                 }
             }
             physical::Update::Ordered(p, taken) => {
@@ -2309,18 +2388,29 @@ impl Cache {
     /// next delivery. The one way a session's rule changes.
     pub(crate) fn apply_rule(&mut self, rule: traffic::Dispatcher) -> crate::Rule {
         let now = self.trial_tick();
-        if self.slot.apply(rule, now)
-            && let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial)
-        {
-            t.rule_changed();
+        if self.slot.apply(rule, now) {
+            self.rule_changed();
         }
         self.rule()
+    }
+
+    fn rule_changed(&mut self) {
+        if let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) {
+            t.rule_changed();
+        }
+    }
+
+    /// The scripts of a loaded save that were refused, until another rule is
+    /// applied.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn rules_unfit(&self) -> &[crate::script::Unfit] {
+        self.slot.unfit()
     }
 
     /// The last script that failed, until another rule is applied or a
     /// delivery starts.
     #[cfg(feature = "viewer")]
-    pub(crate) fn rule_failed(&self) -> Option<&crate::script::Failure> {
+    pub(crate) fn rule_failed(&self) -> Option<&crate::script::Failed> {
         self.slot.failed()
     }
 
@@ -2520,7 +2610,7 @@ impl Cache {
                 }
             }
             Action::Inspect {} => {}
-            Action::Follow { .. } | Action::StandClear { .. } => {
+            Action::Follow { .. } | Action::StandClear { .. } | Action::Hire(_) => {
                 return Err("nobody can order this".into());
             }
             Action::Forecast(request) => {
@@ -2569,6 +2659,7 @@ impl Cache {
             | Action::Break { .. }
             | Action::Repair { .. }
             | Action::Duty { .. }
+            | Action::Employ { .. }
             | Action::Send { .. }
             | Action::Strike { .. }
             | Action::Group { .. }

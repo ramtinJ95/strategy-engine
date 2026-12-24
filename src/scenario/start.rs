@@ -22,8 +22,7 @@ impl Start {
         })
     }
 
-    /// The valley that comes with the game. It has no script while a save
-    /// has no place for one: every save there would be refused.
+    /// The valley that comes with the game. It starts on the built-in rule.
     pub fn bundled() -> Result<Self, String> {
         let plan = serde_json::from_str(include_str!("../../scenes/river.jsonl"))
             .map_err(|e| format!("bundled river: {e}"))?;
@@ -57,12 +56,7 @@ impl Scenario {
                 if published.digest != here.digest {
                     return Err(format!("{RULES} has changed since it was published"));
                 }
-                if published.api != here.api {
-                    return Err(refused(format!(
-                        "written for version {} of the rules, and this is version {}",
-                        published.api, here.api
-                    )));
-                }
+                crate::script::same_api(published.api).map_err(refused)?;
             }
         }
         let start = Start::checked(revision, &plan, script)?;

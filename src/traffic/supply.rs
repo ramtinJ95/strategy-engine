@@ -177,8 +177,8 @@ pub(crate) enum Bound {
 /// Why a rule's decision did not stand.
 pub(crate) type Reason = std::borrow::Cow<'static, str>;
 
-/// A rule lives on its session, never in cloneable traffic, a save, or the
-/// worker pool. Only the serial decision loop borrows it.
+/// A rule lives on its session, never in cloneable traffic or the worker
+/// pool. Only the serial decision loop borrows it.
 #[derive(Default)]
 pub(crate) enum Dispatcher {
     #[default]
@@ -962,7 +962,7 @@ impl Traffic {
 
     /// Another rule decides from the next tick on. A crew a script left idle
     /// is asked again. The built-in rule leaves none, and a delivery only it
-    /// decided stays as it was: a save plays it back without this moment.
+    /// decided stays as it was.
     pub(crate) fn rule_changed(&mut self) {
         if let Some(board) = self.supply.as_mut().filter(|board| board.scripted) {
             board.wake = true;
@@ -1324,12 +1324,21 @@ impl Supply {
         self.stock.iter().find(bin).map(|s| s.units)
     }
 
+    /// Whether more can be ordered on a request. Work has all that it needs on
+    /// order from the start, and a load that is lost is brought again: more
+    /// would still be on the way when the work is done.
+    pub(crate) fn takes_more(&self, request: usize) -> bool {
+        let work = self.works.iter().any(|b| b.requests.contains(&request));
+        !work && self.requests.get(request).is_some_and(|r| !r.closed)
+    }
+
     pub(crate) fn reorder(&mut self, request: usize, units: u32) -> Result<(), String> {
         if units == 0 {
             return Err("reorder needs positive units".into());
         }
+        let takes_more = self.takes_more(request);
         let r = self.requests.get_mut(request).ok_or("unknown request")?;
-        if r.closed {
+        if !takes_more {
             return Err(format!("{} takes no more orders", r.demand.to));
         }
         r.demand.units = r

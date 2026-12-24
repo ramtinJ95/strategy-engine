@@ -519,17 +519,15 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
     ] {
         driver.frame(act(line)).unwrap();
     }
-    // The save has no place for a script, and keeps the clock without one.
+    // The save is written with a script in force, and keeps the clock.
     let save = r#"{"op":"control","control":"save","slot":"slot1"}"#;
     let built_in = r#"{"op":"control","control":"apply_script","script":"built_in"}"#;
     if let crate::viewer::Mode::Survey(s) = &mut driver.viewer.mode {
         let script = crate::dispatch::Draft::shipped("one_carrier");
         s.live.cache.apply_rule(script);
     }
-    let refused = driver.frame(act(save)).unwrap().view.editor_error;
-    assert!(refused.is_some_and(|why| why.contains("script")));
-    driver.frame(act(built_in)).unwrap();
-    driver.frame(act(save)).unwrap();
+    let f = driver.frame(act(save)).unwrap();
+    assert!(f.view.editor_error.is_none());
     let clock = |driver: &Driver| driver.viewer.mode.shown().environment();
     let saved = clock(&driver);
     assert!(saved.progresses());
@@ -2196,6 +2194,48 @@ fn live_mill_waits_for_its_miller_and_goes_on_with_them() {
         }
     }
     assert_eq!(shot, 3);
+}
+
+#[test]
+#[ignore = "the mill and the bakery of the default valley change hands; requires a wgpu adapter"]
+fn live_work_is_given_to_somebody_else_and_goes_on() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shot, mut census) = (0, Vec::new());
+    for line in include_str!("../../../tests/traces/live-another-job.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none() || census.len() == 1, "{line}");
+        if let Some(people) = &f.view.people {
+            // Neither a stranger as miller nor a third carrier at the Store.
+            assert_eq!(f.view.refusal.is_some(), census.len() == 1, "{line}");
+            census.push(people.clone());
+        }
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let short = f.view.labels.iter().any(|l| l.0.contains("carrier short"));
+        let left = |who: &str| (f.view.left_work.iter()).any(|l| l.resident.to_string() == who);
+        let works = |job: usize| {
+            let board = f.traffic.unwrap().supply.as_ref().unwrap();
+            board.production[job].due().is_some()
+        };
+        match shot {
+            1 => assert!(!short && f.view.left_work.is_empty()),
+            2 => assert!(works(0) && short && left("plot5.1") && left("plot12.1")),
+            3 => assert!(!short && !works(1)),
+            4 => assert!(!short && works(1) && left("plot5.2")),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!((shot, census.len()), (4, 3));
+    assert!(census[0] == census[1]);
+    let job = |who: &str| {
+        let p = census[2].iter().find(|p| p.id.to_string() == who).unwrap();
+        (p.work.as_deref(), p.makes.as_deref())
+    };
+    assert_eq!(job("plot12.1"), (Some("plot2"), Some("flour")));
+    assert_eq!(job("plot5.1"), (Some("plot1"), None));
+    assert_eq!(job("plot6.1"), (Some("plot3"), Some("bread")));
 }
 
 /// Two buildings placed by hand: a second mill, and a workshop that only

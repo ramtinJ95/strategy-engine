@@ -1086,13 +1086,25 @@ impl Traffic {
             if home == *site {
                 continue;
             }
-            let ends = [home, site.clone()].map(End::Door);
-            let way = (self.way_for(id, &ends[0], &ends[1], ways))
+            let walk = (self.between_doors(a.kind, id, [home, site.clone()], ways))
                 .map_err(|why| format!("{who} cannot come to work: {why}"))?;
-            self.agents[id].walk = Some(Box::new(Walk::new(Phase::Waits, ends, way, self.tick)));
+            self.agents[id].walk = Some(Box::new(walk));
         }
         self.settle_roads();
         Ok(())
+    }
+
+    /// Someone about to walk from one house to another.
+    pub(super) fn between_doors(
+        &self,
+        kind: Kind,
+        id: usize,
+        houses: [String; 2],
+        ways: &mut impl Ways,
+    ) -> Result<Walk, String> {
+        let ends = houses.map(End::Door);
+        let way = self.way_of(kind, id, [&ends[0], &ends[1]], ways)?;
+        Ok(Walk::new(Phase::Waits, ends, way, self.tick))
     }
 
     /// Someone taken off the job on the way to it stays by the road where

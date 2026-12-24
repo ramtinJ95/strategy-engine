@@ -231,6 +231,7 @@ impl Traffic {
             workers_last_tick: _,
             task_workers_last_tick: _,
             strikes,
+            handed,
         } = self;
 
         let mut clock = Section::new("clock");
@@ -264,6 +265,7 @@ impl Traffic {
             strike: _,
             ready: _,
             fallen: _,
+            moves: _,
         } in agents
         {
             // Whoever has none is out alone: `loose.v1` tells.
@@ -341,6 +343,19 @@ impl Traffic {
             "group.v1".feed(&mut residents);
             for agent in agents {
                 agent.called.as_deref().feed(&mut residents);
+            }
+        }
+        // Optional: nobody ever changed jobs.
+        if !handed.kept.is_empty() || agents.iter().any(|a| a.moves.is_some()) {
+            "job.v1".feed(&mut residents);
+            for agent in agents {
+                agent.moves.feed(&mut residents);
+            }
+            handed.dropped.feed(&mut residents);
+            for old in &handed.kept {
+                old.tick.feed(&mut residents);
+                old.seat.feed(&mut residents);
+                old.who.feed(&mut residents);
             }
         }
 

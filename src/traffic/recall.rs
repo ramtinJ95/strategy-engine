@@ -370,7 +370,10 @@ impl Traffic {
         {
             return Vec::new();
         }
-        away
+        // A free place waits for whoever comes to it.
+        (away.into_iter())
+            .map(|seat| self.comer(seat).unwrap_or(seat))
+            .collect()
     }
 
     /// The process someone has their work at, if they do not carry.
