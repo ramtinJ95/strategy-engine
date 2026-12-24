@@ -31,6 +31,11 @@ pub(in crate::viewer) struct Refused {
 #[derive(Serialize)]
 pub(in crate::viewer) struct State<'a> {
     running: Rule,
+    /// What this game was started on, with the rule that was in force then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    began: Option<&'a super::game::Began>,
+    /// Whether the running rule is that one.
+    from_revision: bool,
     /// Whether a script is being checked.
     checking: bool,
     /// How long the running script has been at the news of this tick. The
@@ -84,8 +89,18 @@ impl Default for Scripts {
     }
 }
 
+impl Scripts {
+    /// The player's text for another game, where nothing was applied yet.
+    pub fn keep_text(&mut self) -> Self {
+        Self {
+            text: std::mem::take(&mut self.text),
+            ..Self::default()
+        }
+    }
+}
+
 /// A script's name as the panel shows it.
-fn label(name: &str) -> &str {
+pub(super) fn label(name: &str) -> &str {
     match name {
         "built_in" => "Built-in rule",
         "full_loads" => "Full loads",
@@ -126,6 +141,8 @@ impl Survey {
     pub fn script_state(&self) -> State<'_> {
         State {
             running: self.live.cache.rule(),
+            began: self.began.as_ref(),
+            from_revision: self.on_first_rule(),
             checking: self.scripts.checking.is_some(),
             hearing_ms: (self.live.cache.hearing_for()).map(|t| t.as_millis() as u64),
             orders: {
@@ -345,6 +362,9 @@ impl Survey {
             Some(tick) => format!("Running: {} · since tick {tick}", label(&running.name)),
             None => format!("Running: {}", label(&running.name)),
         });
+        if let Some(origin) = self.rule_origin() {
+            ui.colored_label(MUTED, origin);
+        }
         ui.separator();
         ui.horizontal(|ui| {
             for (name, text) in script::LIBRARY {

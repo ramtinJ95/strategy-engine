@@ -25,6 +25,7 @@ pub(super) enum Ask {
     Start,
     Replace,
     Load,
+    NewGame,
 }
 
 impl Hud {
@@ -692,7 +693,10 @@ impl Survey {
                             ui.ctx()
                                 .request_discard("the script replaces the scenario drawer");
                         }
-                        ui.add_enabled_ui(!self.busy(), |ui| self.save_controls(ui));
+                        ui.add_enabled_ui(!self.busy(), |ui| {
+                            self.save_controls(ui);
+                            self.game_controls(ui);
+                        });
                         if let Some(error) = &self.live.error {
                             ui.colored_label(GOLD, self.with_names(error));
                         }

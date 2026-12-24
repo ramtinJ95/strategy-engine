@@ -35,6 +35,8 @@ use glam::DVec2;
 pub use navigation::Navigation;
 pub use physical::{CrossingStream, Forecast, Impact, Probe, Reading, import_crossing};
 pub(crate) use physical::{Doing, Valley};
+#[cfg(feature = "viewer")]
+pub(crate) use saves::Retake;
 pub use saves::SlotReport;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

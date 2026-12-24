@@ -2,6 +2,7 @@
 //! existing device and texture; the grid shows residency, not a second map.
 mod barriers;
 mod carriers;
+mod game;
 mod hud;
 pub(super) use hud::waiting;
 pub(super) use needs::Unmet;
@@ -33,8 +34,10 @@ use crate::{
     environment::Key,
     regions::{
         Action, Cache,
+        identity::valley::{Lease, Place},
         view::{Live, Status},
     },
+    scenario::Start,
     traffic::{Crew, Demand, Stock, SupplyPlan},
 };
 use egui::Color32;
@@ -226,6 +229,9 @@ impl Stage for Survey {
     fn load(&mut self, slot: &str) -> Result<(), String> {
         Survey::load(self, slot)
     }
+    fn new_game(&mut self, revision: Option<String>) -> Result<(), String> {
+        Survey::new_game(self, revision)
+    }
     fn set_speed(&mut self, rate: u32) -> Result<(), String> {
         if let Some(why) = self.live.locked {
             return Err(why.into());
@@ -372,8 +378,12 @@ pub(super) struct Survey {
     valley: Option<land::Valley>,
     saves: saves::Saves,
     scripts: script::Scripts,
+    /// What this game was started on, in the live valley.
+    began: Option<game::Began>,
+    /// The revision the Scenario panel would start a new game on.
+    chosen: Option<String>,
     // Drop after Live has joined the region worker.
-    _lease: Option<crate::regions::identity::valley::Lease>,
+    lease: Option<Lease>,
     pub playback: Playback,
     title: String,
     hud: hud::Hud,
@@ -426,33 +436,10 @@ pub(super) struct Survey {
 
 impl Survey {
     pub fn valley(renderer: &Renderer, host: super::scenes::Host) -> Result<Self, String> {
-        let crate::Command::Generate { recipe } =
-            serde_json::from_str(include_str!("../../scenes/river.jsonl"))
-                .map_err(|e| format!("bundled river: {e}"))?
-        else {
-            return Err("bundled river requires a generate command".into());
-        };
-        let (cache, lease) = crate::regions::identity::valley::open(
-            host.cache_root()?,
-            host.save_root()?,
-            recipe,
-            renderer,
-        )?;
-        let mut survey = Self::from_cache(cache, "Riverside Valley".into());
-        survey._lease = Some(lease);
-        survey.live.execute(Action::StartWork {})?;
-        survey.stage(std::time::Instant::now() + std::time::Duration::from_secs(10))?;
-        if let Some(error) = survey.live.error.take() {
-            return Err(error);
-        }
-        survey.live.execute(Action::SetDayLength {
-            minutes: Some(crate::Environment::DAY_LENGTH),
-        })?;
-        let sky = &mut survey.live.cache.environment;
-        sky.set_weather(Some(crate::Weather::following("afternoon shower")?));
-        // Dispatch before the first focus so actor pins participate in it.
-        survey.live.execute(Action::Step { ticks: 1 })?;
-        survey.autoplay = true;
+        let saves = host.save_root()?;
+        let revisions = saves.as_ref().map(|dir| dir.with_file_name("revisions"));
+        let place = Place::new(host.cache_root()?, saves, revisions)?;
+        let mut survey = game::Game::new(&place, Start::bundled()?)?.open(renderer)?;
         survey.patience = host.patience();
         Ok(survey)
     }
@@ -488,7 +475,10 @@ impl Survey {
     }
 
     fn from_cache(cache: Cache, title: String) -> Self {
-        let live = Live::new(cache);
+        Self::from_live(Live::new(cache), title)
+    }
+
+    fn from_live(live: Live, title: String) -> Self {
         let valley = land::Valley::new(&live);
         let entrances = live.entrances();
         let mut navigation = Navigation::survey(&live, entrances.len() >= 2);
@@ -502,7 +492,9 @@ impl Survey {
             valley,
             saves: Default::default(),
             scripts: Default::default(),
-            _lease: None,
+            began: None,
+            chosen: None,
+            lease: None,
             playback: Playback::default(),
             title,
             hud: hud::Hud::default(),

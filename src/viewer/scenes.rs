@@ -193,7 +193,7 @@ impl Viewer {
             return Err("wait for the scene to open, or cancel it".into());
         }
         if self.loading().is_some() {
-            return Err("a save is loading: wait for it, or cancel it".into());
+            return Err("another valley is loading: wait for it, or cancel it".into());
         }
         Ok(())
     }
