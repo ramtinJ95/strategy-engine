@@ -1599,6 +1599,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     assert!(lies(&mut s) < with, "the house had nothing in it");
     let undone = whole(&mut s);
     play(&mut s, &[json!({"op":"save_slot","slot":"undone"})]);
+    drop(s);
     let mut s = open();
     play(&mut s, &[json!({"op":"load_slot","slot":"undone"})]);
     same_whole("undone", &whole(&mut s)[..3], &undone[..3]);
