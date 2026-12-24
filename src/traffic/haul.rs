@@ -8,7 +8,7 @@ use super::{
     custody::Ticket,
     strike::Fallen,
     supply::Supply,
-    walk::{Outcome, Phase, Place, Walk, Ways},
+    walk::{Outcome, Phase, Place, Ways},
 };
 use crate::{people::PersonId, state::state};
 use glam::{DVec3, Vec3Swizzles};
@@ -284,7 +284,7 @@ impl Traffic {
             return None;
         }
         // Indoors it is as far as from the door.
-        let door = |walk: &Walk| {
+        let door = |walk: &super::walk::Walk| {
             let line = &walk.way.leg.forecast.points;
             match walk.phase {
                 Phase::Waits => line.first().copied(),
