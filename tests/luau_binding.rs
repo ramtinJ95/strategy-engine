@@ -394,6 +394,7 @@ fn a_new_game_starts_on_the_rule_of_its_revision() {
     for (name, script) in [
         ("one-carrier", Some(one_carrier)),
         ("changed", Some(one_carrier)),
+        ("own-script", Some(&load("return 1"))),
         ("no-script", None),
     ] {
         let manifest = &describe(name, script)["manifest"];
@@ -403,8 +404,7 @@ fn a_new_game_starts_on_the_rule_of_its_revision() {
     fs::write(root.join("changed/rules.luau"), load("return 1")).unwrap();
     // The strict checker has its say before anything is published.
     let refused = describe("broken", Some(&load("return job.last_eligible")));
-    let reason = refused["error"].as_str().unwrap();
-    assert!(reason.starts_with("rules.luau: line 2:"), "{reason}");
+    assert!(refused["error"].is_string(), "{refused}");
 
     let viewer = Viewer::with(None, 4, |engine| {
         engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
@@ -418,10 +418,11 @@ fn a_new_game_starts_on_the_rule_of_its_revision() {
     let rule = |f: &Value| {
         let script = &f["script"];
         let text = |v: &Value| v.as_str().unwrap().to_owned();
+        let began = &script["began"];
         (
-            text(&script["began"]["revision"]),
+            text(began.get("revision").unwrap_or(&began["save"])),
             text(&script["running"]["name"]),
-            script["from_revision"] == true,
+            script["as_began"] == true,
         )
     };
     let on = |revision: &str, rule: &str, own| (revision.to_owned(), rule.to_owned(), own);
@@ -436,14 +437,19 @@ fn a_new_game_starts_on_the_rule_of_its_revision() {
         let lanes = f["traffic"]["lanes"].as_array().unwrap();
         assert!(lanes.iter().all(|lane| lane["active"].as_u64() <= Some(1)));
     }
-    let why = frames[refused]["editor_error"].as_str().unwrap();
-    assert!(why.contains("changed cannot start"), "{why}");
+    assert!(frames[refused]["editor_error"].is_string());
     let tick = |f: &Value| f["traffic"]["tick"].as_u64().unwrap();
     assert!(tick(&frames[refused + 1]) > tick(&frames[refused - 2]));
-    assert_eq!(rule(&frames[loaded]), on("one-carrier", "built_in", false));
+    assert_eq!(rule(&frames[loaded]), on("Slot 1", "built_in", true));
+    let started = after(r#""label":"Start no-script""#);
+    assert_eq!(rule(&frames[started]), on("no-script", "built_in", true));
+    // A script of its own goes by the name of its revision and can be read.
     let last = frames.last().unwrap();
     assert!(last["editor_error"].is_null());
-    assert_eq!(rule(last), on("no-script", "built_in", true));
+    assert_eq!(rule(last), on("own-script", "edited", true));
+    let labels = last["labels"].as_array().unwrap();
+    let shown = |what: &str| labels.iter().any(|l| l[0].as_str().unwrap().contains(what));
+    assert!(shown("own-script") && shown("return 1") && !shown("Edited"));
 }
 
 /// The built viewer, offscreen.

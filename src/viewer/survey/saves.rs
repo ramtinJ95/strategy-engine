@@ -164,6 +164,7 @@ impl Survey {
                     ""
                 };
                 self.show_live(*live);
+                self.began_from(label(&report.slot));
                 self.playback.pause();
                 self.autoplay = false;
                 self.hovered = None;

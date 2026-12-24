@@ -1651,21 +1651,23 @@ checker, so a script that fails it is not published:
 ```sh
 export STRATEGY_DRIVE_CACHE=$(mktemp -d)
 root=$STRATEGY_DRIVE_CACHE/strategy-engine/revisions
-for name in one-carrier changed no-script; do
+for name in one-carrier changed no-script own-script; do
   mkdir -p "$root/$name"
   cp scenes/river.jsonl "$root/$name/plan.jsonl"
   [ $name = no-script ] || cp assets/scripts/one-carrier.luau "$root/$name/rules.luau"
+  [ $name != own-script ] || echo '-- of its own' >> "$root/$name/rules.luau"
   echo "{\"op\":\"describe_scenario\",\"revision\":\"$name\"}" | "$bin" --scenario "$root" |
     jq -e .manifest > "$root/$name/manifest.json"
 done
 echo '-- edited later' >> "$root/changed/rules.luau"
 STRATEGY_DRIVE_HZ=4 "$bin" --drive < tests/traces/live-revision.jsonl > target/live-revision.jsonl
-jq -c '[.traffic.tick, .script.began.revision, .script.running.name, .script.from_revision, .editor_error]' target/live-revision.jsonl | uniq
+jq -c '[.traffic.tick, .script.began, .script.running.name, .script.as_began, .editor_error]' target/live-revision.jsonl | uniq
 ```
 
 In the viewer: **Scenario**, **New game**, a revision, **Start new game…**. It
 asks first: the valley being played is left, and what was not saved of it is
-lost. As a control: `{"op":"control","control":"new_game","revision":"one-carrier"}`,
+lost. The script panel names the rule in force and what it came from: the
+revision, or the save that was loaded. As a control: `{"op":"control","control":"new_game","revision":"one-carrier"}`,
 with null for the valley that comes with the game. The new game is built
 beside the running one, which goes on if a check fails. The viewer looks for
 revisions in `strategy-engine/revisions` under the user data directory, beside

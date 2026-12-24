@@ -27,3 +27,7 @@
 {"op":"control","control":"drawer","panel":"script"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"control","control":"new_game","revision":"own-script"}
+{"op":"settle"}
+{"op":"advance","frames":30}
+{"op":"capture"}

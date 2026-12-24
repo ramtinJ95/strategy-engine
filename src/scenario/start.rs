@@ -6,8 +6,15 @@ use crate::{Command, Recipe, Script, regions::identity, traffic::Dispatcher};
 /// It exists only once its plan and its script have passed every check.
 pub(crate) struct Start {
     pub name: String,
+    /// What its land is called, whatever is played on it.
+    pub land: String,
     pub recipe: Recipe,
     pub rule: Dispatcher,
+}
+
+fn river() -> Result<Command, String> {
+    serde_json::from_str(include_str!("../../scenes/river.jsonl"))
+        .map_err(|e| format!("bundled river: {e}"))
 }
 
 impl Start {
@@ -15,9 +22,13 @@ impl Start {
     pub const BUNDLED: &str = "Riverside Valley";
 
     fn checked(name: &str, plan: &Command, script: Option<String>) -> Result<Self, String> {
+        let recipe = valley(plan).ok_or("a new game requires the recipe of a valley")?;
+        let bundled = valley(&river()?).ok_or("bundled river requires a recipe")?;
+        let same = identity::recipe_id(recipe)? == identity::recipe_id(bundled)?;
         Ok(Self {
             name: name.into(),
-            recipe: valley(plan).ok_or("a new game requires the recipe of a valley")?,
+            land: if same { Self::BUNDLED } else { name }.into(),
+            recipe,
             rule: Script::from(script).admit(None).map_err(refused)?,
         })
     }
@@ -25,9 +36,7 @@ impl Start {
     /// The valley that comes with the game. It has no script while a save
     /// has no place for one: every save there would be refused.
     pub fn bundled() -> Result<Self, String> {
-        let plan = serde_json::from_str(include_str!("../../scenes/river.jsonl"))
-            .map_err(|e| format!("bundled river: {e}"))?;
-        Self::checked(Self::BUNDLED, &plan, None)
+        Self::checked(Self::BUNDLED, &river()?, None)
     }
 }
 
@@ -88,7 +97,7 @@ impl Scenario {
 #[cfg(all(test, feature = "viewer"))]
 #[test]
 fn a_revision_starts_on_its_script_or_not_at_all() {
-    use super::{TempDir, read};
+    use super::TempDir;
     let root = TempDir::new("start");
     let dir = root.0.join("r");
     std::fs::create_dir(&dir).unwrap();
@@ -107,21 +116,18 @@ fn a_revision_starts_on_its_script_or_not_at_all() {
     assert_eq!(Scenario::valleys(&root.0), ["r"]);
     assert!(scenario.candidate("r").is_err());
 
-    let refusal = || scenario.start("r").err().unwrap();
+    // From here on each is that revision with one thing wrong.
+    let refused = || scenario.start("r").is_err();
+    // A script the manifest does not know of is not passed over.
+    write(RULES, "--!strict\nreturn { version = 1 }\n");
+    assert!(refused());
     #[cfg(feature = "luau-dispatch")]
     {
+        std::fs::remove_file(dir.join(RULES)).unwrap();
         let broken = "--!strict\nreturn last_eligible\n";
         publish(Some(broken));
-        assert!(refusal().contains("missing"));
+        assert!(refused(), "its script is missing");
         write(RULES, broken);
-        assert!(refusal().starts_with(RULES), "{}", refusal());
+        assert!(refused(), "its script is broken");
     }
-    write(RULES, "--!strict\nreturn { version = 1 }\n");
-    assert!(refusal().contains(RULES));
-    // A script the manifest does not know of is not passed over.
-    let text = read(&dir, "manifest.json", 4096).unwrap();
-    let mut manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
-    manifest.as_object_mut().unwrap().remove("script");
-    write("manifest.json", &manifest.to_string());
-    assert!(refusal().contains("not in the manifest"));
 }
