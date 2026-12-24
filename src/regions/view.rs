@@ -295,15 +295,8 @@ impl super::saves::Retake for Live {
         Self::new(cache)
     }
     fn take(&mut self, action: Action) -> Result<(), String> {
-        // A headless session also starts plain traffic and holds lanes.
-        if let Action::Traffic { .. } | Action::Convoy { .. } = action {
-            return self.cache.execute(action, None).map(drop);
-        }
         self.execute(action)?;
-        if let Some(pending) = self.pending.take() {
-            self.finish(pending.recv().map_err(|e| e.to_string())?);
-        }
-        self.show_stood();
+        self.settle();
         self.error.take().map_or(Ok(()), Err)
     }
 }
@@ -583,6 +576,16 @@ impl Live {
                 self.error = Some(e);
             }
         }
+    }
+
+    /// Wait for whatever the player ordered so far, and for the look of a tool.
+    pub fn settle(&mut self) {
+        self.hear_out(None);
+        while let Some(pending) = self.pending.take() {
+            self.finish(pending.recv().map_err(|e| e.to_string()).flatten());
+            self.hear_out(None);
+        }
+        self.show_stood();
     }
 
     pub fn committing(&self) -> bool {
@@ -1442,8 +1445,8 @@ impl Live {
     fn finish(&mut self, result: LiveResult) {
         self.pending = None;
         self.roads.checking = false;
-        let reply = match result {
-            Ok(update) => self.cache.apply_live(update),
+        let reply = match self.cache.apply_live(result) {
+            Ok(reply) => reply,
             Err(error) => {
                 self.clear_feedback();
                 self.error = Some(error);

@@ -8,10 +8,11 @@ use crate::{
     people::Person,
     script::Report,
     sightings::{Account, Book, Glimpse, Moment, Told, rules},
+    state::{Saved, state},
     traffic::walk::{Phase, Place},
 };
 use glam::{DVec2, Vec3Swizzles};
-use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     sync::mpsc::Receiver,
@@ -43,55 +44,6 @@ enum Answer {
     Here(Vec<Glimpse>),
 }
 
-/// A look whose answer was not taken yet when the valley was saved.
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Due {
-    at: Moment,
-    due: u64,
-    glimpses: Vec<Glimpse>,
-}
-
-/// The valley's own time and what is known in it, as a save holds them.
-#[derive(Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Kept {
-    now: Moment,
-    began: Option<Moment>,
-    book: Book,
-    due: Option<Due>,
-}
-
-impl Kept {
-    /// A valley from before it had a time of its own: as old as its delivery,
-    /// as if its days had always been as long as now.
-    pub fn from_delivery(tick: Option<u64>, clock: crate::Environment) -> Self {
-        let mut now = Moment::default();
-        now.pass(tick.unwrap_or(0), clock);
-        let went = (now.since(0) % 1440) as u16;
-        let began = Moment {
-            minute: (now.minute + 1440 - went) % 1440,
-            ..Moment::default()
-        };
-        Self {
-            now,
-            began: tick.map(|_| began),
-            ..Self::default()
-        }
-    }
-
-    pub fn fits(&self, side: i32) -> bool {
-        self.book.fits(side)
-    }
-
-    /// Whether everyone it names, and in the look under way, is `known`.
-    pub fn names_only(&self, known: impl Fn(&PersonId) -> bool) -> bool {
-        let glimpses = self.due.iter().flat_map(|due| &due.glimpses);
-        let looked = glimpses.flat_map(|g| g.people.iter().map(|(who, _)| who).chain([&g.by]));
-        self.book.people().chain(looked).all(known)
-    }
-}
-
 #[derive(Default)]
 pub(super) struct Sightings {
     now: Moment,
@@ -103,14 +55,40 @@ pub(super) struct Sightings {
     unlooked: bool,
     /// What was never told when the last delivery ended.
     lost: BTreeMap<PersonId, Account>,
-    /// While a save is played back nobody looks: it holds what they saw.
-    pub(super) asleep: bool,
     /// The longest wait for a look, and the longest look.
     held: Duration,
     took: Duration,
 }
 
+state!(Look { kept: at, due, answer; });
+state!(Sightings {
+    kept: now, began, book, look, unlooked, lost;
+    made: held = Duration::ZERO, took = Duration::ZERO;
+});
+
+impl Saved for Answer {
+    fn write(&self) -> Result<Value, String> {
+        match self {
+            Self::Here(glimpses) => glimpses.write(),
+            Self::Awaited(_) => Err("is still awaited".into()),
+        }
+    }
+    fn read(from: Value) -> Result<Self, String> {
+        Saved::read(from).map(Self::Here)
+    }
+}
+
 impl Sightings {
+    /// Whether everyone it names, and in the look under way, is `known`.
+    pub fn names_only(&self, known: impl Fn(&PersonId) -> bool) -> bool {
+        let looked = self.look.iter().flat_map(|look| match &look.answer {
+            Answer::Here(glimpses) => glimpses.as_slice(),
+            Answer::Awaited(_) => &[],
+        });
+        let looked = looked.flat_map(|g| g.people.iter().map(|(who, _)| who).chain([&g.by]));
+        self.book.people().chain(looked).all(known)
+    }
+
     /// The same time over other land.
     pub fn elsewhere(&self) -> Self {
         Self {
@@ -246,9 +224,6 @@ impl Cache {
     /// The next tick on which somebody may look or have something to tell.
     fn next_stop(&self, goal: u64) -> u64 {
         let s = &self.sightings;
-        if s.asleep {
-            return goal;
-        }
         // Whoever has news may come to a door on any tick.
         if !s.book.carried.is_empty() {
             return s.now.tick + 1;
@@ -262,9 +237,6 @@ impl Cache {
     /// Take the look that is due and hear whoever came to tell. No rule is at
     /// the news of a tick now, so the look can read the land.
     pub(super) fn tell(&mut self) -> Result<Vec<Report>, String> {
-        if self.sightings.asleep {
-            return Ok(Vec::new());
-        }
         let now = self.now();
         if self
             .sightings
@@ -290,7 +262,7 @@ impl Cache {
 
     /// Look, once on each tick that somebody may look on.
     pub(super) fn look(&mut self) -> Result<(), String> {
-        if !std::mem::take(&mut self.sightings.unlooked) || self.sightings.asleep {
+        if !std::mem::take(&mut self.sightings.unlooked) {
             return Ok(());
         }
         let now = self.now();
@@ -493,38 +465,5 @@ impl Cache {
             held_ms: ms(s.held),
             took_ms: ms(s.took),
         })
-    }
-
-    /// What a save holds of this. Waits for the look under way.
-    pub(super) fn keep(&mut self) -> Result<Kept, String> {
-        self.await_look()?;
-        let s = &self.sightings;
-        Ok(Kept {
-            now: self.now(),
-            began: s.began,
-            book: s.book.clone(),
-            due: s.look.as_ref().map(|look| Due {
-                at: look.at,
-                due: look.due,
-                glimpses: match &look.answer {
-                    Answer::Here(glimpses) => glimpses.clone(),
-                    Answer::Awaited(_) => unreachable!("just awaited"),
-                },
-            }),
-        })
-    }
-
-    pub(super) fn put_back(&mut self, kept: Kept) {
-        self.sightings = Sightings {
-            now: kept.now,
-            began: kept.began,
-            book: kept.book,
-            look: kept.due.map(|d| Look {
-                at: d.at,
-                due: d.due,
-                answer: Answer::Here(d.glimpses),
-            }),
-            ..Sightings::default()
-        };
     }
 }

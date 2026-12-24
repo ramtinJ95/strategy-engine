@@ -160,8 +160,8 @@ impl Cache {
                     };
                     let edit = edit.clone();
                     self.awaited = None;
-                    let stood = stood.map(|update| self.follow_from(edit, update));
-                    self.stood.extend(stood?);
+                    let stood = self.follow_from(edit, stood)?;
+                    self.stood.extend(stood);
                 }
             }
         }

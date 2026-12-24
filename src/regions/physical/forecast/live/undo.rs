@@ -16,8 +16,6 @@ pub(in crate::regions) struct Undo {
     dirty: Vec<Key>,
     /// The edit only broke a part, so its undo puts up nothing elsewhere.
     pub(super) damage: bool,
-    /// The edit took the building out of the delivery that ran then.
-    pub(super) released: bool,
     revision: i64,
 }
 
@@ -47,7 +45,6 @@ impl Undo {
             plots: vec![(id.clone(), store.plots.get(id).cloned())],
             dirty: Vec::new(),
             damage: false,
-            released: false,
             revision,
         })
     }
@@ -66,7 +63,6 @@ impl Undo {
             plots,
             dirty,
             damage: false,
-            released: false,
             revision,
         }
     }
@@ -77,6 +73,7 @@ impl Undo {
             store.undo.pop_front();
         }
         store.undo.push_back(self);
+        store.edits += 1;
     }
 
     pub(super) fn apply(
@@ -90,7 +87,8 @@ impl Undo {
         if revision != edit.revision || revision != sim.revision {
             return Err("Cannot undo across a saved map change".into());
         }
-        let (id, damage, released) = (edit.id.clone(), edit.damage, edit.released);
+        let (id, damage) = (edit.id.clone(), edit.damage);
+        let before = store.edits - 1;
         let target = edit.navigation.clone();
         let site = !damage && (current.paths.contains_key(&id) || target.paths.contains_key(&id));
         if let Some(p) = &prepared {
@@ -136,7 +134,7 @@ impl Undo {
         let result = (|| {
             // A direct change of role answers to the same rule.
             let changes = now.is_some() && now != role(sim, store, &target)?;
-            let taken = changes && let_go(&mut prepared, &id)?;
+            let taken = changes && let_go(&mut prepared, &id, before)?;
             if let Some(Prepared {
                 trial: Trial::Traffic(t),
                 ..
@@ -147,9 +145,7 @@ impl Undo {
                     t.forget_release();
                 }
                 // A delivery that began since has nothing to give back.
-                if released {
-                    t.rejoin()?;
-                }
+                t.rejoin(before)?;
             }
             let closed = target.passages.get(&id).map_or_else(
                 || target.closed.as_ref() == Some(&id),
@@ -208,6 +204,7 @@ impl Undo {
             return Err(error);
         }
         store.undo.pop_back();
+        store.edits = before;
         let mut removed = Vec::new();
         for (piece, _) in restored {
             if store
