@@ -144,17 +144,25 @@ pub(crate) enum Dispatcher {
     Luau(Box<crate::dispatch::Draft>),
 }
 
-/// A delivery as it stood at one tick. A rule can be tried on it on any
-/// thread; nothing is loaded or ordered.
-pub(crate) struct Tryout(Box<Traffic>);
+/// A delivery as it stood at one tick, and whose it is. A rule can be tried
+/// on it on any thread; nothing is loaded or ordered.
+pub(crate) struct Tryout {
+    pub traffic: Box<Traffic>,
+    pub people: crate::people::People,
+    pub navigation: std::sync::Arc<crate::regions::Navigation>,
+}
 
 #[cfg(feature = "luau-dispatch")]
 impl Tryout {
     /// Ask a script what each crew would take now, busy or not, by the
     /// checks a decision makes. A job still waiting for its goods is offered
-    /// as if they had come. Then tell it of a unit come in for each request.
-    pub(crate) fn ask(&self, script: &mut crate::dispatch::Draft) -> Result<(), String> {
-        let Some(board) = &self.0.supply else {
+    /// as if they had come. Then tell it of a unit come in for each request,
+    /// and of a tick.
+    pub(crate) fn ask(self, script: &mut crate::dispatch::Draft) -> Result<(), String> {
+        let valley =
+            crate::regions::Valley::imagined(*self.traffic, &self.people, &self.navigation);
+        let t = &valley.traffic;
+        let Some(board) = &t.supply else {
             return Ok(());
         };
         let mut offer = Candidate::new(board);
@@ -164,7 +172,7 @@ impl Tryout {
             }
         }
         if script.loads() {
-            let carriers = self.0.hands().into_iter().take(board.choices.len());
+            let carriers = t.hands().into_iter().take(board.choices.len());
             for (crew, count) in carriers.enumerate() {
                 script.begin_loads();
                 if count != 0 {
@@ -172,11 +180,12 @@ impl Tryout {
                 }
             }
         }
-        let arrivals = (0..board.requests.len()).map(|request| self.0.arrival(request, 1));
-        for news in arrivals.chain(self.0.if_unmet().map(News::UnmetNeed)) {
+        let arrivals = (0..board.requests.len()).map(|request| t.arrival(request, 1));
+        let tick = News::Tick(crate::script::Tick { tick: 0, minute: 0 });
+        for news in (arrivals.chain(t.if_unmet().map(News::UnmetNeed))).chain([tick]) {
             // Only whether the script fails counts here, and a refused order
-            // is no failure. So it need not know which buildings stand.
-            let _refused = script.hear(&self.0, &news, true, &|_| true)?;
+            // is no failure.
+            let _refused = script.hear(&valley, &news, true)?;
         }
         script.decided = false;
         Ok(())
@@ -841,11 +850,6 @@ impl Traffic {
         (self.lanes.iter())
             .map(|l| l.hands(people.split_off(..usize::from(l.flow.count)).unwrap()))
             .collect()
-    }
-
-    /// The delivery now, to try a rule on away from it.
-    pub(crate) fn tryout(&self) -> Tryout {
-        Tryout(Box::new(self.clone()))
     }
 
     fn arrival(&self, request: usize, units: u32) -> News {

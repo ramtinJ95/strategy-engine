@@ -761,7 +761,7 @@ fn station_owner_is_guarded_even_off_the_haul_route() {
             .worker
             .prepare(
                 0,
-                Request::Supply(plan, Default::default(), Default::default(), 0)
+                Request::Supply(plan, Default::default(), Default::default())
             )
             .unwrap_err(),
         "stale physical read"
@@ -1881,6 +1881,20 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     assert!(s.cache.slot.refused().is_none());
     assert_eq!(s.cache.rule().name, "edited");
     drop(s);
+    // Six looks fit in a tick: these are refused as orders. Six searches do
+    // not, and the script is out.
+    for (six, fits) in [
+        ("order.duty('plot1.1', false)", true),
+        ("order.duty('plot1.1', true)", false),
+    ] {
+        let mut s = play(Some(&format!("for _ = 1, 6 do {six} end")));
+        assert_eq!(delivered(&mut s), alone);
+        let slot = &s.cache.slot;
+        assert_eq!(
+            (slot.refused().is_some(), slot.failed().is_some()),
+            (fits, !fits)
+        );
+    }
     let mut s = play(Some("order.reorder(event.request, 1) while true do end"));
     assert_eq!(delivered(&mut s), alone);
     assert_eq!(s.cache.rule().name, "built_in");
@@ -1889,6 +1903,257 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     assert_eq!(givers(&mut s), serde_json::Value::Null);
     s.execute(action(supply())).unwrap();
     assert!(s.cache.slot.failed().is_none());
+}
+
+/// A rule hears that time has passed, and takes someone off the job and sends
+/// them as the player would. A frame that does not wait for the rule comes to
+/// the same delivery, and a load gives no order twice.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let start = json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":3}],
+        "stock":[{"site":"plot1","good":"grain","units":5}],
+        "requests":[{"from":"plot1","to":"plot2","good":"grain","units":5}]}});
+    let play = |rule: Option<&str>, patience, until: u32| {
+        let mut s = pkg.stream();
+        s.cache.saves = Some(slots.0.join("saves"));
+        s.execute(action(start.clone())).unwrap();
+        if let Some(rule) = rule {
+            s.cache.apply_rule(crate::dispatch::Draft::fixture(rule));
+        }
+        s.cache.patience = patience;
+        while s.cache.traffic().unwrap().tick < until.into() {
+            let ticks = until - s.cache.traffic().unwrap().tick as u32;
+            s.execute(Action::Step { ticks }).unwrap();
+        }
+        assert!(s.cache.hear_out(None).unwrap());
+        s
+    };
+    let metres = |s: &mut Stream| {
+        let walk = s.cache.traffic().unwrap().agents[2].walk.as_ref();
+        walk.map(|walk| walk.way.metres())
+    };
+    // The last of the crew has not set out yet.
+    let mut s = play(None, None, 60);
+    let sent = who(&mut s, 2);
+    for order in [
+        json!({"op":"duty","resident":sent,"on":false}),
+        json!({"op":"send","resident":sent,"to":{"site":"plot8"}}),
+    ] {
+        s.execute(action(order)).unwrap();
+    }
+    let far = metres(&mut s).unwrap();
+    drop(s);
+
+    let rule = format!(
+        "return {{ version = 1, every = 60, tick = function(event, ask, order)
+            local at = 0
+            for _, one in ask.people() do
+                if one.id == '{sent}' then at += 1 end
+            end
+            local way = ask.way('{sent}', 'plot8').metres
+            if at ~= 1 or ask.person('{sent}').off or not way then return end
+            if way < {far} - 0.1 or way > {far} + 0.1 then return end
+            order.duty('{sent}', false)
+            order.send('{sent}', 'plot8')
+        end }}"
+    );
+    let mut hasty = play(Some(&rule), Some(std::time::Duration::ZERO), 600);
+    let hurried = told(&mut hasty);
+    drop(hasty);
+    let mut s = play(Some(&rule), None, 600);
+    assert!(metres(&mut s).is_some());
+    assert_eq!(told(&mut s), hurried);
+    let orders = |s: &mut Stream| {
+        let trace = s.execute(action(json!({"op":"custody_trace"}))).unwrap();
+        serde_json::to_value(trace).unwrap()["orders"].clone()
+    };
+    let given = orders(&mut s);
+    assert_eq!(given.as_array().unwrap().len(), 2, "{given}");
+    assert_eq!(given[1]["by"]["on"]["tick"]["tick"], given[1]["tick"]);
+    s.execute(action(json!({"op":"apply_script","script":"built_in"})))
+        .unwrap();
+    for op in ["save_slot", "load_slot"] {
+        s.execute(action(json!({"op":op,"slot":"watch"}))).unwrap();
+    }
+    assert_eq!(orders(&mut s), given);
+    assert!(metres(&mut s).is_some());
+}
+
+/// An aim that the player drops while a rule is being heard stays dropped. An
+/// order given meanwhile waits, and has no answer yet.
+#[cfg(all(feature = "luau-dispatch", feature = "viewer"))]
+#[test]
+fn an_aim_dropped_while_a_rule_is_heard_does_not_come_back() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut live =
+        crate::regions::view::Live::new(crate::regions::Cache::open(&pkg.0, None).unwrap());
+    let soon = || std::time::Instant::now() + std::time::Duration::from_secs(60);
+    live.execute(action(supply())).unwrap();
+    live.stage(soon()).unwrap();
+    let rule = "return { version = 1, every = 60, tick = function() end }";
+    live.cache.apply_rule(crate::dispatch::Draft::fixture(rule));
+    live.cache.patience = Some(std::time::Duration::ZERO);
+    let held = live.cache.worker.hold();
+    live.execute(Action::Step { ticks: 60 }).unwrap();
+    assert!(live.hearing());
+    drop(held);
+
+    let put = |op| action(json!({"op":op,"kind":"stranger","at":[0, 12]}));
+    live.execute(put("preview_put")).unwrap();
+    assert!(live.roads.put_preview.is_some());
+    live.roads.put_preview = None;
+    live.stage(soon()).unwrap();
+    live.execute(put("put_person")).unwrap();
+    assert!(live.answering() && !live.preparing());
+
+    live.hear_out(None);
+    live.stage(soon()).unwrap();
+    assert!(!live.hearing() && !live.answering());
+    assert!(live.roads.put_preview.is_none());
+    assert_eq!(live.error, None);
+    let people = live.cache.listing().unwrap();
+    assert!(people.iter().any(|p| p.id.to_string() == "stranger#1"));
+}
+
+/// What a rule was told once of a shut gate it is told again, and no longer
+/// once the gate is open. The same goes for whoever is only out on the ground.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn a_script_finds_a_way_again_once_a_gate_opens() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    bread_without(&mut s, [5]);
+    // A gate is the only way onto a tongue of land in a bend of the river.
+    let points = [[107, -80], [107, -74], [107, -58]];
+    s.execute(action(json!({"op":"wall","id":"wall1","kit":"palisade",
+        "points":points,"openings":[[107,-70]]})))
+        .unwrap();
+    s.execute(action(
+        json!({"op":"put_person","kind":"stranger","at":[125,30]}),
+    ))
+    .unwrap();
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(
+        "return { version = 1, every = 60, tick = function(event, ask, order)
+            local asked, lost = 0, 0
+            for _, one in ask.people() do
+                local out = one.kind == 'stranger'
+                if out and ask.person(one.id).off then return end
+                if out or asked < 4 then
+                    asked += 1
+                    if ask.way(one.id, 98, -68).refusal then lost += 1 end
+                end
+            end
+            order.reorder(0, lost + 1)
+        end }",
+    ));
+    for (act, lost) in [("close", 5), ("open", 0), ("close", 5)] {
+        let act = json!({"op":"gate_closure","id":"wall1-gate1","action":act});
+        s.execute(action(act)).unwrap();
+        assert_eq!(on_foot(&mut s, 5, [98., -68.]).is_none(), lost > 0);
+        s.execute(Action::Step { ticks: 120 }).unwrap();
+        let orders = s.cache.orders().rev().filter(|o| o.by.is_some()).take(2);
+        for told in orders {
+            let Action::Reorder { units, .. } = told.order else {
+                panic!("{:?}", told.order);
+            };
+            assert_eq!(*units, lost + 1, "{lost} of them have no way");
+        }
+    }
+}
+
+/// Somebody stands in the only gap onto a tongue of land, goes, and comes
+/// back. Whatever was remembered of it before, everyone who asks for a way is
+/// told what they would be without. Nothing is searched through twice while
+/// the same people stand there.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn what_is_remembered_of_a_way_that_someone_closes_changes_no_answer() {
+    use crate::regions::physical::{Update, forecast::Closed, prepare};
+    use crate::traffic::walk::Place;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    bread_without(&mut s, [4, 5]);
+    s.execute(action(json!({"op":"wall","id":"wall1","kit":"palisade",
+        "points":[[107, -80], [107, -74], [107, -60]]})))
+        .unwrap();
+    let [other, one] = [[125., 30.], [107., -58.5]].map(|at| {
+        let kind = "stranger".parse().unwrap();
+        match s.execute(Action::PutPerson { kind, at }).unwrap() {
+            Reply::PersonPut { resident, .. } => resident,
+            _ => panic!("another reply"),
+        }
+    });
+    let asks: Vec<_> = [who(&mut s, 4), who(&mut s, 5), other]
+        .into_iter()
+        .flat_map(|who| [[98., -68.], [110., -20.]].map(|to| (who.clone(), Place::Ground(to))))
+        .map(|(resident, to)| Action::PreviewSend { resident, to })
+        .collect();
+    let told = |s: &mut Stream| {
+        let (asks, trial) = (asks.clone(), s.cache.prepared.clone());
+        let nav = s.cache.worker.navigation.clone().unwrap();
+        s.cache.worker.run(move |sim, store, header| {
+            let revision = sim.revision;
+            let mut ask = |sim: &mut _| {
+                let answer = |ask: &Action| {
+                    let (ask, trial) = (ask.clone(), trial.clone());
+                    match prepare(ask, trial, sim, store, &nav, header, revision) {
+                        Ok(Update::SendPreview(way)) => (way.points, way.refusal),
+                        _ => panic!("another update"),
+                    }
+                };
+                asks.iter().map(answer).collect::<Vec<_>>()
+            };
+            let mut known = sim.closed.take();
+            let without = ask(sim);
+            Closed::keep(&mut known, &nav, revision);
+            sim.closed = known;
+            assert_eq!(ask(sim), without);
+            let floods = sim.floods;
+            assert_eq!(ask(sim), without);
+            assert_eq!(sim.floods, floods);
+            without.into_iter().map(|a| a.1).collect::<Vec<_>>()
+        })
+    };
+    let name = one.to_string();
+    for (to, shut) in [
+        (None, true),
+        (Some([115., -40.]), false),
+        (Some([107., -58.5]), true),
+    ] {
+        if let Some(to) = to {
+            let (resident, to) = (one.clone(), Place::Ground(to));
+            s.execute(Action::Send { resident, to }).unwrap();
+            step_until(&mut s, |t| stands(t, t.seat(&one).unwrap()));
+        }
+        let told = told(&mut s);
+        let names = |r: &Option<String>| r.as_ref().map(|why| why.contains(&name));
+        let right = shut.then_some(true);
+        assert!(
+            told.iter().step_by(2).all(|r| names(r) == right),
+            "{told:?}"
+        );
+        assert!(told.iter().skip(1).step_by(2).all(Option::is_none));
+    }
+
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(
+        "return { version = 1, every = 60, tick = function(event, ask, order)
+            local lost = 0
+            for n, one in ask.people() do
+                if n <= 5 and ask.way(one.id, 98, -68).refusal then lost += 1 end
+            end
+            order.reorder(0, lost + 1)
+        end }",
+    ));
+    let floods = [120, 60, 60].map(|ticks| {
+        s.execute(Action::Step { ticks }).unwrap();
+        let told = s.cache.orders().rev().find(|o| o.by.is_some()).unwrap();
+        assert!(matches!(told.order, Action::Reorder { units: 6, .. }));
+        s.cache.worker.run(|sim, _, _| sim.floods)
+    });
+    assert_eq!(floods[1..], [floods[0]; 2]);
 }
 
 #[test]
@@ -2342,6 +2607,17 @@ fn step_until(s: &mut Stream, done: impl Fn(&crate::traffic::Traffic) -> bool) {
         s.execute(Action::Step { ticks: 60 }).unwrap();
     }
     panic!("not within 24000 ticks");
+}
+
+/// The same, looking often enough to see what lasts for a moment.
+fn step_by(s: &mut Stream, done: impl Fn(&crate::traffic::Traffic) -> bool) {
+    for _ in 0..1000 {
+        if done(s.cache.traffic().unwrap()) {
+            return;
+        }
+        s.execute(Action::Step { ticks: 6 }).unwrap();
+    }
+    panic!("not within 6000 ticks");
 }
 
 /// Whether anything is under way, up to a tick no delivery here needs.
@@ -2962,6 +3238,434 @@ fn someone_of_a_kind_that_carries_nothing_stays_out_whatever_is_delivered() {
     run(&mut s, json!({"op":"load_slot","slot":"before"}));
     assert_eq!(s.cache.people, settled);
     assert!(crews > 0);
+}
+
+/// Eight people on their way over open ground, all to the point of it where
+/// a ninth stands.
+fn group_to(s: &mut Stream, to: [f64; 2]) -> Vec<crate::PersonId> {
+    let from = (0..8).map(|n| [95. + 5. * f64::from(n % 4), -30. + 4. * f64::from(n / 4)]);
+    let group = Vec::from_iter(from.chain([to]).map(|at| {
+        let kind = "stranger".parse().unwrap();
+        match s.execute(Action::PutPerson { kind, at }).unwrap() {
+            Reply::PersonPut { resident, .. } => resident,
+            _ => panic!("another reply"),
+        }
+    }));
+    for resident in group[..8].iter().cloned() {
+        let to = crate::traffic::walk::Place::Ground(to);
+        s.execute(Action::Send { resident, to }).unwrap();
+    }
+    group
+}
+
+/// Where each of them is.
+fn places(s: &mut Stream, group: &[crate::PersonId]) -> Vec<DVec3> {
+    let t = s.cache.traffic().unwrap();
+    let at = |id| t.agents[t.seat(id).unwrap()].at().unwrap();
+    group.iter().map(at).collect()
+}
+
+/// Where each of them stops, once all of them have.
+fn stops(s: &mut Stream, group: &[crate::PersonId]) -> Vec<DVec3> {
+    step_until(s, |t| group.iter().all(|id| stands(t, t.seat(id).unwrap())));
+    places(s, group)
+}
+
+#[test]
+fn a_group_under_way_gets_there_when_the_delivery_changes_meanwhile() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let to = [112., -50.];
+    let group = group_to(&mut s, to);
+    run(&mut s, json!({"op":"step","ticks":600}));
+    bread_without(&mut s, []);
+    run(&mut s, json!({"op":"step","ticks":120}));
+    let before = places(&mut s, &group);
+    run(&mut s, json!({"op":"clear_motion"}));
+    // They go on from where they are.
+    let after = places(&mut s, &group);
+    assert!(before.iter().zip(&after).all(|(a, b)| a.distance(*b) < 0.1));
+    run(&mut s, json!({"op":"save_slot","slot":"out"}));
+    let end = stops(&mut s, &group);
+    for (n, a) in end.iter().enumerate() {
+        assert!((a.x - to[0]).hypot(a.z - to[1]) < 13., "{a}");
+        assert!(end[..n].iter().all(|b| a.distance(*b) > 2.), "{end:?}");
+    }
+    assert!(after.iter().zip(&end).any(|(a, b)| a.distance(*b) > 1.));
+    // A save plays both deliveries again.
+    run(&mut s, json!({"op":"load_slot","slot":"out"}));
+    assert_eq!(places(&mut s, &group), after);
+    assert_eq!(stops(&mut s, &group), end);
+    // Not saved while they go on from a delivery that a script loaded.
+    let to = crate::traffic::walk::Place::Ground([110., -20.]);
+    let resident = group[0].clone();
+    s.execute(Action::Send { resident, to }).unwrap();
+    bread_without(&mut s, []);
+    let crate::Trial::Traffic(t) = &mut s.cache.prepared.as_mut().unwrap().trial else {
+        panic!("a delivery")
+    };
+    t.supply.as_mut().unwrap().scripted = true;
+    run(&mut s, json!({"op":"clear_motion"}));
+    let save = json!({"op":"save_slot","slot":"out"});
+    assert!(s.execute(action(save.clone())).is_err());
+    // Once everyone is there, the next delivery is saved without it.
+    let end = stops(&mut s, &group);
+    bread_without(&mut s, []);
+    run(&mut s, save);
+    run(&mut s, json!({"op":"load_slot","slot":"out"}));
+    assert_eq!(places(&mut s, &group), end);
+}
+
+#[test]
+fn an_edit_far_from_a_group_under_way_is_taken_and_changes_nothing_for_them() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let ends = [false, true].map(|edits| {
+        let mut s = pkg.stream();
+        let group = group_to(&mut s, [112., -50.]);
+        for n in 0..16 {
+            s.execute(Action::Step { ticks: 60 }).unwrap();
+            if edits {
+                let turn = ["close", "open"][n % 2];
+                let gate = json!({"op":"gate_closure","id":"watch-gate1","action":turn});
+                s.execute(action(gate)).unwrap();
+            }
+        }
+        stops(&mut s, &group)
+    });
+    assert_eq!(ends[0], ends[1]);
+}
+
+/// These strangers, all sent to one place on the ground.
+fn sent(s: &mut Stream, from: &[[f64; 2]], to: [f64; 2]) -> Vec<crate::PersonId> {
+    let mut group = Vec::new();
+    for &at in from {
+        let kind = "stranger".parse().unwrap();
+        match s.execute(Action::PutPerson { kind, at }).unwrap() {
+            Reply::PersonPut { resident, .. } => group.push(resident),
+            _ => panic!("another reply"),
+        }
+    }
+    send_all(s, &group, to).unwrap();
+    group
+}
+
+fn send_all(
+    s: &mut Stream,
+    group: &[crate::PersonId],
+    to: [f64; 2],
+) -> std::result::Result<(), String> {
+    group.iter().try_for_each(|id| {
+        let (resident, to) = (id.clone(), crate::traffic::walk::Place::Ground(to));
+        s.execute(Action::Send { resident, to }).map(drop)
+    })
+}
+
+#[test]
+fn a_wall_goes_up_where_someone_set_out_who_now_waits_elsewhere() {
+    use crate::traffic::walk::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let west = [
+        [92., 14.],
+        [92., 20.],
+        [92., 26.],
+        [97., 14.],
+        [97., 20.],
+        [97., 26.],
+    ];
+    let east = [[119., -24.], [116., -24.], [122., -26.], [119., -28.]];
+    let mut group = sent(&mut s, &west, [119., -24.]);
+    group.extend(sent(&mut s, &east, [94., 20.]));
+    // Someone lets the others by, well away from where they set out.
+    let start = DVec2::new(97., 26.);
+    step_by(&mut s, |t| {
+        let walk = (t.agents[t.seat(&group[5]).unwrap()].walk.as_ref()).unwrap();
+        walk.phase == Phase::Waits && walk.position.unwrap().xz().distance(start) > 10.
+    });
+    let points = [[87, 26], [92, 26], [97, 26]];
+    let wall = json!({"op":"wall","id":"wall1","kit":"palisade","points":points});
+    s.execute(action(wall)).unwrap();
+    let t = s.cache.traffic().unwrap();
+    assert!((t.agents.iter()).all(|a| a.walk.as_ref().is_none_or(|w| !w.barred)));
+}
+
+/// What nobody can walk through: whole pieces of walls and the closed leaves
+/// of gates.
+fn solid(valley: &crate::World) -> Vec<crate::spatial::Rect> {
+    (valley
+        .sites
+        .values()
+        .filter(|p| p.defence() && p.broken.is_empty()))
+    .flat_map(|p| match p.gate() {
+        true => p.shut_ground().into_iter().map(Into::into).collect(),
+        false => vec![p.padded(0.)],
+    })
+    .collect()
+}
+
+fn out_and_about(a: &crate::traffic::Agent) -> bool {
+    use crate::traffic::walk::Phase::{Waits, Walks};
+    (a.walk.as_ref()).is_some_and(|w| matches!(w.phase, Waits | Walks))
+}
+
+/// Where everyone out of doors is.
+fn whereabouts(t: &crate::traffic::Traffic) -> Vec<Option<DVec3>> {
+    t.agents.iter().map(|a| a.at()).collect()
+}
+
+/// Who got further from where they were than these ticks allow. A step aside
+/// onto open ground is up to twice as quick as a walk.
+fn jumps(t: &crate::traffic::Traffic, last: &[Option<DVec3>], ticks: u32) -> Option<String> {
+    let most = f64::from(ticks) * 2. * crate::traffic::SPEED / f64::from(crate::TICK_HZ);
+    let moved = |(i, (a, b)): (usize, (&Option<DVec3>, &Option<DVec3>))| {
+        let far = a.as_ref()?.xz().distance(b.as_ref()?.xz());
+        (far > most + 1e-6).then(|| format!("{} jumps {far} m", t.agents[i].who(i)))
+    };
+    let now = whereabouts(t);
+    last.iter().zip(&now).enumerate().find_map(moved)
+}
+
+/// What is wrong with how people walk or stand just now, if anything.
+fn amiss(t: &crate::traffic::Traffic, shut: &[crate::spatial::Rect]) -> Option<String> {
+    let out = Vec::from_iter((0..t.agents.len()).filter_map(|i| Some((i, t.agents[i].at()?))));
+    for (n, &(i, p)) in out.iter().enumerate() {
+        if shut.iter().any(|b| b.contains(p.xz())) {
+            return Some(format!("{} goes through a wall at {p}", t.agents[i].who(i)));
+        }
+        let close = |q: DVec3| (p - q).abs().max_element() < crate::traffic::WIDTH;
+        if let Some(&(j, _)) = out[..n].iter().find(|o| close(o.1)) {
+            let [a, b] = [i, j].map(|i| t.agents[i].who(i));
+            return Some(format!("{a} and {b} in one place at {p}"));
+        }
+    }
+    None
+}
+
+/// How many of this group are not at the place they were all sent to, and how
+/// many others are still out or were stopped.
+fn astray(t: &crate::traffic::Traffic, group: &[crate::PersonId], to: [f64; 2]) -> usize {
+    let there = |id: &&crate::PersonId| {
+        let who = t.seat(id).unwrap();
+        let near = |p: DVec3| p.xz().distance(to.into()) < 13.;
+        stands(t, who) && t.agents[who].at().is_some_and(near)
+    };
+    let stopped = |a: &crate::traffic::Agent| a.walk.as_ref().is_some_and(|w| w.barred);
+    let out = (t.agents.iter()).filter(|a| out_and_about(a) || stopped(a));
+    group.iter().filter(|id| !there(id)).count() + out.count()
+}
+
+/// A march that an edit cuts, and is undone, at one moment after another.
+struct March {
+    name: &'static str,
+    s: Stream,
+    group: Vec<crate::PersonId>,
+    to: [f64; 2],
+    edit: Value,
+    /// What is solid before the edit and after it.
+    solid: [Vec<crate::spatial::Rect>; 2],
+}
+
+impl March {
+    /// In the valley after these edits.
+    fn new(name: &'static str, pkg: &Package, first: &[Value], edit: Value) -> Self {
+        let (mut s, mut valley) = (pkg.stream(), pkg.resident());
+        for line in first {
+            s.execute(action(line.clone())).unwrap();
+            valley
+                .execute(serde_json::from_value(line.clone()).unwrap())
+                .unwrap();
+        }
+        let before = solid(&valley.world);
+        valley
+            .execute(serde_json::from_value(edit.clone()).unwrap())
+            .unwrap();
+        Self {
+            name,
+            s,
+            group: Vec::new(),
+            to: [0.; 2],
+            edit,
+            solid: [before, solid(&valley.world)],
+        }
+    }
+
+    /// People of both kinds by turns, sent to one place.
+    fn sent(mut self, from: &[[f64; 2]], count: usize, to: [f64; 2]) -> Self {
+        self.to = to;
+        for (n, &at) in from.iter().cycle().take(count).enumerate() {
+            let kind = ["stranger", "villager"][n % 2].parse().unwrap();
+            match self.s.execute(Action::PutPerson { kind, at }).unwrap() {
+                Reply::PersonPut { resident, .. } => self.group.push(resident),
+                _ => panic!("another reply"),
+            }
+        }
+        send_all(&mut self.s, &self.group, to).unwrap();
+        self
+    }
+
+    /// The same order once more. Refused where there is no way left.
+    fn again(&mut self) {
+        for id in &self.group {
+            let _ = send_all(&mut self.s, std::slice::from_ref(id), self.to);
+        }
+    }
+
+    /// Play a little with the edit in force, and what goes wrong meanwhile.
+    fn play(&mut self, ticks: u32) -> Option<String> {
+        (0..ticks / 5).find_map(|_| {
+            let last = whereabouts(self.s.cache.traffic().unwrap());
+            self.s.execute(Action::Step { ticks: 5 }).unwrap();
+            let t = self.s.cache.traffic().unwrap();
+            jumps(t, &last, 5).or_else(|| amiss(t, &self.solid[1]))
+        })
+    }
+
+    /// Cut at up to this many moments, for at least so many runs. Every run
+    /// goes on to its end. What went wrong.
+    fn sweep(mut self, every: u32, moments: usize, least: usize) -> Vec<String> {
+        use rayon::prelude::*;
+        let undo = || Action::UndoLayout {};
+        let (mut runs, mut bad, mut refused) = (Vec::new(), Vec::new(), [0, 0]);
+        for n in 0.. {
+            let t = self.s.cache.traffic().unwrap();
+            if !t.agents.iter().any(out_and_about) && !at_work(t) || n == moments {
+                break;
+            }
+            let (tick, base) = (t.tick, self.s.cache.prepared.clone());
+            for undone in [false, true] {
+                let again = (n + usize::from(undone)) % 3 == 0;
+                let name = format!("{} at {tick}, undone {undone}, again {again}", self.name);
+                // A gate that cannot close is an answer, not an error.
+                let last = whereabouts(self.s.cache.traffic().unwrap());
+                let taken = (self.s.execute(action(self.edit.clone()))).is_ok_and(|r| {
+                    match serde_json::to_value(&r).unwrap().get("stranded") {
+                        Some(who) => who == &json!([]),
+                        None => true,
+                    }
+                });
+                if !taken {
+                    refused[0] += 1;
+                    break;
+                }
+                if again {
+                    self.again();
+                }
+                let mut wrong = jumps(self.s.cache.traffic().unwrap(), &last, 0);
+                let mut stays = true;
+                if undone {
+                    wrong = wrong.or_else(|| self.play(120 * (1 + n as u32 % 3)));
+                    let last = whereabouts(self.s.cache.traffic().unwrap());
+                    stays = self.s.execute(undo()).is_err();
+                    let t = self.s.cache.traffic().unwrap();
+                    wrong = wrong.or_else(|| jumps(t, &last, 0));
+                    refused[1] += usize::from(stays);
+                    if again {
+                        self.again();
+                    }
+                }
+                match wrong {
+                    Some(what) => bad.push(format!("{name}: {what}")),
+                    None => runs.push((name, self.s.cache.traffic().unwrap().clone(), stays)),
+                }
+                self.s.cache.prepared = base.clone();
+                if stays {
+                    self.s.execute(undo()).unwrap();
+                    self.s.cache.prepared = base.clone();
+                }
+            }
+            // Closer together at first, when some are just out of a door.
+            let ticks = if n < 8 { every / 4 } else { every };
+            self.s.execute(Action::Step { ticks }).unwrap();
+        }
+        let count = runs.len() + bad.len();
+        let (group, to) = (self.group, self.to);
+        let on: Vec<_> = (runs.into_par_iter())
+            .filter_map(|(name, mut t, stays)| {
+                let end = t.tick + 30_000;
+                while astray(&t, &group, to) > 0 && t.tick < end {
+                    for _ in 0..5 {
+                        let last = whereabouts(&t);
+                        t.advance(1).unwrap();
+                        if let Some(what) = jumps(&t, &last, 1) {
+                            return Some(format!("{name}: {what} at {}", t.tick));
+                        }
+                    }
+                    if let Some(what) = amiss(&t, &self.solid[usize::from(stays)]) {
+                        return Some(format!("{name}: {what} at {}", t.tick));
+                    }
+                }
+                // There is always a way round.
+                let lost = astray(&t, &group, to);
+                (lost > 0).then(|| format!("{name}: {lost} never get there"))
+            })
+            .collect();
+        bad.extend(on);
+        println!(
+            "{}: {count} runs, {} edits and {} undos refused",
+            self.name, refused[0], refused[1]
+        );
+        assert!(count >= least, "{}: {count} runs", self.name);
+        bad
+    }
+}
+
+/// The watch gate shuts ahead of a march that has a road round it.
+fn through_the_gate(name: &'static str, pkg: &Package) -> March {
+    let close = json!({"op":"gate_closure","id":"watch-gate1","action":"close"});
+    let points = [[136, 15], [136, 19], [125, 19], [125, -27], [136, -27]];
+    let round = json!({"op":"road","id":"road1","points":points});
+    March::new(name, pkg, &[round], close)
+}
+
+const AT_THE_GATE: [[f64; 2]; 2] = [[136., 2.], [134.4, 6.]];
+const PAST_THE_GATE: [f64; 2] = [136., -34.];
+
+#[test]
+fn whenever_the_gate_shuts_on_a_march_everyone_gets_there_the_way_round() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let march = through_the_gate("gate", &pkg).sent(&AT_THE_GATE, 6, PAST_THE_GATE);
+    let bad = march.sweep(480, 4, 6);
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+#[ignore = "an edit every 2 s of four marches; two minutes in a release build"]
+fn everyone_on_the_march_gets_there_whenever_an_edit_cuts_their_way() {
+    const EVERY: u32 = 120;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let west = [
+        [100., 18.],
+        [104., 22.],
+        [98., 24.],
+        [92., 20.],
+        [96., 30.],
+        [104., 30.],
+    ];
+    let stakes = json!({"op":"break","id":"watch2-b3","part":"stakes"});
+    let breach = March::new("break", &pkg, &[], stakes).sent(&west, 12, [121., 0.]);
+    let mut bad = breach.sweep(EVERY, 100, 80);
+    let points = [[126, -48], [118, -48], [110, -48]];
+    let wall = json!({"op":"wall","id":"wall1","kit":"palisade","points":points});
+    let south = [[119., -28.], [122., -26.], [116., -30.]];
+    let wall = March::new("wall", &pkg, &[], wall).sent(&south, 12, [119., -60.]);
+    bad.extend(wall.sweep(EVERY, 100, 10));
+    let gate = through_the_gate("gate", &pkg).sent(&AT_THE_GATE, 6, PAST_THE_GATE);
+    bad.extend(gate.sweep(EVERY, 100, 20));
+    // A delivery, and those who walk to their work by themselves.
+    let mut crew = through_the_gate("delivery", &pkg);
+    crew.s.execute(bread(1)).unwrap();
+    // One of the carriers has the day off and comes out of the door.
+    let (resident, on) = (who(&mut crew.s, 1), false);
+    crew.group.push(resident.clone());
+    crew.s.execute(Action::Duty { resident, on }).unwrap();
+    bad.extend(
+        crew.sent(&AT_THE_GATE, 2, PAST_THE_GATE)
+            .sweep(EVERY, 100, 80),
+    );
+    assert!(bad.is_empty(), "{} {bad:#?}", bad.len());
 }
 
 #[test]

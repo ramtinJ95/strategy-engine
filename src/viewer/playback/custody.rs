@@ -142,7 +142,7 @@ pub(in crate::viewer) fn facts(of: &impl serde::Serialize, names: &Names) -> Str
         for (name, value) in fields {
             let name = name.replace('_', " ");
             match value {
-                _ if name == "op" || name == "tick" => {}
+                _ if name == "op" || (name == "tick" && value.is_number()) => {}
                 serde_json::Value::Object(_) => {
                     out.push(name);
                     words(value, names, out);

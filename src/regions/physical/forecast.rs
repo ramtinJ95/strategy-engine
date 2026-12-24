@@ -26,6 +26,7 @@ use std::{
 
 pub(in crate::regions) mod live;
 mod open;
+pub(in crate::regions) use open::Closed;
 pub(in crate::regions) mod stands;
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -95,9 +96,25 @@ impl Forecast {
 pub(in crate::regions) enum Request {
     Solo(Forecast),
     Traffic(Vec<Flow>),
-    /// With the rule that loads the first crews, everyone it can hire and the
-    /// valley's seed, for the names of those who come from outside.
-    Supply(SupplyPlan, Box<crate::script::Slot>, People, u32),
+    /// With the rule that loads the first crews, and whoever is here.
+    Supply(SupplyPlan, Box<crate::script::Slot>, Folk),
+}
+
+/// Who a trial starts with.
+#[derive(Default)]
+pub(in crate::regions) struct Folk {
+    pub people: People,
+    /// The valley's, for the names of those who come from outside.
+    pub seed: u32,
+    pub walks: Option<Walks>,
+}
+
+/// Walks that go on from the trial before.
+pub(in crate::regions) struct Walks {
+    pub tick: u64,
+    pub walkers: Vec<crate::traffic::Agent>,
+    /// The ground their ways were read from.
+    pub owners: Arc<Owners>,
 }
 
 impl Request {
@@ -149,32 +166,48 @@ impl Request {
         nav: &Navigation,
         revision: i64,
     ) -> Result<Prepared, String> {
-        let mut map = Map::new(sim, store, nav, revision, Owners([0; 64]));
+        let walks = match &self {
+            Self::Supply(.., folk) => folk.walks.as_ref(),
+            _ => None,
+        };
+        let since = walks.map(|w| w.tick);
+        let owners = walks.map_or(Owners([0; 64]), |w| (*w.owners).clone());
+        let mut map = Map::new(sim, store, nav, revision, owners);
         let mut hired = None;
-        let mut answer = self.compile(&mut map, |map, t, mut people, seed| {
+        let answer = self.compile(&mut map, |map, t, folk| {
+            let Folk {
+                mut people,
+                seed,
+                walks,
+            } = folk;
+            // Everyone out on the ground has their place before anybody looks
+            // for a way.
+            let goes_on = walks.is_some();
+            if let Some(walks) = walks {
+                t.take_over(walks.walkers)?;
+            } else {
+                seat_again(map, t, &people)?;
+            }
             // With no crews, everyone keeps the work they had.
             if !t.crews().is_empty() {
+                map.cost.visits = 0;
                 hire(map, t, &mut people, seed)?;
+            }
+            for (person, _, out) in people.out().filter(|_| !goes_on) {
+                if let Some(to) = &out.to {
+                    map.cost.visits = 0;
+                    t.resume(person, to.clone(), map);
+                }
             }
             hired = Some(Box::new(people));
             Ok(())
         });
-        if let (Ok(Trial::Traffic(t)), Some(people)) = (&mut answer, &hired) {
-            // Each has the budget of one order.
-            let brought = people.out().try_for_each(|(person, kind, out)| {
-                map.cost.visits = 0;
-                (t.bring(person.clone(), kind, out.clone(), &mut map))
-                    .map_err(|e| format!("{person}: {e}"))
-            });
-            if let Err(e) = brought {
-                answer = Err(e);
-            }
-        }
         map.sim.stats.forecast = map.cost;
         answer.map(|trial| Prepared {
             trial,
             owners: map.owners.into(),
             hired,
+            since,
         })
     }
 
@@ -182,7 +215,7 @@ impl Request {
     pub(super) fn compile<'a, M: Setup>(
         self,
         map: &mut M,
-        staff: impl FnOnce(&mut M, &mut Traffic, People, u32) -> Result<(), String>,
+        staff: impl FnOnce(&mut M, &mut Traffic, Folk) -> Result<(), String>,
     ) -> Result<Trial, String>
     where
         for<'m> &'m mut M: Reads<'a>,
@@ -214,14 +247,31 @@ impl Request {
                 Traffic::start_on(flows, |from, to, width| profiles.leg(from, to, width))
                     .map(Trial::Traffic)
             }
-            Self::Supply(plan, mut slot, people, seed) => {
+            Self::Supply(plan, mut slot, folk) => {
                 let mut traffic = Traffic::supply_on(plan, || Profiles::new(map))?;
-                staff(map, &mut traffic, people, seed)?;
+                staff(map, &mut traffic, folk)?;
                 slot.open(&mut traffic)?;
                 Ok(Trial::Traffic(traffic))
             }
         }
     }
+}
+
+/// Seat everyone who is out where they were. Whoever cannot stand there any
+/// more looks for a place once the others have theirs. Each has the budget of
+/// one order.
+fn seat_again(map: &mut Map, t: &mut Traffic, people: &People) -> Result<(), String> {
+    let (stay, seek): (Vec<_>, Vec<_>) = people.out().partition(|(_, kind, out)| {
+        map.cost.visits = 0;
+        crate::traffic::walk::holds(*kind, &out.at, map)
+    });
+    stay.into_iter()
+        .chain(seek)
+        .try_for_each(|(person, kind, out)| {
+            map.cost.visits = 0;
+            t.seat_again((person.clone(), kind), out, map)
+                .map_err(|e| format!("{person}: {e}"))
+        })
 }
 
 /// Give a delivery its people. Whoever lives nearest by road is asked first,

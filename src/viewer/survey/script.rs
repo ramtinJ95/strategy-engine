@@ -6,9 +6,10 @@ use super::super::playback::custody::facts;
 use super::{GOLD, MUTED, Survey, Ui, controls::Control};
 use crate::viewer::{egui, hud::SMALL};
 use crate::{
-    Rule, Script,
+    PersonId, Rule, Script,
+    environment::hour,
     regions::Action,
-    script,
+    script::{self, Giver, News},
     traffic::{Dispatcher, custody::Ordered},
     viewer::controls::Stage,
 };
@@ -32,6 +33,10 @@ pub(in crate::viewer) struct State<'a> {
     running: Rule,
     /// Whether a script is being checked.
     checking: bool,
+    /// How long the running script has been at the news of this tick. The
+    /// clock stands for it, and what the player orders comes after.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hearing_ms: Option<u64>,
     /// The latest orders that scripts gave in this delivery, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     orders: Vec<Ordered<'a>>,
@@ -62,6 +67,8 @@ pub(super) struct Scripts {
     told: Option<script::Failure>,
     /// Why orders were refused, as the player was last told.
     told_refusal: Option<String>,
+    /// The last news on which a script gave orders, once they were told.
+    told_orders: Option<Giver>,
 }
 
 impl Default for Scripts {
@@ -72,6 +79,7 @@ impl Default for Scripts {
             refused: None,
             told: None,
             told_refusal: None,
+            told_orders: None,
         }
     }
 }
@@ -84,6 +92,7 @@ fn label(name: &str) -> &str {
         "one_carrier" => "One carrier",
         "keep_stocked" => "Keep stocked",
         "feed_the_short" => "Feed the short",
+        "lookout" => "Lookout",
         "edited" => "Edited script",
         other => other,
     }
@@ -105,11 +114,20 @@ fn explain(reason: &str) -> &str {
     }
 }
 
+/// Whom an order is about, if it is one to a person.
+fn ordered(order: &Action) -> Option<&PersonId> {
+    match order {
+        Action::Duty { resident, .. } | Action::Send { resident, .. } => Some(resident),
+        _ => None,
+    }
+}
+
 impl Survey {
     pub fn script_state(&self) -> State<'_> {
         State {
             running: self.live.cache.rule(),
             checking: self.scripts.checking.is_some(),
+            hearing_ms: (self.live.cache.hearing_for()).map(|t| t.as_millis() as u64),
             orders: {
                 let given = self.live.cache.orders().rev().filter(|o| o.by.is_some());
                 let mut latest: Vec<_> = given.take(8).collect();
@@ -155,8 +173,9 @@ impl Survey {
     /// Frames never wait; only the driver does.
     pub fn poll_script(&mut self, wait: Duration) {
         // A delivery being started, or land being tried, has the rule it
-        // was asked with. The new one comes after.
-        if self.live.committing() || self.busy() {
+        // was asked with. The new one comes after, as it does while the rule
+        // in force is still at the news of a tick.
+        if self.live.committing() || self.live.hearing() || self.busy() {
             return;
         }
         let Some((_, admitted)) = &self.scripts.checking else {
@@ -172,7 +191,8 @@ impl Survey {
             Ok(rule) => {
                 let rule = self.live.cache.apply_rule(rule);
                 self.live.error = None;
-                self.note(format!("Crews now follow: {}", label(&rule.name)));
+                let left = self.left_off();
+                self.note(format!("Crews now follow: {}{left}", label(&rule.name)));
             }
             Err(reason) => {
                 self.live.error = Some(format!("Script not applied: {}", explain(&reason)));
@@ -184,12 +204,14 @@ impl Survey {
     /// Tell the player once when a script failed and another rule went on,
     /// or when the engine refuses its orders, once for each reason in turn.
     pub(super) fn tell_trouble(&mut self) {
+        self.tell_orders();
         let refused = self.live.cache.order_refused();
         let why = refused.map(|r| &r.reason);
         if why != self.scripts.told_refusal.as_ref() {
             self.scripts.told_refusal = why.cloned();
             if let Some(why) = &self.scripts.told_refusal {
                 let name = self.live.cache.rule().name;
+                let why = self.with_names(why);
                 self.note(format!("{} · Order refused · {why}", label(&name)));
             }
         }
@@ -200,11 +222,103 @@ impl Survey {
         self.scripts.told = failed.cloned();
         if let Some(failed) = &self.scripts.told {
             self.note(format!(
-                "{} failed · {} · Crews now follow: {}",
+                "{} failed · {} · Crews now follow: {}{}",
                 label(&failed.name),
                 explain(&failed.reason),
                 label(&self.live.cache.rule().name),
+                self.left_off(),
             ));
+        }
+    }
+
+    /// Tell the player whom the running script took off the job, sent or put
+    /// back to work since they were last told. Orders that came with a save
+    /// are no news.
+    fn tell_orders(&mut self) {
+        let cache = &self.live.cache;
+        let running = cache.rule().identity;
+        let told = self.scripts.told_orders.as_ref();
+        let mut news: Vec<(&PersonId, &Action, &Giver)> = Vec::new();
+        let scripted = || (cache.orders().rev()).filter_map(|o| Some((o.order, o.by?)));
+        for (order, by) in scripted().take_while(|(_, by)| Some(*by) != told) {
+            if let Some(who) = ordered(order).filter(|_| running.as_ref() == Some(&by.identity))
+                && !news.iter().any(|n| n.0 == who)
+            {
+                news.push((who, order, by));
+            }
+        }
+        news.reverse();
+        let note = news.first().map(|&(.., by)| {
+            let mut note = match news.iter().all(|n| n.2 == by) {
+                true => self.giver(by),
+                false => label(&by.script).into(),
+            };
+            for &(who, order, _) in &news {
+                let who = self.person_name(who);
+                note += &match order {
+                    Action::Send { to, .. } => format!(" · {who} sent to {}", self.place_name(to)),
+                    Action::Duty { on: false, .. } => format!(" · {who} taken off the job"),
+                    _ => format!(" · {who} back to work"),
+                };
+            }
+            note
+        });
+        self.scripts.told_orders = scripted().next().map(|(_, by)| by.clone());
+        if let Some(note) = note {
+            self.note(note);
+        }
+    }
+
+    /// A script, and the news on which it gave an order.
+    fn giver(&self, by: &Giver) -> String {
+        let on = match &by.on {
+            News::Tick(on) => format!("at {}", hour(on.minute)),
+            News::Arrival(on) => format!("as {} came to {}", on.good, self.site_name(&on.site)),
+            News::UnmetNeed(on) => format!("as {} lacked {}", self.site_name(&on.site), on.good),
+        };
+        format!("{} {on}", label(&by.script))
+    }
+
+    /// Who last took someone off the job, sent them or put them back.
+    pub(super) fn told_by(&self, id: &PersonId) -> Option<String> {
+        let last = self.live.cache.orders().rev();
+        let last = { last }.find(|o| ordered(o.order) == Some(id))?;
+        Some(match last.by {
+            None => "You".into(),
+            Some(by) if self.runs(by) => self.giver(by),
+            Some(by) => format!("{} · No longer runs", self.giver(by)),
+        })
+    }
+
+    fn runs(&self, by: &Giver) -> bool {
+        self.live.cache.rule().identity.as_ref() == Some(&by.identity)
+    }
+
+    /// Everyone still off the job by the order of a script that no longer
+    /// runs, with what it is called. The game says who goes back, and the
+    /// player can.
+    pub(super) fn left_behind(&self) -> Vec<(String, PersonId)> {
+        let Some(t) = self.live.cache.delivery() else {
+            return Vec::new();
+        };
+        let off = (t.agents.iter()).filter(|a| a.off && a.lane.is_some());
+        off.filter_map(|a| {
+            let id = a.person.as_ref()?;
+            let mut orders = self.live.cache.orders().rev();
+            let by = orders.find(|o| ordered(o.order) == Some(id))?.by?;
+            (!self.runs(by)).then(|| (label(&by.script).to_owned(), id.clone()))
+        })
+        .collect()
+    }
+
+    /// The same for the end of a notice.
+    fn left_off(&self) -> String {
+        let names: Vec<_> = (self.left_behind().iter())
+            .map(|(_, id)| self.person_name(id))
+            .collect();
+        match names.is_empty() {
+            true => String::new(),
+            false => format!(" · Still off the job: {}", names.join(", ")),
         }
     }
 
@@ -224,7 +338,7 @@ impl Survey {
         ui.heading("Crew script");
         ui.colored_label(
             MUTED,
-            "What crews take, and what is ordered when a load comes in or a need is not met",
+            "What crews take, and what is ordered when a load comes in, a need is not met or time has passed",
         );
         let running = self.live.cache.rule();
         ui.label(match running.tick {
@@ -306,7 +420,10 @@ impl Survey {
             let tick = refused.by.on.tick();
             ui.colored_label(
                 GOLD,
-                format!("Order refused at tick {tick} · {}", refused.reason),
+                format!(
+                    "Order refused at tick {tick} · {}",
+                    self.with_names(&refused.reason)
+                ),
             );
         }
         if let Some(script) = apply {

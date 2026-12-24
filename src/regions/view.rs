@@ -218,6 +218,9 @@ pub(crate) struct Live {
     finish_after_point: bool,
     queued_points: std::collections::VecDeque<[f64; 2]>,
     after_check: Option<Action>,
+    /// What the player ordered while a rule heard the news of a tick. It
+    /// comes after what the rule orders.
+    after_hearing: std::collections::VecDeque<Action>,
     publish_road: bool,
     displayed_layout: u64,
     pub roads: Roads,
@@ -294,6 +297,7 @@ impl Live {
             finish_after_point: false,
             queued_points: Default::default(),
             after_check: None,
+            after_hearing: Default::default(),
             publish_road: false,
             displayed_layout: 0,
             locked: None,
@@ -432,12 +436,40 @@ impl Live {
             || self.roads.width_preview.is_some()
     }
 
+    /// Whether a rule is still at the news of the tick the delivery stands at.
+    pub fn hearing(&self) -> bool {
+        self.cache.hearing_for().is_some()
+    }
+
+    /// Go on from what the rule ordered once it is through, then with what
+    /// the player ordered meanwhile.
+    pub fn hear_out(&mut self, patience: Option<std::time::Duration>) {
+        match self.cache.hear_out(patience) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => self.error = Some(e),
+        }
+        while self.idle() && !self.hearing() {
+            let Some(action) = self.after_hearing.pop_front() else {
+                return;
+            };
+            if let Err(e) = self.execute(action) {
+                self.error = Some(e);
+            }
+        }
+    }
+
     pub fn committing(&self) -> bool {
         self.preparing() && !self.roads.checking
     }
 
     pub fn preparing(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// Whether what the player ordered still waits for a rule or a check.
+    pub fn answering(&self) -> bool {
+        self.preparing() || !self.after_hearing.is_empty()
     }
 
     /// Whether the next edit can start at once.
@@ -1035,6 +1067,19 @@ impl Live {
         }
         if let Some(why) = self.locked {
             return Err(why.into());
+        }
+        if self.hearing() {
+            match action {
+                // An aim is no order: it shows at once, and is gone when dropped.
+                Action::PreviewSite { .. }
+                | Action::PreviewSend { .. }
+                | Action::PreviewPut { .. } => {}
+                Action::ClearMotion {} => self.after_hearing.clear(),
+                action => {
+                    self.after_hearing.push_back(action);
+                    return Ok(());
+                }
+            }
         }
         if self.preparing()
             && !(self.roads.checking

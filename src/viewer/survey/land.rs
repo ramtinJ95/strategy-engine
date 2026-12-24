@@ -156,8 +156,9 @@ impl Survey {
         else {
             return;
         };
-        // A route check in flight belongs to the session it was asked of.
-        if self.live.preparing() {
+        // A route check in flight, or a rule at the news of a tick, belongs
+        // to the session it was asked of.
+        if self.live.preparing() || self.live.hearing() {
             return;
         }
         let action = *action;

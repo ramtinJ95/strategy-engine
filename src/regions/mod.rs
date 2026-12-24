@@ -34,6 +34,7 @@ use crate::{
 use glam::DVec2;
 pub use navigation::Navigation;
 pub use physical::{CrossingStream, Forecast, Impact, Probe, Reading, import_crossing};
+pub(crate) use physical::{Doing, Valley};
 pub use saves::SlotReport;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1127,6 +1128,12 @@ pub(crate) struct Cache {
     /// Decides what every crew loads. Not part of the delivery itself, so
     /// it changes between two ticks and outlives a delivery.
     slot: crate::script::Slot,
+    /// The rule hears the news of the tick the delivery is at. It goes on
+    /// from there with what comes back, and until then nothing changes it.
+    hearing: Option<rules::Hearing>,
+    /// How long a step waits for that before it leaves the rest to a later
+    /// one. None is until it is there: only a window has frames to draw.
+    pub(crate) patience: Option<std::time::Duration>,
     /// Who gives the orders taken now, when it is not the player.
     giver: Option<crate::script::Giver>,
     /// Where this valley's named saves are kept.
@@ -1252,6 +1259,8 @@ impl Cache {
             people: People::default(),
             played: None,
             slot: Default::default(),
+            hearing: None,
+            patience: None,
             giver: None,
             saves: None,
             environment: crate::Environment::default(),
@@ -1330,6 +1339,23 @@ impl Cache {
             }
         }
         people
+    }
+
+    /// Who the next trial starts with.
+    fn folk(&self) -> physical::Folk {
+        let walks = self.prepared.as_ref().and_then(|p| match &p.trial {
+            Trial::Traffic(t) => Some(physical::Walks {
+                tick: t.tick,
+                walkers: t.going_on()?,
+                owners: p.owners.clone(),
+            }),
+            Trial::Solo(_) => None,
+        });
+        physical::Folk {
+            people: self.everyone(),
+            seed: self.source.0.seed,
+            walks,
+        }
     }
 
     /// What goes on when a delivery ends: a trial with no crews, for as long
@@ -1645,12 +1671,8 @@ impl Cache {
         let requested = action.clone();
         let pending = match action {
             Action::Supply { plan } => {
-                let request = physical::Request::Supply(
-                    plan,
-                    Box::new(self.slot.again()?),
-                    self.everyone(),
-                    self.source.0.seed,
-                );
+                let request =
+                    physical::Request::Supply(plan, Box::new(self.slot.again()?), self.folk());
                 self.worker.start(self.revision, request)
             }
             edit => (self.worker).live(self.revision, edit, self.prepared.as_ref()),
@@ -1950,7 +1972,17 @@ impl Cache {
             Some(people) => self.people.note_as_in(people),
             None => self.people = self.everyone(),
         }
-        self.played = Some(saves::Played::new(&self.edits, &self.people, start));
+        let scripted = self.scripted();
+        match (prepared.since.take(), &mut self.played) {
+            // Walks go on from the trial before, so a save plays both.
+            (Some(tick), Some(played)) => {
+                played.go_on(tick, start, self.giver.clone(), scripted);
+            }
+            (Some(_), None) => {}
+            (None, played) => {
+                *played = Some(saves::Played::new(&self.edits, &self.people, start));
+            }
+        }
         if let Some(people) = prepared.hired.take() {
             self.people = *people;
         }
@@ -1993,10 +2025,11 @@ impl Cache {
 
     /// What there is to try a script on before it is applied.
     pub(crate) fn tryout(&self) -> Option<traffic::Tryout> {
-        match &self.prepared.as_ref()?.trial {
-            Trial::Traffic(t) => Some(t.tryout()),
-            Trial::Solo(_) => None,
-        }
+        Some(traffic::Tryout {
+            traffic: Box::new(self.walked()?.clone()),
+            people: self.people.clone(),
+            navigation: self.worker.navigation.clone()?,
+        })
     }
 
     /// The rule in force, with the text it was applied from.
@@ -2242,12 +2275,7 @@ impl Cache {
                 }
                 let start = Action::Supply { plan: plan.clone() };
                 let slot = self.slot.again()?;
-                let request = physical::Request::Supply(
-                    plan,
-                    Box::new(slot),
-                    self.everyone(),
-                    self.source.0.seed,
-                );
+                let request = physical::Request::Supply(plan, Box::new(slot), self.folk());
                 return self.start_trial(start, request);
             }
             Action::RemovePerson { resident } => {
@@ -2416,6 +2444,8 @@ impl Cache {
                 }
                 self.prepared = None;
                 self.played = None;
+                // Whatever a rule still answers is about a delivery that is over.
+                self.hearing = None;
                 self.gather(false);
                 return Ok(Reply::Applied);
             }

@@ -357,7 +357,6 @@ impl Traffic {
     }
 
     /// The process someone has their work at, if they do not carry.
-    #[cfg(feature = "viewer")]
     pub(crate) fn works_on(&self, id: usize) -> Option<&super::Station> {
         let lane = self.agents.get(id)?.lane?;
         (self.supply.as_ref()?.production.iter()).find(|job| job.crew == Some(lane))

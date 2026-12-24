@@ -36,6 +36,7 @@ void lua_pushboolean(lua_State*, int);
 void lua_pushcclosurek(lua_State*, lua_CFunction, const char*, int, lua_Continuation);
 void lua_createtable(lua_State*, int, int);
 void lua_rawset(lua_State*, int);
+void lua_rawseti(lua_State*, int, int);
 void lua_rawsetfield(lua_State*, int, const char*);
 int lua_rawgetfield(lua_State*, int, const char*);
 void lua_setreadonly(lua_State*, int, int);
@@ -46,10 +47,11 @@ constexpr int REGISTRY = -1000000 - 2000;
 constexpr int GLOBALS = REGISTRY - 2;
 constexpr int GCCOLLECT = 2;
 enum Type { TNIL = 0, TBOOLEAN = 1, TNUMBER = 3, TSTRING = 5, TTABLE = 6, TFUNCTION = 7 };
-enum Kind : uint32_t { NIL, NUMBER, TEXT, FLAG, FUNCTION, OTHER, REFUSED };
+enum Kind : uint32_t { NIL, NUMBER, TEXT, FLAG, FUNCTION, OTHER, REFUSED, LIST, RECORD };
 
 struct Value {
     uint32_t kind;
+    // How many items a LIST or fields a RECORD has. They come after it.
     double number;
     const char* text;
     size_t len;
@@ -57,8 +59,6 @@ struct Value {
 
 struct Call {
     uint64_t fuel;
-    // Steps that one host function costs.
-    uint64_t host_steps;
     // Null to list what the module declares.
     const char* handler;
     // Name, value, name, value.
@@ -68,8 +68,10 @@ struct Call {
     const Value* hosts;
     size_t questions;
     size_t orders;
-    // Rust, and it never raises. A REFUSED reply holds the reason.
-    void (*answer)(void*, size_t, const Value*, size_t, Value*);
+    // Rust, and it never raises. A REFUSED reply holds the reason. The reply
+    // is one value with all it holds, good until the next, and its length. It
+    // takes what the row costs out of the fuel, or refuses.
+    const Value* (*answer)(void*, size_t, const Value*, size_t, uint64_t*, size_t*);
     void* context;
     Value result;
     bool collect;
@@ -131,20 +133,44 @@ void push(lua_State* state, const Value& value) {
     }
 }
 
+// Push an answer and return what comes after it. Rust nests a few deep at
+// most, so LUA_MINSTACK slots are enough.
+const Value* push_all(lua_State* state, const Value* at) {
+    const Value& value = *at++;
+    const int count = int(value.number);
+    if (value.kind == LIST) {
+        lua_createtable(state, count, 0);
+        for (int i = 1; i <= count; ++i) {
+            at = push_all(state, at);
+            lua_rawseti(state, -2, i);
+        }
+    } else if (value.kind == RECORD) {
+        lua_createtable(state, 0, count);
+        for (int i = 0; i < count; ++i) {
+            push(state, *at++);
+            at = push_all(state, at);
+            lua_rawset(state, -3);
+        }
+    } else {
+        push(state, value);
+    }
+    return at;
+}
+
 // Every host function: its row is its upvalue.
 int host(lua_State* state) {
     auto& call = *static_cast<Call*>(lua_getthreaddata(state));
-    charge(state, call.host_steps);
+    const auto row = size_t(lua_tonumberx(state, GLOBALS - 1, nullptr));
     Value args[4];
     const int count = lua_gettop(state);
     if (count > 4)
         luaL_errorL(state, "too many arguments");
     for (int i = 0; i < count; ++i)
         args[i] = peek(state, i + 1);
-    const auto row = size_t(lua_tonumberx(state, GLOBALS - 1, nullptr));
-    Value reply = {NIL, 0, nullptr, 0};
-    call.answer(call.context, row, args, size_t(count), &reply);
-    push(state, reply);
+    size_t length = 0;
+    const Value* reply = call.answer(call.context, row, args, size_t(count), &call.fuel, &length);
+    charge(state, length - 1);
+    push_all(state, reply);
     return 1;
 }
 
@@ -185,9 +211,8 @@ int enter(lua_State* state) {
         lua_pushnil(state);
         while (lua_next(state, 1)) {
             const Value entry[2] = {peek(state, 2), peek(state, 3)};
-            Value reply = {NIL, 0, nullptr, 0};
-            call.answer(call.context, 0, entry, 2, &reply);
-            push(state, reply);
+            size_t length = 0;
+            push_all(state, call.answer(call.context, 0, entry, 2, &call.fuel, &length));
             lua_settop(state, 2);
         }
         return 0;
