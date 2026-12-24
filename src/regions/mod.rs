@@ -33,6 +33,7 @@ use crate::{
 use glam::DVec2;
 pub use navigation::Navigation;
 pub use physical::{CrossingStream, Forecast, Impact, Probe, Reading, import_crossing};
+pub(crate) use physical::{Doing, Valley};
 pub use saves::SlotReport;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1117,6 +1118,12 @@ pub(crate) struct Cache {
     /// Decides what every crew loads. Not part of the delivery itself, so
     /// it changes between two ticks and outlives a delivery.
     slot: crate::script::Slot,
+    /// The rule hears the news of the tick the delivery is at. It goes on
+    /// from there with what comes back, and until then nothing changes it.
+    hearing: Option<rules::Hearing>,
+    /// How long a step waits for that before it leaves the rest to a later
+    /// one. None is until it is there: only a window has frames to draw.
+    pub(crate) patience: Option<std::time::Duration>,
     /// Who gives the orders taken now, when it is not the player.
     giver: Option<crate::script::Giver>,
     /// Where this valley's named saves are kept.
@@ -1240,6 +1247,8 @@ impl Cache {
             people: People::default(),
             played: None,
             slot: Default::default(),
+            hearing: None,
+            patience: None,
             giver: None,
             saves: None,
             environment: crate::Environment::default(),
@@ -1981,10 +1990,11 @@ impl Cache {
 
     /// What there is to try a script on before it is applied.
     pub(crate) fn tryout(&self) -> Option<traffic::Tryout> {
-        match &self.prepared.as_ref()?.trial {
-            Trial::Traffic(t) => Some(t.tryout()),
-            Trial::Solo(_) => None,
-        }
+        Some(traffic::Tryout {
+            traffic: Box::new(self.walked()?.clone()),
+            people: self.people.clone(),
+            navigation: self.worker.navigation.clone()?,
+        })
     }
 
     /// The rule in force, with the text it was applied from.
@@ -2399,6 +2409,8 @@ impl Cache {
                 }
                 self.prepared = None;
                 self.played = None;
+                // Whatever a rule still answers is about a delivery that is over.
+                self.hearing = None;
                 return Ok(Reply::Applied);
             }
             Action::Probe { query } => {

@@ -1,21 +1,35 @@
 //! A delivery under a rule in Luau: its ticks, and the orders that the rule
-//! gives between them. They go through `execute`, where the player's go, and
-//! into the same log with the name of who gave them. A replay takes them
-//! from there and must not run a handler for them again.
-use super::{Action, Cache};
+//! gives between them. The region worker lets the rule hear the news and
+//! takes its orders on the delivery by the handlers that take the player's;
+//! they go into the same log here with the name of who gave them. A replay
+//! takes them from there and must not run a handler for them again.
+use super::{Action, Cache, worker};
 use crate::{
     Trial,
-    script::{Giver, Refused},
+    script::{News, Tick},
     traffic::custody::{Ordered, Trace},
 };
+use std::{
+    sync::mpsc::{Receiver, RecvTimeoutError},
+    time::{Duration, Instant},
+};
+
+pub(super) struct Hearing {
+    since: Instant,
+    heard: Receiver<worker::Heard>,
+}
 
 impl Cache {
     /// Play a delivery. After a tick with news the rule hears it, and what
-    /// it orders holds from the next tick on.
+    /// it orders holds from the next tick on. A window does not wait long for
+    /// that: the delivery then stands at that tick until `hear_out`.
     pub(super) fn play(&mut self, ticks: u32) -> Result<(), String> {
-        let goal = self.trial_tick().unwrap_or(0) + u64::from(ticks);
-        let mut news = Vec::new();
+        let began = self.trial_tick().unwrap_or(0);
+        let goal = began + u64::from(ticks);
         loop {
+            if !self.hear_out(self.patience)? {
+                return Ok(());
+            }
             let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) else {
                 return Ok(());
             };
@@ -23,36 +37,69 @@ impl Cache {
                 return Ok(());
             }
             self.slot.advance(t, goal)?;
-            if self.slot.listens() {
-                news.extend(t.news());
+            if !self.slot.listens() {
+                continue;
             }
-            for (n, news) in news.drain(..).enumerate() {
-                let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) else {
-                    unreachable!("an order does not end a delivery")
-                };
-                let nav = self.worker.navigation()?;
-                let stands = |id: &str| nav.stands(id);
-                if let Some((orders, by)) = self.slot.hear(t, &news, n == 0, &stands)? {
-                    self.take(orders, by);
-                }
+            // The clock moves on with the ticks, once they are played.
+            let mut clock = self.environment;
+            clock.advance((t.tick - began) as u32);
+            let tick = News::Tick(Tick {
+                tick: t.tick,
+                minute: clock.minute(),
+            });
+            let mut news: Vec<_> = t.news().chain([tick]).collect();
+            if !news.iter().any(|news| self.slot.hears(news)) {
+                continue;
             }
+            // Only a rule that hears of this tick is told of it.
+            if !news.last().is_some_and(|tick| self.slot.hears(tick)) {
+                news.pop();
+            }
+            let hearing = worker::Hearing {
+                news,
+                slot: self.slot.again()?,
+                prepared: self.prepared.clone().expect("a delivery"),
+                people: self.people.clone(),
+                navigation: (self.worker.navigation.clone())
+                    .ok_or("package has no navigation section")?,
+                revision: self.revision,
+            };
+            self.hearing = Some(Hearing {
+                since: Instant::now(),
+                heard: self.worker.hear(hearing)?,
+            });
         }
     }
 
-    /// Take orders that were tried together, so none should be refused now.
-    /// One that is all the same is reported like the rest.
-    fn take(&mut self, orders: Vec<Action>, by: Giver) {
-        for order in orders {
-            self.giver = Some(by.clone());
-            let taken = self.execute(order, None).map(drop);
-            self.giver = None;
-            if let Err(reason) = taken {
-                if let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) {
-                    self.slot.refuse(t, Refused { by, reason });
-                }
-                return;
-            }
+    /// Go on from what the rule ordered, if it is through. Whether nothing is
+    /// still being heard. It waits this long at most, or until it is there.
+    pub(crate) fn hear_out(&mut self, patience: Option<Duration>) -> Result<bool, String> {
+        let Some(hearing) = &self.hearing else {
+            return Ok(true);
+        };
+        let heard = match patience {
+            None => (hearing.heard.recv()).map_err(|_| RecvTimeoutError::Disconnected),
+            Some(wait) => hearing.heard.recv_timeout(wait),
+        };
+        let heard = match heard {
+            Err(RecvTimeoutError::Timeout) => return Ok(false),
+            Err(RecvTimeoutError::Disconnected) => Err("the region worker stopped".into()),
+            Ok(heard) => heard,
+        };
+        self.hearing = None;
+        let heard = heard?;
+        (self.prepared, self.slot) = (Some(heard.prepared), heard.slot);
+        for (order, by) in heard.orders {
+            self.giver = Some(by);
+            self.ordered(&order);
         }
+        self.giver = None;
+        Ok(true)
+    }
+
+    /// How long the rule has been hearing the news of this tick.
+    pub(crate) fn hearing_for(&self) -> Option<Duration> {
+        self.hearing.as_ref().map(|h| h.since.elapsed())
     }
 
     /// Every order this delivery took, oldest first. The log holds the

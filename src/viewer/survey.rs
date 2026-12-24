@@ -453,6 +453,9 @@ pub(super) struct Survey {
     /// Whether the first frame, which knows the view's size, still has to
     /// go Home.
     unframed: bool,
+    /// How long a frame waits for a rule to hear out the news of a tick.
+    /// None is until it has.
+    pub(super) patience: Option<std::time::Duration>,
     /// The map image and the cache it shows.
     relief: Option<(u64, egui::TextureHandle)>,
     moving: bool,
@@ -488,6 +491,7 @@ impl Survey {
         // Dispatch before the first focus so actor pins participate in it.
         survey.live.execute(Action::Step { ticks: 1 })?;
         survey.autoplay = true;
+        survey.patience = host.patience();
         Ok(survey)
     }
 
@@ -568,6 +572,7 @@ impl Survey {
             brush: None,
             kits: Vec::new(),
             unframed: false,
+            patience: None,
             relief: None,
             moving: false,
         };
@@ -645,7 +650,14 @@ impl Survey {
         // Layout previews own a read-only traffic clone. Only committing a
         // migration must hold the tick that will be published by the worker.
         let previewing = self.valley.as_ref().is_some_and(land::Valley::previewing);
-        if self.live.committing() || previewing {
+        // A rule that is still at the news of a tick holds the clock there,
+        // and nothing else. Play goes on by itself.
+        self.live.cache.patience = self.patience;
+        self.live.hear_out(Some(std::time::Duration::ZERO));
+        if self.live.hearing() {
+            ui.ctx().request_repaint();
+        }
+        if self.live.committing() || self.live.hearing() || previewing {
             self.playback.hold(ui);
         } else {
             self.playback.begin_frame(ui, &mut self.live, recording);
@@ -892,6 +904,14 @@ impl Survey {
             MUTED,
             format!("{pan} or right drag · Pan\n{orbit} or middle drag · Orbit\nScroll · Zoom"),
         );
+    }
+
+    /// What to say while a rule holds the clock. Few think long enough to be
+    /// worth a word.
+    fn thinking(&self) -> Option<&'static str> {
+        const WORTH_A_WORD: std::time::Duration = std::time::Duration::from_millis(500);
+        let thinking = self.live.cache.hearing_for();
+        (thinking.is_some_and(|t| t >= WORTH_A_WORD)).then_some("The script is thinking")
     }
 
     fn completed(&self) -> bool {

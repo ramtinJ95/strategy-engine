@@ -1676,14 +1676,37 @@ return {
   between ticks. Don't loop over a table keyed by tables or functions: its
   order isn't fixed, so a replay could decide otherwise.
 - **Budgets:** 32,768 steps for the loads of a tick and as many for its news,
-  64 of them for each question or order; a 1 MiB heap and 16 KiB of text.
+  64 of them for a question or an order that looks something up, and 6,144 for
+  one that searches the land (`way`, `send`, and `duty` back to work), so five
+  searches fit in a tick. Taking someone off the job is only a look: a muster
+  of six takes all six off and sends five on one event, the sixth on the next. Each value in an answer costs one more. A 1 MiB heap and 16 KiB of text.
 - **Events:** `arrival` is a load that came in, `unmet_need` a good that a site
   was to use up and did not have. [`feed-the-short.luau`](../assets/scripts/feed-the-short.luau)
-  answers the second with a reorder.
+  answers the second with a reorder. `tick` is time that has passed: the module
+  states `every`, at least 60 ticks, and hears of each tick that divides by it,
+  with the minute of the day. Ticks are the delivery's own and start at 0 with
+  each. With no delivery they count for whoever is out on the ground; with
+  nobody out either, nothing is heard.
+- **Questions:** `stock`; `people`, everyone by id with kind, home, work and
+  what they make there, also those only out on the ground; `person`,
+  where someone is and what they are doing; `way`, how many metres someone (or
+  anyone from the door of a building) would walk to a building or a point, or
+  why they cannot, by the search that draws the player's preview. The first
+  answer without a way is dear: it goes through all the land they can reach.
+  That is kept until the layout changes, so the next ones cost next to nothing.
+  Where people stand in the way it is kept until any who stand about change.
 - **Orders** are the player's commands and go into the same log. The orders
   given on one event are taken together or not at all, and hold from the next
-  tick. The custody list (**F4**, then **F7**) and `custody_trace` name the script and the
-  event behind each; the player's have no `by`.
+  tick. `duty` takes someone off the job or puts them back, and `send` sends
+  whoever is off it. While a rule thinks, the clock stands and the view goes
+  on; from half a second the clock says so. What the player orders meanwhile
+  comes after the rule's orders, so it wins. A notice says whom a script took
+  off, sent or put back, and their card says who told them. The custody list
+  (**F4**, then **F7**) and `custody_trace` name the script and the event
+  behind each order; the player's have no `by`.
+- **When a script stops,** nobody it took off goes back by themselves. A notice
+  names each with a button to their card, until they are back at work or the
+  player sends them on.
 
 ```sh
 STRATEGY_DRIVE_HZ=4 target/release/strategy-engine --drive < tests/traces/live-rules.jsonl > target/live-rules.jsonl
@@ -1693,9 +1716,21 @@ jq -c '[.traffic.tick, .script.running.name, .script.orders, .script.failed.reas
 This trace applies `keep_stocked` and finds its order in the custody list,
 then a script with a type error, which is refused, then one that never ends.
 
+[`lookout.luau`](../assets/scripts/lookout.luau) uses the time, the people and
+the ways. `tests/traces/live-lookout.jsonl` applies it: a carrier leaves the job
+at 13:00, stands on the far bank and goes back to work at 16:00. Then a wall
+with a shut gate closes the bridgehead off and the hours are edited, and the
+next lookout finds no way and stands by the bakery. A save and a load give
+nobody an order twice.
+
+In `--drive` each frame waits for the script, so a trace plays the same on any
+machine. After `{"op":"window_pace","on":true}` a frame waits no longer than a
+window's does. `tests/traces/live-thinking.jsonl` goes through a hold that way:
+`script.hearing_ms` and `wait_for` with `hearing` and `heard` show it.
+
 Before it is applied, a script is asked once for every crew on the jobs on
-offer and told of one arrival for each request, so `return 0` is refused
-there. One that fails later hands that same decision or event to the last rule
+offer and told of one arrival for each request and of one tick, so `return 0`
+is refused there. No way is searched for in that trial. One that fails later hands that same decision or event to the last rule
 that worked, and play goes on. The viewer says so once, the panel keeps the
 reason until the next Apply or delivery, and `script.failed` holds the name,
 tick, reason and what it failed at. An order that the engine refuses is no

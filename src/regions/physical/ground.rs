@@ -73,6 +73,12 @@ pub(super) fn middle(side: i32, c: IVec2) -> DVec2 {
     (c.as_dvec2() + 0.5) * CELL - f64::from(side / 2)
 }
 
+/// The four cells whose middles are round a place.
+pub(super) fn between(side: i32, p: DVec2) -> [IVec2; 4] {
+    let c = cell(side, p - CELL * 0.5);
+    [[0, 0], [1, 0], [0, 1], [1, 1]].map(|d| c + IVec2::from(d))
+}
+
 /// A cell's region, and its place in it.
 pub(super) fn place(c: IVec2) -> (Key, usize) {
     let row = ROW as i32;
@@ -228,8 +234,9 @@ pub(super) struct Survey<'a> {
     yard: Arc<(Clearance<'static>, Damage)>,
     /// Pages known to hold what stands there now.
     checked: std::collections::BTreeSet<Key>,
-    /// Which cells of a region are free, worked out once a search.
-    free: BTreeMap<Key, Box<[bool]>>,
+    /// Which cells of a region are free, worked out once a search. By its
+    /// place in the land.
+    free: Vec<Option<Box<[bool]>>>,
     /// Who stands on it, for the question now asked.
     others: Vec<(DVec2, f64)>,
 }
@@ -251,7 +258,7 @@ impl<'a> Survey<'a> {
             yards,
             yard: Arc::new(yard),
             checked: Default::default(),
-            free: BTreeMap::new(),
+            free: Vec::new(),
             others: Vec::new(),
         }
     }
@@ -325,7 +332,7 @@ impl<'a> Survey<'a> {
         Ok(())
     }
 
-    fn region(&mut self, sim: &mut Simulation, key: Key) -> Result<(), String> {
+    fn region(&mut self, sim: &mut Simulation, key: Key) -> Result<Box<[bool]>, String> {
         let near = || (-1..=1).flat_map(|z| (-1..=1).map(move |x| [key[0] + x, key[1] + z]));
         for page in near() {
             self.check(sim, page)?;
@@ -354,8 +361,7 @@ impl<'a> Survey<'a> {
             *free &= at.abs().max_element() <= half - RIM
                 && !(self.decks.iter()).any(|d| d.under(at, reach + CELL));
         }
-        self.free.insert(key, free);
-        Ok(())
+        Ok(free)
     }
 
     /// Whether a body can stand in the middle of this cell.
@@ -364,22 +370,28 @@ impl<'a> Survey<'a> {
         if !self.inside(key) {
             return Ok(false);
         }
-        if !self.free.contains_key(&key) {
-            self.region(sim, key)?;
+        // A search asks this of nine cells for each it looks at.
+        let page = (key[1] * (self.side / SIDE) + key[0]) as usize;
+        if self.free.get(page).is_none_or(Option::is_none) {
+            let free = self.region(sim, key)?;
+            if self.free.len() <= page {
+                self.free.resize_with(page + 1, || None);
+            }
+            self.free[page] = Some(free);
         }
-        Ok(self.free[&key][at] && self.clear(c))
+        let free = self.free[page].as_ref().expect("worked out")[at];
+        Ok(free && self.clear(c))
     }
 
     /// The cells someone who is here can set out to. Whoever walks close by
     /// a wall has room on the one side only.
     pub fn leaves(&mut self, sim: &mut Simulation, p: DVec2) -> Result<Vec<IVec2>, String> {
         let others = std::mem::take(&mut self.others);
-        let sees = self
-            .four(p)
-            .map(|c| self.sees(sim, p, middle(self.side, c)));
+        let four = between(self.side, p);
+        let sees = four.map(|c| self.sees(sim, p, middle(self.side, c)));
         self.others = others;
         let mut cells = Vec::new();
-        for (c, sees) in self.four(p).into_iter().zip(sees) {
+        for (c, sees) in four.into_iter().zip(sees) {
             if sees? && self.clear(c) {
                 cells.push(c);
             }
@@ -387,14 +399,9 @@ impl<'a> Survey<'a> {
         Ok(cells)
     }
 
-    fn four(&self, p: DVec2) -> [IVec2; 4] {
-        let c = cell(self.side, p - CELL * 0.5);
-        [[0, 0], [1, 0], [0, 1], [1, 1]].map(|d| c + IVec2::from(d))
-    }
-
     /// The four cells round a place, if a body fits anywhere between them.
     pub fn round(&mut self, sim: &mut Simulation, p: DVec2) -> Result<Option<[IVec2; 4]>, String> {
-        let round = self.four(p);
+        let round = between(self.side, p);
         for c in round {
             if !self.free(sim, c)? {
                 return Ok(None);
@@ -452,7 +459,7 @@ impl<'a> Survey<'a> {
     /// Why nobody can stand here, as far as the land itself tells.
     pub fn land_bars(&mut self, sim: &mut Simulation, p: DVec2) -> Result<Option<Bar>, String> {
         let mut bar = None;
-        for c in self.four(p) {
+        for c in between(self.side, p) {
             if self.free(sim, c)? {
                 continue;
             }
