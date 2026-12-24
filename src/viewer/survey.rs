@@ -347,6 +347,9 @@ impl Stage for Survey {
         self.ordered = true;
         Ok(())
     }
+    fn take_load(&mut self, resident: PersonId, load: PersonId) -> Result<(), String> {
+        (self.live).after_preview(Action::TakeLoad { resident, load })
+    }
     fn aim_send(
         &mut self,
         resident: PersonId,

@@ -395,7 +395,7 @@ pub struct Supply {
     pub(super) arrived: ArrayVec<(usize, u32), MAX_FLOWS>,
     /// The loads that whoever carried them let fall.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(super) lost: Vec<super::strike::Loss>,
+    pub(super) lost: Vec<super::haul::Loss>,
 }
 
 crate::fingerprint::record!(Delivery: request, credited);
@@ -1460,10 +1460,39 @@ impl Supply {
         Ok(index)
     }
 
-    /// One unit of this request is lost on the way, and to be brought again.
-    pub(super) fn lose(&mut self, request: usize) {
-        self.requests[request].unclaimed += 1;
+    /// One unit is lost on the way. If it was for a request, that one is to
+    /// be brought again.
+    pub(super) fn lose(&mut self, request: Option<usize>) {
         self.total -= 1;
+        if let Some(id) = request {
+            self.requests[id].unclaimed += 1;
+        }
+    }
+
+    /// Somebody has one in hand again that was lost.
+    pub(super) fn find(&mut self, request: Option<usize>) {
+        self.total += 1;
+        if let Some(id) = request {
+            self.requests[id].unclaimed -= 1;
+        }
+    }
+
+    /// So much of a request has come.
+    pub(super) fn receive(&mut self, request: usize, n: u32) {
+        let r = &mut self.requests[request];
+        r.delivered += n;
+        self.stock[r.target].units += n;
+        self.wake = true;
+        match self.arrived.iter_mut().find(|a| a.0 == request) {
+            Some(came) => came.1 += n,
+            None => self.arrived.push((request, n)),
+        }
+    }
+
+    /// One unit is back in the bin it came out of.
+    pub(super) fn put_back(&mut self, bin: usize) {
+        self.stock[bin].units += 1;
+        self.wake = true;
     }
 
     pub(super) fn settle(
@@ -1480,12 +1509,9 @@ impl Supply {
             for l in lanes.iter_mut().filter(|l| !l.returning && l.arrived != 0) {
                 let d = l.delivery.as_mut().expect("outbound assignment");
                 let n = u32::from(l.arrived - d.credited);
-                let r = &mut self.requests[d.request];
-                r.delivered += n;
-                self.stock[r.target].units += n;
                 d.credited = l.arrived;
                 if n != 0 {
-                    self.arrived.push((d.request, n));
+                    self.receive(d.request, n);
                 }
             }
         }
@@ -1517,7 +1543,9 @@ impl Supply {
                 s.reserved += m.at_source;
             }
         }
-        s.lost = self.lost.len();
+        let found = self.lost.iter().filter(|l| l.carried()).count();
+        s.carried += found as u32;
+        s.lost = self.lost.iter().filter(|l| l.out()).count() - found;
         s.available = self.stock.iter().map(|b| b.units).sum();
         for job in &self.production {
             s.processing += usize::from(job.batch.is_some());

@@ -261,6 +261,7 @@ impl Cache {
                     | Action::PutPerson { .. }
                     | Action::RemovePerson { .. }
                     | Action::Strike { .. }
+                    | Action::TakeLoad { .. }
             )
         })
     }
