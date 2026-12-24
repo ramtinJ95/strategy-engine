@@ -87,6 +87,7 @@ pub(in crate::regions) enum Update {
     Held(Prepared),
     /// The delivery with one of them ordered to strike, or to stop.
     Strike(Prepared, crate::traffic::strike::Order),
+    TakeLoad(Prepared, crate::traffic::haul::Taking),
     /// The delivery with whoever had to go somewhere for what goes on in it.
     Moved(Prepared),
     /// The delivery with one order given to several people.
@@ -790,6 +791,7 @@ pub(in crate::regions) fn prepare(
             | Action::PutPerson { .. }
             | Action::CancelWork { .. }
             | Action::Strike { .. }
+            | Action::TakeLoad { .. }
             | Action::Follow { .. }
             | Action::StandClear { .. }
     ) {
@@ -830,6 +832,7 @@ pub(in crate::regions) fn prepare(
             Given::Put(at) => Update::Put(prepared, at),
             Given::Cancelled => Update::Cancelled(prepared),
             Given::Strike(order) => Update::Strike(prepared, order),
+            Given::TakeLoad(taking) => Update::TakeLoad(prepared, taking),
             Given::Moved => Update::Moved(prepared),
         });
     }
@@ -1121,6 +1124,7 @@ enum Given {
     /// An order for work is over.
     Cancelled,
     Strike(crate::traffic::strike::Order),
+    TakeLoad(crate::traffic::haul::Taking),
     /// Whoever had to, by themselves.
     Moved,
 }
@@ -1136,7 +1140,7 @@ fn carrier_order(
         if t.agents[seat].fallen.is_some() {
             return Err(format!("{id} has fallen"));
         }
-        if let Some(why) = t.changes_job(seat) {
+        if let Some(why) = t.changes_job(seat).or_else(|| t.hands_full(seat)) {
             return Err(why);
         }
         Ok(seat)
@@ -1182,7 +1186,13 @@ fn carrier_order(
         {
             return Err("Take them off the job first".into());
         }
-        Action::Hire(hire) => Given::Employed(t.employ(hire, map)?),
+        Action::Hire(hire) => {
+            let full = t.seat(&hire.who.id).and_then(|seat| t.hands_full(seat));
+            if let Some(why) = full {
+                return Err(why);
+            }
+            Given::Employed(t.employ(hire, map)?)
+        }
         Action::Send { resident, to } => {
             let seat = seat(t, resident)?;
             let sent = t.send(seat, to.clone(), map)?;
@@ -1197,6 +1207,19 @@ fn carrier_order(
             t.leave_group(seat);
             t.stay_out(resident);
             Given::Strike(order)
+        }
+        Action::TakeLoad { resident, load } => {
+            let seat = seat(t, resident)?;
+            let taking = t.take_load(seat, load, map)?;
+            t.hold(seat);
+            t.leave_group(seat);
+            t.stay_out(resident);
+            Given::TakeLoad(taking)
+        }
+        Action::Follow { seat } if !t.agents[*seat].strikes() => {
+            t.lift(*seat, map);
+            map.cost.visits = 0;
+            Given::Moved
         }
         Action::Follow { seat } => {
             let waits = (map.reach_for(t, *seat)).map_or(Some(Wait::Way), |found| found.1);

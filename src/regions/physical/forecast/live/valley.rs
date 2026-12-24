@@ -513,6 +513,7 @@ impl<'a> Valley<'a> {
             Action::Duty { .. }
             | Action::Send { .. }
             | Action::Strike { .. }
+            | Action::TakeLoad { .. }
             | Action::CancelWork { .. } => {
                 let mut map = land.map(&nav);
                 let _: Given = carrier_order(&mut copy.traffic, &mut map, order)?;

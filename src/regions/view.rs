@@ -1337,6 +1337,7 @@ impl Live {
             | Action::OrderWork { .. }
             | Action::CancelWork { .. }
             | Action::Strike { .. }
+            | Action::TakeLoad { .. }
             | Action::Group { .. }
             | Action::PutPerson { .. } => {
                 let undone = (matches!(action, Action::UndoLayout {}))
@@ -1989,6 +1990,7 @@ impl Cache {
                         .get(&super::owner(self.side, p.xz()))
                         .map(|_| self)
                 },
+                |who| self.people.get(who).is_some_and(|p| p.hurt > 0),
                 frame,
                 camera,
                 self.window.bounds[0],

@@ -427,6 +427,11 @@ fn pack_foot(forward: f64, lateral: f64, y: f64) -> u32 {
 }
 
 impl Walker {
+    pub(crate) fn hurt(mut self) -> Self {
+        self.outfit = crate::kit::villagers::bandaged(self.outfit);
+        self
+    }
+
     pub(crate) fn pose(
         kind: Kind,
         id: usize,

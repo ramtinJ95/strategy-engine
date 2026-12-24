@@ -116,7 +116,11 @@ impl Traffic {
         if self.agents.len() + walkers.len() > super::MAX_AGENTS {
             return Err(TOO_MANY.into());
         }
+        let first = self.agents.len();
         self.agents.extend(walkers);
+        for seat in first..self.agents.len() {
+            self.recall_load(seat);
+        }
         self.recount();
         Ok(())
     }
@@ -178,7 +182,8 @@ impl Traffic {
     /// Take someone on no crew off the ground. Whoever waited for them looks
     /// again who is in their way.
     pub(crate) fn take_away(&mut self, id: usize) {
-        debug_assert!(self.agents[id].lane.is_none());
+        debug_assert!(self.agents[id].lane.is_none() && self.hands_full(id).is_none());
+        self.let_lie(id);
         self.agents.remove(id);
         for walk in self.agents.iter_mut().filter_map(|a| a.walk.as_mut()) {
             walk.waits_for = match walk.waits_for {
