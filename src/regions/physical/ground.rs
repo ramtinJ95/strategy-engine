@@ -370,20 +370,31 @@ impl<'a> Survey<'a> {
         Ok(self.free[&key][at] && self.clear(c))
     }
 
-    /// The cells someone who stands here can set out to.
+    /// The cells someone who is here can set out to. Whoever walks close by
+    /// a wall has room on the one side only.
     pub fn leaves(&mut self, sim: &mut Simulation, p: DVec2) -> Result<Vec<IVec2>, String> {
         let others = std::mem::take(&mut self.others);
-        let round = self.round(sim, p);
+        let sees = self
+            .four(p)
+            .map(|c| self.sees(sim, p, middle(self.side, c)));
         self.others = others;
-        let mut cells = round?.map_or_else(Vec::new, |cells| cells.to_vec());
-        cells.retain(|&c| self.clear(c));
+        let mut cells = Vec::new();
+        for (c, sees) in self.four(p).into_iter().zip(sees) {
+            if sees? && self.clear(c) {
+                cells.push(c);
+            }
+        }
         Ok(cells)
+    }
+
+    fn four(&self, p: DVec2) -> [IVec2; 4] {
+        let c = cell(self.side, p - CELL * 0.5);
+        [[0, 0], [1, 0], [0, 1], [1, 1]].map(|d| c + IVec2::from(d))
     }
 
     /// The four cells round a place, if a body fits anywhere between them.
     pub fn round(&mut self, sim: &mut Simulation, p: DVec2) -> Result<Option<[IVec2; 4]>, String> {
-        let c = cell(self.side, p - CELL * 0.5);
-        let round = [[0, 0], [1, 0], [0, 1], [1, 1]].map(|d| c + IVec2::from(d));
+        let round = self.four(p);
         for c in round {
             if !self.free(sim, c)? {
                 return Ok(None);
@@ -440,9 +451,8 @@ impl<'a> Survey<'a> {
 
     /// Why nobody can stand here, as far as the land itself tells.
     pub fn land_bars(&mut self, sim: &mut Simulation, p: DVec2) -> Result<Option<Bar>, String> {
-        let round = |c: IVec2| [[0, 0], [1, 0], [0, 1], [1, 1]].map(|d| c + IVec2::from(d));
         let mut bar = None;
-        for c in round(cell(self.side, p - CELL * 0.5)) {
+        for c in self.four(p) {
             if self.free(sim, c)? {
                 continue;
             }
