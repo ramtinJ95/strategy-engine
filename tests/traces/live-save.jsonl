@@ -20,9 +20,14 @@
 {"op":"settle"}
 {"op":"control","control":"strike","carrier":"stranger#2","target":{"person":"stranger#3"}}
 {"op":"settle"}
+{"op":"control","control":"break","id":"watch2-b3","part":"stakes"}
+{"op":"settle"}
+{"op":"control","control":"order_work","work":{"kind":"repair","id":"watch2-b3","part":"stakes"}}
+{"op":"settle"}
 {"op":"control","control":"speed","rate":4}
 {"op":"wait_for","until":{"state":"fallen","agent":"stranger#3"},"max_frames":3600}
 {"op":"wait_for","until":{"state":"standing","agent":"plot12.2"},"max_frames":3600}
+{"op":"wait_for","until":{"state":"work","order":"build#1","phase":"runs"},"max_frames":3600}
 {"op":"wait_for","until":{"state":"carrying","units":1},"max_frames":3600}
 {"op":"advance","frames":20}
 {"op":"control","control":"speed","rate":0}
