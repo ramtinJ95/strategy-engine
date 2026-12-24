@@ -370,6 +370,17 @@ impl Traffic {
         work.is_some_and(|build| !self.builds()[build].resting)
     }
 
+    /// Whether somebody was taken off their work here, and not put back since.
+    /// Whoever builds has that for work, whatever else they have. Those who
+    /// are only out on the ground have none to be off.
+    pub(crate) fn off_work(&self, seat: usize) -> bool {
+        let a = &self.agents[seat];
+        match a.person.as_ref().and_then(|p| self.hired_for(p)) {
+            Some(build) => self.builds()[build].resting,
+            None => a.off && a.lane.is_some(),
+        }
+    }
+
     /// Somebody will build no more, nor go home. Their work looks for
     /// somebody else at once.
     pub(super) fn drop_work(&mut self, person: &PersonId) {
@@ -513,7 +524,8 @@ impl Traffic {
         let b = &self.builds()[build];
         if b.resting != on {
             let now = if on { "at work" } else { "off the job" };
-            return Err(format!("They are {now} already"));
+            let who = b.worker.as_ref().expect("whoever works on it");
+            return Err(format!("{who} is {now} already"));
         }
         let (at, open) = (b.spot, b.open());
         let person = b.worker.clone().expect("whoever works on it");

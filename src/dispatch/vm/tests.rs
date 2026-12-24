@@ -110,3 +110,19 @@ fn a_failed_call_is_an_error_and_the_next_one_starts_afresh() {
     }
     assert!(Vm::load(CAP, "return (").is_err());
 }
+
+#[test]
+fn a_panic_of_the_engine_fails_the_call_and_not_the_process() {
+    let mut vm = Vm::load(CAP, TWICE).unwrap();
+    let ask = Ask {
+        handler: c"f",
+        facts: &Answer::Record(Vec::new()),
+        questions: &["twice", "people"],
+        orders: &[],
+    };
+    let broken = vm.call(&ask, &mut budget(1000), &mut |_, _, _| {
+        panic!("a way of one point")
+    });
+    assert!(broken.unwrap_err().contains("a way of one point"));
+    assert_eq!(call(&mut vm, 4., &mut budget(1000)), Ok(Some(9.)));
+}

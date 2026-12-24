@@ -10,7 +10,7 @@ use crate::{
     environment::hour,
     regions::Action,
     script::{self, Giver, News, Task},
-    traffic::{Dispatcher, custody::Ordered},
+    traffic::{Dispatcher, custody::Ordered, group::GroupOrder},
     viewer::controls::Stage,
 };
 use schemars::JsonSchema;
@@ -124,6 +124,8 @@ pub(super) fn label(name: &str) -> &str {
         "feed_the_short" => "Feed the short",
         "lookout" => "Lookout",
         "stand_to" => "Stand to",
+        "muster" => "Muster",
+        "breach" => "Breach",
         "edited" => "Edited script",
         other => other,
     }
@@ -278,40 +280,66 @@ impl Survey {
         });
     }
 
-    /// Tell the player whom the running script took off the job, sent or put
-    /// back to work since they were last told. Orders that came with a save
-    /// are no news.
+    /// Tell the player whom the running script gave an order since they were
+    /// last told, and which was the last that each of them had. Orders that
+    /// came with a save are no news.
     fn tell_orders(&mut self) {
         let cache = &self.live.cache;
         let running = cache.rule().identity;
         let told = self.scripts.told_orders.as_ref();
-        let mut news: Vec<(&PersonId, &Action, &Giver)> = Vec::new();
+        let mut news: Vec<(Vec<&PersonId>, &Action, &Giver)> = Vec::new();
         let scripted = || (cache.orders().rev()).filter_map(|o| Some((o.order, o.by?)));
         for (order, by) in scripted().take_while(|(_, by)| Some(*by) != told) {
             if running.as_ref() != Some(&by.identity) {
                 continue;
             }
-            for who in order.told() {
-                if !news.iter().any(|n| n.0 == who) {
-                    news.push((who, order, by));
-                }
+            let mut who: Vec<_> = order.told().iter().collect();
+            who.retain(|who| !news.iter().any(|n| n.0.contains(who)));
+            if !who.is_empty() {
+                news.push((who, order, by));
             }
         }
         news.reverse();
-        let note = news.first().map(|&(.., by)| {
+        let note = news.first().map(|(.., by)| {
             // The news itself stands above.
-            let alone = self.said(&by.on).is_none() && news.iter().all(|n| n.2 == by);
+            let alone = self.said(&by.on).is_none() && news.iter().all(|n| n.2 == *by);
             let mut note = match alone {
                 true => self.giver(by),
                 false => self.rule_name(&by.script, Some(&by.identity)),
             };
-            for &(who, order, _) in &news {
-                let who = self.person_name(who);
-                note += &match order {
-                    Action::Send { to, .. } => format!(" · {who} sent to {}", self.place_name(to)),
-                    Action::Duty { on: false, .. } => format!(" · {who} taken off the job"),
-                    _ => format!(" · {who} back to work"),
+            // Those who were told the same stand together.
+            let mut lines: Vec<(Vec<String>, String)> = Vec::new();
+            for (who, order, _) in &news {
+                let told = match order {
+                    Action::Send { to, .. }
+                    | Action::Group {
+                        order: GroupOrder::Go(to),
+                        ..
+                    } => format!("sent to {}", self.place_name(to)),
+                    Action::Group {
+                        order: GroupOrder::Hold,
+                        ..
+                    } => "told to hold".into(),
+                    Action::Group {
+                        order: GroupOrder::StandDown,
+                        ..
+                    } => "told to stand down".into(),
+                    Action::Strike {
+                        target: Some(target),
+                        ..
+                    } => format!("told to strike {}", self.target_name(target)),
+                    Action::Strike { target: None, .. } => "told to strike no more".into(),
+                    Action::Duty { on: false, .. } => "taken off the job".into(),
+                    _ => "back to work".into(),
                 };
+                let who = who.iter().map(|who| self.person_name(who));
+                match lines.last_mut().filter(|line| line.1 == told) {
+                    Some(line) => line.0.extend(who),
+                    None => lines.push((who.collect(), told)),
+                }
+            }
+            for (who, told) in lines {
+                note += &format!(" · {} {told}", who.join(", "));
             }
             (by.on.clone(), note)
         });
@@ -334,6 +362,11 @@ impl Survey {
                     self.seen(&on.people)
                 )
             }
+            News::Strike(on) => format!(
+                "as {} struck {}",
+                self.person_name(&on.blow.by),
+                self.target_name(&on.blow.target)
+            ),
         };
         format!("{} {on}", self.rule_name(&by.script, Some(&by.identity)))
     }
@@ -360,14 +393,16 @@ impl Survey {
         let Some(t) = self.live.cache.delivery() else {
             return Vec::new();
         };
-        let off = (t.agents.iter()).filter(|a| a.off && a.lane.is_some() && a.fallen.is_none());
-        off.filter_map(|a| {
-            let id = a.person.as_ref()?;
-            let mut orders = self.live.cache.orders().rev();
-            let by = orders.find(|o| o.order.told().contains(id))?.by?;
-            (!self.runs(by)).then(|| (self.rule_name(&by.script, Some(&by.identity)), id.clone()))
-        })
-        .collect()
+        let off = (t.agents.iter().enumerate()).filter(|&(seat, _)| t.off_work(seat));
+        off.filter(|(_, a)| a.fallen.is_none())
+            .filter_map(|(_, a)| {
+                let id = a.person.as_ref()?;
+                let mut orders = self.live.cache.orders().rev();
+                let by = orders.find(|o| o.order.told().contains(id))?.by?;
+                (!self.runs(by))
+                    .then(|| (self.rule_name(&by.script, Some(&by.identity)), id.clone()))
+            })
+            .collect()
     }
 
     /// The same for the end of a notice.
@@ -397,7 +432,7 @@ impl Survey {
         ui.heading("Crew script");
         ui.colored_label(
             MUTED,
-            "What crews take, and what is ordered when a load comes in, a need is not met, someone tells whom they saw or time has passed",
+            "What crews take, and what is ordered when a load comes in, a need is not met, a blow lands, someone tells whom they saw or time has passed",
         );
         let running = self.live.cache.rule();
         ui.label(match running.tick {

@@ -3,12 +3,17 @@
 //! these rows, so the two cannot differ.
 use super::vm::{Answer, Value};
 use crate::{
+    harm::{Outcome, Target},
     people::{At, PersonId},
     regions::{Action, Doing, Valley},
-    script::{Arrival, News, Report, Tick, UnmetNeed},
+    script::{Arrival, News, Report, Struck, Tick, UnmetNeed},
     sight::Look,
     sightings::Sighting,
-    traffic::{Job, Schedule, walk::Place},
+    traffic::{
+        Job, Schedule,
+        group::{GroupOrder, Refused},
+        walk::Place,
+    },
 };
 use glam::DVec2;
 use std::ffi::CStr;
@@ -28,12 +33,16 @@ mod price {
     pub const LOOK: u64 = 64;
     pub const SIGHT: u64 = 1_024;
     pub const WAY: u64 = 6_144;
+    /// Of each one more in a group, beside the first: twenty fit in a tick.
+    pub const NEXT: u64 = 1_024;
 }
 
 /// Take what a host function costs out of the steps that are left.
 pub(super) fn charge(left: &mut u64, steps: u64) -> Result<(), String> {
-    *left = left.checked_sub(steps).ok_or(if steps == price::WAY {
-        "too many ways in one tick: five searches fit, and send and back to work take one each"
+    *left = left.checked_sub(steps).ok_or(if steps > price::WAY {
+        "too many people ordered in one tick: a group takes one search and 1,024 steps more for each further person, so 26 at most"
+    } else if steps == price::WAY {
+        "too many ways in one tick: five searches fit, and send, strike, group and back to work take one each"
     } else {
         "too many questions and orders in one tick"
     })?;
@@ -67,6 +76,8 @@ type Order = fn(&[Value<'_>]) -> Result<Action, String>;
 
 pub(super) const LOAD: &CStr = c"load";
 pub(super) const TICK: &CStr = c"tick";
+/// The order that answers with those who cannot follow it.
+pub(super) const GROUP: &str = "group";
 
 pub(super) const HANDLERS: &[Handler] = &[
     Handler {
@@ -94,6 +105,14 @@ pub(super) const HANDLERS: &[Handler] = &[
         fields: Report::FIELDS,
         signature: "(event: Report, ask: Ask, order: Order) -> ()",
     },
+    // Once for each blow, in the order they landed, after all of that tick
+    // have. A blow whose target an earlier one took does not land.
+    Handler {
+        name: c"strike",
+        facts: "Strike",
+        fields: Strike::FIELDS,
+        signature: "(event: Strike, ask: Ask, order: Order) -> ()",
+    },
     // Every so many ticks of the delivery as the module's `every` says.
     Handler {
         name: TICK,
@@ -114,6 +133,8 @@ const ANSWERS: &[(&str, &[(&str, &str)])] = &[
     ("Ground", Ground::FIELDS),
     ("Seen", Seen::FIELDS),
     ("Look", Point::FIELDS),
+    ("Part", Part::FIELDS),
+    ("Cannot", Cannot::FIELDS),
 ];
 
 /// Someone who lives or works here, or is out on the ground.
@@ -214,6 +235,35 @@ struct Point {
     /// What stands in the way, as the player's question names it.
     behind: Option<String>,
     metres: f64,
+}
+
+/// A blow that landed: on a person, or on a part of a site.
+struct Strike {
+    tick: u64,
+    minute: u16,
+    time: f64,
+    by: String,
+    person: Option<String>,
+    site: Option<String>,
+    part: Option<String>,
+    /// What the blow did, and what it left of how much they take.
+    harm: u32,
+    left: u32,
+    takes: u32,
+    outcome: Outcome,
+}
+
+/// A part that stands: how much harm it takes until it breaks, and how much
+/// it does when whole.
+struct Part {
+    left: u32,
+    takes: u32,
+}
+
+/// Somebody who cannot follow a group order.
+struct Cannot {
+    person: String,
+    why: String,
 }
 
 pub(super) const QUESTIONS: &[Host<Question>] = &[
@@ -395,6 +445,26 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             _ => Err("sight takes a person or a tower, and x and z for one point".into()),
         },
     },
+    // Nil once it is down, or its site is gone. One that can take no more has
+    // nothing left, and comes down when nobody is under it.
+    Host {
+        name: "part",
+        signature: "(site: string, part: string) -> Part?",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [Value::Text(site), Value::Text(part)] = *args else {
+                return Err("part takes a site and the name of a part".into());
+            };
+            Ok(match valley.part(site, part)? {
+                Some(now) => Part {
+                    left: now.left,
+                    takes: now.of,
+                }
+                .facts(),
+                None => Answer::Nil,
+            })
+        },
+    },
 ];
 
 pub(super) const ORDERS: &[Host<Order>] = &[
@@ -473,7 +543,102 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             })
         },
     },
+    // A person, or a part of a site. With neither they stop.
+    Host {
+        name: "strike",
+        signature: "((person: string, who: string) -> ()) & ((person: string, site: string, part: string) -> ()) & ((person: string) -> ())",
+        steps: |args| match args {
+            [_] => price::LOOK,
+            _ => price::WAY,
+        },
+        run: |args| {
+            let (person, target) = match *args {
+                [Value::Text(person)] => (person, None),
+                [Value::Text(person), Value::Text(who)] => {
+                    (person, Some(Target::Person(who.parse()?)))
+                }
+                [Value::Text(person), Value::Text(site), Value::Text(part)] => {
+                    let (site, part) = (site.into(), part.into());
+                    (person, Some(Target::Part { site, part }))
+                }
+                _ => return Err("strike takes a person, and whom or a site and its part".into()),
+            };
+            Ok(Action::Strike {
+                resident: person.parse()?,
+                target,
+            })
+        },
+    },
+    // One order for all of them or, if somebody cannot follow it, for nobody.
+    // Those are the answer, and with none it is taken. Unlike any other
+    // refused order it leaves the rest that is ordered on the same news.
+    Host {
+        name: GROUP,
+        signature: "((people: {string}, order: \"go\", site: string) -> {Cannot}) & ((people: {string}, order: \"go\", x: number, z: number) -> {Cannot}) & ((people: {string}, order: \"hold\" | \"stand_down\") -> {Cannot})",
+        steps: |args| match args {
+            [_, Value::Text("hold")] => price::LOOK,
+            [Value::List(people), ..] => {
+                price::WAY + price::NEXT * (people.len() as u64).saturating_sub(1)
+            }
+            _ => price::LOOK,
+        },
+        run: |args| {
+            let order = match args {
+                [_, Value::Text("go"), to @ ..] => place(to).map(GroupOrder::Go),
+                [_, Value::Text("hold")] => Some(GroupOrder::Hold),
+                [_, Value::Text("stand_down")] => Some(GroupOrder::StandDown),
+                _ => None,
+            };
+            // Nobody is left out unsaid: a roster with a gap is no list.
+            if let Some(Value::Other) = args.first() {
+                return Err("a group is a list of people with no gap in it".into());
+            }
+            let (Some(Value::List(people)), Some(order)) = (args.first(), order) else {
+                return Err("group takes people, and go with a place, hold or stand_down".into());
+            };
+            let people = people.iter().map(|who| match who {
+                Value::Text(who) => who.parse(),
+                _ => Err("a group is a list of the ids of people".into()),
+            });
+            Ok(Action::Group {
+                people: people.collect::<Result<_, String>>()?,
+                order,
+            })
+        },
+    },
 ];
+
+/// Those who cannot follow a group order, as the script is told.
+pub(super) fn cannot(refused: &[Refused]) -> Answer {
+    let one = |r: &Refused| Cannot {
+        person: r.resident.to_string(),
+        why: r.why.clone(),
+    };
+    Answer::List(refused.iter().map(|r| one(r).facts()).collect())
+}
+
+/// A blow as a script is told of it.
+fn blow(news: &Struck) -> Answer {
+    let blow = &news.blow;
+    let (person, site, part) = match &blow.target {
+        Target::Person(who) => (Some(who.to_string()), None, None),
+        Target::Part { site, part } => (None, Some(site.clone()), Some(part.clone())),
+    };
+    Strike {
+        tick: blow.tick,
+        minute: news.minute,
+        time: news.time,
+        by: blow.by.to_string(),
+        person,
+        site,
+        part,
+        harm: blow.harm,
+        left: blow.condition.left,
+        takes: blow.condition.of,
+        outcome: blow.outcome,
+    }
+    .facts()
+}
 
 /// A place is a building, or two numbers for a point of the ground.
 fn place(args: &[Value<'_>]) -> Option<Place> {
@@ -490,6 +655,7 @@ pub(super) fn told(news: &News) -> (&'static CStr, Answer) {
         News::Arrival(arrival) => (c"arrival", arrival.facts()),
         News::UnmetNeed(need) => (c"unmet_need", need.facts()),
         News::Sighting(report) => (c"sighting", report.facts()),
+        News::Strike(struck) => (c"strike", blow(struck)),
         News::Tick(tick) => (TICK, tick.facts()),
     }
 }
@@ -585,6 +751,13 @@ fact! {
             Look::Far => "far",
             Look::Unknown => "unknown",
         });
+    Outcome: "\"holds\" | \"breaks\" | \"gives\" | \"falls\"",
+        |outcome| Value::Text(match outcome {
+            Outcome::Holds => "holds",
+            Outcome::Breaks => "breaks",
+            Outcome::Gives => "gives",
+            Outcome::Falls => "falls",
+        });
     Vec<Sighting>: "{Sighting}", |list| Answer::List(list.iter().map(|s| Told {
         who: s.who.to_string(),
         kind: s.kind.to_string(),
@@ -678,6 +851,27 @@ facts!(Report {
     by: PersonId,
     site: String,
     people: Vec<Sighting>,
+});
+facts!(Strike {
+    tick: u64,
+    minute: u16,
+    time: f64,
+    by: String,
+    person: Option<String>,
+    site: Option<String>,
+    part: Option<String>,
+    harm: u32,
+    left: u32,
+    takes: u32,
+    outcome: Outcome,
+});
+facts!(Part {
+    left: u32,
+    takes: u32,
+});
+facts!(Cannot {
+    person: String,
+    why: String,
 });
 facts!(Told {
     who: String,

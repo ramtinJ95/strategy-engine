@@ -7,7 +7,8 @@
 //! along it: then they step aside there and let them by. So nobody is ever
 //! on a bridge, in a gate or on a stair with someone coming at them.
 use super::{
-    Agent, Lane, Leg, State, Traffic, TrafficStatus, gap, priority, recall::SIDESTEP, stand::Stand,
+    Agent, Lane, Leg, State, Traffic, TrafficStatus, build, gap, priority, recall::SIDESTEP,
+    stand::Stand,
 };
 use crate::{Kind, motion::End, people::PersonId, regions::Doing, state::state};
 use glam::{DVec2, DVec3, Vec3Swizzles};
@@ -1021,7 +1022,11 @@ impl Traffic {
     pub(crate) fn doing(&self, id: usize) -> Result<Doing, String> {
         let r = self.resident(id)?;
         let walk = r.agent.walk.as_ref().filter(|w| w.phase != Phase::Pending);
+        let build =
+            (r.agent.person.as_ref()).and_then(|p| Some(&self.builds()[self.builds_on(p)?]));
+        let builds = |b: &build::Build| !b.resting && matches!(b.phase, build::Phase::Runs { .. });
         Ok(match walk {
+            Some(_) if build.is_some_and(builds) => Doing::Working,
             Some(walk) if walk.barred => Doing::Stopped,
             Some(walk) if walk.phase == Phase::Stands => Doing::Waiting,
             Some(_) => Doing::Walking,

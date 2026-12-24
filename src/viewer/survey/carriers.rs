@@ -7,7 +7,7 @@ use super::{
     egui,
 };
 use crate::harm::{Condition, Target};
-use crate::regions::view::Drawn;
+use crate::regions::{Action, view::Drawn};
 use crate::traffic::{
     Resident, State, TrafficStatus,
     recall::Phase,
@@ -91,9 +91,18 @@ impl Survey {
     /// What the player calls each building and person here, by id.
     pub(super) fn names(&self) -> Names {
         let sites = (self.entrances.iter()).map(|id| (id.clone(), self.site_name(id)));
-        let people = self.live.cache.names();
+        let cache = &self.live.cache;
+        let struck = cache.orders().filter_map(|o| match o.order {
+            Action::Strike {
+                target: Some(Target::Part { site, .. }),
+                ..
+            } => Some((site.clone(), self.struck_name(site))),
+            _ => None,
+        });
+        let struck = struck.filter(|(id, _)| cache.loaded_site(id).is_some());
         let works = (self.live.works()).map(|b| (b.id.clone(), self.job_name(&b.work)));
-        Names(Some(sites.chain(works).chain(people).collect()))
+        let places = struck.chain(sites).chain(works);
+        Names(Some(places.chain(cache.names()).collect()))
     }
 
     /// An engine text about people, with what their cards call them for
@@ -103,9 +112,12 @@ impl Survey {
             let bare = word.trim_end_matches([',', ':']);
             let id = bare.parse().ok();
             let id = id.filter(|id| self.live.cache.name(id).is_some());
-            id.map_or(word.into(), |id| {
-                self.carrier_called(&id) + &word[bare.len()..]
-            })
+            let called = match id {
+                Some(id) => self.carrier_called(&id),
+                None if self.is_barrier(bare) => self.barrier_name(bare),
+                None => return word.into(),
+            };
+            called + &word[bare.len()..]
         });
         named.collect::<Vec<_>>().join(" ")
     }
@@ -392,18 +404,21 @@ impl Survey {
     }
 
     /// What somebody strikes is called.
-    fn target_name(&self, target: &Target) -> String {
+    fn struck_name(&self, site: &str) -> String {
+        if self.is_barrier(site) {
+            self.barrier_name(site)
+        } else {
+            self.site_name(site)
+        }
+    }
+
+    pub(super) fn target_name(&self, target: &Target) -> String {
         match target {
             Target::Person(who) => self.carrier_called(who),
             Target::Part { site, part } => {
                 let part = (self.live.cache.loaded_site(site))
                     .map_or_else(|| part.clone(), |plan| plan.part_called(part));
-                let of = if self.is_barrier(site) {
-                    self.barrier_name(site)
-                } else {
-                    self.site_name(site)
-                };
-                format!("the {part} of {of}")
+                format!("the {part} of {}", self.struck_name(site))
             }
         }
     }
