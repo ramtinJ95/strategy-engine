@@ -470,6 +470,10 @@ impl Levels {
         lift: f64,
         size: DVec3,
     ) -> Result<Profile, String> {
+        let Some(second) = input.get(1) else {
+            return Err("a walk needs two places".into());
+        };
+        let ribbon = second.ribbon;
         // A retained edge is a discontinuity, not a steep profile
         // segment. Check the original legs before splitting at grid lines.
         if let Some(field) = read.layers().and_then(|w| w.relief.as_ref())
@@ -485,7 +489,6 @@ impl Levels {
         }
         // A resident itinerary that changes ribbon takes the per-leg walk
         // below; a region map walks its legs here with one ground level.
-        let ribbon = input[1].ribbon;
         let follow = ribbon.follows_relief();
         let Some(world) = read.layers().filter(|world| {
             !world.spans.is_empty()

@@ -65,11 +65,12 @@ impl Survey {
     /// The one answer to what the player calls a person: what they do here,
     /// or what they are if they are only out on the ground, and their name.
     pub(super) fn carrier_called(&self, id: &PersonId) -> String {
-        if let Some(kind) = self.live.cache.out_as(id) {
+        let t = self.live.cache.delivery();
+        let builds = t.is_some_and(|t| t.builds_on(id).is_some());
+        if let Some(kind) = self.live.cache.out_as(id).filter(|_| !builds) {
             return format!("{} {}", capital(kind.name()), self.person_name(id));
         }
-        let seat = (self.live.cache.delivery()).and_then(|t| Some((t, t.seat(id)?)));
-        let Some((t, seat)) = seat else {
+        let Some((t, seat)) = t.and_then(|t| Some((t, t.seat(id)?))) else {
             return self.person_name(id);
         };
         let job = t.works_on(seat);

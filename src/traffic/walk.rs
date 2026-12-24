@@ -386,6 +386,14 @@ impl Way {
             turns: Arc::new([]),
         }
     }
+
+    /// The way of someone who is to go where they are.
+    pub(crate) fn here(at: DVec3) -> Self {
+        Self {
+            turns: Arc::new([(0., at.xz(), true)]),
+            ..Self::none(at)
+        }
+    }
 }
 
 /// Whether someone who stands here still can.
