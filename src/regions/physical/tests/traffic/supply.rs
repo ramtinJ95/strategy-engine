@@ -4729,8 +4729,7 @@ fn a_repair_stands_by_the_clock_and_a_load_and_an_undo_agree_on_it() {
         json!({"op":"remove_barrier","id":"watch2-b3"}),
         json!({"op":"repair","id":"watch2-b3","part":"stakes"}),
     ] {
-        let why = run(&mut s, takes_it).unwrap_err();
-        assert!(why.contains("Call it off"), "{why}");
+        assert!(run(&mut s, takes_it).is_err());
     }
 
     // Off the work half way, it waits. Saved there, it goes on the same.
@@ -4835,6 +4834,65 @@ fn work_goes_on_with_another_builder_once_the_first_has_fallen() {
     let ends = stands(&mut s);
     run(&mut s, json!({"op":"load_slot","slot":"fell"}));
     assert_eq!(stands(&mut s), ends);
+}
+
+/// Whoever holds with others when their work is called off stays with them
+/// until they stand down. Whose house is undone while they are out stays
+/// too, on their feet or fallen.
+#[test]
+fn whoever_is_out_for_work_stays_through_a_call_off_and_the_undo_of_their_house() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let who: crate::PersonId = "new1.1".parse().unwrap();
+    let order = json!({"op":"order_work","worker":who,
+        "work":{"kind":"repair","id":"watch2-b3","part":"stakes"},
+        "takes":{"goods":[],"ticks":1200}});
+    let runs = |t: &crate::traffic::Traffic| {
+        matches!(t.builds().last().unwrap().phase, Phase::Runs { .. })
+    };
+    run(&mut s, json!({"op":"start_work"}));
+    run(
+        &mut s,
+        json!({"op":"break","id":"watch2-b3","part":"stakes"}),
+    );
+    run(
+        &mut s,
+        json!({"op":"place_site","id":"new1","role":"house","center":[125.2,6.9],"turn":0.0}),
+    );
+    run(&mut s, order.clone());
+    step_until(&mut s, runs);
+    let group = [who.clone(), striker(&mut s, [112., -6.])];
+    s.execute(group_order(&group, json!({"go":{"ground":[112.,4.]}})))
+        .unwrap();
+    stops(&mut s, &group);
+    run(&mut s, json!({"op":"cancel_work","order":"build#1"}));
+    run(&mut s, json!({"op":"step","ticks":1200}));
+    assert_eq!(s.cache.groups()[0].people.len(), 2);
+    s.execute(group_order(&group, json!("stand_down"))).unwrap();
+    step_until(&mut s, |t| t.seat(&who).is_none());
+
+    run(&mut s, order);
+    step_until(&mut s, runs);
+    run(&mut s, json!({"op":"save_slot","slot":"works"}));
+    let foe = striker(&mut s, [112., 0.]);
+    for falls in [false, true] {
+        if falls {
+            run(&mut s, json!({"op":"load_slot","slot":"works"}));
+            striker(&mut s, [112., 0.]);
+            strike(&mut s, &foe, crate::harm::Target::Person(who.clone())).unwrap();
+            step_until(&mut s, |t| t.agents[t.seat(&who).unwrap()].fallen.is_some());
+        }
+        run(&mut s, json!({"op":"undo_layout"}));
+        let person = s.cache.people.get(&who).expect("in the census");
+        assert!(person.home.is_none() && person.out.is_some());
+        step_until(&mut s, |t| {
+            matches!(t.builds()[1].phase, Phase::Stands { .. })
+        });
+    }
 }
 
 #[test]

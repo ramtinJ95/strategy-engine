@@ -520,12 +520,14 @@ impl People {
 
     /// Take the last edit back: everyone lives where they lived before it.
     /// Work given since then stays, and so does whoever has it, unless the
-    /// building was for that work only since the edit.
+    /// building was for that work only since the edit. So does whoever is
+    /// `outside` right now.
     pub(crate) fn undo(
         &mut self,
         moved: Moved,
         sites: &BTreeMap<&str, u16>,
         refitted: &[(&str, Role)],
+        outside: &[PersonId],
         seed: u32,
     ) {
         self.lapse(refitted);
@@ -537,7 +539,7 @@ impl People {
             let was = was.unwrap_or_default();
             person.home = was.home;
             person.work = person.work.take().or(was.work);
-            if new && person.away() {
+            if new && person.away() && !outside.contains(&id) {
                 self.0.remove(&id);
             }
         }
@@ -779,16 +781,17 @@ mod tests {
         assert_eq!(home(&people, "d.1").as_deref(), Some("d"));
         // Whoever was hired since keeps the job when their house is undone.
         assert_eq!(people.hire(&[crew(None, 3)], 7, far).len(), 3);
-        people.undo(built_d, &[("c", 1), ("mill", 0)].into(), &[], 7);
+        people.undo(built_d, &[("c", 1), ("mill", 0)].into(), &[], &[], 7);
         assert_eq!(home(&people, "d.1"), None);
         assert!(people.get(&id("d.1")).is_some_and(|p| p.work.is_some()));
         // Nobody else is left over, and everyone is back where they lived.
         assert_eq!(people.hire(&[crew(None, 1)], 7, far), [id("a.1")]);
         edits.iter_mut().for_each(Moved::forget_work);
-        people.undo(edits.pop().unwrap(), &[("mill", 0)].into(), &[], 7);
+        people.undo(edits.pop().unwrap(), &[("mill", 0)].into(), &[], &[], 7);
         people.undo(
             edits.pop().unwrap(),
             &[("b", 1), ("mill", 0)].into(),
+            &[],
             &[],
             7,
         );

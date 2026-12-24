@@ -2189,7 +2189,12 @@ impl Cache {
         self.ordered(&action);
         if let Action::UndoLayout {} = action {
             let (_, moved) = self.edits.pop().expect("undo of a published layout");
-            self.people.undo(moved, &housing, &refitted, seed);
+            let trial = self.prepared.as_ref().map(|p| &p.trial);
+            let outside = match trial {
+                Some(Trial::Traffic(t)) => t.hired_outside(),
+                _ => Vec::new(),
+            };
+            (self.people).undo(moved, &housing, &refitted, &outside, seed);
         } else {
             let moved = self.people.edit(&housing, &refitted, seed);
             self.edits.push((action, moved));

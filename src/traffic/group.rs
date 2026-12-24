@@ -280,9 +280,10 @@ impl Traffic {
         self.agents[seat].called = None;
     }
 
-    /// What they are to build, and whether they were taken off it.
+    /// What they are to build or left their house for, and whether they were
+    /// taken off it.
     fn building(&self, seat: usize) -> Option<(usize, bool)> {
-        let build = self.builds_on(self.agents[seat].person.as_ref()?)?;
+        let build = self.hired_for(self.agents[seat].person.as_ref()?)?;
         Some((build, self.builds()[build].resting))
     }
 

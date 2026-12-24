@@ -95,9 +95,11 @@ pub struct Build {
     pub ordered: u64,
     #[serde(flatten)]
     pub phase: Phase,
-    /// The worker was taken off it.
+    /// The worker was taken off it, and is under an order of their own. Once
+    /// the work is over that keeps them from going home.
     pub resting: bool,
-    /// The worker came from their house for this, and goes back there.
+    /// The worker came from their house for this, and goes back there. Only
+    /// their last piece of work has it.
     #[serde(skip)]
     pub(super) house: Option<String>,
     /// When it looks again for a worker while it has none, or for a way home
@@ -187,6 +189,15 @@ impl Traffic {
         (self.builds().iter())
             .map(|b| (b.id.clone(), b.drop))
             .collect()
+    }
+
+    /// Whether any goods came for an order.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn came_for(&self, order: &str) -> bool {
+        self.supply.as_ref().is_some_and(|board| {
+            let b = board.works.iter().find(|b| b.id == order);
+            b.is_some_and(|b| b.requests.iter().any(|&r| board.requests[r].delivered > 0))
+        })
     }
 
     pub(crate) fn next_build(&self) -> Result<String, String> {
@@ -280,6 +291,30 @@ impl Traffic {
         (self.builds().iter()).position(|b| b.open() && b.worker.as_ref() == Some(person))
     }
 
+    /// The piece of work they left their house for or have to do now: until
+    /// they are home they are its, though it is over.
+    pub(crate) fn hired_for(&self, person: &PersonId) -> Option<usize> {
+        self.builds_on(person).or_else(|| {
+            let theirs = |b: &Build| b.house.is_some() && b.worker.as_ref() == Some(person);
+            self.builds().iter().position(theirs)
+        })
+    }
+
+    /// Whoever left their house for a piece of work and is not indoors.
+    pub(crate) fn hired_outside(&self) -> Vec<PersonId> {
+        let hired = self.agents.iter().filter(|a| self.hired_out(a));
+        let outside = hired.filter(|a| a.at().is_some());
+        outside.filter_map(|a| a.person.clone()).collect()
+    }
+
+    /// They have an order of their own now, and do not go home from work that
+    /// is over until they are sent.
+    pub(crate) fn stay_out(&mut self, person: &PersonId) {
+        if let Some(build) = self.hired_for(person).filter(|&b| !self.builds()[b].open()) {
+            self.supply.as_mut().expect("supply trial").works[build].resting = true;
+        }
+    }
+
     /// Whether they left their house only for a piece of work. Then nobody
     /// has them down as out on the ground.
     pub(super) fn hired_out(&self, a: &Agent) -> bool {
@@ -343,16 +378,15 @@ impl Traffic {
         left
     }
 
-    /// Whether whoever did this is out still, with nothing else to do: they
-    /// found no way home from there, or none any more.
+    /// Whether whoever did this is out still, with nothing else to do and no
+    /// order to be there: they found no way home, or none any more.
     fn strands(&self, b: &Build) -> bool {
-        let Some(who) = b.worker.as_ref().filter(|_| !b.open() && b.house.is_some()) else {
+        let over = !b.open() && !b.resting && b.house.is_some();
+        let Some(who) = b.worker.as_ref().filter(|_| over) else {
             return false;
         };
         let walk = (self.seat(who)).and_then(|seat| self.agents[seat].walk.as_deref());
-        let stays = |w: &Walk| w.phase == Going::Stands && w.goal.spot() == Some(b.spot);
-        walk.is_some_and(|w| stays(w) || w.barred && w.to.is_none())
-            && self.builds_on(who).is_none()
+        walk.is_some_and(|w| w.phase == Going::Stands || w.barred && w.to.is_none())
     }
 
     /// Where somebody stands who found no way home from their last work.
@@ -399,8 +433,9 @@ impl Traffic {
             self.head_for(seat, Some(place), spot, ways)?;
             self.hold(seat);
             // Whoever left their house for the work before goes back there.
-            let before = (self.builds().iter()).filter(|b| b.worker.as_ref() == Some(&person));
-            house = { before }.find_map(|b| b.house.clone());
+            let works = self.supply.iter_mut().flat_map(|board| &mut board.works);
+            let mut before = works.filter(|b| b.worker.as_ref() == Some(&person));
+            house = before.find_map(|b| b.house.take());
         } else {
             let home = home.ok_or("they are not here")?;
             if self.agents.len() == super::MAX_AGENTS {
@@ -422,7 +457,8 @@ impl Traffic {
         Ok(())
     }
 
-    /// Take somebody off a piece of work, or put them back on it.
+    /// Take somebody off a piece of work, or put them back on it. Whoever is
+    /// put back on work that is over goes home.
     pub(crate) fn rest(
         &mut self,
         build: usize,
@@ -434,9 +470,18 @@ impl Traffic {
             let now = if on { "at work" } else { "off the job" };
             return Err(format!("They are {now} already"));
         }
-        let (at, person) = (b.spot, b.worker.clone().expect("whoever works on it"));
+        let (at, open) = (b.spot, b.open());
+        let person = b.worker.clone().expect("whoever works on it");
         let seat = self.seat(&person).ok_or("they are not here")?;
-        if on {
+        if on && !open {
+            // Whoever is home already leaves on the next tick, so that nobody
+            // else's seat moves under an order to many.
+            let tick = self.tick;
+            self.supply.as_mut().expect("supply trial").works[build].look = tick;
+            if !self.at_home(build, seat) {
+                self.go_home(build, ways);
+            }
+        } else if on {
             let goal = self.agents[seat].walk.as_ref().map(|w| w.last_goal());
             if goal.and_then(End::spot) != Some(at) {
                 let place = Place::Ground(at.to_array());
@@ -581,7 +626,16 @@ impl Traffic {
         }
         self.status = TrafficStatus::Running;
         self.look_later(build);
-        self.go_home(build, ways);
+        // Whoever has an order of their own by now stays under it.
+        if !self.builds()[build].resting {
+            self.go_home(build, ways);
+        }
+    }
+
+    fn at_home(&self, build: usize, seat: usize) -> bool {
+        let home = self.builds()[build].house.clone().map(End::Door);
+        let walk = self.agents[seat].walk.as_deref();
+        walk.is_some_and(|w| w.position.is_none() && Some(w.here()) == home.as_ref())
     }
 
     /// Send its worker home. Whoever has another job, or no house, stays
@@ -593,8 +647,7 @@ impl Traffic {
         else {
             return;
         };
-        let walk = self.agents[seat].walk.as_deref();
-        if walk.is_some_and(|w| w.position.is_none() && *w.here() == home) {
+        if self.at_home(build, seat) {
             self.take_away(seat);
         } else {
             let _no_way = self.head_for(seat, None, home, ways);

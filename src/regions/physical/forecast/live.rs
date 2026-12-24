@@ -1073,7 +1073,7 @@ fn carrier_order(
         // Either one ends an order to strike, and one with others.
         Action::Duty { resident, on } => {
             let ticket = None;
-            match t.builds_on(resident) {
+            match t.hired_for(resident) {
                 Some(build) => {
                     let seat = seat(t, resident)?;
                     t.rest(build, *on, map)?;
@@ -1115,12 +1115,14 @@ fn carrier_order(
             let sent = t.send(seat, to.clone(), map)?;
             t.hold(seat);
             t.leave_group(seat);
+            t.stay_out(resident);
             Given::Send(sent)
         }
         Action::Strike { resident, target } => {
             let seat = seat(t, resident)?;
             let order = map.strike(t, seat, target.clone())?;
             t.leave_group(seat);
+            t.stay_out(resident);
             Given::Strike(order)
         }
         Action::Follow { seat } => {
