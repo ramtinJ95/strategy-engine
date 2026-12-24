@@ -58,6 +58,7 @@ pub(crate) struct Found {
     pub off: bool,
     /// The building they were sent to.
     pub to: Option<String>,
+    pub fallen: bool,
 }
 
 /// The delivery after a rule heard the news of a tick, and what it ordered.
@@ -103,6 +104,7 @@ impl<'a> Valley<'a> {
                 Some(Place::Site(site)) => Some(site.clone()),
                 _ => None,
             },
+            fallen: person.fallen(),
         })
     }
 

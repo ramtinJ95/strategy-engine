@@ -108,6 +108,11 @@ struct Person {
     work: Option<String>,
     /// The good they make there, unless they carry.
     makes: Option<String>,
+    /// The harm done to them, and how much of it their kind takes.
+    harm: u32,
+    takes: u32,
+    /// They took all of it, and follow no order.
+    fallen: bool,
 }
 
 /// Where someone is and what they are about.
@@ -122,6 +127,8 @@ struct Whereabouts {
     off: bool,
     /// The building they were sent to.
     to: Option<String>,
+    /// They follow no order, whatever else is said of them.
+    fallen: bool,
 }
 
 /// How far it is to a place, or why nobody can go there now.
@@ -161,6 +168,9 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                     home: p.home.clone(),
                     work: p.work.as_ref().map(|job| job.site.clone()),
                     makes: p.work.as_ref().and_then(|job| job.makes.clone()),
+                    harm: p.condition().harm(),
+                    takes: p.condition().of,
+                    fallen: p.fallen(),
                 };
                 answer(person.facts())
             });
@@ -186,6 +196,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 doing: found.doing,
                 off: found.off,
                 to: found.to,
+                fallen: found.fallen,
             };
             Ok(answer(whereabouts.facts()))
         },
@@ -458,6 +469,9 @@ facts!(Person {
     home: Option<String>,
     work: Option<String>,
     makes: Option<String>,
+    harm: u32,
+    takes: u32,
+    fallen: bool,
 });
 facts!(Whereabouts {
     site: Option<String>,
@@ -466,6 +480,7 @@ facts!(Whereabouts {
     doing: Doing,
     off: bool,
     to: Option<String>,
+    fallen: bool,
 });
 facts!(Way {
     metres: Option<f64>,

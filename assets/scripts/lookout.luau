@@ -16,6 +16,9 @@ return {
 		local nearest: string? = nil
 		local least = 0
 		for _, one in ask.people() do
+			if one.fallen then
+				continue
+			end
 			local now = ask.person(one.id)
 			if now.off then
 				if not time then

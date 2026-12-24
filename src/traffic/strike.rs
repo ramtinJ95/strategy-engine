@@ -5,7 +5,7 @@
 use super::{
     Agent, SPEED, State, Traffic, TrafficStatus, custody, priority,
     stand::Stand,
-    walk::{Phase, Place, Walk},
+    walk::{Phase, Walk},
 };
 use crate::{harm::Target, motion::End, people::PersonId};
 use glam::{DVec2, DVec3, Vec3Swizzles};
@@ -472,16 +472,35 @@ impl Traffic {
         }
     }
 
-    /// Everyone who stands in this area for as long as they like, where a
-    /// part is to come down.
-    pub(crate) fn stand_under(&self, area: crate::spatial::Rect) -> Vec<(usize, Place)> {
+    /// Everyone who stands in this area for as long as they like, and where.
+    pub(crate) fn stand_under(&self, area: crate::spatial::Rect) -> Vec<(usize, DVec2)> {
         let still = |a: &Agent| (a.walk.as_ref()).is_some_and(|w| w.phase == Phase::Stands);
         (self.agents.iter().enumerate())
             .filter(|(_, a)| a.off && still(a))
             .filter_map(|(id, a)| Some((id, a.at()?)))
-            .filter(|(_, p)| area.contains(p.xz()))
-            .map(|(id, p)| (id, Place::Ground([p.x, p.z])))
+            .map(|(id, p)| (id, p.xz()))
+            .filter(|(_, p)| area.contains(*p))
             .collect()
+    }
+
+    /// Those of them who make room for somebody who strikes this: all but the
+    /// target and whoever has theirs in reach.
+    pub(crate) fn idle_in(
+        &self,
+        area: crate::spatial::Rect,
+        seat: usize,
+        target: &Target,
+    ) -> Vec<(usize, DVec2)> {
+        let stays = |id: usize| {
+            let a = &self.agents[id];
+            let struck = matches!(target, Target::Person(who) if a.person.as_ref() == Some(who));
+            let aim = |s: &Strike| self.aim(&s.target, s.hit);
+            let strikes = a.strike.as_deref().and_then(aim);
+            id == seat || struck || strikes.is_some_and(|at| self.in_reach(id, at))
+        };
+        let mut idle = self.stand_under(area);
+        idle.retain(|(id, _)| !stays(*id));
+        idle
     }
 }
 

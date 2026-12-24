@@ -963,14 +963,15 @@ jq -c '.traffic.agents[]? | select(.kind) | [.person, .walk.phase, .walk.positio
 
 **Strike** on the card of someone whose kind can, then a click on a person, a
 wall, a building or what stands by it. They walk to where they reach it and
-strike until it comes down or they fall, or until **Stop**, **Send** or
-**Back to work**. As many as fit in reach take a place; the others wait close by
-and move up. Whoever strikes somebody who goes indoors waits until they come
-out. A part takes what the kit says of the rubble it falls as (`takes`). One
-that can take no more breaks as by `break`, and Undo makes it whole. Undo takes
-no blow back from a part that stands, or from a person. Whoever takes no more
-falls: they lie there with their load, keep their name, house and work, and
-take no orders, in this delivery and after it.
+strike until it comes down or they fall, or until **Stop**, **Send** or **Back
+to work**. As many as fit in reach take a place; the others wait close by and
+move up. Whoever only stands in such a place is sent aside. Whoever strikes
+somebody who goes indoors waits until they come out. A part takes what the kit
+says of the rubble it falls as (`takes`). One that can take no more breaks as by
+`break`, and Undo makes it whole. Undo takes no blow back from a part that
+stands, or from a person. Whoever takes no more falls: they lie there with their
+load, keep their name, house and work, and take no orders, in this delivery and
+after it.
 
 ```json
 {"op":"control","control":"strike","carrier":"stranger#1","target":{"part":{"site":"watch2-b3","part":"stakes"}}}

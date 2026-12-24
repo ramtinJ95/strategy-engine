@@ -3404,7 +3404,7 @@ fn a_carrier_struck_down_lies_beside_their_load_through_a_save_and_the_next_deli
 }
 
 #[test]
-fn as_many_as_fit_strike_one_person_and_the_rest_wait_for_room() {
+fn as_many_as_fit_strike_and_the_idle_make_room() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let mut s = pkg.stream();
     let kind = "villager".parse().unwrap();
@@ -3448,6 +3448,25 @@ fn as_many_as_fit_strike_one_person_and_the_rest_wait_for_room() {
             .iter()
             .any(|a| a.strikes())
     );
+    // Whoever only stands before a panel makes room for one who strikes it,
+    // and the next one takes that place when they stop.
+    for z in [3., 5.5, 8.] {
+        striker(&mut s, [116., z]);
+    }
+    let panel = crate::harm::Target::Part {
+        site: "watch2-b4".into(),
+        part: "stakes".into(),
+    };
+    let left = |s: &Stream| s.cache.harm().saved().first().map(|h| h.1.0.left);
+    for one in [[108., 4.], [108., 7.]].map(|at| striker(&mut s, at)) {
+        strike(&mut s, &one, panel.clone()).unwrap();
+        let before = left(&s);
+        let since = s.cache.traffic().unwrap().tick;
+        step_by(&mut s, |t| t.tick >= since + 900);
+        assert!(left(&s).is_some() && left(&s) != before, "{one}");
+        let (resident, target) = (one, None);
+        s.execute(Action::Strike { resident, target }).unwrap();
+    }
 }
 
 /// Eight people on their way over open ground, all to the point of it where

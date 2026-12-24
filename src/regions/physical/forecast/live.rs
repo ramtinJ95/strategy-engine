@@ -789,6 +789,11 @@ pub(in crate::regions) fn prepare(
         let Trial::Traffic(t) = &mut prepared.trial else {
             return Err("start a supply trial first".into());
         };
+        if matches!(action, Action::Strike { .. } | Action::Follow { .. }) {
+            // Many ask again and again for one place: only the first without
+            // a way is dear.
+            super::Closed::keep(&mut sim.closed, nav, revision);
+        }
         let mut map = stage.map(sim, store);
         map.owners = (*prepared.owners).clone();
         let given = carrier_order(t, &mut map, &action)?;

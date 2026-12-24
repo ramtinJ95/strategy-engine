@@ -25,6 +25,12 @@ impl Condition {
         }
     }
 
+    /// What was done to it.
+    #[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+    pub(crate) fn harm(self) -> u32 {
+        self.of - self.left
+    }
+
     pub(crate) fn spent(self) -> bool {
         self.left == 0
     }
