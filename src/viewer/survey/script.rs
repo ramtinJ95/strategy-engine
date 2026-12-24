@@ -8,7 +8,7 @@ use crate::viewer::{egui, hud::SMALL};
 use crate::{
     PersonId, Rule, Script,
     environment::hour,
-    regions::Action,
+    regions::{Action, Cache},
     script::{self, Giver, News, Task},
     traffic::{Dispatcher, custody::Ordered, group::GroupOrder},
     viewer::controls::Stage,
@@ -56,6 +56,10 @@ pub(in crate::viewer) struct State<'a> {
     /// The last script asked for, when it was not applied.
     #[serde(skip_serializing_if = "Option::is_none")]
     refused: Option<&'a Refused>,
+    /// The script of the loaded save, when this engine refuses it, until
+    /// another rule is applied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unfit: Option<&'a script::Unfit>,
     /// Why no script can be applied here at all.
     #[serde(skip_serializing_if = "Option::is_none")]
     unavailable: Option<String>,
@@ -66,7 +70,8 @@ type Admitted = Result<Dispatcher, String>;
 pub(super) struct Scripts {
     /// The editor's text.
     text: String,
-    /// What a new game put there: the script that it began with.
+    /// What the game put there, the script that a new game or a save began
+    /// with. The player has not touched it while it is the same.
     placed: Option<String>,
     checking: Option<(Script, mpsc::Receiver<Admitted>)>,
     refused: Option<Refused>,
@@ -84,7 +89,7 @@ impl Default for Scripts {
     fn default() -> Self {
         Self {
             text: script::LIBRARY[0].1.into(),
-            placed: None,
+            placed: Some(script::LIBRARY[0].1.into()),
             checking: None,
             refused: None,
             told: None,
@@ -111,6 +116,29 @@ impl Scripts {
             next.text = text;
         }
         next
+    }
+
+    /// The editor beside a loaded save, whose rule is `runs`: what the player
+    /// wrote, picked or had in force before stays in it. What came with the
+    /// save is no news.
+    fn beside(self, cache: &Cache, runs: Option<String>, before: Option<&str>) -> Self {
+        let own = self.placed.as_deref() != Some(&*self.text) || before == Some(&*self.text);
+        let (text, placed) = match runs {
+            Some(runs) if !own => (runs.clone(), Some(runs)),
+            _ => (self.text, self.placed),
+        };
+        let refused = cache.order_refused();
+        let on = refused.map(|r| r.by.on.clone());
+        Self {
+            text,
+            placed,
+            checking: None,
+            refused: None,
+            told: cache.rule_failed().cloned(),
+            told_refusal: refused.map(|r| r.reason.clone()),
+            refused_on: on.filter(|on| matches!(on, News::Sighting(_))),
+            told_orders: cache.orders().rev().find_map(|o| o.by.cloned()),
+        }
     }
 }
 
@@ -147,6 +175,15 @@ fn explain(reason: &str) -> &str {
     }
 }
 
+fn unfit_line(unfit: &script::Unfit) -> String {
+    let whose = match unfit.in_force {
+        true => "The saved rule",
+        false => "The rule before the saved one",
+    };
+    let (name, why) = (label(&unfit.rule.name), explain(&unfit.reason));
+    format!("{whose}, {name}, does not run here: {why}")
+}
+
 impl Survey {
     pub fn script_state(&self) -> State<'_> {
         State {
@@ -164,8 +201,28 @@ impl Survey {
             order_refused: self.live.cache.order_refused(),
             failed: self.live.cache.rule_failed(),
             refused: self.scripts.refused.as_ref(),
+            unfit: self.live.cache.rule_unfit(),
             unavailable: script::unavailable(),
         }
+    }
+
+    /// A save was loaded over a game that ran `before`. What to say of its
+    /// rule.
+    pub(super) fn loaded_rule(&mut self, before: &Rule) -> String {
+        let cache = &self.live.cache;
+        let rule = cache.rule();
+        let unfit = cache.rule_unfit();
+        let runs = unfit.map_or(&rule, |unfit| &unfit.rule).source.clone();
+        let scripts = std::mem::take(&mut self.scripts);
+        self.scripts = scripts.beside(cache, runs, before.source.as_deref());
+        let mut said = match unfit {
+            Some(unfit) => format!(" · {}", unfit_line(unfit)),
+            None => String::new(),
+        };
+        if unfit.is_some() || rule.identity != before.identity {
+            said += &format!(" · Crews follow: {}", label(&rule.name));
+        }
+        said
     }
 
     pub(super) fn checking_script(&self) -> bool {
@@ -442,6 +499,16 @@ impl Survey {
         if let Some(origin) = self.rule_origin() {
             ui.colored_label(MUTED, origin);
         }
+        let unfit = self.live.cache.rule_unfit().cloned();
+        if let Some(unfit) = &unfit {
+            ui.colored_label(GOLD, unfit_line(unfit));
+        }
+        if self.on_loaded_rule() && running.source.as_ref() != Some(&self.scripts.text) {
+            ui.colored_label(
+                MUTED,
+                "The script below is not in force · Apply script puts it in force",
+            );
+        }
         ui.separator();
         ui.horizontal(|ui| {
             for (name, text) in script::LIBRARY {
@@ -450,12 +517,22 @@ impl Survey {
                     self.scripts.text = text.into();
                 }
             }
-            // One that did not come with the game can be read as well.
-            if let Some(text) = &running.source
-                && !script::LIBRARY.iter().any(|s| s.1 == text)
+            // One that did not come with the game, or came with it when the
+            // game was saved, can be read as well.
+            for rule in [&running]
+                .into_iter()
+                .chain(unfit.as_ref().map(|u| &u.rule))
             {
+                let Some(text) = &rule.source else { continue };
+                if script::LIBRARY.iter().any(|s| s.1 == text) {
+                    continue;
+                }
                 let shown = self.scripts.text == *text;
-                if ui.selectable_label(shown, self.running_rule()).clicked() {
+                let mut name = self.rule_name(&rule.name, rule.identity.as_deref());
+                if script::LIBRARY.iter().any(|s| s.0 == rule.name) {
+                    name += " · as saved";
+                }
+                if ui.selectable_label(shown, name).clicked() {
                     self.scripts.text.clone_from(text);
                 }
             }

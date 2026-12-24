@@ -11,7 +11,7 @@ use crate::{
     fingerprint::{Canonical, Section},
     people::Moved,
     scenario,
-    script::Giver,
+    script::{Giver, Unfit},
     state::{Fields, state},
     traffic::custody::Ordered,
 };
@@ -84,6 +84,10 @@ pub struct SlotReport {
     pub minute: u16,
     /// How many times this slot has been written.
     pub written: u64,
+    /// The save's script, when this engine refuses it. The save is loaded on
+    /// the built-in rule then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unfit: Option<Unfit>,
 }
 
 /// A session that takes commands again on another copy of its land.
@@ -204,9 +208,6 @@ impl Cache {
         // Whatever is still awaited comes first.
         self.hear_out(None)?;
         self.await_look()?;
-        if !self.slot.built_in() {
-            return Err("Saves do not keep scripts yet · Use the built-in rule to save".into());
-        }
         if let Some(Trial::Solo(_)) = self.trial() {
             return Err("A solo walk is not saved; clear it first".into());
         }
@@ -230,6 +231,7 @@ impl Cache {
             seed: plan.seed,
             tick: self.trial_tick(),
             minute: self.environment.minute(),
+            unfit: None,
         })
     }
 
@@ -295,6 +297,9 @@ impl Cache {
                 .map_err(|e| format!("This save no longer fits here: {e}"))?;
             let cache = next.as_mut();
             cache.read_state(state).map_err(&damaged)?;
+            if cache.slot.check_again(cache.trial_tick()) {
+                cache.rule_changed();
+            }
             cache.sound().map_err(&damaged)?;
             if let Some((at, pins)) = view {
                 let around = Area::around(at, [DVec2::ZERO; 2]);
@@ -307,6 +312,7 @@ impl Cache {
                 tick: cache.trial_tick(),
                 minute: cache.environment.minute(),
                 written,
+                unfit: cache.slot.unfit().cloned(),
             };
             Ok((next, report))
         })

@@ -34,3 +34,4 @@
 {"op":"settle"}
 {"op":"advance","frames":30}
 {"op":"capture"}
+{"op":"control","control":"save","slot":"slot2"}

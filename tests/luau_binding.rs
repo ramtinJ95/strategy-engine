@@ -419,6 +419,91 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
     assert!(delivered("plot4") == Some(2) && delivered("plot5") > Some(0));
 }
 
+/// The roadmap's exit check of rules and saves, in the default valley: a load
+/// brings back the rule of the save with the people and the cargo, here and
+/// in another process, whatever was applied since. The later text stays in
+/// the editor, and a broken one does not stop play.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_save_brings_back_its_rule_and_plays_on_to_the_same_stock() {
+    let cache = TempDir::new("rule-save");
+    let drive = |lines: &str| {
+        let viewer = Viewer::with(None, 4, |engine| {
+            engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
+        });
+        show(viewer, lines)
+    };
+    let trace = include_str!("traces/live-rule-save.jsonl");
+    let at = |what: &str| trace.lines().position(|line| line.contains(what)).unwrap();
+    let (save, load) = (at(r#""control":"save""#), at(r#""control":"load""#));
+    let frames = drive(trace);
+    let rule = |f: &Value| f["script"]["running"].clone();
+    let stands = |f: &Value| {
+        let supply = &f["traffic"]["supply"];
+        let mut people = f["traffic"]["agents"].clone();
+        // How they are drawn between two ticks is the view's.
+        for one in people.as_array_mut().unwrap() {
+            one.as_object_mut().unwrap().remove("shown");
+        }
+        (f["traffic"]["tick"].clone(), people, supply.clone())
+    };
+    let shown = |f: &Value, what: &str| {
+        let mut labels = f["labels"].as_array().unwrap().iter();
+        labels.any(|l| l[0].as_str().unwrap().contains(what))
+    };
+
+    let saved = &frames[save];
+    assert_eq!(rule(saved)["name"], "keep_stocked");
+    assert!(saved["traffic"]["supply"]["carried"].as_u64() > Some(0));
+    let orders = &saved["script"]["orders"];
+    assert_eq!(orders[0]["by"]["script"], "keep_stocked");
+    let later = &frames[load - 1];
+    assert_eq!(rule(later)["name"], "edited");
+    assert_ne!(stands(later), stands(saved));
+    let loaded = &frames[load + 1];
+    let back = drive(concat!(
+        r#"{"op":"control","control":"drawer","panel":"script"}
+{"op":"control","control":"load","slot":"slot1"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"speed","rate":4}
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}"#
+    ));
+    for f in [loaded, &back[2]] {
+        assert_eq!((rule(f), stands(f)), (rule(saved), stands(saved)));
+        assert_eq!(&f["script"]["orders"], orders);
+        assert!(f["playing"] == false && f["script"]["unfit"].is_null());
+        assert!(shown(f, "Running: Keep stocked"));
+    }
+    let kept = "One carrier at a time";
+    assert!(shown(loaded, kept) && !shown(&back[3], kept));
+
+    let broken = load
+        + frames[load..]
+            .iter()
+            .position(|f| f["script"]["refused"].is_object())
+            .unwrap();
+    let after = &frames[broken + 1];
+    assert_eq!(rule(after), rule(saved));
+    let tick = |f: &Value| f["traffic"]["tick"].as_u64();
+    assert!(after["playing"] == true && tick(after) > tick(&frames[broken]));
+
+    let alone: Vec<_> = trace
+        .lines()
+        .take(save)
+        .chain(trace.lines().last())
+        .collect();
+    let alone = drive(&alone.join("\n"));
+    let end = |f: &Value| {
+        let supply = &f["traffic"]["supply"];
+        (supply["stock"].clone(), supply["requests"].clone())
+    };
+    let never_saved = end(alone.last().unwrap());
+    assert_eq!(end(frames.last().unwrap()), never_saved);
+    assert_eq!(end(back.last().unwrap()), never_saved);
+}
+
 /// A new game starts on the rule of its revision. One that has changed since
 /// it was published leaves the valley as it is, a save brings back its own,
 /// and one without a script starts on the built-in rule.
@@ -515,6 +600,16 @@ fn a_new_game_starts_on_the_rule_of_its_revision() {
     let labels = last["labels"].as_array().unwrap();
     let shown = |what: &str| labels.iter().any(|l| l[0].as_str().unwrap().contains(what));
     assert!(shown("own-script") && shown("return 1") && !shown("Edited"));
+    // Its save has the text it was played by, whatever became of the revision.
+    let own = last["script"]["running"].clone();
+    fs::write(root.join("own-script/rules.luau"), "changed since").unwrap();
+    let mut viewer = Viewer::with(None, 4, |engine| {
+        engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
+    });
+    viewer.send(json!({"op":"control","control":"load","slot":"slot2"}));
+    let back = viewer.send(json!({"op":"settle"}));
+    assert_eq!(back["script"]["running"], own);
+    assert!(own["source"].as_str().unwrap().contains("return 1"));
 }
 
 /// The built viewer, offscreen.

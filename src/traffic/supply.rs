@@ -177,8 +177,8 @@ pub(crate) enum Bound {
 /// Why a rule's decision did not stand.
 pub(crate) type Reason = std::borrow::Cow<'static, str>;
 
-/// A rule lives on its session, never in cloneable traffic, a save, or the
-/// worker pool. Only the serial decision loop borrows it.
+/// A rule lives on its session, never in cloneable traffic or the worker
+/// pool. Only the serial decision loop borrows it.
 #[derive(Default)]
 pub(crate) enum Dispatcher {
     #[default]
@@ -961,7 +961,7 @@ impl Traffic {
 
     /// Another rule decides from the next tick on. A crew a script left idle
     /// is asked again. The built-in rule leaves none, and a delivery only it
-    /// decided stays as it was: a save plays it back without this moment.
+    /// decided stays as it was.
     pub(crate) fn rule_changed(&mut self) {
         if let Some(board) = self.supply.as_mut().filter(|board| board.scripted) {
             board.wake = true;
