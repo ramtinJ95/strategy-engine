@@ -32,7 +32,8 @@ const VERSION: u32 = 2;
 const OLDER: &str = "This save's delivery is from an older version of the game";
 
 /// A delivery as it was played: how it began, and each command it took
-/// with the tick it was accepted on.
+/// with the tick it was accepted on. The next delivery is one of them if
+/// somebody was under way as it began, and its ticks count from there.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Played {
@@ -47,6 +48,10 @@ pub(super) struct Played {
     /// Who gave an order, by its place in `orders`, unless the player did.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     givers: BTreeMap<usize, Giver>,
+    /// Whether a script loaded crews in one of the deliveries before the one
+    /// that runs now.
+    #[serde(skip)]
+    scripted: bool,
 }
 
 impl Played {
@@ -57,7 +62,15 @@ impl Played {
             start,
             orders: Vec::new(),
             givers: BTreeMap::new(),
+            scripted: false,
         }
+    }
+
+    /// The next delivery, on the tick of the one before that whoever is under
+    /// way goes on from.
+    pub fn go_on(&mut self, tick: u64, start: Action, by: Option<Giver>, scripted: bool) {
+        self.scripted |= scripted;
+        self.order(tick, start, by);
     }
 
     pub fn order(&mut self, tick: u64, order: Action, by: Option<Giver>) {
@@ -67,8 +80,11 @@ impl Played {
         self.orders.push((tick, order));
     }
 
+    /// What the delivery that runs now took.
     pub fn orders(&self) -> impl DoubleEndedIterator<Item = Ordered<'_>> {
-        (self.orders.iter().enumerate()).map(|(n, (tick, order))| Ordered {
+        let began = |(_, order): &(u64, Action)| matches!(order, Action::Supply { .. });
+        let first = self.orders.iter().rposition(began).map_or(0, |n| n + 1);
+        (self.orders.iter().enumerate().skip(first)).map(|(n, (tick, order))| Ordered {
             tick: *tick,
             order,
             by: self.givers.get(&n),
@@ -300,6 +316,13 @@ impl Cache {
             .is_ok_and(|dir| dir.join(format!("{slot}.sqlite")).exists())
     }
 
+    /// Whether a script has loaded crews in the delivery that runs.
+    pub(super) fn scripted(&self) -> bool {
+        let trial = self.prepared.as_ref().map(|p| &p.trial);
+        matches!(trial, Some(Trial::Traffic(t))
+            if t.supply.as_ref().is_some_and(|board| board.scripted))
+    }
+
     pub(crate) fn save_slot(&self, slot: &str) -> Result<SlotReport, String> {
         let dir = self.slots()?;
         if (self.edits.iter()).any(|(edit, _)| matches!(edit, Action::Save { .. })) {
@@ -309,11 +332,11 @@ impl Cache {
         }
         // Played back on the built-in rule, a scripted delivery would go
         // another way, and a save has no place for the script yet.
-        let trial = self.prepared.as_ref().map(|p| &p.trial);
-        if let Some(Trial::Traffic(t)) = trial
-            && t.supply.as_ref().is_some_and(|board| board.scripted)
-        {
+        if self.scripted() {
             return Err("A script has loaded crews in this delivery, and saves do not keep scripts yet · Clear it to save".into());
+        }
+        if self.played.as_ref().is_some_and(|played| played.scripted) {
+            return Err("People set out while a script loaded the crews, and saves do not keep scripts yet · Once everyone has arrived, start or end a delivery, then save".into());
         }
         if !self.slot.built_in() {
             return Err("Saves do not keep scripts yet · Use the built-in rule to save".into());

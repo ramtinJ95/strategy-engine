@@ -526,6 +526,37 @@ impl<'a> Network<'a> {
         }
     }
 
+    /// Whether a road, or several one after another, runs straight from one
+    /// of these places to the other.
+    pub(crate) fn runs(&self, a: DVec2, b: DVec2) -> bool {
+        let (line, length) = (b - a, a.distance(b));
+        if length <= EPS {
+            return true;
+        }
+        let mut parts: Vec<(f64, f64)> = (self.segments.iter())
+            .filter_map(|s| {
+                let at = |p: DVec2| ((p - a).dot(line) / (length * length)).clamp(0., 1.);
+                let (u, v) = (at(s.a), at(s.b));
+                let on = |t: f64| {
+                    let (p, road) = (a.lerp(b, t), s.b - s.a);
+                    let along = (p - s.a).dot(road) / road.length_squared();
+                    (s.a + road * along.clamp(0., 1.)).distance(p) <= 1e-6
+                };
+                (u != v && on(u) && on(v)).then_some((u.min(v), u.max(v)))
+            })
+            .collect();
+        parts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let slack = 1e-6 / length;
+        let end = (parts.iter()).fold(0., |end: f64, &(from, to)| {
+            if from <= end + slack {
+                end.max(to)
+            } else {
+                end
+            }
+        });
+        end >= 1. - slack
+    }
+
     /// Ground points where streets leave in three or more directions, in
     /// position order. Coincident nodes (a polyline's own vertices, a
     /// crossing's two cuts) count as one point.

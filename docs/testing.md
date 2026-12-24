@@ -925,6 +925,37 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-open-ground.jsonl > targ
 jq -c '.roads.send_preview.way | select(.) | {to, refusal}' target/open-ground.jsonl
 ```
 
+### Put somebody of another kind on the ground
+
+A kind of actor is an entry of `kinds` in `assets/villagers.json`: a body, its
+colours, a gait (the steepest slope and the price of open ground) and what it
+`can` do. `carry` is asked before someone joins a crew, `work` before they make
+something at a building, `home` before they get a house and `see` before anyone
+asks what they see. Nothing asks `strike` yet. The first entry is the villager.
+
+Under **Scenario**, **Put on the ground** and a click put one there. Before the
+click a ring shows where they would stand, or a cross and why not; Escape or
+closing the panel puts the tool down. People stand 2.5 m apart, so that another
+one can always pass between them. They are picked, followed and sent like a
+carrier off the job, with or without a delivery, and stay out when one ends or
+another starts. **Remove** on their card takes them away. An order to do what
+their kind cannot is refused, and changes nothing. Undo covers the layout, not
+them.
+
+```json
+{"op":"control","control":"put_person","kind":"stranger","at":[110,30]}
+{"op":"control","control":"send","carrier":"stranger#1","to":{"ground":[112,14]}}
+{"op":"control","control":"remove_person","carrier":"stranger#1"}
+```
+
+`aim_put` takes the fields of `put_person` and only previews: once settled,
+`roads.put_preview.landing` holds the `spot` or the `refusal`.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-actor-kinds.jsonl > target/actor-kinds.jsonl
+jq -c '.traffic.agents[]? | select(.kind) | [.person, .walk.phase, .walk.position]' target/actor-kinds.jsonl | uniq
+```
+
 ### Find who lives and works in the streamed valley
 
 Everyone has an id for good, such as `plot4.2`: the second person registered

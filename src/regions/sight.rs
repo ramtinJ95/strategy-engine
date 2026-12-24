@@ -196,8 +196,12 @@ impl Cache {
     ) -> Result<Option<Question>, String> {
         let layout = self.worker.navigation.clone();
         let layout = layout.ok_or("package has no navigation section")?;
-        if matches!(viewer, Viewer::Person(id) if self.people.get(id).is_none()) {
-            return Ok(None);
+        if let Viewer::Person(id) = viewer {
+            match self.people.get(id) {
+                None => return Ok(None),
+                Some(p) if !p.kind.sees() => return Err(format!("{id} sees nothing")),
+                Some(_) => {}
+            }
         }
         let feet = match viewer {
             Viewer::Tower(_) => None,

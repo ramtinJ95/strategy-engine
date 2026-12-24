@@ -62,6 +62,29 @@ pub struct SupplyPlan {
     pub needs: Vec<Need>,
 }
 
+impl SupplyPlan {
+    /// No crews and no goods: what runs while only people out on the ground
+    /// are about.
+    pub(crate) fn nobody() -> Self {
+        Self {
+            right_of_way: true,
+            crews: Vec::new(),
+            stock: Vec::new(),
+            requests: Vec::new(),
+            production: Vec::new(),
+            needs: Vec::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.crews.is_empty()
+            && self.stock.is_empty()
+            && self.requests.is_empty()
+            && self.production.is_empty()
+            && self.needs.is_empty()
+    }
+}
+
 fn reserve_routes() -> bool {
     true
 }
@@ -472,6 +495,9 @@ impl SupplyMap for crate::Snapshot<'_> {
 
 impl Traffic {
     pub(crate) fn supply(session: &mut crate::Session, plan: SupplyPlan) -> Result<Self, String> {
+        if plan.is_empty() {
+            return Err("a supply needs crews and requests".into());
+        }
         let mut traffic = Self::supply_on(plan, || {
             session.world.snapshot_with(session.closed_road.as_deref())
         })?;
@@ -484,6 +510,7 @@ impl Traffic {
         plan: SupplyPlan,
         map: impl FnOnce() -> M,
     ) -> Result<Self, String> {
+        let nobody = plan.is_empty();
         let SupplyPlan {
             right_of_way,
             crews,
@@ -500,12 +527,13 @@ impl Traffic {
         }
         let staffed = || processes.iter().map(|p| p.workers).filter(|&n| n > 0);
         let people = crews.iter().map(|c| c.count).chain(staffed());
-        if crews.is_empty()
-            || crews.len() + staffed().count() > MAX_FLOWS
-            || !(1..=MAX_FLOWS).contains(&demands.len())
-            || initial.len() > MAX_BINS
-            || crews.iter().any(|c| c.count == 0)
-            || people.map(usize::from).sum::<usize>() > MAX_AGENTS
+        if !nobody
+            && (crews.is_empty()
+                || crews.len() + staffed().count() > MAX_FLOWS
+                || !(1..=MAX_FLOWS).contains(&demands.len())
+                || initial.len() > MAX_BINS
+                || crews.iter().any(|c| c.count == 0)
+                || people.map(usize::from).sum::<usize>() > MAX_AGENTS)
         {
             return Err(format!(
                 "supply requires 1..{MAX_FLOWS} crews and requests, 1..{MAX_AGENTS} residents and up to {MAX_BINS} stock entries"
@@ -657,7 +685,7 @@ impl Traffic {
         let custody = self.custody.as_mut().expect("supply trial");
         let released = custody.reservation(resident)?;
         let agent = &mut self.agents[resident];
-        let crew = agent.lane;
+        let crew = agent.lane.expect("whoever has a ticket is on a crew");
         let lane = &mut self.lanes[crew];
         let source = board.requests[released.request].source;
 

@@ -316,6 +316,15 @@ impl Stage for Survey {
         self.ordered = true;
         Ok(())
     }
+    fn put_person(&mut self, kind: crate::Kind, at: [f64; 2]) -> Result<(), String> {
+        self.live.after_preview(Action::PutPerson { kind, at })
+    }
+    fn aim_put(&mut self, kind: crate::Kind, at: [f64; 2]) -> Result<(), String> {
+        self.live.execute(Action::PreviewPut { kind, at })
+    }
+    fn remove_person(&mut self, resident: PersonId) -> Result<(), String> {
+        self.live.after_preview(Action::RemovePerson { resident })
+    }
     fn aim_send(
         &mut self,
         resident: PersonId,
@@ -418,6 +427,8 @@ pub(super) struct Survey {
     carrier: Option<PersonId>,
     /// Whom the next click on the map sends somewhere, while still picked.
     sending: Option<PersonId>,
+    /// The kind the next click puts on the ground.
+    putting: Option<crate::Kind>,
     /// Their order is on its way. A refusal leaves the tool in hand.
     ordered: bool,
     refitting: bool,
@@ -539,6 +550,7 @@ impl Survey {
             selected: None,
             carrier: None,
             sending: None,
+            putting: None,
             ordered: false,
             refitting: false,
             hovered: None,
@@ -883,14 +895,16 @@ impl Survey {
     }
 
     fn completed(&self) -> bool {
-        let t = self.live.cache.delivery();
+        let t = self.live.cache.hauling();
         t.is_some_and(|t| t.status == crate::traffic::TrafficStatus::Complete)
     }
 
     fn delivery_controls(&mut self, ui: &mut Ui) {
+        self.put_buttons(ui);
+        ui.separator();
         self.live.result_seen = self.completed();
         let names: Vec<_> = self.entrances.iter().map(|id| self.site_name(id)).collect();
-        if self.live.cache.delivery().is_some() {
+        if self.live.cache.hauling().is_some() {
             let entrances = &self.entrances;
             let people = self.names();
             let site = |id: &str| {

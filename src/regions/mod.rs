@@ -25,7 +25,7 @@ thread_local! {
 use crate::{
     Camera, Capture, PlacedSite, Recipe, Site, Trial,
     dressing::Clearance,
-    people::{At, Listed, Moved, People, Person, PersonId},
+    people::{At, Listed, Moved, Out, People, Person, PersonId},
     render::{Frame, Page, Renderer, Scene, StaticUpload},
     terrain::Lattice,
     traffic,
@@ -631,6 +631,24 @@ pub enum Action {
         resident: PersonId,
         to: traffic::walk::Place,
     },
+    /// Put somebody new of a kind on the ground at a point, [x,z], or as near
+    /// to it as there is room. They belong to no house and no crew, and can
+    /// be sent anywhere their kind can walk.
+    PutPerson {
+        kind: crate::Kind,
+        at: [f64; 2],
+    },
+    /// Where they would stand, by the same command given to a copy of the
+    /// trial, or why nobody would be put there.
+    PreviewPut {
+        kind: crate::Kind,
+        at: [f64; 2],
+    },
+    /// Take somebody who was put on the ground away again, as if they had
+    /// never been there. Whoever has a house by now stays.
+    RemovePerson {
+        resident: PersonId,
+    },
     /// Export inventory and remaining jobs when crews are home and machines idle.
     SupplyPlan {},
     /// Active supply tickets and the newest custody events, or a page starting at since (inclusive).
@@ -877,6 +895,7 @@ pub enum Reply<'a> {
     },
     Broken(Broken),
     SendPreview(Box<traffic::walk::Outlook>),
+    PutPreview(Box<traffic::walk::Landing>),
     Duty {
         resident: PersonId,
         name: String,
@@ -888,6 +907,17 @@ pub enum Reply<'a> {
         name: String,
         #[serde(flatten)]
         sent: traffic::walk::Sent,
+    },
+    /// Who was put on the ground, and where they stand.
+    PersonPut {
+        resident: PersonId,
+        name: String,
+        kind: crate::Kind,
+        at: [f64; 2],
+    },
+    PersonRemoved {
+        resident: PersonId,
+        name: String,
     },
     Capture(Box<Capture>),
     #[serde(untagged)]
@@ -1278,19 +1308,64 @@ impl Cache {
             .collect())
     }
 
+    /// Everyone, with those out on the ground as far as they have come.
+    fn everyone(&self) -> People {
+        let mut people = self.people.clone();
+        for (id, ..) in self.people.out() {
+            if let Some(now) = self.walked().and_then(|t| t.out(id)) {
+                people.note(id, now);
+            }
+        }
+        people
+    }
+
+    /// Who the next trial starts with.
+    fn folk(&self) -> physical::Folk {
+        let walks = self.prepared.as_ref().and_then(|p| match &p.trial {
+            Trial::Traffic(t) => Some(physical::Walks {
+                tick: t.tick,
+                walkers: t.going_on()?,
+                owners: p.owners.clone(),
+            }),
+            Trial::Solo(_) => None,
+        });
+        physical::Folk {
+            people: self.everyone(),
+            seed: self.source.0.seed,
+            walks,
+        }
+    }
+
+    /// What goes on when a delivery ends: a trial with no crews, for as long
+    /// as somebody is out on the ground.
+    pub(crate) fn after_delivery(&self) -> Option<Action> {
+        let plan = traffic::SupplyPlan::nobody();
+        (self.people.out().next()).map(|_| Action::Supply { plan })
+    }
+
     fn listed(
         id: &PersonId,
         person: &Person,
         seat: Option<(&traffic::Traffic, usize)>,
     ) -> Result<Listed, String> {
-        let Person { name, home, work } = person.clone();
+        let Person {
+            kind,
+            name,
+            home,
+            work,
+            out,
+        } = person.clone();
         let (work, makes) = work.map(|job| (job.site, job.makes)).unzip();
         let at = match seat {
             Some((t, seat)) => t.whereabouts(seat)?,
-            None => At::Site((home.clone().or(work.clone())).expect("someone who is here")),
+            None => match (home.clone().or(work.clone()), out) {
+                (Some(site), _) => At::Site(site),
+                (None, on) => At::Ground(on.expect("someone who is here").point().to_array()),
+            },
         };
         Ok(Listed {
             id: id.clone(),
+            kind,
             name,
             home,
             work,
@@ -1320,6 +1395,15 @@ impl Cache {
     /// What to call a person wherever a player reads of them.
     pub(crate) fn name(&self, id: &PersonId) -> Option<&str> {
         self.people.name(id)
+    }
+
+    /// What someone is who is only out on the ground, and has nothing to do.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn out_as(&self, id: &PersonId) -> Option<crate::Kind> {
+        self.people
+            .get(id)
+            .filter(|p| p.out.is_some())
+            .map(|p| p.kind)
     }
 
     #[cfg(feature = "viewer")]
@@ -1550,12 +1634,8 @@ impl Cache {
         let requested = action.clone();
         let pending = match action {
             Action::Supply { plan } => {
-                let request = physical::Request::Supply(
-                    plan,
-                    Box::new(self.slot.again()?),
-                    self.people.clone(),
-                    self.source.0.seed,
-                );
+                let request =
+                    physical::Request::Supply(plan, Box::new(self.slot.again()?), self.folk());
                 self.worker.start(self.revision, request)
             }
             edit => (self.worker).live(self.revision, edit, self.prepared.as_ref()),
@@ -1593,6 +1673,33 @@ impl Cache {
                     sent,
                 }
             }
+            physical::Update::Put(mut p, at) => {
+                let Action::PutPerson { kind, .. } = action else {
+                    unreachable!("the answer to putting somebody down")
+                };
+                let Trial::Traffic(t) = &mut p.trial else {
+                    unreachable!("a trial with people")
+                };
+                if self.prepared.is_none() {
+                    // It began with them.
+                    let plan = traffic::SupplyPlan::nobody();
+                    let start = Action::Supply { plan };
+                    self.played = Some(saves::Played::new(&self.edits, &self.people, start));
+                    self.slot.opened(t);
+                }
+                let out = Out { at, to: None };
+                let at = out.point().to_array();
+                let resident = self.people.put(kind, out.at, self.source.0.seed);
+                t.introduce(resident.clone());
+                self.prepared = Some(p);
+                self.ordered(&action);
+                Reply::PersonPut {
+                    name: self.name(&resident).expect("just put").into(),
+                    resident,
+                    kind,
+                    at,
+                }
+            }
             physical::Update::Preview(p) => Reply::SitePreview(p),
             physical::Update::RoadPreview {
                 points,
@@ -1612,6 +1719,7 @@ impl Cache {
             }
             physical::Update::WallPreview(p) => Reply::WallPreview(p),
             physical::Update::SendPreview(p) => Reply::SendPreview(p),
+            physical::Update::PutPreview(p) => Reply::PutPreview(p),
             physical::Update::Undone {
                 id,
                 navigation,
@@ -1817,12 +1925,30 @@ impl Cache {
     }
 
     fn begin(&mut self, mut prepared: physical::Prepared, start: Action) -> Reply<'_> {
-        self.played = Some(saves::Played::new(&self.edits, &self.people, start));
+        match &prepared.hired {
+            // They went on since it was asked for, and it has them back there.
+            Some(people) => self.people.note_as_in(people),
+            None => self.people = self.everyone(),
+        }
+        let scripted = self.scripted();
+        match (prepared.since.take(), &mut self.played) {
+            // Walks go on from the trial before, so a save plays both.
+            (Some(tick), Some(played)) => {
+                played.go_on(tick, start, self.giver.clone(), scripted);
+            }
+            (Some(_), None) => {}
+            (None, played) => {
+                *played = Some(saves::Played::new(&self.edits, &self.people, start));
+            }
+        }
         if let Some(people) = prepared.hired.take() {
             self.people = *people;
-            self.edits.iter_mut().for_each(|(_, m)| m.forget_work());
         }
         if let Trial::Traffic(t) = &prepared.trial {
+            // With no crews, everyone keeps the work they had.
+            if t.supply.is_some() && !t.crews().is_empty() {
+                self.edits.iter_mut().for_each(|(_, m)| m.forget_work());
+            }
             self.slot.opened(t);
         }
         Reply::trial(&self.prepared.insert(prepared).trial)
@@ -1969,7 +2095,10 @@ impl Cache {
         // The same valley on other ground keeps its people.
         let cache = next.as_mut();
         if cache.source.0.seed == self.source.0.seed {
-            cache.populate(self.people.clone(), self.edits.clone())?;
+            cache.populate(self.everyone(), self.edits.clone())?;
+            if let Some(rest) = cache.after_delivery() {
+                next.take(rest)?;
+            }
         }
         // From here saves would go to a temporary package, not the file.
         next.as_mut().scratch = Some(land.0);
@@ -1994,7 +2123,9 @@ impl Cache {
 
     fn supply_trial(&mut self) -> Result<&mut traffic::Traffic, String> {
         self.traffic()
-            .map_err(|_| "start a supply trial first".into())
+            .ok()
+            .filter(|t| !t.crews().is_empty())
+            .ok_or_else(|| "start a supply trial first".into())
     }
 
     fn execute(
@@ -2046,6 +2177,7 @@ impl Cache {
                 let prepared = self
                     .worker
                     .prepare(self.revision, physical::Request::Solo(request))?;
+                self.people = self.everyone();
                 self.played = None;
                 return Ok(Reply::trial(&self.prepared.insert(prepared).trial));
             }
@@ -2070,6 +2202,8 @@ impl Cache {
             | Action::Break { .. }
             | Action::Duty { .. }
             | Action::Send { .. }
+            | Action::PutPerson { .. }
+            | Action::PreviewPut { .. }
             | Action::PreviewSend { .. } => {
                 let update = self
                     .request_live(action)?
@@ -2092,13 +2226,25 @@ impl Cache {
                 }
                 let start = Action::Supply { plan: plan.clone() };
                 let slot = self.slot.again()?;
-                let request = physical::Request::Supply(
-                    plan,
-                    Box::new(slot),
-                    self.people.clone(),
-                    self.source.0.seed,
-                );
+                let request = physical::Request::Supply(plan, Box::new(slot), self.folk());
                 return self.start_trial(start, request);
+            }
+            Action::RemovePerson { resident } => {
+                self.people.can_leave(&resident)?;
+                let t = self.traffic()?;
+                let seat = (t.seat(&resident)).ok_or("start a supply trial first")?;
+                t.take_away(seat);
+                let nobody = t.agents.is_empty();
+                let name = self.name(&resident).expect("somebody here").into();
+                self.people.remove(&resident);
+                if nobody {
+                    // Only the time of day goes on, as before the first.
+                    (self.prepared, self.played) = (None, None);
+                } else {
+                    let resident = resident.clone();
+                    self.ordered(&Action::RemovePerson { resident });
+                }
+                return Ok(Reply::PersonRemoved { resident, name });
             }
             Action::Restock { stock } => {
                 if !self.navigation_enabled {
@@ -2124,8 +2270,9 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("set_need requires --regions --navigation".into());
                 }
+                self.supply_trial()?;
                 let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) else {
-                    return Err("start a supply trial first".into());
+                    unreachable!("a supply trial")
                 };
                 let nav = self.worker.navigation()?;
                 t.set_need(&site, &good, schedule, &|id| nav.stands(id))?;
@@ -2246,6 +2393,9 @@ impl Cache {
             Action::ClearMotion {} => {
                 if !self.navigation_enabled {
                     return Err("clear_motion requires --regions --navigation".into());
+                }
+                if let Some(rest) = self.after_delivery() {
+                    return self.execute(rest, renderer).map(|_| Reply::Applied);
                 }
                 self.prepared = None;
                 self.played = None;

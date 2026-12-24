@@ -37,7 +37,8 @@ fn fingerprint_tracks_each_delivery_field() {
     p.check(
         |t| &mut t.agents[1],
         fields!(Agent(v) {
-            lane ["residents"] => *v = 1,
+            kind ["residents"] => *v = "stranger".parse().unwrap(),
+            lane ["residents"] => *v = Some(1),
             release ["residents"] => *v += 1,
             state ["residents"] => *v = State::Waiting,
             position ["residents"] => v.as_mut().unwrap().x += 0.01,

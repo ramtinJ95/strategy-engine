@@ -97,6 +97,14 @@ pub(crate) struct SendAim {
     from: Option<DVec3>,
 }
 
+/// Where somebody would be put.
+#[derive(Serialize)]
+pub(crate) struct PutAim {
+    pub landing: crate::traffic::walk::Landing,
+    /// Whether that is for this place, not the last one asked about.
+    pub found: bool,
+}
+
 /// How far someone goes on before the way shown for them is looked up again.
 const MOVED_ON: f64 = 1.;
 
@@ -134,6 +142,7 @@ pub(crate) struct Roads {
     pub width: f64,
     pub width_preview: Option<WidthAim>,
     pub send_preview: Option<SendAim>,
+    pub put_preview: Option<PutAim>,
     /// Roads that later edits leave as they are.
     pub pinned: BTreeSet<String>,
     /// Buildings a carrier can walk to from each door.
@@ -164,6 +173,8 @@ pub(crate) struct Roads {
     pub wall_preview: Option<WallAim>,
     pub undo_depth: usize,
     pub undone: Option<String>,
+    /// What kind of edit that was, in the player's words.
+    pub undone_edit: Option<&'static str>,
     #[serde(skip)]
     pub toast_start: Option<f64>,
 }
@@ -222,6 +233,27 @@ pub(crate) struct Live {
     /// Why nothing here may be edited, in a player's words. Only the light
     /// changes then.
     pub locked: Option<&'static str>,
+}
+
+/// What a layout edit did, for the player who takes it back.
+fn edit_name(edit: &Action) -> &'static str {
+    match edit {
+        Action::PlaceSite { .. } => "Building placed",
+        Action::MoveSite { .. } => "Building moved",
+        Action::RefitSite(_) => "Building changed",
+        Action::VacateSite { .. } => "Building taken down",
+        Action::ConnectSite { .. } => "Door path changed",
+        Action::Road { .. } => "Road drawn",
+        Action::RoadWidth { .. } => "Road width changed",
+        Action::PinRoad { .. } => "Road pinned or unpinned",
+        Action::RoadClosure { .. } => "Road closed or opened",
+        Action::GateClosure { .. } => "Gate closed or opened",
+        Action::Wall { .. } => "Wall laid",
+        Action::FitOpening { .. } => "Opening fitted",
+        Action::RemoveBarrier { .. } => "Wall taken down",
+        Action::Break { .. } => "Part broken",
+        _ => "Last change",
+    }
 }
 
 fn numbered(id: &str) -> (&str, usize) {
@@ -379,6 +411,7 @@ impl Live {
         self.roads.road_preview = None;
         self.roads.width_preview = None;
         self.roads.send_preview = None;
+        self.roads.put_preview = None;
         self.roads.last_link = None;
         self.roads.last_wall = None;
         self.roads.last_break = None;
@@ -413,9 +446,10 @@ impl Live {
     }
 
     /// Whether all that is under way is the search for a way someone may be
-    /// sent.
+    /// sent, or for a place to put somebody.
     pub fn seeking(&self) -> bool {
-        self.roads.checking && self.roads.send_preview.is_some() && !self.roads.confirming
+        let aims = self.roads.send_preview.is_some() || self.roads.put_preview.is_some();
+        self.roads.checking && aims && !self.roads.confirming
     }
 
     /// Display the exact shell now. Only the worker judges clearance,
@@ -701,6 +735,11 @@ impl Live {
                 resident: p.way.resident.clone(),
                 to: p.way.to.clone(),
             }
+        } else if let Some(p) = &self.roads.put_preview {
+            Action::PreviewPut {
+                kind: p.landing.kind,
+                at: p.landing.at,
+            }
         } else {
             return Ok(());
         };
@@ -739,6 +778,27 @@ impl Live {
             },
             found: false,
             from: None,
+        });
+        self.check_aim()
+    }
+
+    /// Look for the place where somebody would be put.
+    fn aim_put(&mut self, kind: crate::Kind, at: [f64; 2]) -> Result<(), String> {
+        let old = self.roads.put_preview.take();
+        if let Some(aim) = &old
+            && (aim.landing.kind, aim.landing.at) == (kind, at)
+        {
+            self.roads.put_preview = old;
+            return Ok(());
+        }
+        self.roads.put_preview = Some(PutAim {
+            landing: crate::traffic::walk::Landing {
+                kind,
+                at,
+                spot: None,
+                refusal: None,
+            },
+            found: false,
         });
         self.check_aim()
     }
@@ -982,6 +1042,7 @@ impl Live {
                     action,
                     Action::PreviewSite { .. }
                         | Action::PreviewSend { .. }
+                        | Action::PreviewPut { .. }
                         | Action::Step { .. }
                         | Action::ClearMotion {}
                 ))
@@ -995,6 +1056,7 @@ impl Live {
         match action {
             Action::PreviewSite { edit } => return self.preview(edit),
             Action::PreviewSend { resident, to } => return self.aim_send(resident, to),
+            Action::PreviewPut { kind, at } => return self.aim_put(kind, at),
             Action::Supply { .. }
             | Action::PlaceSite { .. }
             | Action::RefitSite(_)
@@ -1012,19 +1074,28 @@ impl Live {
             | Action::RemoveBarrier { .. }
             | Action::Break { .. }
             | Action::Duty { .. }
-            | Action::Send { .. } => {
+            | Action::Send { .. }
+            | Action::PutPerson { .. } => {
+                let undone = (matches!(action, Action::UndoLayout {}))
+                    .then(|| Some(edit_name(&self.cache.edits.last()?.0)));
                 self.pending = Some(self.cache.request_live(action)?);
                 self.clear_feedback();
+                self.roads.undone_edit = undone.flatten();
             }
             Action::ClearMotion {} => {
-                self.cache.execute(action, None)?;
                 self.roads.tool = None;
                 self.roads.draft = None;
+                // The delivery stays in view until whoever is out goes on.
+                if let Some(rest) = self.cache.after_delivery() {
+                    return self.after_preview(rest);
+                }
+                self.cache.execute(action, None)?;
                 self.clear_feedback();
             }
             Action::Step { .. }
             | Action::Restock { .. }
             | Action::Reorder { .. }
+            | Action::RemovePerson { .. }
             | Action::SetNeed { .. } => {
                 self.cache.execute(action, None)?;
             }
@@ -1151,6 +1222,14 @@ impl Live {
                 let aim = self.roads.send_preview.as_mut();
                 match aim.filter(|p| p.way.resident == way.resident && p.way.to == way.to) {
                     Some(aim) => (aim.way, aim.found) = (*way, true),
+                    None => self.error = self.check_aim().err(),
+                }
+                return;
+            }
+            Reply::PutPreview(landing) => {
+                let aim = self.roads.put_preview.as_mut();
+                match aim.filter(|p| (p.landing.kind, p.landing.at) == (landing.kind, landing.at)) {
+                    Some(aim) => (aim.landing, aim.found) = (*landing, true),
                     None => self.error = self.check_aim().err(),
                 }
                 return;
@@ -1570,6 +1649,11 @@ impl Cache {
             Trial::Traffic(t) => Some(t),
             Trial::Solo(_) => None,
         }
+    }
+
+    /// The delivery, unless all that goes on is people out on the ground.
+    pub(crate) fn hauling(&self) -> Option<&Traffic> {
+        self.delivery().filter(|t| !t.crews().is_empty())
     }
 
     pub(crate) fn prepare_frame(&self, frame: &mut Frame, camera: Camera) {

@@ -97,21 +97,22 @@ impl<'a> Map<'a> {
         let body = Body { size, lift };
         if !(self.sim.tracts.as_ref()).is_some_and(|t| t.serve(body, self.revision)) {
             // What this search still needs is worked out anew.
-            self.survey = None;
+            self.survey.clear();
             self.sim.tracts = Some(Tracts::new(body, self.revision));
         }
-        let mut survey = match self.survey.take() {
-            Some((of, survey)) if of == gait.slope => survey,
-            _ => {
+        let known = self.survey.iter().position(|s| s.0 == gait.slope);
+        let mut survey = match known {
+            Some(i) => self.survey.swap_remove(i).1,
+            None => {
                 let yards = self.yards_near(|_| true);
                 let yard = (self.clear().kept(), self.nav.props.clone());
                 let (side, decks) = (self.sim.side, self.decks());
                 Survey::new(self.store, side, decks, gait.slope, yards, yard)
             }
         };
-        survey.pass(&[]);
+        survey.pass(&[], DVec2::ZERO);
         let answer = ask(&mut survey, &mut *self.sim);
-        self.survey = Some((gait.slope, survey));
+        self.survey.push((gait.slope, survey));
         answer
     }
 
@@ -143,7 +144,7 @@ impl<'a> Map<'a> {
         let mut looked = 0;
         let mut lost = Lost::NoWay;
         let trail = self.ask(gait, |land, sim| {
-            land.pass(others);
+            land.pass(others, source);
             let open = gait.open.unwrap_or(f64::INFINITY);
             let least = open.min(1.);
             let square = |p: DVec2| cell(side, p - super::super::ground::CELL * 0.5).to_array();
@@ -252,7 +253,13 @@ impl<'a> Map<'a> {
                 let Some(here) = place.or(start.open).filter(|_| gait.open.is_some()) else {
                     continue;
                 };
-                for c in land.round(sim, here)?.into_iter().flatten() {
+                let round = if place.is_none() {
+                    land.leaves(sim, here)?
+                } else {
+                    land.round(sim, here)?
+                        .map_or_else(Vec::new, |cells| cells.to_vec())
+                };
+                for c in round {
                     let at = middle(side, c);
                     let (to, cost) = (known.id(c), cost + here.distance(at) * open);
                     reach(&mut known, &mut queue, id, to, at, cost);
@@ -319,7 +326,7 @@ impl<'a> Map<'a> {
             }
             let start = at(trail[i]);
             let far = self.ask(gait, |land, sim| {
-                land.pass(others);
+                land.pass(others, source);
                 let mut far = i + 1;
                 // Nearly always all of it, or as far as the next corner.
                 if land.sees(sim, start, at(trail[end]))? {

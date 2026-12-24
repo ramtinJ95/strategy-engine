@@ -1,0 +1,202 @@
+//! People who are out on the ground and on no crew. They come after every
+//! crew in the list, and walk by the same rules as someone off the job.
+use super::{
+    ALONE, Agent, State, Traffic, TrafficStatus, priority,
+    stand::{Member, Stand},
+    walk::{Phase, Place, Walk, Ways, holds},
+};
+use crate::{
+    Kind,
+    motion::End,
+    people::{Out, PersonId},
+};
+use glam::{DVec3, Vec3Swizzles};
+
+const TOO_MANY: &str = "there are too many people here already";
+
+impl Agent {
+    fn loose(kind: Kind, walk: Walk) -> Self {
+        Self {
+            kind,
+            lane: None,
+            release: 0,
+            state: State::Idle,
+            position: None,
+            level: None,
+            wait_ticks: 0,
+            arrived_at: None,
+            task: None,
+            elapsed: 0,
+            next: 1,
+            tail: None,
+            // Nobody waits for them to come back to work.
+            off: true,
+            recall: None,
+            walk: Some(Box::new(walk)),
+            person: None,
+        }
+    }
+
+    /// What their clothes are picked by: a crew's by the seat, and whoever is
+    /// on their own keeps theirs whatever seat they have.
+    pub(super) fn look(&self, seat: usize) -> usize {
+        let own = self.person.as_ref().filter(|_| self.lane.is_none());
+        own.map_or(seat, |id| id.number().into())
+    }
+}
+
+impl Traffic {
+    /// Put somebody on the ground at a place, or as near to it as there is
+    /// room for them. Where they stand. Nobody knows who they are yet, see
+    /// [`Traffic::introduce`].
+    pub(crate) fn put(
+        &mut self,
+        kind: Kind,
+        at: [f64; 2],
+        ways: &mut impl Ways,
+    ) -> Result<End, String> {
+        // Everyone counts: nobody has the seat after the last one.
+        let others = self.claims(self.agents.len());
+        let end = ways.stop(kind, &Place::Ground(at), &others)?;
+        self.seat_at(kind, end.clone(), ways)?;
+        Ok(end)
+    }
+
+    fn seat_at(&mut self, kind: Kind, end: End, ways: &mut impl Ways) -> Result<(), String> {
+        let board = self.supply.as_ref().ok_or("start a supply trial first")?;
+        if !board.right_of_way {
+            return Err("carriers do not give way to each other in this trial".into());
+        }
+        if self.agents.len() == super::MAX_AGENTS {
+            return Err(TOO_MANY.into());
+        }
+        let spot = Out {
+            at: end.clone(),
+            to: None,
+        };
+        let at = ways.ground(spot.point())?;
+        let walk = Walk::standing(at, end, self.tick);
+        self.agents.push(Agent::loose(kind, walk));
+        self.recount();
+        Ok(())
+    }
+
+    /// Everyone on no crew as they are, for the trial after this one, if any
+    /// of them is under way. A walk goes on as it is: the ground they gave
+    /// each other on it is what keeps them from meeting where neither gets
+    /// past.
+    pub(crate) fn going_on(&self) -> Option<Vec<Agent>> {
+        let mut loose: Vec<_> = self.agents.iter().filter(|a| a.lane.is_none()).collect();
+        if !loose.iter().any(|a| a.under_way()) {
+            return None;
+        }
+        let asked = |a: &Agent| a.walk.as_ref().map(|w| w.asked);
+        loose.sort_by_key(|a| asked(a));
+        let mut walkers: Vec<_> = loose.into_iter().cloned().collect();
+        for walk in walkers.iter_mut().filter_map(|a| a.walk.as_mut()) {
+            // The clock starts anew. By seat they go in the same order.
+            (walk.asked, walk.waits_for) = (0, None);
+        }
+        Some(walkers)
+    }
+
+    /// Everyone on no crew, from the trial before.
+    pub(crate) fn take_over(&mut self, walkers: Vec<Agent>) -> Result<(), String> {
+        if self.agents.len() + walkers.len() > super::MAX_AGENTS {
+            return Err(TOO_MANY.into());
+        }
+        self.agents.extend(walkers);
+        self.recount();
+        Ok(())
+    }
+
+    /// Somebody who was out before this trial, where they were, or as near to
+    /// it as there is room by now.
+    pub(crate) fn seat_again(
+        &mut self,
+        (person, kind): (PersonId, Kind),
+        was: &Out,
+        ways: &mut impl Ways,
+    ) -> Result<(), String> {
+        let end = if holds(kind, &was.at, ways) {
+            was.at.clone()
+        } else {
+            let others = self.claims(self.agents.len());
+            ways.stop(kind, &Place::Ground(was.point().to_array()), &others)?
+        };
+        self.seat_at(kind, end, ways)?;
+        self.introduce(person);
+        Ok(())
+    }
+
+    /// On their way again to where they were sent, once everyone has their
+    /// place. Whoever has no way there any more stands and goes once one
+    /// opens, as after an edit of the layout.
+    pub(crate) fn resume(&mut self, person: &PersonId, to: Place, ways: &mut impl Ways) {
+        let id = self.seat(person).expect("seated again");
+        if self.send(id, to.clone(), ways).is_err() {
+            let walk = self.agents[id].walk.as_mut().expect("on the ground");
+            (walk.to, walk.barred) = (Some(to), true);
+        }
+    }
+
+    /// Where someone on no crew is by now, for the trial after this one.
+    pub(crate) fn out(&self, person: &PersonId) -> Option<Out> {
+        let a = &self.agents[self.seat(person)?];
+        let walk = a.walk.as_deref().filter(|_| a.lane.is_none())?;
+        let stands = walk.phase == Phase::Stands;
+        let at = match walk.phase {
+            Phase::Stands => walk.goal.clone(),
+            Phase::Waits if walk.aside.is_none() => walk.from.clone(),
+            _ => End::Here(walk.position.expect("out on the ground").xz()),
+        };
+        let to = (walk.to.clone()).filter(|_| !stands || walk.barred);
+        Some(Out { at, to })
+    }
+
+    /// Take someone on no crew off the ground. Whoever waited for them looks
+    /// again who is in their way.
+    pub(crate) fn take_away(&mut self, id: usize) {
+        debug_assert!(self.agents[id].lane.is_none());
+        self.agents.remove(id);
+        for walk in self.agents.iter_mut().filter_map(|a| a.walk.as_mut()) {
+            walk.waits_for = match walk.waits_for {
+                Some(who) if who > id => Some(who - 1),
+                who => who.filter(|&who| who != id),
+            };
+        }
+        priority::admit(&mut self.lanes, &self.agents, None);
+        self.recount();
+    }
+
+    /// Say who the last one put on the ground is.
+    pub(crate) fn introduce(&mut self, person: PersonId) {
+        let last = self.agents.last_mut().expect("somebody was put");
+        debug_assert!(last.lane.is_none() && last.person.is_none());
+        last.person = Some(person);
+    }
+
+    /// The list of people has changed its length.
+    fn recount(&mut self) {
+        let n = self.agents.len();
+        self.districts.resize(n);
+        if let Some(custody) = &mut self.custody {
+            custody.resize(n);
+        }
+        self.settle_roads();
+        self.status = TrafficStatus::Running;
+    }
+
+    /// Where someone is seen, with their crew or on their own.
+    pub(super) fn stands(&self, a: &Agent, member: Member<'_>) -> Option<Stand> {
+        match a.lane {
+            Some(lane) => self.lanes[lane].stands(a, member),
+            None => a.alone()?.stand(),
+        }
+    }
+
+    /// How much room someone takes on the road.
+    pub(super) fn takes(&self, a: &Agent) -> DVec3 {
+        (a.lane).map_or(ALONE, |lane| self.lanes[lane].leg.forecast.size)
+    }
+}

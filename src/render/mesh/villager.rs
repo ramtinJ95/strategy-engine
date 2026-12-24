@@ -3,11 +3,11 @@
 use super::{BodyVertex, Mesh, Paint, Socket, Vec3, Walker, finish};
 use crate::kit::{
     vehicles::VEHICLES,
-    villagers::{Arms, Block, Part, Recipe, Swatch, VILLAGERS},
+    villagers::{Arms, Block, Kind, Part, Recipe, Swatch, VILLAGERS},
 };
 use std::ops::Range;
 
-/// A template run: the bare walk, then the kit's recipes in order. Each
+/// A template run of a kind of body: the bare walk, then the kit's recipes in order. Each
 /// vehicle has the same runs. Walkers have one more per vehicle, `hauling`,
 /// holding its shafts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +33,16 @@ impl Load {
     pub(in crate::render) fn count() -> usize {
         VILLAGERS.loads.len() + 2
     }
+
+    /// How many runs each kind of body has.
+    pub(in crate::render) fn worn() -> usize {
+        Self::hauling(VEHICLES.len()).0
+    }
+
+    /// The run of a kind of body with this load.
+    pub(in crate::render) fn on(self, kind: Kind) -> Self {
+        Self(kind.index() * Self::worn() + self.0)
+    }
 }
 
 impl Walker {
@@ -40,28 +50,10 @@ impl Walker {
     // (including its attachments) to a single draw and a 32-byte instance.
     pub(in crate::render) fn templates() -> (Vec<BodyVertex>, Vec<Range<u32>>) {
         let mut rig = Rig::default();
-        rig.dress(&Arms::Swing);
-        let bare = rig.vertices.len() as u32;
-        let mut ranges = Vec::with_capacity(Load::hauling(VEHICLES.len()).0);
-        ranges.push(0..bare);
-        for (_, recipe) in VILLAGERS.recipes() {
-            // A swinging load right after the bare walk reuses it as a prefix.
-            let start = if recipe.arms == Arms::Swing && rig.vertices.len() as u32 == bare {
-                0
-            } else {
-                let start = rig.vertices.len() as u32;
-                rig.dress(&recipe.arms);
-                start
-            };
-            rig.pack(recipe);
-            ranges.push(start..rig.vertices.len() as u32);
+        let mut ranges = Vec::with_capacity(Kind::all().count() * Load::worn());
+        for kind in Kind::all() {
+            rig.runs(kind, &mut ranges);
         }
-        for vehicle in VEHICLES.iter() {
-            let start = rig.vertices.len() as u32;
-            rig.dress(&Arms::Hold(vehicle.hold.clone()));
-            ranges.push(start..rig.vertices.len() as u32);
-        }
-        debug_assert_eq!(ranges.len(), Load::hauling(VEHICLES.len()).0);
         (rig.vertices, ranges)
     }
 }
@@ -174,7 +166,37 @@ impl Rig {
         self.mesh.vertices.clear();
     }
 
-    fn dress(&mut self, arms: &Arms) {
+    /// Every run of one kind. Whoever carries nothing has the bare walk only.
+    fn runs(&mut self, kind: Kind, ranges: &mut Vec<Range<u32>>) {
+        let first = self.vertices.len() as u32;
+        self.dress(kind, &Arms::Swing);
+        let bare = self.vertices.len() as u32;
+        ranges.push(first..bare);
+        if !kind.carries() {
+            ranges.resize(ranges.len() + Load::worn() - 1, bare..bare);
+            return;
+        }
+        for (_, recipe) in VILLAGERS.recipes() {
+            // A swinging load right after the bare walk reuses it as a prefix.
+            let start = if recipe.arms == Arms::Swing && self.vertices.len() as u32 == bare {
+                first
+            } else {
+                let start = self.vertices.len() as u32;
+                self.dress(kind, &recipe.arms);
+                start
+            };
+            self.pack(recipe);
+            ranges.push(start..self.vertices.len() as u32);
+        }
+        for vehicle in VEHICLES.iter() {
+            let start = self.vertices.len() as u32;
+            self.dress(kind, &Arms::Hold(vehicle.hold.clone()));
+            ranges.push(start..self.vertices.len() as u32);
+        }
+    }
+
+    fn dress(&mut self, kind: Kind, arms: &Arms) {
+        let [outfit, cap] = kind.clothes();
         let kit = &*VILLAGERS;
         for side in [-1., 1.] {
             Socket::Boot(side).block(
@@ -189,14 +211,14 @@ impl Rig {
                 Arms::Swing => self.block(Socket::Sleeve(side), &kit.sleeve),
             }
         }
-        self.parts(&kit.outfit, 1.);
+        self.parts(outfit, 1.);
         for side in [-1., 1.] {
             if *arms == Arms::Swing {
                 self.block(Socket::Hand(side), &kit.hand);
             }
             self.block(Socket::Leg(side), &kit.leg);
         }
-        self.parts(&kit.cap, 1.);
+        self.parts(cap, 1.);
     }
 
     fn pack(&mut self, recipe: &Recipe) {
