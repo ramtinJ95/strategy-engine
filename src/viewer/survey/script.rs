@@ -281,8 +281,8 @@ impl Survey {
     }
 
     /// Tell the player whom the running script gave an order since they were
-    /// last told, and which was the last that each of them had. Orders that came with a save
-    /// are no news.
+    /// last told, and which was the last that each of them had. Orders that
+    /// came with a save are no news.
     fn tell_orders(&mut self) {
         let cache = &self.live.cache;
         let running = cache.rule().identity;

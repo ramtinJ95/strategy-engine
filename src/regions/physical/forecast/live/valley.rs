@@ -236,7 +236,7 @@ impl<'a> Valley<'a> {
         };
         let mut map = land.borrow_mut();
         let owners = map.owners.clone();
-        map.cost = Default::default();
+        map.afresh();
         let takes = map.takes(site, part);
         map.owners = owners;
         Ok(takes?.map(|takes| {
@@ -278,7 +278,7 @@ impl<'a> Valley<'a> {
         // A question leaves no trace: the delivery does not depend on what
         // was looked at.
         let owners = map.owners.clone();
-        map.cost = Default::default();
+        map.afresh();
         let far = (map.stop(kind, to, &self.traffic.claims(seat))).and_then(|goal| {
             if goal == start {
                 return Ok(0.);
@@ -328,7 +328,7 @@ impl<'a> Valley<'a> {
             Action::Duty { .. } | Action::Send { .. } | Action::Strike { .. } => {
                 if let Some(land) = &self.land {
                     let mut map = land.borrow_mut();
-                    map.cost = Default::default();
+                    map.afresh();
                     let _: Given = carrier_order(copy, &mut map, order)?;
                 }
             }
@@ -338,10 +338,17 @@ impl<'a> Valley<'a> {
                 }
                 if let Some(land) = &self.land {
                     let mut map = land.borrow_mut();
+                    map.afresh();
                     let owners = map.owners.clone();
                     let mut tried = copy.clone();
-                    if let Err(cannot) = tried.order_group(people, order, &mut *map) {
+                    if let Err(mut cannot) = tried.order_group(people, order, &mut *map) {
                         map.owners = owners;
+                        // A script can name anybody.
+                        for one in &mut cannot {
+                            if self.people.get(&one.resident).is_none() {
+                                one.why = "There is no such person".into();
+                            }
+                        }
                         return Ok(cannot);
                     }
                     *copy = tried;

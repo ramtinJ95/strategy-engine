@@ -161,8 +161,22 @@ const Value* push_all(lua_State* state, const Value* at) {
 constexpr int ARGS = 4;
 constexpr int ITEMS = 64;
 
+// Whether a table holds this many items and nothing else.
+bool only(lua_State* state, int at, int items) {
+    const int top = lua_gettop(state);
+    int found = 0;
+    lua_pushnil(state);
+    while (found <= items && lua_next(state, at)) {
+        ++found;
+        lua_settop(state, top + 1);
+    }
+    lua_settop(state, top);
+    return found == items;
+}
+
 // Every host function: its row is its upvalue. A table is laid out as a LIST
-// of its items from 1 on. Their text stays valid, as the table holds them.
+// of its items from 1 on, or as OTHER if it has a gap or anything beside them.
+// The text of the items stays valid, as the table holds them.
 int host(lua_State* state) {
     auto& call = *static_cast<Call*>(lua_getthreaddata(state));
     const auto row = size_t(lua_tonumberx(state, GLOBALS - 1, nullptr));
@@ -187,6 +201,10 @@ int host(lua_State* state) {
             lua_settop(state, count);
         }
         lua_settop(state, count);
+        if (!only(state, at, int(list.number))) {
+            used -= int(list.number);
+            list.kind = OTHER;
+        }
     }
     size_t length = 0;
     const Value* reply = call.answer(call.context, row, args, size_t(used), &call.fuel, &length);

@@ -261,7 +261,7 @@ impl Cache {
             }
         };
         // A rule still hears of all that landed on this tick.
-        if self.harm.log.len() >= LOG && self.harm.log[0].tick < tick {
+        while self.harm.log.len() >= LOG && self.harm.log[0].tick < tick {
             self.harm.log.pop_front();
         }
         self.harm.log.push_back(Blow {

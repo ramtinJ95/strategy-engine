@@ -1843,7 +1843,8 @@ return {
   searches fit in a tick. `sight` costs 1,024. Taking someone off the job is
   only a look: a muster of six takes all six off and sends five on one event,
   the sixth on the next, while `group` takes 1,024 for each one beside the
-  first, so twenty go at once. `strike` costs a search. Hearing a blow costs
+  first, so twenty go at once, and `"hold"` costs 64 for any number. `strike`
+  costs a search, and 64 to stop. Hearing a blow costs
   only the handler's own steps: twenty that land in one tick took a script that
   looks at each of them 240. Each value in an answer costs one more. A 1 MiB heap
   and 16 KiB of text.
@@ -1904,7 +1905,11 @@ return {
   `"stand_down"`, and answers with those who cannot follow it and why. With
   none it is taken. Otherwise nobody moves, the player is told, and the script
   goes on and may order the others: this is the one refusal that does not drop
-  the rest that was ordered on the same event. While a rule thinks, the clock stands and the view goes
+  the rest that was ordered on the same event. The people are a list of at most
+  64 ids. One with a gap in it, as from filtering a roster by its index, or
+  with anything else in it is refused whole, and drops the rest as well. Once
+  an order was refused that way, later ones on that event are not tried, and
+  `group` answers with nobody. While a rule thinks, the clock stands and the view goes
   on; from half a second the clock says so. What the player orders meanwhile
   comes after the rule's orders, so it wins. A notice says whom a script took
   off, sent or put back, and their card says who told them. The custody list

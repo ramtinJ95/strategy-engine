@@ -159,6 +159,11 @@ impl Update {
 }
 
 impl Map<'_> {
+    /// Look again for a script, with nothing left of an order that broke off.
+    fn afresh(&mut self) {
+        (self.cost, self.within, self.tried) = Default::default();
+    }
+
     /// The ground under the package now with its road beds dug: the same
     /// final ground the resident world judges edits against.
     fn dug(&mut self, header: &Header) -> Result<Option<Arc<crate::terrain::Field>>, String> {

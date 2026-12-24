@@ -107,9 +107,12 @@ impl Survey {
             let bare = word.trim_end_matches([',', ':']);
             let id = bare.parse().ok();
             let id = id.filter(|id| self.live.cache.name(id).is_some());
-            id.map_or(word.into(), |id| {
-                self.carrier_called(&id) + &word[bare.len()..]
-            })
+            let called = match id {
+                Some(id) => self.carrier_called(&id),
+                None if self.is_barrier(bare) => self.barrier_name(bare),
+                None => return word.into(),
+            };
+            called + &word[bare.len()..]
         });
         named.collect::<Vec<_>>().join(" ")
     }

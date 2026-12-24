@@ -2224,6 +2224,21 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
     assert!(s.cache.slot.refused().is_some() && !off(&mut s));
     assert_eq!(s.cache.orders().count(), given.len());
 
+    // A roster that is no list of names is refused, never cut short.
+    for roster in ["[1] = a, [3] = a", "a, [3] = b", "a, first = b", "a, 7"] {
+        s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+            "local a, b = '{working}', '{}'
+            return {{ version = 1, every = 60, tick = function(event, ask, order)
+                order.group({{{roster}}}, 'hold')
+            end }}",
+            raid[0]
+        )));
+        s.execute(Action::Step { ticks: 60 }).unwrap();
+        assert!(s.cache.slot.failed().is_none(), "{roster}");
+        assert!(s.cache.slot.refused().is_some(), "{roster}");
+        assert_eq!(s.cache.orders().count(), given.len(), "{roster}");
+    }
+
     s.cache
         .apply_rule(crate::dispatch::Draft::shipped("breach"));
     let through = |t: &crate::traffic::Traffic| {

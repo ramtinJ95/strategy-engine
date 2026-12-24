@@ -587,6 +587,10 @@ pub(super) const ORDERS: &[Host<Order>] = &[
                 [_, Value::Text("stand_down")] => Some(GroupOrder::StandDown),
                 _ => None,
             };
+            // Nobody is left out unsaid: a roster with a gap is no list.
+            if let Some(Value::Other) = args.first() {
+                return Err("a group is a list of people with no gap in it".into());
+            }
             let (Some(Value::List(people)), Some(order)) = (args.first(), order) else {
                 return Err("group takes people, and go with a place, hold or stand_down".into());
             };

@@ -9,7 +9,9 @@ use mlua_sys as lua;
 mod tests;
 
 use std::alloc::{Layout, alloc, dealloc, realloc};
+use std::any::Any;
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{NonNull, null, null_mut};
 
 /// What passes between a script and the engine. Same layout as in vm.cpp.
@@ -29,9 +31,9 @@ pub(super) enum Value<'a> {
     Text(&'a str),
     Flag(bool),
     Function,
-    /// What a table has from 1 on.
+    /// A table with items from 1 on, and nothing else.
     List(&'a [Value<'a>]),
-    /// Text that is not UTF-8, or a table within one.
+    /// Any other table, one within a list, or text that is not UTF-8.
     Other,
 }
 
@@ -197,7 +199,7 @@ struct Context<'a, 'b> {
 /// # Safety
 /// vm.cpp calls it during `dispatch_call`, with the context of that call and
 /// `count` values from the script's stack: up to four, and what the lists
-/// among them hold after each. A panic here aborts.
+/// among them hold after each. A panic must not leave it, as that aborts.
 unsafe extern "C" fn answer(
     context: *mut c_void,
     row: usize,
@@ -235,7 +237,10 @@ unsafe extern "C" fn answer(
         at += 1 + items;
     }
     context.laid.clear();
-    context.last = (context.asked)(row, &args, fuel);
+    // The script fails on a panic, and what that left half done goes with it:
+    // with no `pcall`, nothing of the script runs on.
+    let asked = AssertUnwindSafe(|| (context.asked)(row, &args, fuel));
+    context.last = catch_unwind(asked).unwrap_or_else(|panic| Err(broke(&*panic)));
     match &context.last {
         Ok(answer) => answer.lay(&mut context.laid),
         // Raises this reason in the script.
@@ -247,6 +252,13 @@ unsafe extern "C" fn answer(
     // SAFETY: vm.cpp passes a live length.
     unsafe { *length = context.laid.len() };
     context.laid.as_ptr()
+}
+
+/// A panic of the engine, as the reason why a script failed.
+fn broke(panic: &(dyn Any + Send)) -> String {
+    let text = (panic.downcast_ref::<String>().map(String::as_str))
+        .or_else(|| panic.downcast_ref::<&str>().copied());
+    format!("the engine broke on this: {}", text.unwrap_or("a panic"))
 }
 
 /// One call of a handler.

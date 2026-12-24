@@ -269,9 +269,10 @@ fn scripts_muster_a_group_and_send_a_raid_through_the_breach() {
     let through = &raid["order"]["people"];
     assert!(stand(&frames[refused - 1], called) && stand(&frames[refused - 1], through));
 
+    // The answer to a load still shows what was before it.
     for (frames, says) in [
-        (&frames[refused..without], true),
-        (&frames[without..], false),
+        (&frames[refused + 1..without], true),
+        (&frames[without + 1..], false),
     ] {
         assert!(orders(frames).is_empty());
         assert!(!frames.iter().any(|f| stand(f, called)));
