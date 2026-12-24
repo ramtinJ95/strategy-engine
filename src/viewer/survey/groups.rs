@@ -305,11 +305,10 @@ impl Survey {
 
     /// Their names, or the first of them and how many more.
     fn listed<'a>(&self, who: impl IntoIterator<Item = &'a PersonId>, most: usize) -> String {
-        let names: Vec<_> = who.into_iter().map(|id| self.carrier_called(id)).collect();
-        match names.len() {
-            n if n > most + 1 => format!("{} and {} more", names[..most].join(", "), n - most),
-            _ => names.join(", "),
-        }
+        shortened(
+            who.into_iter().map(|id| self.carrier_called(id)).collect(),
+            most,
+        )
     }
 
     /// Who cannot follow an order, a line for each reason.
@@ -467,23 +466,15 @@ impl Survey {
         format!("{place}Click to send {who} here\nThe longest way is {far:.0} m")
     }
 
-    /// What stands still because somebody left.
-    fn wait_text(&self, waits: &Waits) -> String {
-        match waits {
-            Waits::Process { site, good, left } => {
-                format!("{} makes no {good} · {left} to go", self.site_name(site))
-            }
-            Waits::Order {
-                good,
-                from,
-                to,
-                units,
-                ..
-            } => {
-                let [from, to] = [from, to].map(|id| self.site_name(id));
-                format!("{units} {good} for {to} left at {from}")
-            }
-        }
+    fn wait_lines<'a>(&self, waits: impl IntoIterator<Item = &'a Waits>) -> Vec<String> {
+        let t = self.live.cache.delivery();
+        let board = t.and_then(|t| t.supply.as_deref());
+        let lies = |site: &str, good: &str| {
+            let mut bins = board.into_iter().flat_map(|b| &b.stock);
+            bins.find(|b| b.site == site && b.good == good)
+                .map_or(0, |b| b.units)
+        };
+        wait_lines(waits, lies, |id| self.site_name(id))
     }
 
     fn parted_text(&self, parted: &Parted) -> String {
@@ -583,8 +574,8 @@ impl Survey {
                 };
                 ui.colored_label(MUTED, work);
             }
-            for waits in who.waits.iter().filter(|_| ordered) {
-                ui.colored_label(GOLD, self.wait_text(waits));
+            for line in self.wait_lines(who.waits.iter().filter(|_| ordered)) {
+                ui.colored_label(GOLD, line);
             }
         }
         for gone in &parted {
@@ -698,8 +689,9 @@ impl Survey {
                                 waits.push(w);
                             }
                         }
-                        for w in waits.iter().take(NAMED) {
-                            ui.colored_label(GOLD, self.wait_text(w));
+                        let waits = self.wait_lines(waits);
+                        for line in waits.iter().take(NAMED) {
+                            ui.colored_label(GOLD, line);
                         }
                         if waits.len() > NAMED {
                             ui.colored_label(GOLD, format!("{} more wait", waits.len() - NAMED));
@@ -731,6 +723,65 @@ impl Survey {
         if let Some(control) = control {
             self.control(control);
         }
+    }
+}
+
+/// What stands still because somebody left. Orders for one good from one
+/// place share a line: together they wait for no more than `lies` there.
+fn wait_lines<'a>(
+    waits: impl IntoIterator<Item = &'a Waits>,
+    lies: impl Fn(&str, &str) -> u32,
+    name: impl Fn(&str) -> String,
+) -> Vec<String> {
+    /// A line: a good, where it lies, and who waits for how much of it.
+    enum Line<'a> {
+        Said(String),
+        Left(&'a str, &'a str, Vec<&'a str>, u32),
+    }
+    let mut lines: Vec<Line> = Vec::new();
+    for wait in waits {
+        match wait {
+            Waits::Process { site, good, left } => {
+                let site = name(site);
+                lines.push(Line::Said(format!("{site} makes no {good} · {left} to go")));
+            }
+            Waits::Order {
+                good,
+                from,
+                to,
+                units,
+                ..
+            } => {
+                let same = lines.iter_mut().find_map(|line| match line {
+                    Line::Left(g, f, to, n) if *g == good && *f == from => Some((to, n)),
+                    _ => None,
+                });
+                match same {
+                    Some((all, n)) => {
+                        all.push(to);
+                        *n = n.saturating_add(*units);
+                    }
+                    None => lines.push(Line::Left(good, from, vec![to], *units)),
+                }
+            }
+        }
+    }
+    let say = |line| match line {
+        Line::Said(text) => text,
+        Line::Left(good, from, to, units) => {
+            let units = units.min(lies(from, good));
+            let to = shortened(to.into_iter().map(&name).collect(), NAMED);
+            format!("{units} {good} for {to} left at {}", name(from))
+        }
+    };
+    lines.into_iter().map(say).collect()
+}
+
+/// All of these names, or the first of them and how many more.
+fn shortened(names: Vec<String>, most: usize) -> String {
+    match names.len() {
+        n if n > most + 1 => format!("{} and {} more", names[..most].join(", "), n - most),
+        _ => names.join(", "),
     }
 }
 
@@ -774,4 +825,26 @@ fn tally<'a>(people: impl Iterator<Item = (&'a Mustered, bool)>) -> String {
     let said = n.iter().zip(words).filter(|(n, _)| **n > 0);
     let said: Vec<_> = said.map(|(n, word)| format!("{n} {word}")).collect();
     said.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_orders_for_one_good_wait_on_one_line_for_what_lies_there() {
+        let order = |request: usize, good: &str| Waits::Order {
+            request,
+            good: good.into(),
+            from: "s".into(),
+            to: format!("h{request}"),
+            units: 2,
+        };
+        let mut waits: Vec<_> = (1..10).map(|n| order(n, "a")).collect();
+        waits.insert(1, order(0, "b"));
+        let lines = wait_lines(&waits, |_, _| 2, str::to_owned);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("2 a ") && lines[0].contains("h1"));
+        assert!(lines[1].starts_with("2 b ") && lines[1].contains("h0"));
+    }
 }
