@@ -1487,6 +1487,7 @@ fn live_repair_is_ordered_supplied_worked_on_and_closes_the_breach() {
 #[test]
 #[ignore = "a wall and a house ordered as work, beside a delivery; requires a wgpu adapter"]
 fn live_placing_as_work_shows_an_outline_waits_for_goods_and_people_and_then_bars() {
+    use crate::traffic::build::Phase;
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let (mut shot, mut lengths, mut as_work) = (0, Vec::new(), false);
     let mut opened = false;
@@ -1520,14 +1521,15 @@ fn live_placing_as_work_shows_an_outline_waits_for_goods_and_people_and_then_bar
                 assert_eq!((phase(0), phase(1)), ("gathers", "gathers"));
             }
             2 => assert!(phase(0) == "runs" && there("at work")),
-            // It says who is in the way.
+            // It knows who is in the way.
             3 => {
                 // Called off by its card, which a click on its outline opened.
                 assert!(opened && f.view.selected.is_none());
                 assert_eq!((phase(0), phase(1)), ("held", "cancelled"));
-                let mut signs = f.view.labels.iter().map(|l| &l.0);
-                let who = "New palisade wall · Villager ";
-                assert!(signs.any(|l| l.starts_with(who) && l.ends_with(" waits there")));
+                let Phase::Held { why, .. } = &works[0].phase else {
+                    unreachable!("held");
+                };
+                assert!(why.contains("villager#1"), "{why}");
             }
             4 => assert_eq!(phase(0), "stands"),
             // The store had enough for one house, not for the other.

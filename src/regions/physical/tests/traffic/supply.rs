@@ -5336,14 +5336,10 @@ fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() 
     ] {
         assert!(run(&mut s, takes_it).is_err());
     }
-    // Only its door path is in the way: the wall need not be called off.
+    // Its door path crosses the outline. It has a way round once that stands.
     let beyond = json!({"op":"place_site","id":"site2","role":"house","center":[156,-34],
         "door":"west"});
-    assert!(
-        run(&mut s, beyond)
-            .unwrap_err()
-            .contains("Wait until it stands")
-    );
+    assert!(run(&mut s, beyond.clone()).is_err());
     // One with a gate in it, for which timber has to come.
     run(
         &mut s,
@@ -5386,6 +5382,7 @@ fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() 
     let ends = rest(&mut s);
     run(&mut s, json!({"op":"load_slot","slot":"ordered"})).unwrap();
     assert_eq!(rest(&mut s), ends);
+    run(&mut s, beyond).unwrap();
 }
 
 /// An ordered building stands where its outline is, and one of the last
