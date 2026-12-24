@@ -1769,10 +1769,6 @@ impl Cache {
             .min_by(f64::total_cmp)
     }
 
-    pub(crate) fn trial(&self) -> Option<&Trial> {
-        self.prepared.as_ref().map(|p| &p.trial)
-    }
-
     pub(crate) fn delivery(&self) -> Option<&Traffic> {
         match self.trial()? {
             Trial::Traffic(t) => Some(t),

@@ -88,6 +88,9 @@ pub enum Control {
     Sight {
         viewer: Option<crate::regions::Viewer>,
     },
+    /// Shade the ground by who has told of it: dark where nobody has, and
+    /// the paler the newer the report. Presentation only.
+    Reports { shown: bool },
     /// Lay a wall line under the next free wall id: end, tower centre, end,
     /// with cardinal arms of 4–82 m and gates at whole-metre openings.
     LayWall {
@@ -384,6 +387,9 @@ pub(super) trait Stage {
     fn set_sight(&mut self, _viewer: Option<crate::regions::Viewer>) -> Result<(), String> {
         Err("sight requires the live valley".into())
     }
+    fn set_reports(&mut self, _shown: bool) -> Result<(), String> {
+        Err("reported ground requires the live valley".into())
+    }
 }
 
 /// The single handler. A refusal leaves the stage unchanged.
@@ -396,6 +402,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             Control::Effect { .. }
                 | Control::Heatmap { .. }
                 | Control::Sight { .. }
+                | Control::Reports { .. }
                 | Control::Drawer { .. }
                 | Control::Interface { .. }
                 | Control::Home {}
@@ -455,6 +462,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             stage.set_heatmap(field);
         }
         Control::Sight { viewer } => stage.set_sight(viewer)?,
+        Control::Reports { shown } => stage.set_reports(shown)?,
         Control::LayWall {
             points,
             openings,

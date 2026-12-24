@@ -51,6 +51,9 @@ struct Can {
     #[expect(dead_code, reason = "a place for harm to fill")]
     strike: Option<()>,
     see: bool,
+    /// The valley hears from them what they saw. It has to be told of whoever
+    /// does not.
+    tell: bool,
 }
 
 /// What someone is: an entry of the kit, known by its name.
@@ -95,6 +98,12 @@ impl Kind {
     /// Whether anyone can ask what they see.
     pub(crate) fn sees(self) -> bool {
         self.entry().can.see
+    }
+
+    /// Whether they tell the valley what they saw. Whoever does not is who it
+    /// wants to be told of.
+    pub(crate) fn tells(self) -> bool {
+        self.entry().can.tell
     }
 
     /// Whether they have a home in a house with room.
