@@ -1805,9 +1805,11 @@ as it is. So is a save from before saves held state.
 on one of them needs one word there: `kept: field = value`, with what an older
 save gets, `made` with the call that makes it again, or `passing` if a save has
 to wait for it. A field that goes is named under `gone`. Neither raises
-`FORMAT` in `src/regions/saves.rs`. A new thing that lasts gets an order in
-`a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved`, not a save
-test of its own.
+`FORMAT` in `src/regions/saves.rs`. A new thing that lasts gets an order before
+the one save of `a_busy_valley_plays_on_from_one_save`, not a save test of its
+own. Only one with another moment that is worth a stage goes into the long form
+as well, which takes minutes, is ignored, and is run by the gate with the filter
+`a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved`.
 
 ## Let time run
 
