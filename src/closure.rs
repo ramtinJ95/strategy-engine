@@ -123,15 +123,20 @@ impl Session {
         let mut staged = live.clone();
         let map = world.snapshot_with(closed);
         let policy = world.route_policy(closed);
-        staged.migrate(policy.as_deref(), reply, |leg, avoid| {
-            if let Some(id) = avoid {
-                let mut avoided = world.snapshot_with(closed);
-                avoided.avoid_road = Some(id);
-                leg.replan(&avoided)
-            } else {
-                leg.replan(&map)
-            }
-        });
+        staged.migrate(
+            policy.as_deref(),
+            reply,
+            false,
+            |leg: &crate::traffic::Leg, avoid: Option<&str>| {
+                if let Some(id) = avoid {
+                    let mut avoided = world.snapshot_with(closed);
+                    avoided.avoid_road = Some(id);
+                    leg.replan(&avoided)
+                } else {
+                    leg.replan(&map)
+                }
+            },
+        );
         if let Some(gate) = gate.filter(|s| s.gate_closed()) {
             staged.check_gate(gate, reply);
         }

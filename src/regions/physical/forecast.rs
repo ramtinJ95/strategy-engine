@@ -56,6 +56,20 @@ pub(crate) struct Cost {
     pub owner: Option<Key>,
 }
 
+/// Said of a way that takes more than its budget to find or to walk.
+const TOO_LONG: &str = "the way round is too long to work out · open something first";
+
+impl Cost {
+    /// What to say of a way that ended in `error`.
+    fn too_long(self, error: String) -> String {
+        if self.visits == VISITS {
+            TOO_LONG.into()
+        } else {
+            error
+        }
+    }
+}
+
 struct Map<'a> {
     sim: &'a mut Simulation,
     store: &'a Store,
@@ -68,8 +82,19 @@ struct Map<'a> {
     /// What this layout's yards keep clear of, and those worked out so far.
     clear: Option<Clearance<'a>>,
     yards: BTreeMap<Key, Vec<Placed>>,
-    /// The ground under people who climb this much, as far as anyone asked.
-    survey: Vec<(f64, super::ground::Survey<'a>)>,
+    /// What reaches over the edge of its region, once a sweep asked.
+    sides: Option<Vec<[Key; 3]>>,
+    /// The ground under people this wide who climb this much, as far as
+    /// anyone asked.
+    survey: Vec<([f64; 2], super::ground::Survey<'a>)>,
+    /// Where people stand whom a crew's way has to pass, and where its own
+    /// come up behind somebody who turns off: they go back over neither.
+    stand: Vec<DVec2>,
+    file: Vec<DVec2>,
+    /// There was no way at all for the last crew.
+    shut: bool,
+    /// What the edit is made to that crews now go by.
+    edit: String,
     /// What the next place to stand has to do besides being free.
     within: Option<live::strike::Within>,
     /// The places looked at so for the same order.
@@ -211,6 +236,7 @@ impl Request {
             trial,
             owners: map.owners.into(),
             hired,
+            must: false,
         })
     }
 
@@ -335,7 +361,10 @@ where
         if self.legs.len() == PROFILES {
             return Err("traffic exceeds shared profile budget".into());
         }
-        let leg = Leg::between_on(&mut *self.map, None, from, to, width)?;
+        // The budget is for one way, whatever else the same order changes.
+        self.map.cost().visits = 0;
+        let leg = Leg::between_on(&mut *self.map, None, from, to, width);
+        let leg = leg.map_err(|e| self.map.cost().too_long(e))?;
         self.legs.insert(key, leg.clone());
         self.map.cost().profiles = self.legs.len();
         Ok(leg)
@@ -391,7 +420,12 @@ impl<'a> Map<'a> {
             drops: BTreeMap::new(),
             clear: None,
             yards: BTreeMap::new(),
+            sides: None,
             survey: Vec::new(),
+            stand: Vec::new(),
+            file: Vec::new(),
+            shut: false,
+            edit: String::new(),
             within: None,
             tried: Default::default(),
         }
@@ -505,6 +539,44 @@ impl<'a> Map<'a> {
 }
 
 // The streamed pages answer the same deck rules the resident field does.
+impl Map<'_> {
+    /// What leads from a door or a place for goods to where the search
+    /// takes over.
+    fn lead(&self, id: &str) -> Result<Vec<RoutePoint<'static>>, String> {
+        let point = |at| RoutePoint { at, level: GROUND };
+        match self.drops.get(id) {
+            Some(drop) => Ok(vec![point(drop.road)]),
+            None if self.nav.disconnected(id) => Err(format!("{id} disconnected from roads")),
+            None => Ok(self.nav.path(id)?.iter().map(|&at| point(at)).collect()),
+        }
+    }
+
+    /// The way of a crew with bodies this wide to where that leads, past
+    /// everybody who stands, if there is one.
+    fn crew_way(
+        &mut self,
+        start: open::Spot,
+        end: &[RoutePoint],
+        width: f64,
+    ) -> Result<Option<Vec<open::Turn>>, String> {
+        let gaits = &crate::kit::villagers::VILLAGERS.gaits;
+        let gait = if width > crate::traffic::WIDTH {
+            &gaits.laden
+        } else {
+            &gaits.crew
+        };
+        let goal = self.nav.joins(end.last().ok_or("a way needs an end")?.at);
+        let stand = std::mem::take(&mut self.stand);
+        let found = self.seek(start, goal, gait, &stand);
+        self.stand = stand;
+        match found? {
+            Ok(way) => Ok(Some(way)),
+            Err(open::Lost::NoWay) => Ok(None),
+            Err(open::Lost::TooFar) => Err(TOO_LONG.into()),
+        }
+    }
+}
+
 impl Ground for Map<'_> {
     fn height(&mut self, p: DVec2) -> Result<f64, String> {
         Map::height(self, p)
@@ -573,33 +645,18 @@ impl Reads<'static> for &mut Map<'_> {
         to: &str,
         width: f64,
     ) -> Result<Vec<(RoutePoint<'static>, crate::routes::Ribbon)>, String> {
-        let [start, end] = if self.drops.is_empty() {
-            self.nav.doors(from, to)?
-        } else {
-            let lead = |id: &str| match self.drops.get(id) {
-                Some(drop) => Ok(vec![RoutePoint {
-                    at: drop.road,
-                    level: GROUND,
-                }]),
-                None if self.nav.disconnected(id) => Err(format!("{id} disconnected from roads")),
-                None => (self.nav.path(id)?.iter())
-                    .map(|&at| Ok(RoutePoint { at, level: GROUND }))
-                    .collect(),
-            };
-            [lead(from)?, lead(to)?]
+        if from == to {
+            return Err("choose two different buildings".into());
+        }
+        let [start, end] = [self.lead(from)?, self.lead(to)?];
+        self.shut = false;
+        let from_road = self
+            .nav
+            .joins(start.last().ok_or("a way needs a start")?.at);
+        let Some(way) = self.crew_way(from_road, &end, width)? else {
+            self.shut = true;
+            return Err(format!("no open way from {from} to {to}"));
         };
-        let gaits = &crate::kit::villagers::VILLAGERS.gaits;
-        let gait = if width > crate::traffic::WIDTH {
-            &gaits.laden
-        } else {
-            &gaits.crew
-        };
-        let spot = |path: &[RoutePoint]| open::Spot {
-            road: path.last().map(|p| p.at),
-            open: None,
-        };
-        let way = self.seek(spot(&start), spot(&end), gait, &[])?;
-        let way = way.map_err(|_| format!("no road connection from {from} to {to}"))?;
         Ok(self.lay(&start, &way, &end))
     }
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<Support<'static>, String> {
@@ -628,8 +685,11 @@ impl Reads<'static> for &mut Map<'_> {
     }
     fn sweep(&mut self, cast: Cast) -> Result<Option<(f64, Hit)>, String> {
         let side = self.sim.side;
-        let mut query =
-            Query::cast(Some(self.store), side, self.revision, cast).map_err(|e| e.to_string())?;
+        if self.sides.is_none() {
+            self.sides = Some(self.store.side_owners().map_err(|e| e.to_string())?);
+        }
+        let mut query = Query::cast(self.sides.as_deref(), side, self.revision, cast)
+            .map_err(|e| e.to_string())?;
         let mut contacts = self.cost.contacts;
         let near = self.yards_met(cast);
         let mut first = loop {

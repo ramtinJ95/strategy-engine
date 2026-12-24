@@ -83,6 +83,7 @@ fn fingerprint_tracks_each_delivery_field() {
             started_at ["lanes"] => *v += 1,
             arrived ["lanes"] => *v += 1,
             ready_at ["lanes"] => *v += 1,
+            barred ["residents"] => *v = true,
             ; skip tails, yield_walker
         }),
     );
@@ -116,7 +117,7 @@ fn fingerprint_tracks_each_delivery_field() {
                 *v = other;
             },
             offsets ["lanes"] => v[1] += 0.01,
-            ; skip trails
+            ; skip trails, course, cause
         }),
     );
     p.check(
@@ -173,6 +174,7 @@ fn fingerprint_tracks_split_membership_and_retained_leg() {
             count ["lanes"] => *v -= 1,
             distance_um ["lanes"] => *v += 1,
             traversal ["lanes"] => *v = Some(0),
+            barred ["residents"] => *v = true,
         }),
     );
 }

@@ -1,7 +1,9 @@
 //! Migrate a private traffic clone, then publish it with the admission policy.
 //! Never splice the roster: lane priority, work, tickets and release clocks
 //! belong to the same residents before and after the fork.
-use super::{Agent, Lane, Leg, MotionStatus, State, Traffic, TrafficStatus, priority};
+use super::{
+    Agent, Lane, Leg, MotionStatus, State, Traffic, TrafficStatus, priority, round::Relay,
+};
 use crate::{
     RoadClosure, Snapshot,
     closure::{Carriers, Stranded},
@@ -20,9 +22,11 @@ pub(super) struct Tail {
     pub count: u16,
     pub distance_um: u64,
     pub traversal: Option<usize>,
+    /// Their way is cut and there is none round: they stay where they are.
+    pub barred: bool,
 }
 
-crate::state::state!(Tail { kept: leg, remaining, count, distance_um, traversal; });
+crate::state::state!(Tail { kept: leg, remaining, count, distance_um, traversal, barred = false; });
 
 impl Agent {
     // Take only the path fields: movement mutates the manifest and level
@@ -50,7 +54,7 @@ impl Leg {
     }
 
     /// The leg from one distance along it to another.
-    pub(super) fn between_places(&self, from: f64, to: f64) -> Vec<DVec3> {
+    pub(crate) fn between_places(&self, from: f64, to: f64) -> Vec<DVec3> {
         let inner = (self.offsets.iter().zip(&self.forecast.points))
             .filter(|(at, _)| from < **at && **at < to)
             .map(|(_, &p)| p);
@@ -67,8 +71,6 @@ pub(crate) enum Kept {
     /// Along a leg, by the middle of a body of this size.
     Leg { line: Vec<DVec3>, size: DVec3 },
 }
-
-type Resolve<'a> = dyn FnMut(&Leg, Option<&str>) -> Result<Arc<Leg>, String> + 'a;
 
 impl Lane {
     pub(super) fn has_current_group(&self) -> bool {
@@ -98,9 +100,9 @@ impl Lane {
 
     // Always replace the next trip too. A diversion lasts only until turn;
     // its original is the new base route, not the pre-closure road.
-    fn replan(&mut self, resolve: &mut Resolve<'_>) -> Result<Arc<Leg>, (bool, String)> {
+    fn replan(&mut self, relay: &mut impl Relay) -> Result<Arc<Leg>, (bool, String)> {
         let mut solve = |leg: &Leg, avoid: Option<&str>, returning| {
-            let next = resolve(leg, avoid).map_err(|error| (returning, error))?;
+            let next = relay.leg(leg, avoid).map_err(|error| (returning, error))?;
             if matches!(next.forecast.status, MotionStatus::Blocked { .. }) {
                 return Err((returning, "road closure route is blocked".to_owned()));
             }
@@ -200,7 +202,7 @@ impl Lane {
         first: usize,
         traversal: Option<usize>,
         reply: &mut RoadClosure,
-    ) {
+    ) -> Option<usize> {
         let fork = old.divergence(&self.leg.forecast, true);
         let mut retained = Tail {
             leg: None,
@@ -208,6 +210,7 @@ impl Lane {
             count: 0,
             distance_um: old.prefix_um(old.forecast.tick),
             traversal,
+            barred: false,
         };
         let group = || Carriers {
             lane: people[0].lane.expect("a crew"),
@@ -239,7 +242,8 @@ impl Lane {
                 }
             }
         }
-        if retained.count != 0 {
+        let fresh = (retained.count != 0).then_some(self.tails.len());
+        if fresh.is_some() {
             retained.leg = (retained.remaining != 0).then_some(old);
             self.tails.push(retained);
         }
@@ -249,6 +253,7 @@ impl Lane {
         if !past.ids.is_empty() {
             reply.past_fork.push(past);
         }
+        fresh
     }
 }
 
@@ -279,10 +284,16 @@ impl Traffic {
             // Behind its door it has all of the way before it.
             let stand = lane.stands(a, member);
             let p = (stand.as_ref()).map_or(leg.forecast.points[0], |s| s.at);
+            if stand.is_some() && meets(p.xz(), p.xz()) {
+                return Some(i);
+            }
             if let Some(rear) = stand.as_ref().and_then(|s| s.rear())
                 && meets(rear.xz(), p.xz())
             {
                 return Some(i);
+            }
+            if lane.stops(a) {
+                continue;
             }
             if a.withdrawn() {
                 let mut start = leg.sample(a.elapsed).0.xz();
@@ -355,7 +366,8 @@ impl Traffic {
             } else {
                 // Behind its door it has all of the way before it.
                 let seen = stand.map_or(0., |s| s.walked.min(walked));
-                [seen - reach, trip.distance]
+                let to = if lane.stops(a) { walked } else { trip.distance };
+                [seen - reach, to]
             };
             let line = leg.between_places(from.max(0.), to.min(trip.distance));
             let size = trip.size;
@@ -468,7 +480,8 @@ impl Traffic {
         &mut self,
         closed: Option<&str>,
         reply: &mut RoadClosure,
-        mut resolve: impl FnMut(&Leg, Option<&str>) -> Result<Arc<Leg>, String>,
+        must: bool,
+        mut relay: impl Relay,
     ) {
         let before = self
             .distance
@@ -494,17 +507,23 @@ impl Traffic {
                     format!("wait for {} to turn back", people[i].who(first + i)),
                 ))
             } else {
-                lane.replan(&mut resolve)
+                match lane.replan(&mut relay) {
+                    Err(_) if must && relay.shut() => Ok(Err(lane.shut(people, traversal))),
+                    found => found.map(Ok),
+                }
             };
+            let mut fresh = None;
             match result {
-                Ok(old) => {
+                Ok(Err(kept)) => fresh = kept,
+                Ok(Ok(old)) => {
+                    lane.barred = false;
                     if lane.jammed(&old, people) {
                         let others: Vec<_> = (earlier.iter().chain(&*later))
                             .filter_map(|a| a.position)
                             .collect();
                         lane.step_back(&old, people, &others);
                     }
-                    lane.migrate_group(old, people, first, traversal, reply);
+                    fresh = lane.migrate_group(old, people, first, traversal, reply);
                 }
                 Err((returning, error)) => reply.stranded.push(Stranded {
                     lane: Some(index),
@@ -517,6 +536,24 @@ impl Traffic {
                         .map_or_else(Vec::new, |c| c.tickets(first..end)),
                 }),
             }
+            if reply.stranded.is_empty() {
+                match lane.go_round((first, people), fresh, &mut relay, must) {
+                    Ok(ids) if ids.is_empty() => {}
+                    Ok(ids) => reply.rerouted.push(Carriers {
+                        lane: index,
+                        returning: lane.returning,
+                        ids: ids.into_iter().map(|k| first + k).collect(),
+                    }),
+                    Err(error) => reply.stranded.push(Stranded {
+                        lane: Some(index),
+                        request: lane.delivery.as_ref().map(|d| d.request),
+                        returning: lane.returning,
+                        error,
+                        tickets: (self.custody.as_ref())
+                            .map_or_else(Vec::new, |c| c.tickets(first..end)),
+                    }),
+                }
+            }
             first = end;
         }
         if !reply.stranded.is_empty() {
@@ -525,7 +562,14 @@ impl Traffic {
         if let Some(board) = &mut self.supply {
             let open = (board.requests.iter_mut().enumerate()).filter(|(_, r)| !r.closed);
             for (id, request) in open {
-                if let Err((returning, error)) = request.route.replan(&mut resolve) {
+                let found = request.route.replan(&mut relay);
+                let barred = found.is_err() && must && relay.shut();
+                // It may be the first with a way that a crew can go again.
+                board.wake |= std::mem::replace(&mut request.route.barred, barred) && !barred;
+                if barred {
+                    continue;
+                }
+                if let Err((returning, error)) = found {
                     reply.stranded.push(Stranded {
                         lane: None,
                         request: Some(id),
