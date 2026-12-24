@@ -6,8 +6,8 @@
 //! one. Every use of a recipe is an instance of the same mesh, so a stack of
 //! barrels is drawn with the barrels beside it. Its named parts say what
 //! holds each of them up, as those of a wall or a building do.
+use super::Finish;
 use super::parts::{PartId, parts};
-use super::{Archetype, Finish};
 use crate::{
     barrier::{Rubble, check_rubble},
     geometry::{Paint, finish},
@@ -225,7 +225,6 @@ struct Source {
     props: BTreeMap<String, Item>,
     rubble: BTreeMap<String, Rubble>,
     commons: Vec<String>,
-    yards: BTreeMap<Archetype, Vec<Vec<String>>>,
 }
 
 pub(crate) struct DressingKit {
@@ -235,9 +234,6 @@ pub(crate) struct DressingKit {
     /// Props set out on open ground at road junctions, one per junction,
     /// picked by its seed.
     pub commons: Vec<String>,
-    /// Each group stands side by side along one wall; groups take
-    /// different walls, in order, while there is room.
-    pub yards: BTreeMap<Archetype, Vec<Vec<String>>>,
 }
 
 pub(crate) static DRESSING: LazyLock<DressingKit> = LazyLock::new(|| {
@@ -286,13 +282,6 @@ impl DressingKit {
             };
             props.insert(name, prop);
         }
-        for groups in source.yards.values() {
-            for name in groups.iter().flatten() {
-                if !props.contains_key(name) {
-                    return Err(format!("a yard lists an unknown prop {name}"));
-                }
-            }
-        }
         if let Some(name) = source.commons.iter().find(|n| !props.contains_key(*n)) {
             return Err(format!("the commons list an unknown prop {name}"));
         }
@@ -300,7 +289,6 @@ impl DressingKit {
             props,
             rubble: source.rubble,
             commons: source.commons,
-            yards: source.yards,
         })
     }
 }

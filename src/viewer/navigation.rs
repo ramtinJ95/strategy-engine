@@ -404,7 +404,7 @@ impl Navigation {
         // and keep the waterfront in frame as more plots grow inland.
         if settlement
             && let Some(road) = live.roads.lines.get(crate::generate::PASS)
-            && let [a, b] = &road[..]
+            && let [a, bends @ .., b] = &road[..]
         {
             let b = live
                 .roads
@@ -412,12 +412,21 @@ impl Navigation {
                 .get(crate::generate::RAMP)
                 .and_then(|r| r.first())
                 .unwrap_or(b);
-            let along = (*b - *a).as_vec2().normalize();
+            let along = (*b - *a).as_vec2().normalize_or(Vec2::Y);
+            // Wherever it bends in between, all of it is in view.
+            let from = |p: &glam::DVec2| {
+                let off = (*p - *a).as_vec2();
+                Vec2::new(off.dot(along), off.dot(along.perp()))
+            };
+            let line = bends.iter().chain([b]).map(from);
+            let [min, max] = line.fold([Vec2::ZERO; 2], |[min, max], p| [min.min(p), max.max(p)]);
+            let middle = (min + max) * 0.5;
             // The full-width view between the strips is wider than tall.
             // Keep both rows and the river end clear of the dock; leave
             // room above the street for pitched roofs.
-            camera.span = (a.distance(*b) as f32 + 16.).clamp(30., SURVEY_NEAR_SPAN);
-            camera.target = (a.midpoint(*b).as_vec2() + along.perp() * 2.).to_array();
+            camera.span = ((max - min).max_element() + 16.).clamp(30., SURVEY_NEAR_SPAN);
+            camera.target =
+                (a.as_vec2() + along * middle.x + along.perp() * (middle.y + 2.)).to_array();
             camera.yaw = along.x.atan2(along.y).to_degrees() + 67.5;
         }
         Self {

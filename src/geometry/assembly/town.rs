@@ -7,10 +7,10 @@ use crate::{Command, Motion, MotionStatus, Recipe, Route, routes::projection};
 fn building(id: &str, placed: &crate::PlacedSite, seed: u32) {
     let c = placed.construction.unwrap();
     let mill = id.split('-').next() == Some("mill");
-    assert_eq!(c.archetype == Archetype::Mill, mill);
+    assert_eq!(c.archetype == crate::kit::shape("mill"), mill);
     assert_eq!(placed.landmark == Some(Landmark::Sails), mill);
     let store = id.split('-').next() == Some("store");
-    assert_eq!(c.archetype == Archetype::Store, store);
+    assert_eq!(c.archetype == crate::kit::shape("store"), store);
     assert_eq!(placed.landmark == Some(Landmark::Lantern), store);
     if store {
         assert_eq!(

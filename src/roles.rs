@@ -115,9 +115,9 @@ impl Book {
         if book.roles.len() > usize::from(u8::MAX) {
             return Err("too many roles".into());
         }
-        for shape in Archetype::ALL {
-            if !(book.roles.iter()).any(|r| r.shape == shape && r.id == shape.id()) {
-                return Err(format!("no role {0} of shape {0}", shape.id()));
+        for shape in Archetype::all() {
+            if !book.roles.iter().any(|r| r.shape == shape) {
+                return Err(format!("no role has the shape {}", shape.id()));
             }
         }
         Ok(book)
@@ -193,11 +193,12 @@ impl Role {
         (0..BOOK.roles.len() as u8).map(Self)
     }
 
-    /// What a building of this shape does unless it says otherwise.
+    /// What a building of this shape does unless it says otherwise: the role
+    /// it shares its id with, or the first that has it.
     pub(crate) fn of(shape: Archetype) -> Self {
-        (Self::all())
-            .find(|role| role.id() == shape.id())
-            .expect("a role for each shape")
+        let mut have = Self::all().filter(|role| role.entry().shape == shape);
+        let twin = have.clone().find(|role| role.id() == shape.id());
+        twin.or_else(|| have.next()).expect("a role for each shape")
     }
 
     pub(crate) fn entry(self) -> &'static Entry {
