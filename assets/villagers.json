@@ -26,7 +26,7 @@
     },
     {
       "name": "stranger",
-      "can": {"carry": false, "work": false, "home": false, "strike": {"reach": 2.4, "force": 40, "ticks": 40}, "see": true},
+      "can": {"carry": false, "work": false, "home": false, "strike": {"reach": 2.6, "force": 40, "ticks": 40}, "see": true},
       "takes": 100,
       "gait": {"slope": 0.5, "open": 0.5, "steps": 1},
       "tunics": [[112,82,56],[126,92,60],[98,76,56]],

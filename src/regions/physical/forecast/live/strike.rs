@@ -22,6 +22,10 @@ const FALLS: f64 = 0.4 + crate::routes::PATH_RADIUS + 0.05;
 /// How far short of their reach somebody stops: the way there ends on a
 /// place a little off the one that was looked for.
 const SHORT: f64 = 0.1;
+/// How many places are tried for a way there, and how far apart they are. One
+/// may be shut in.
+const TRIES: usize = 4;
+const APART: f64 = 2.;
 
 /// What the next place to stand has to do besides being free.
 pub(in crate::regions::physical::forecast) enum Within {
@@ -131,15 +135,30 @@ impl Map<'_> {
             }
         };
         let to = bulk.nearest(from).expect("some of it");
-        self.within = Some(Within::Reach {
-            bulk,
-            reach: reach - SHORT,
-            from: from.xz(),
-            off,
-        });
-        let sent = t.send(seat, Place::Ground([to.x, to.z]), &mut *self);
-        self.within = None;
-        let sent = sent?;
+        self.tried.clear();
+        let mut lost = None;
+        let sent = loop {
+            self.within = Some(Within::Reach {
+                bulk: bulk.clone(),
+                reach: reach - SHORT,
+                from: from.xz(),
+                off,
+            });
+            let before = self.tried.len();
+            let sent = t.send(seat, Place::Ground([to.x, to.z]), &mut *self);
+            self.within = None;
+            match sent {
+                Ok(sent) => break sent,
+                // Say what was wrong with the best place.
+                Err(why) => {
+                    let why = lost.get_or_insert(why);
+                    if self.tried.len() == before || before + 1 == TRIES {
+                        return Err(std::mem::take(why));
+                    }
+                }
+            }
+            self.cost.visits = 0;
+        };
         // Blows land on what is nearest to where they will stand.
         let stop = t.stops_at(seat);
         if let (Some(stop), Target::Part { site, part }) = (stop, &target) {
@@ -180,12 +199,19 @@ impl Map<'_> {
         let mut places: Vec<_> = (lo.y..=hi.y)
             .flat_map(|z| (lo.x..=hi.x).map(move |x| DVec2::new(x.into(), z.into()) * STATION))
             .collect();
-        places.sort_by(|a, b| a.distance(from).total_cmp(&b.distance(from)));
+        // The least way there, but as near as can be to who comes by: they
+        // are in reach the longest then.
+        let far = |p: &DVec2| match off {
+            Some(_) => p.distance(from),
+            None => p.distance(at) + p.distance(from) * 1e-3,
+        };
+        places.sort_by(|a, b| far(a).total_cmp(&far(b)));
         // Whoever is struck does not hold the ground round them.
         let struck = |p: DVec2| off.is_none() && p.distance(at) < PAST;
         for p in places {
             let near = (p - at).abs().max_element() < PAST + SHORT;
-            if off.is_some_and(|o| o.contains(p)) || off.is_none() && near {
+            let tried = self.tried.iter().any(|q| q.distance(p) < APART);
+            if tried || off.is_some_and(|o| o.contains(p)) || off.is_none() && near {
                 continue;
             }
             let apart = (others.spots.iter())
@@ -199,6 +225,7 @@ impl Map<'_> {
                 .nearest(body)
                 .is_some_and(|q| q.distance(body) <= reach)
             {
+                self.tried.push(p);
                 return Ok(End::At(p));
             }
         }

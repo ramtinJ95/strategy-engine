@@ -70,6 +70,8 @@ struct Map<'a> {
     survey: Vec<(f64, super::ground::Survey<'a>)>,
     /// What the next place to stand has to do besides being free.
     within: Option<live::strike::Within>,
+    /// The places looked at so for the same order.
+    tried: Vec<DVec2>,
 }
 
 impl Forecast {
@@ -398,6 +400,7 @@ impl<'a> Map<'a> {
             yards: BTreeMap::new(),
             survey: Vec::new(),
             within: None,
+            tried: Vec::new(),
         }
     }
 

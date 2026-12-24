@@ -779,6 +779,7 @@ impl Seat {
 
 /// What there is of a part, as a box round each of its pieces in the frame of
 /// its plot.
+#[derive(Clone)]
 pub(crate) struct Bulk {
     frame: Frame,
     boxes: Vec<[DVec3; 2]>,
@@ -815,15 +816,15 @@ impl Bulk {
         Some(Rect { frame, local }.bounds())
     }
 
-    /// So many places all over it, each on a face to one side or the other,
-    /// with the way that face looks.
+    /// So many places all over it, each on the faces to both sides, with the
+    /// way that face looks.
     #[cfg(feature = "viewer")]
     pub(crate) fn faces(&self, count: usize) -> Vec<(DVec3, DVec3)> {
         // Spread evenly however many there are, and the same every time.
         let share = |i: usize, by: f64| ((i as f64 + 0.5) * by).fract();
-        let place = |i: usize| {
+        let place = |(i, side): (usize, f64)| {
             let [lo, hi] = self.boxes[(share(i, 0.618034) * self.boxes.len() as f64) as usize];
-            let (mid, half, side) = ((lo + hi) * 0.5, (hi - lo) * 0.5, [-1., 1.][i % 2]);
+            let (mid, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
             let along = 2. * share(i, 0.7549) - 1.;
             let (off, normal) = if half.z <= half.x {
                 (DVec2::new(half.x * along, half.z * side), DVec2::Y * side)
@@ -831,7 +832,7 @@ impl Bulk {
                 (DVec2::new(half.x * side, half.z * along), DVec2::X * side)
             };
             let at = self.frame.world(mid.xz() + off);
-            let up = lo.y + (hi.y - lo.y) * share(i, 0.5698);
+            let up = lo.y + (hi.y - lo.y) * (0.3 + 0.6 * share(i, 0.5698));
             let normal = self.frame.turn(normal);
             (
                 DVec3::new(at.x, up, at.y),
@@ -841,7 +842,10 @@ impl Bulk {
         if self.boxes.is_empty() {
             return Vec::new();
         }
-        (0..count).map(place).collect()
+        (0..count)
+            .flat_map(|i| [(i, -1.), (i, 1.)])
+            .map(place)
+            .collect()
     }
 }
 
