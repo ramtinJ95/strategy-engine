@@ -1529,8 +1529,9 @@ fn baked_otherwise(package: &std::path::Path, to: &std::path::Path, id: &str) {
     db.execute("UPDATE routes SET paths=?", [paths]).unwrap();
 }
 
-/// What a save holds, at the one moment when most is under way: the short form
-/// of the test below, which has every other moment and takes minutes.
+/// The test of what a save holds, at the one moment when most is under way.
+/// Whoever adds something that lasts adds an order for it here, before the
+/// save, and no test of its own.
 #[cfg(feature = "luau-dispatch")]
 #[test]
 fn a_busy_valley_plays_on_from_one_save() {
@@ -1642,8 +1643,9 @@ fn a_busy_valley_plays_on_from_one_save() {
     same_whole("undo", &undo_all(&mut s), &undo);
 }
 
-/// The one test of what a save holds. Whoever adds something that lasts adds
-/// an order for it here, and no test of its own.
+/// The long form of the test above, with a save at every stage. Only the gate
+/// runs it, by its name. Something that lasts is added here as well only if it
+/// has another moment that is worth a stage.
 #[cfg(feature = "luau-dispatch")]
 #[test]
 #[ignore = "every stage of a busy valley: 3 minutes in a debug build, 11 on a slow machine; the gate names it"]
