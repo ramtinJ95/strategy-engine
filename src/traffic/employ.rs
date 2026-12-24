@@ -536,7 +536,7 @@ impl Traffic {
                 comers[to].clone_from(&a.person);
             }
         }
-        let mut one = |seat: usize| {
+        let one = |seat: usize| {
             let a = &self.agents[seat];
             let comer = comers[seat].take();
             Some(Opening {
