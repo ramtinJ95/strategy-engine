@@ -1529,10 +1529,126 @@ fn baked_otherwise(package: &std::path::Path, to: &std::path::Path, id: &str) {
     db.execute("UPDATE routes SET paths=?", [paths]).unwrap();
 }
 
-/// The one test of what a save holds. Whoever adds something that lasts adds
-/// an order for it here, and no test of its own.
+/// The test of what a save holds, at the one moment when most is under way.
+/// Whoever adds something that lasts adds an order for it here, before the
+/// save, and no test of its own.
 #[cfg(feature = "luau-dispatch")]
 #[test]
+fn a_busy_valley_plays_on_from_one_save() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let open = || {
+        let mut s = pkg.stream();
+        s.cache.saves = Some(slots.0.clone());
+        s
+    };
+    let play = |s: &mut Stream, part: Vec<Value>| {
+        for line in part {
+            let done = s.execute(action(line.clone())).map(drop);
+            done.unwrap_or_else(|e| panic!("{line}: {e}"));
+        }
+    };
+    let step = |ticks: u32| json!({"op":"step","ticks":ticks});
+    let put = |at: [f64; 2]| json!({"op":"put_person","kind":"stranger","at":at});
+    let strike = |by: &str, target: Value| json!({"op":"strike","resident":by,"target":target});
+    let part = |site: &str, part: &str| json!({"part":{"site":site,"part":part}});
+    let mut s = open();
+    play(
+        &mut s,
+        vec![
+            json!({"op":"wall","id":"w1","kit":"palisade",
+                "points":[[107,-80],[107,-74],[107,-58]],"openings":[[107,-70]]}),
+            json!({"op":"road","id":"span","points":[[136,-45],[136,-66],[127,-72]],
+                "deck":{"kit":"timber"}}),
+            json!({"op":"place_site","id":"hut","role":"house","center":[156,-34]}),
+            json!({"op":"break","id":"watch2-b7","part":"stakes"}),
+            put([112., 0.]),
+            put([112., 4.]),
+            put([131., -14.]),
+            put([110., 30.]),
+            put([156., -29.]),
+        ],
+    );
+    s.execute(bread(1)).unwrap();
+    let rule = |tick: &str| {
+        crate::dispatch::Draft::fixture(&format!(
+            "return {{ version = 1, every = 60, tick = function(event, ask, order) {tick} end }}"
+        ))
+    };
+    s.cache.apply_rule(rule("order.reorder(0, 1)"));
+    play(
+        &mut s,
+        vec![json!({"op":"order_work","takes":{"goods":[],"ticks":3000},
+                "work":{"kind":"repair","id":"watch2-b7","part":"stakes"}})],
+    );
+    use crate::traffic::build::Phase;
+    let runs = |phase: &Phase| matches!(phase, Phase::Runs { .. });
+    step_until(&mut s, |t| runs(&t.builds()[0].phase));
+    let since = s.cache.traffic().unwrap().tick;
+    let [struck, carrier, scout, one, two, miller] =
+        [0, 1, 3, 4, 5, 6].map(|seat| who(&mut s, seat));
+    // It gives an order, and fails at the next look.
+    s.cache.apply_rule(rule(&format!(
+        "if event.tick > {since} + 60 then order.nobody() end
+        order.set_need('plot4', 'bread', 1, 400)"
+    )));
+    play(
+        &mut s,
+        vec![
+            json!({"op":"group","people":[one,two],"order":{"go":{"ground":[98,-68]}}}),
+            json!({"op":"gate_closure","id":"w1-gate1","action":"close"}),
+            json!({"op":"duty","resident":scout,"on":false}),
+            json!({"op":"send","resident":scout,"to":{"ground":[108,-34]}}),
+            strike("stranger#2", part("watch2-b4", "stakes")),
+            strike("stranger#3", json!({"person":struck})),
+            strike("stranger#5", part("hut", "wall_front")),
+            json!({"op":"order_work","takes":{"goods":[{"good":"grain","units":1}],"ticks":60},
+                "work":{"kind":"building","id":"yard1","role":"house","center":[112,-42]}}),
+            step(191),
+            // A house goes under the blows of whoever strikes it, and one of
+            // the crew is given other work while they are out.
+            json!({"op":"vacate_site","id":"hut"}),
+            json!({"op":"duty","resident":miller,"on":false}),
+            json!({"op":"employ","resident":carrier,"site":"plot2","makes":"flour","instead_of":miller}),
+            step(1),
+        ],
+    );
+    let held = whole(&mut s);
+    play(&mut s, vec![json!({"op":"save_slot","slot":"one"})]);
+    assert!(whole(&mut s) == held, "a save changed something");
+    // There was something to lose.
+    let t = s.cache.traffic().unwrap();
+    let works: Vec<_> = t.builds().iter().map(|b| b.phase.clone()).collect();
+    assert!(t.agents[1].moves.is_some(), "a change of work under way");
+    assert!(
+        matches!(works[..], [Phase::Runs { .. }, Phase::Gathers]),
+        "{works:?}"
+    );
+    assert!(s.cache.slot.failed().is_some() && !s.cache.groups().is_empty());
+    assert!(
+        held[0].contains("[\"hut\",\"wall_front\"]"),
+        "a blow to undo"
+    );
+    play(&mut s, vec![step(300)]);
+    let end = whole(&mut s);
+    let undo = undo_all(&mut s);
+    assert!(undo.len() >= 3 * 6, "{} {:?}", undo.len(), undo.last());
+    drop(s);
+    let mut s = open();
+    play(&mut s, vec![json!({"op":"load_slot","slot":"one"})]);
+    // How many threads moved them last is nothing a save holds.
+    same_whole("one", &whole(&mut s)[..3], &held[..3]);
+    play(&mut s, vec![step(300)]);
+    same_whole("end", &whole(&mut s), &end);
+    same_whole("undo", &undo_all(&mut s), &undo);
+}
+
+/// The long form of the test above, with a save at every stage. Only the gate
+/// runs it, by its name. Something that lasts is added here as well only if it
+/// has another moment that is worth a stage.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+#[ignore = "every stage of a busy valley: 3 minutes in a debug build, 11 on a slow machine; the gate names it"]
 fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let slots = crate::regions::storage::Temporary::new().unwrap();
