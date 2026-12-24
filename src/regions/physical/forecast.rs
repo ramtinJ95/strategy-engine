@@ -71,7 +71,7 @@ struct Map<'a> {
     /// What the next place to stand has to do besides being free.
     within: Option<live::strike::Within>,
     /// The places looked at so for the same order.
-    tried: Vec<DVec2>,
+    tried: live::strike::Tried,
 }
 
 impl Forecast {
@@ -273,12 +273,8 @@ fn seat_again(map: &mut Map, t: &mut Traffic, people: &People) -> Result<(), Str
         .chain(seek)
         .try_for_each(|(person, kind, out)| {
             map.cost.visits = 0;
-            if people
-                .get(person)
-                .is_some_and(crate::people::Person::fallen)
-            {
-                let at = crate::traffic::walk::Ways::ground(map, out.point())?;
-                t.lay(person.clone(), kind, at);
+            if let Some(fallen) = people.get(person).and_then(|p| p.lies.as_deref()) {
+                t.lay(person.clone(), kind, fallen.clone());
                 return Ok(());
             }
             t.seat_again((person.clone(), kind), out, map)
@@ -400,7 +396,7 @@ impl<'a> Map<'a> {
             yards: BTreeMap::new(),
             survey: Vec::new(),
             within: None,
-            tried: Vec::new(),
+            tried: Default::default(),
         }
     }
 

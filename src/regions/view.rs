@@ -436,9 +436,10 @@ impl Live {
             || self.roads.width_preview.is_some()
     }
 
-    /// Whether a rule is still at the news of the tick the delivery stands at.
+    /// Whether a rule is still at the news of the tick the delivery stands
+    /// at, or somebody's way is looked for there.
     pub fn hearing(&self) -> bool {
-        self.cache.hearing_for().is_some()
+        self.cache.hearing_for().is_some() || self.cache.follows()
     }
 
     /// Go on from what the rule ordered once it is through, then with what

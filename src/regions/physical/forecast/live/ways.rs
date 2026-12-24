@@ -167,6 +167,7 @@ impl Ways for Map<'_> {
                 Lost::NoWay => "There is no open way there",
                 Lost::TooFar => "The way there is too long to find",
             })?;
+        self.tried.open |= others.spots.is_empty();
         self.along(kind, [from, to], [&out, &into], &way, &others.spots)
     }
 

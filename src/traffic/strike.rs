@@ -10,7 +10,7 @@ use super::{
 use crate::{harm::Target, motion::End, people::PersonId};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
 
 /// How often someone out of reach looks where their target is going.
@@ -18,7 +18,8 @@ const LOOK: u64 = 15;
 /// How long after one search for a way to a target the valley makes the next,
 /// whoever it is for: a search can cost as much as many ticks.
 const PAUSE: u64 = 30;
-/// The first and the longest wait after a search that found no way.
+/// The first and the longest wait after a search that found no way. Room
+/// comes free sooner, and is asked for as often as at first.
 const RETRY: [u64; 2] = [60, 600];
 /// How far apart the places are at which someone on the move could be met.
 const MEET: f64 = 2.;
@@ -48,6 +49,19 @@ pub struct Strike {
     /// was none.
     pub(super) look: u64,
     pub(super) lost: u32,
+    /// Why they only wait close by for now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) waits: Option<Wait>,
+}
+
+/// Why somebody who strikes has no place in reach of their target.
+#[derive(Clone, Copy, Debug, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Wait {
+    /// Others stand or walk wherever there is one.
+    Room,
+    /// No way leads to one.
+    Way,
 }
 
 /// How far along somebody is who strikes.
@@ -55,19 +69,27 @@ pub struct Strike {
 pub(crate) enum Closing {
     Strikes,
     Goes,
-    /// They found no way to where they could.
-    Waits,
+    /// They are to go on once their target comes out.
+    Indoors,
+    Waits(Wait),
 }
 
-/// Where somebody fell. They are in nobody's way.
-#[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Debug, Serialize)]
+/// How somebody lies who fell, in this delivery and after it. They are in
+/// nobody's way.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Fallen {
     pub at: DVec3,
     pub(super) facing: DVec3,
+    /// What their clothes are picked by.
+    pub(super) look: usize,
+    /// The good they carried, which lies beside them. Nobody can take it up
+    /// yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<String>,
 }
 
-/// A load that lies where its carrier fell. Nobody can take it up yet.
+/// A load on its way that ended where its carrier fell.
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, JsonSchema, Serialize)]
 pub struct Loss {
@@ -77,8 +99,6 @@ pub struct Loss {
     #[schemars(with = "[f64; 3]")]
     pub at: DVec3,
     pub by: Option<PersonId>,
-    #[serde(skip)]
-    pub(super) facing: DVec3,
 }
 
 /// A blow on its way to its target, by the seat of whoever strikes.
@@ -169,6 +189,7 @@ impl Traffic {
             ready,
             look: self.tick + LOOK,
             lost: 0,
+            waits: None,
         }));
         self.status = TrafficStatus::Running;
     }
@@ -289,7 +310,8 @@ impl Traffic {
                         force: kind.force.get(),
                     });
                     let ready = self.tick + u64::from(kind.ticks.get());
-                    self.agents[id].strike.as_mut().expect("some").ready = ready;
+                    let strike = self.agents[id].strike.as_mut().expect("some");
+                    (strike.ready, strike.lost, strike.waits) = (ready, 0, None);
                 }
             } else if self.tick >= strike.look {
                 if self.closes_in(id, strike, at) {
@@ -325,14 +347,19 @@ impl Traffic {
         Some(who)
     }
 
-    /// They looked for a way to their target, and whether there was one.
-    pub(crate) fn sought(&mut self, id: usize, found: bool) {
+    /// They looked for a way to their target, and why they have to wait if
+    /// they do.
+    pub(crate) fn sought(&mut self, id: usize, waits: Option<Wait>) {
         let tick = self.tick;
         if let Some(strike) = &mut self.agents[id].strike {
-            strike.lost = if found { 0 } else { strike.lost + 1 };
+            (strike.waits, strike.lost) = match waits {
+                Some(Wait::Way) => (waits, strike.lost + 1),
+                _ => (waits, 0),
+            };
             strike.look = tick
                 + match strike.lost {
-                    0 => LOOK,
+                    0 if waits.is_none() => LOOK,
+                    0 => RETRY[0],
                     n => (RETRY[0] << (n - 1).min(8)).min(RETRY[1]),
                 };
         }
@@ -351,7 +378,12 @@ impl Traffic {
             self.agents.iter().position(crew).expect("their crew")
         });
         let a = &mut self.agents[id];
-        a.fallen = Some(Box::new(Fallen { at, facing }));
+        a.fallen = Some(Box::new(Fallen {
+            at,
+            facing,
+            look: a.look(id),
+            load: None,
+        }));
         (a.off, a.strike, a.walk) = (true, None, None);
         let on_trip = a.position.take().is_some();
         if let (Some(lane), Some(first), true) = (lane, first, on_trip) {
@@ -375,13 +407,13 @@ impl Traffic {
                 let good = board.requests[request].demand.good.clone();
                 let ticket = (self.custody.as_mut().expect("supply trial")).lose(self.tick, id);
                 board.lose(request);
+                a.fallen.as_mut().expect("they fell").load = Some(good.clone());
                 board.lost.push(Loss {
                     tick: self.tick,
                     ticket,
                     good,
                     at,
                     by: a.person.clone(),
-                    facing,
                 });
                 lane.manifest.as_mut().expect("a load").carried -= 1;
                 if lane.active == 0 {
@@ -409,14 +441,12 @@ impl Traffic {
     }
 
     /// Somebody who fell in an earlier delivery lies where they did.
-    pub(crate) fn lay(&mut self, id: PersonId, kind: crate::Kind, at: DVec3) {
+    pub(crate) fn lay(&mut self, id: PersonId, kind: crate::Kind, fallen: Fallen) {
+        let at = fallen.at;
         let end = End::Here(at.xz());
         let mut a = Agent::loose(kind, Walk::standing(at, end, self.tick));
         a.walk = None;
-        a.fallen = Some(Box::new(Fallen {
-            at,
-            facing: DVec3::Z,
-        }));
+        a.fallen = Some(Box::new(fallen));
         a.person = Some(id);
         self.agents.push(a);
         self.recount();
@@ -434,12 +464,11 @@ impl Traffic {
         let strike = a.strike.as_deref().expect("whoever strikes");
         let at = self.aim(&strike.target, strike.hit);
         let reach = a.kind.strike().map_or(0., |s| s.reach);
-        if at.zip(a.at()).is_some_and(|(p, q)| p.distance(q) <= reach) {
-            Closing::Strikes
-        } else if strike.lost > 0 {
-            Closing::Waits
-        } else {
-            Closing::Goes
+        match (at, strike.waits) {
+            (None, _) => Closing::Indoors,
+            (Some(p), _) if a.at().is_some_and(|q| p.distance(q) <= reach) => Closing::Strikes,
+            (_, Some(waits)) => Closing::Waits(waits),
+            _ => Closing::Goes,
         }
     }
 
@@ -463,8 +492,11 @@ pub struct Order {
     pub tick: u64,
     /// None if they are to stop.
     pub target: Option<Target>,
-    /// How they set out for it. None if they reach it from where they stand.
+    /// How they set out for it. None if they stay where they stand.
     pub sets_out: Option<super::walk::Outcome>,
+    /// Why they only wait close by for now, if they do.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Wait>,
 }
 
 impl Traffic {

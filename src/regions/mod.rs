@@ -1153,6 +1153,9 @@ pub(crate) struct Cache {
     /// The rule hears the news of the tick the delivery is at. It goes on
     /// from there with what comes back, and until then nothing changes it.
     hearing: Option<rules::Hearing>,
+    following: Option<harm::Following>,
+    /// The rule has yet to hear of the last tick.
+    untold: bool,
     /// How long a step waits for that before it leaves the rest to a later
     /// one. None is until it is there: only a window has frames to draw.
     pub(crate) patience: Option<std::time::Duration>,
@@ -1282,6 +1285,8 @@ impl Cache {
             played: None,
             slot: Default::default(),
             hearing: None,
+            following: None,
+            untold: false,
             patience: None,
             giver: None,
             saves: None,
@@ -1398,6 +1403,8 @@ impl Cache {
             work,
             out,
             hurt,
+            struck_by,
+            lies: _,
         } = person.clone();
         let condition = (hurt > 0).then(|| person.condition());
         let (work, makes) = work.map(|job| (job.site, job.makes)).unzip();
@@ -1417,6 +1424,7 @@ impl Cache {
             makes: makes.flatten(),
             at,
             condition,
+            struck_by,
         })
     }
 
@@ -2010,6 +2018,7 @@ impl Cache {
             None => self.people = self.everyone(),
         }
         let scripted = self.scripted();
+        self.untold = false;
         match (prepared.since.take(), &mut self.played) {
             // Walks go on from the trial before, so a save plays both.
             (Some(tick), Some(played)) => {
@@ -2220,6 +2229,16 @@ impl Cache {
         renderer: Option<&mut Renderer>,
     ) -> Result<Reply<'_>, String> {
         let inspect = matches!(action, Action::Inspect {});
+        // Light changes nothing about a way, and play waits as long as it may.
+        if !matches!(
+            action,
+            Action::Step { .. }
+                | Action::SetTime { .. }
+                | Action::SetDayLength { .. }
+                | Action::Hold { .. }
+        ) {
+            self.follow_out(None)?;
+        }
         match action {
             Action::Focus { at, pins } => {
                 if pins.len() > 4 {
@@ -2493,7 +2512,7 @@ impl Cache {
                 self.prepared = None;
                 self.played = None;
                 // Whatever a rule still answers is about a delivery that is over.
-                self.hearing = None;
+                (self.hearing, self.untold) = (None, false);
                 return Ok(Reply::Applied);
             }
             Action::Probe { query } => {

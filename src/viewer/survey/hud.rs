@@ -157,11 +157,18 @@ impl Survey {
         };
         // Not whoever is only on the way there.
         let mut missing = Vec::new();
+        let lacks = |site: String, seat: usize| {
+            if t.agents[seat].fallen.is_some() {
+                format!("{site} stands still · Fallen:")
+            } else {
+                format!("{site} waits for")
+            }
+        };
         let waits = t.unstaffed().map(|(order, units, off)| {
             let from = self.site_name(&order.from);
             for seat in off {
                 if let Some(who) = t.agents[seat].person.clone() {
-                    missing.push((format!("{from} waits for"), self.carrier_name(seat), who));
+                    missing.push((lacks(from.clone(), seat), self.carrier_name(seat), who));
                 }
             }
             format!("{units} {} at {from} waits for a carrier", order.good)
@@ -170,7 +177,7 @@ impl Survey {
             for seat in t.waits_for(job) {
                 if let Some(who) = t.agents[seat].person.clone().filter(|_| t.agents[seat].off) {
                     let site = self.site_name(&job.process.site);
-                    missing.push((format!("{site} waits for"), self.carrier_name(seat), who));
+                    missing.push((lacks(site, seat), self.carrier_name(seat), who));
                 }
             }
         }

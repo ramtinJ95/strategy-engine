@@ -1636,18 +1636,15 @@ impl Traffic {
         floor: f32,
     ) {
         let visible = camera.reaching_view(floor, output.shadow_direction());
-        for loss in self.losses() {
-            let under = loss.at - DVec3::Y * (HEIGHT * 0.5);
-            if visible(loss.at, 0.) {
-                let side = DVec3::new(-loss.facing.z, 0., loss.facing.x) * DROPPED;
-                output.push_dropped(under + side, loss.facing, Load::for_good(&loss.good));
-            }
-        }
         for (id, i, a) in self.members() {
             if let Some(fallen) = &a.fallen {
                 if visible(fallen.at, 0.) {
                     let under = fallen.at - DVec3::Y * (HEIGHT * 0.5);
-                    output.push_fallen(a.kind, a.look(id), under, fallen.facing);
+                    output.push_fallen(a.kind, fallen.look, under, fallen.facing);
+                    if let Some(good) = &fallen.load {
+                        let side = DVec3::new(-fallen.facing.z, 0., fallen.facing.x) * DROPPED;
+                        output.push_dropped(under + side, fallen.facing, Load::for_good(good));
+                    }
                 }
                 continue;
             }

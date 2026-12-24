@@ -124,6 +124,7 @@ impl Canonical for &Strike {
             ready,
             look,
             lost,
+            waits: _, // Words for `lost` and `look`.
         } = self;
         target.feed(out);
         hit.map(|h| h.at).feed(out);

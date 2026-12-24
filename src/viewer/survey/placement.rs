@@ -824,6 +824,9 @@ impl Survey {
                             self.hovered_carrier = t.and_then(|t| t.seat(&who));
                         }
                         Some(Target::Part { site, .. }) => self.hovered = Some(site),
+                        None if clicked => {
+                            self.live.error = Some("There is nothing to strike here".into());
+                        }
                         None => {}
                     }
                     return;

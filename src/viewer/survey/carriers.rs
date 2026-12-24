@@ -11,7 +11,7 @@ use crate::regions::view::Drawn;
 use crate::traffic::{
     Resident, State, TrafficStatus,
     recall::Phase,
-    strike::Closing,
+    strike::{Closing, Wait},
     walk::{self, Place},
 };
 use crate::viewer::playback::custody::Names;
@@ -202,7 +202,11 @@ impl Survey {
         for who in waits_for {
             ui.colored_label(
                 super::GOLD,
-                format!("Work here waits for {}", self.person_name(&who)),
+                if self.live.cache.person(&who).is_ok_and(|p| p.fallen()) {
+                    format!("Work here stands still · {} fell", self.person_name(&who))
+                } else {
+                    format!("Work here waits for {}", self.person_name(&who))
+                },
             );
         }
         control
@@ -359,7 +363,7 @@ impl Survey {
         facts.insert(0, ("Kind", capital(person.kind.name())));
         let whole = "Unhurt".to_owned();
         let condition = person.condition.map_or(whole, |left| {
-            self.condition(left, |target| *target == Target::Person(person.id.clone()))
+            self.condition(left, person.struck_by.as_ref())
         });
         facts.insert(1, ("Condition", condition));
         let site = |id: Option<String>| id.map(|id| self.site_name(&id));
@@ -369,9 +373,8 @@ impl Survey {
     }
 
     /// What is left of somebody or something that was hit, and by whom last.
-    pub(super) fn condition(&self, left: Condition, on: impl Fn(&Target) -> bool) -> String {
-        let by = (self.live.cache.last_blow(on))
-            .map(|blow| format!(" · Last struck by {}", self.carrier_called(&blow.by)));
+    pub(super) fn condition(&self, left: Condition, by: Option<&PersonId>) -> String {
+        let by = by.map(|by| format!(" · Last struck by {}", self.carrier_called(by)));
         format!("{} of {}{}", left.left, left.of, by.unwrap_or_default())
     }
 
@@ -447,10 +450,10 @@ impl Survey {
         let name = |id| self.carrier_name(id);
         let t = self.live.cache.delivery()?;
         let r = t.resident(id).ok()?;
-        if r.agent.fallen.is_some() {
+        if let Some(fallen) = &r.agent.fallen {
             let mut facts = vec![("Now", "Fallen · Lies where they fell".into())];
-            let load = t.losses().iter().find(|loss| loss.by == r.agent.person);
-            facts.extend(load.map(|loss| ("Load", format!("1 {} lies beside them", loss.good))));
+            let load = fallen.load.as_ref();
+            facts.extend(load.map(|good| ("Load", format!("1 {good} lies beside them"))));
             return Some(facts);
         }
         if let Some(strike) = r.agent.strike.as_deref() {
@@ -461,9 +464,17 @@ impl Survey {
                     format!("Goes to strike {target} · Press Play")
                 }
                 Closing::Goes => format!("Goes to strike {target}"),
-                Closing::Waits => format!("Finds no way to strike {target} · Tries again"),
+                Closing::Indoors => format!("Waits to strike {target} · They are indoors"),
+                Closing::Waits(Wait::Room) => format!("Waits for room to strike {target}"),
+                Closing::Waits(Wait::Way) => {
+                    format!("Finds no way to strike {target} · Tries again")
+                }
             };
-            return Some(vec![("Now", now), ("Then", "Until told to stop".into())]);
+            let until = match strike.target {
+                Target::Person(_) => "Until they fall",
+                Target::Part { .. } => "Until it comes down",
+            };
+            return Some(vec![("Now", now), ("Then", until.into())]);
         }
         let site = |id: &str| self.site_name(id);
         // Whoever is on no crew comes from nowhere in particular.
@@ -678,7 +689,9 @@ impl Survey {
                     target: None,
                 });
             }
+            let lives = |p: Listed| p.home.is_some() || p.work.is_some();
             if !crew
+                && !self.live.cache.person(&person).is_ok_and(lives)
                 && (ui.button("Remove"))
                     .on_hover_text("Take them off the ground again")
                     .clicked()

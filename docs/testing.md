@@ -931,7 +931,9 @@ A kind of actor is an entry of `kinds` in `assets/villagers.json`: a body, its
 colours, a gait (the steepest slope and the price of open ground) and what it
 `can` do. `carry` is asked before someone joins a crew, `work` before they make
 something at a building, `home` before they get a house and `see` before anyone
-asks what they see. Nothing asks `strike` yet. The first entry is the villager.
+asks what they see. `strike` says how far someone reaches, how hard a blow is
+and how many ticks lie between two; `null` is a kind that cannot. `takes` is
+the harm a body of the kind can take. The first entry is the villager.
 
 Under **Scenario**, **Put on the ground** and a click put one there. Before the
 click a ring shows where they would stand, or a cross and why not; Escape or
@@ -954,6 +956,39 @@ them.
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-actor-kinds.jsonl > target/actor-kinds.jsonl
 jq -c '.traffic.agents[]? | select(.kind) | [.person, .walk.phase, .walk.position]' target/actor-kinds.jsonl | uniq
+```
+
+### Strike a person or a part
+
+**Strike** on the card of someone whose kind can, then a click on a person, a
+wall, a building or what stands by it. They walk to where they reach it and
+strike until it comes down or they fall, or until **Stop**, **Send** or
+**Back to work**. As many as fit in reach take a place; the others wait close by
+and move up. Whoever strikes somebody who goes indoors waits until they come
+out. A part takes what the kit says of the rubble it falls as (`takes`). One
+that can take no more breaks as by `break`, and Undo makes it whole. Undo takes
+no blow back from a part that stands, or from a person. Whoever takes no more
+falls: they lie there with their load, keep their name, house and work, and
+take no orders, in this delivery and after it.
+
+```json
+{"op":"control","control":"strike","carrier":"stranger#1","target":{"part":{"site":"watch2-b3","part":"stakes"}}}
+{"op":"control","control":"strike","carrier":"stranger#1","target":{"person":"plot12.1"}}
+{"op":"control","control":"strike","carrier":"stranger#1","target":null}
+```
+
+In the reply an agent's `strike` holds the order, with `waits` (`room` or `way`)
+for whoever has no place in reach, and `fallen` where they lie. `valley.harm`
+lists every hit part that stands, what is left of it, who struck it last and
+why it has not come down. The census has everyone's `condition`. The engine's
+`custody_trace` adds the `lost` loads and the latest `blows`. A trace waits with
+`{"state":"harmed","id":…}`, `{"state":"broken","id":…,"part":…}` and
+`{"state":"fallen","agent":…}`. Looking for a way to whom somebody follows holds
+the clock, never the picture, once `window_pace` is on as in a window.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-harm.jsonl > target/harm.jsonl
+jq -c 'select(.png_base64) | [.traffic.tick, .valley.harm, [.traffic.agents[]? | select(.fallen) | .person]]' target/harm.jsonl
 ```
 
 ### Find who lives and works in the streamed valley

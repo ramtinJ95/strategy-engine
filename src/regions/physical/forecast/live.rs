@@ -12,7 +12,7 @@ use crate::{
         storage::{Header, Plot},
     },
     routes,
-    traffic::SupplyMap,
+    traffic::{SupplyMap, strike::Wait},
 };
 use glam::DVec2;
 use std::{collections::BTreeMap, sync::Arc};
@@ -967,8 +967,8 @@ fn carrier_order(
             Given::Strike(map.strike(t, seat(t, resident)?, target.clone())?)
         }
         Action::Follow { seat } => {
-            let found = map.reach_for(t, *seat).is_ok();
-            t.sought(*seat, found);
+            let waits = (map.reach_for(t, *seat)).map_or(Some(Wait::Way), |found| found.1);
+            t.sought(*seat, waits);
             map.cost.visits = 0;
             Given::Moved
         }

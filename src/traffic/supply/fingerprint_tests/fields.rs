@@ -31,7 +31,7 @@ fn fingerprint_tracks_each_delivery_field() {
             custody ["custody"] => *v = None,
             distance ["lanes"] => *v = None,
             work ["work"] => *v = Some(Work::default()),
-            ; skip districts, pool, workers_last_tick, task_workers_last_tick
+            ; skip districts, pool, workers_last_tick, task_workers_last_tick, strikes
         }),
     );
     p.check(
@@ -50,7 +50,7 @@ fn fingerprint_tracks_each_delivery_field() {
             task ["work"] => *v = Some(Assignment::new(0)),
             off ["residents"] => *v = true,
             recall ["residents"] => *v = Some(crate::traffic::recall::Recall::new(crate::traffic::recall::Phase::Home)),
-            ; skip tail, walk, person
+            ; skip tail, walk, person, strike, fallen
         }),
     );
     p.check(
@@ -188,7 +188,7 @@ fn fingerprint_tracks_each_supply_field() {
             wake ["supply"] => *v = !*v,
             total ["supply"] => *v += 1,
             ; skip refuse_crew, scripted, rule_failures, rule_refusals, arrived,
-                needs, next_need, misses, misses_dropped
+                needs, next_need, misses, misses_dropped, lost
         }),
     );
     p.check(

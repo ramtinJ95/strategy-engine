@@ -27,7 +27,7 @@ impl Cache {
         let began = self.trial_tick().unwrap_or(0);
         let goal = began + u64::from(ticks);
         loop {
-            if !self.hear_out(self.patience)? {
+            if !self.hear_from(began, self.patience)? {
                 return Ok(());
             }
             let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) else {
@@ -40,47 +40,62 @@ impl Cache {
             let until = self.harm.next(t.tick).map_or(goal, |next| next.min(goal));
             self.slot.advance(t, until)?;
             // Blows land before the rule hears of the tick.
-            self.strikes();
-            if !self.slot.listens() {
-                continue;
-            }
-            let Some(t) = self.walked() else {
-                unreachable!("a blow does not end a delivery")
-            };
-            // The clock moves on with the ticks, once they are played.
-            let mut clock = self.environment;
-            clock.advance((t.tick - began) as u32);
-            let tick = News::Tick(Tick {
-                tick: t.tick,
-                minute: clock.minute(),
-            });
-            let mut news: Vec<_> = t.news().chain([tick]).collect();
-            if !news.iter().any(|news| self.slot.hears(news)) {
-                continue;
-            }
-            // Only a rule that hears of this tick is told of it.
-            if !news.last().is_some_and(|tick| self.slot.hears(tick)) {
-                news.pop();
-            }
-            let hearing = worker::Hearing {
-                news,
-                slot: self.slot.again()?,
-                prepared: self.prepared.clone().expect("a delivery"),
-                people: self.people.clone(),
-                navigation: (self.worker.navigation.clone())
-                    .ok_or("package has no navigation section")?,
-                revision: self.revision,
-            };
-            self.hearing = Some(Hearing {
-                since: Instant::now(),
-                heard: self.worker.hear(hearing)?,
-            });
+            self.strikes()?;
+            self.untold = self.slot.listens();
         }
     }
 
-    /// Go on from what the rule ordered, if it is through. Whether nothing is
-    /// still being heard. It waits this long at most, or until it is there.
+    /// Let the rule hear what the last tick brought, if it wants to.
+    fn tell(&mut self, began: u64) -> Result<(), String> {
+        let Some(t) = self.walked() else {
+            unreachable!("a blow does not end a delivery")
+        };
+        // The clock moves on with the ticks, once they are played.
+        let mut clock = self.environment;
+        clock.advance((t.tick - began) as u32);
+        let tick = News::Tick(Tick {
+            tick: t.tick,
+            minute: clock.minute(),
+        });
+        let mut news: Vec<_> = t.news().chain([tick]).collect();
+        if !news.iter().any(|news| self.slot.hears(news)) {
+            return Ok(());
+        }
+        // Only a rule that hears of this tick is told of it.
+        if !news.last().is_some_and(|tick| self.slot.hears(tick)) {
+            news.pop();
+        }
+        let hearing = worker::Hearing {
+            news,
+            slot: self.slot.again()?,
+            prepared: self.prepared.clone().expect("a delivery"),
+            people: self.people.clone(),
+            navigation: (self.worker.navigation.clone())
+                .ok_or("package has no navigation section")?,
+            revision: self.revision,
+        };
+        self.hearing = Some(Hearing {
+            since: Instant::now(),
+            heard: self.worker.hear(hearing)?,
+        });
+        Ok(())
+    }
+
+    /// Go on from what the rule ordered, if it is through, and from the way
+    /// found for whoever follows somebody. Whether nothing is still being
+    /// looked for or heard. It waits this long at most, or until it is there.
     pub(crate) fn hear_out(&mut self, patience: Option<Duration>) -> Result<bool, String> {
+        self.hear_from(self.trial_tick().unwrap_or(0), patience)
+    }
+
+    /// The same where the clock last moved on this tick.
+    fn hear_from(&mut self, began: u64, patience: Option<Duration>) -> Result<bool, String> {
+        if !self.follow_out(patience)? {
+            return Ok(false);
+        }
+        if std::mem::take(&mut self.untold) {
+            self.tell(began)?;
+        }
         let Some(hearing) = &self.hearing else {
             return Ok(true);
         };

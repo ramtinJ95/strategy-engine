@@ -2,14 +2,18 @@
 //! can take no more breaks by the player's own command, and a body falls. A
 //! save holds the order to strike and nothing of what follows from it, for a
 //! replay makes the same of it.
-use super::{Action, Cache, physical};
+use super::{Action, Cache, physical, worker::LiveResult};
 use crate::{
     Trial,
     harm::{Blow, Condition, Outcome, Target},
     people::PersonId,
     traffic::{Traffic, strike::Swing},
 };
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::mpsc::{Receiver, RecvTimeoutError},
+    time::Duration,
+};
 
 /// How many blows stay on record.
 const LOG: usize = 64;
@@ -22,8 +26,8 @@ type Part = (String, String);
 
 #[derive(Clone, Default)]
 pub(super) struct Harm {
-    /// Every part that was hit and stands.
-    parts: BTreeMap<Part, Condition>,
+    /// Every part that was hit and stands, and who struck it last.
+    parts: BTreeMap<Part, (Condition, PersonId)>,
     /// Those of them that can take no more, and why they have not come down.
     giving: BTreeMap<Part, Giving>,
     log: VecDeque<Blow>,
@@ -47,19 +51,27 @@ struct Giving {
     why: String,
 }
 
+/// A part that was hit and stands.
+#[derive(Clone, Copy)]
+pub(crate) struct Harmed<'a> {
+    pub site: &'a str,
+    pub part: &'a str,
+    pub left: Condition,
+    pub struck_by: &'a PersonId,
+    /// Why it has not come down, if it can take no more.
+    pub waits: Option<&'a str>,
+}
+
 impl Harm {
-    /// As a save holds it: every part hit so far, and what is left of it.
-    pub fn saved(&self) -> Vec<(String, String, Condition)> {
-        (self.parts.iter())
-            .map(|((site, part), left)| (site.clone(), part.clone(), *left))
-            .collect()
+    /// As a save holds it: every part hit so far, what is left of it and who
+    /// struck it last.
+    pub fn saved(&self) -> Vec<(Part, (Condition, PersonId))> {
+        self.parts.clone().into_iter().collect()
     }
 
-    pub fn restored(saved: Vec<(String, String, Condition)>) -> Self {
+    pub fn restored(saved: Vec<(Part, (Condition, PersonId))>) -> Self {
         let mut harm = Self {
-            parts: (saved.into_iter())
-                .map(|(site, part, left)| ((site, part), left))
-                .collect(),
+            parts: saved.into_iter().collect(),
             ..Self::default()
         };
         harm.restart();
@@ -70,7 +82,7 @@ impl Harm {
     pub fn restart(&mut self) {
         self.log.clear();
         self.giving = (self.parts.iter())
-            .filter(|(_, left)| left.spent())
+            .filter(|(_, (left, _))| left.spent())
             .map(|(part, _)| (part.clone(), Giving::default()))
             .collect();
     }
@@ -88,10 +100,14 @@ impl Harm {
         (self.marks.get_mut()).retain(|(site, part), _| !gone(site, part));
     }
 
-    pub fn list(&self) -> impl Iterator<Item = (&str, &str, Condition, Option<&str>)> {
-        self.parts.iter().map(|(at, left)| {
-            let why = self.giving.get(at).map(|g| g.why.as_str());
-            (at.0.as_str(), at.1.as_str(), *left, why)
+    #[cfg(feature = "viewer")]
+    pub fn list(&self) -> impl Iterator<Item = Harmed<'_>> {
+        self.parts.iter().map(|(at, (left, by))| Harmed {
+            site: &at.0,
+            part: &at.1,
+            left: *left,
+            struck_by: by,
+            waits: self.giving.get(at).map(|g| g.why.as_str()),
         })
     }
 
@@ -100,21 +116,19 @@ impl Harm {
     }
 }
 
+/// Somebody's way to whom they strike, while it is looked for.
+pub(super) struct Following {
+    action: Action,
+    found: Receiver<LiveResult>,
+}
+
 impl Cache {
     pub(super) fn harm(&self) -> &Harm {
         &self.harm
     }
 
-    /// The last blow that landed on somebody or something in this delivery.
     #[cfg(feature = "viewer")]
-    pub(crate) fn last_blow(&self, on: impl Fn(&Target) -> bool) -> Option<&Blow> {
-        self.harm.log.iter().rev().find(|b| on(&b.target))
-    }
-
-    /// Every part that was hit and stands, with what is left of it and why it
-    /// has not come down if that is nothing.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn harmed(&self) -> impl Iterator<Item = (&str, &str, Condition, Option<&str>)> {
+    pub(crate) fn harmed(&self) -> impl Iterator<Item = Harmed<'_>> {
         self.harm.list()
     }
 
@@ -122,7 +136,7 @@ impl Cache {
     #[cfg(feature = "viewer")]
     pub(super) fn show_harm(&self, frame: &mut crate::render::Frame) {
         let mut marks = self.harm.marks.borrow_mut();
-        for (at, left) in &self.harm.parts {
+        for (at, (left, _)) in &self.harm.parts {
             let Some(site) = self.loaded_site(&at.0) else {
                 continue;
             };
@@ -149,8 +163,10 @@ impl Cache {
     }
 
     /// All that the last tick left to do about blows.
-    pub(super) fn strikes(&mut self) {
-        let Some(t) = self.struck_in() else { return };
+    pub(super) fn strikes(&mut self) -> Result<(), String> {
+        let Some(t) = self.struck_in() else {
+            return Ok(());
+        };
         let (tick, swings, seeks) = (t.tick, t.swings(), t.seeks());
         for swing in swings {
             self.land(tick, swing);
@@ -162,9 +178,37 @@ impl Cache {
         for part in due {
             self.bring_down(tick, part);
         }
-        if let Some(id) = seeks {
-            self.derive(Action::Follow { seat: id }).ok();
+        if let Some(seat) = seeks {
+            let action = Action::Follow { seat };
+            let found = self.ask(&action)?;
+            self.following = Some(Following { action, found });
         }
+        Ok(())
+    }
+
+    /// Whether somebody's way to whom they strike is still looked for. The
+    /// delivery stands at that tick meanwhile, and nothing else does.
+    pub(crate) fn follows(&self) -> bool {
+        self.following.is_some()
+    }
+
+    /// Send them that way if it is found. Whether nobody waits for one.
+    pub(super) fn follow_out(&mut self, patience: Option<Duration>) -> Result<bool, String> {
+        let Some(following) = &self.following else {
+            return Ok(true);
+        };
+        let found = match patience {
+            None => (following.found.recv()).map_err(|_| RecvTimeoutError::Disconnected),
+            Some(wait) => following.found.recv_timeout(wait),
+        };
+        let found = match found {
+            Err(RecvTimeoutError::Timeout) => return Ok(false),
+            Err(RecvTimeoutError::Disconnected) => Err("the region worker stopped".into()),
+            Ok(found) => found,
+        };
+        let Following { action, .. } = self.following.take().expect("one");
+        self.follow_from(action, found?);
+        Ok(true)
     }
 
     fn land(&mut self, tick: u64, swing: Swing) {
@@ -177,18 +221,19 @@ impl Cache {
             return;
         }
         let (condition, outcome) = match &swing.target {
-            Target::Person(who) => match self.hurt(who, swing.force) {
+            Target::Person(who) => match self.hurt(who, swing.force, &by) {
                 Some(left) => left,
                 None => return,
             },
             Target::Part { site, part } => {
                 let takes = swing.takes.expect("a part takes so much");
                 let key = (site.clone(), part.clone());
-                let left = (self.harm.parts.entry(key.clone()))
-                    .or_insert_with(|| Condition::after(0, takes));
+                let (left, last) = (self.harm.parts.entry(key.clone()))
+                    .or_insert_with(|| (Condition::after(0, takes), by.clone()));
                 if left.spent() {
                     return;
                 }
+                last.clone_from(&by);
                 left.left = left.left.saturating_sub(swing.force);
                 let left = *left;
                 let outcome = if !left.spent() {
@@ -214,11 +259,11 @@ impl Cache {
         });
     }
 
-    fn hurt(&mut self, who: &PersonId, force: u32) -> Option<(Condition, Outcome)> {
+    fn hurt(&mut self, who: &PersonId, force: u32, by: &PersonId) -> Option<(Condition, Outcome)> {
         if self.people.get(who)?.fallen() {
             return None;
         }
-        let left = self.people.hurt(who, force);
+        let left = self.people.hurt(who, force, by.clone());
         if !left.spent() {
             return Some((left, Outcome::Holds));
         }
@@ -226,8 +271,8 @@ impl Cache {
         let seat = t.seat(who).expect("whoever was hit");
         t.fall(seat);
         t.hold_all(|target| matches!(target, Target::Person(p) if p == who));
-        let out = t.out(who).expect("they lie on the ground");
-        self.people.note(who, out);
+        let fallen = t.agents[seat].fallen.as_deref().expect("they fell").clone();
+        self.people.lay(who, &fallen);
         Some((left, Outcome::Falls))
     }
 
@@ -249,13 +294,22 @@ impl Cache {
     /// Do what follows from an order that is on record: a replay does it
     /// again, so this is not. It waits for whatever is being looked at.
     fn derive(&mut self, action: Action) -> Result<(), String> {
-        let waiting = self.requested.replace(action.clone());
+        let answer = self.ask(&action)?;
+        let update = answer.recv().map_err(|e| e.to_string())??;
+        self.follow_from(action, update);
+        Ok(())
+    }
+
+    fn ask(&self, action: &Action) -> Result<Receiver<LiveResult>, String> {
+        (self.worker).follow_up(self.revision, action.clone(), self.prepared.as_ref())
+    }
+
+    fn follow_from(&mut self, action: Action, update: physical::Update) {
+        let waiting = self.requested.replace(action);
         self.derives = true;
-        let done = (self.worker).follow_up(self.revision, action, self.prepared.as_ref());
-        let done = done.map(|update| drop(self.apply_live(update)));
+        self.apply_live(update);
         self.derives = false;
         self.requested = waiting;
-        done
     }
 
     /// Parts that no longer stand, or stand anew after an edit, are as good

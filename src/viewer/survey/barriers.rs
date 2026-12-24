@@ -7,7 +7,6 @@ use super::{
     egui,
     preview::{self, BLOCKED, CLEAR},
 };
-use crate::harm::Target;
 use crate::viewer::hud::{self, BACK, CANCEL, VACATE};
 use crate::{
     ClosureAction, Site,
@@ -303,16 +302,11 @@ impl Survey {
         let Some(plan) = self.live.cache.loaded_site(id) else {
             return;
         };
-        for (site, part, left, waits) in self.live.cache.harmed() {
-            if site != id {
-                continue;
-            }
-            let condition = self.condition(left, |target| {
-                matches!(target, Target::Part { site: s, part: p } if s == site && p == part)
-            });
-            let name = title(&plan.part_called(part));
+        for harmed in self.live.cache.harmed().filter(|h| h.site == id) {
+            let condition = self.condition(harmed.left, Some(harmed.struck_by));
+            let name = title(&plan.part_called(harmed.part));
             ui.colored_label(GOLD, format!("{name} · {condition}"));
-            if let Some(why) = waits {
+            if let Some(why) = harmed.waits {
                 ui.colored_label(GOLD, format!("About to come down · {}", self.blocker(why)));
             }
         }
@@ -676,6 +670,7 @@ fn person_refusal(reason: &str) -> Option<String> {
             "is on the way there · Send them elsewhere first",
         ),
         (" stands there", "waits there · Send them on first"),
+        (" lies there", "fell there"),
         (
             " is still on the old route there",
             "is still on the way through · Try again soon",

@@ -9,9 +9,9 @@ use crate::{
     generate::Stream,
     harm::Condition,
     motion::End,
-    traffic::walk::Place,
+    traffic::{strike::Fallen, walk::Place},
 };
-use glam::{DVec2, DVec3};
+use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -178,6 +178,12 @@ pub(crate) struct Person {
     /// fallen, and lies where `out` says.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub hurt: u32,
+    /// Who struck them last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub struck_by: Option<PersonId>,
+    /// How they lie once they have fallen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lies: Option<Box<Fallen>>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -250,6 +256,15 @@ pub struct Listed {
     /// Null for whoever is whole.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub condition: Option<Condition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub struck_by: Option<PersonId>,
+}
+
+impl Listed {
+    #[cfg(feature = "viewer")]
+    pub(crate) fn fallen(&self) -> bool {
+        self.condition.is_some_and(Condition::spent)
+    }
 }
 
 /// Where someone lived and worked before an edit.
@@ -324,10 +339,21 @@ impl People {
     }
 
     /// Harm to someone here, and what it leaves of them.
-    pub(crate) fn hurt(&mut self, id: &PersonId, harm: u32) -> Condition {
+    pub(crate) fn hurt(&mut self, id: &PersonId, harm: u32, by: PersonId) -> Condition {
         let person = self.0.get_mut(id).expect("someone here");
         person.hurt = person.hurt.saturating_add(harm);
+        person.struck_by = Some(by);
         person.condition()
+    }
+
+    /// They lie there from now on, whatever is delivered.
+    pub(crate) fn lay(&mut self, id: &PersonId, fallen: &Fallen) {
+        let person = self.0.get_mut(id).expect("someone here");
+        person.out = Some(Out {
+            at: End::Here(fallen.at.xz()),
+            to: None,
+        });
+        person.lies = Some(Box::new(fallen.clone()));
     }
 
     /// As if they had never been put here.
@@ -378,6 +404,8 @@ impl People {
                 work: None,
                 out: None,
                 hurt: 0,
+                struck_by: None,
+                lies: None,
             };
             self.0.insert(id.clone(), person);
         }
@@ -579,7 +607,7 @@ impl People {
 }
 
 // Of the first kind and in a house, as everyone once was: else see `People`.
-crate::fingerprint::record!(Person: home, work; skip kind, name, out, hurt);
+crate::fingerprint::record!(Person: home, work; skip kind, name, out, hurt, struck_by, lies);
 crate::fingerprint::record!(Was: home, work);
 
 impl Canonical for Job {
@@ -627,6 +655,11 @@ impl Canonical for People {
             "harm.v1".feed(out);
             id.feed(out);
             person.hurt.feed(out);
+            person.struck_by.feed(out);
+            if let Some(fallen) = &person.lies {
+                fallen.at.feed(out);
+                fallen.load.feed(out);
+            }
         }
     }
 }

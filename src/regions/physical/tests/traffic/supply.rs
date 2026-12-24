@@ -3169,6 +3169,199 @@ fn someone_of_a_kind_that_carries_nothing_stays_out_whatever_is_delivered() {
     assert!(crews > 0);
 }
 
+/// Somebody new who can strike, put on the ground here.
+fn striker(s: &mut Stream, at: [f64; 2]) -> crate::PersonId {
+    let kind = "stranger".parse().unwrap();
+    match s.execute(Action::PutPerson { kind, at }).unwrap() {
+        Reply::PersonPut { resident, .. } => resident,
+        _ => panic!("another reply"),
+    }
+}
+
+/// Order somebody to strike a target. Why they only wait close by, if so.
+fn strike(
+    s: &mut Stream,
+    resident: &crate::PersonId,
+    target: crate::harm::Target,
+) -> std::result::Result<Option<crate::traffic::strike::Wait>, String> {
+    let (resident, target) = (resident.clone(), Some(target));
+    match s.execute(Action::Strike { resident, target })? {
+        Reply::Strike { order, .. } => Ok(order.waits),
+        _ => panic!("another reply"),
+    }
+}
+
+#[test]
+fn two_strike_a_panel_until_it_breaks_and_a_load_between_blows_ends_the_same() {
+    use crate::harm::Target;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    bread_without(&mut s, []);
+    let two = [[112., 0.], [112., 4.]].map(|at| striker(&mut s, at));
+    let seat = (s.cache.traffic().unwrap()).seat(&two[0]).unwrap();
+    let within = [125., 30.];
+    let round = on_foot(&mut s, seat, within).unwrap();
+    let panel = |part: &str| Target::Part {
+        site: "watch2-b3".into(),
+        part: part.into(),
+    };
+    let before = told(&mut s);
+    let villager = who(&mut s, 0);
+    run(&mut s, json!({"op":"duty","resident":villager,"on":false}));
+    assert!(strike(&mut s, &villager, panel("stakes")).is_err());
+    assert!(strike(&mut s, &two[0], panel("roof")).is_err());
+    assert!(strike(&mut s, &two[0], Target::Person(two[0].clone())).is_err());
+    run(&mut s, json!({"op":"duty","resident":villager,"on":true}));
+    assert_eq!(told(&mut s)[..2], before[..2]);
+    for one in &two {
+        assert_eq!(strike(&mut s, one, panel("stakes")).unwrap(), None);
+    }
+    let left = |s: &Stream| s.cache.harm().saved().first().map(|h| h.1.0);
+    let struck = |s: &mut Stream| {
+        for _ in 0..2000 {
+            if left(s).is_some_and(|c| c.left < c.of / 2) {
+                return;
+            }
+            run(s, json!({"op":"step","ticks":1}));
+        }
+        panic!("nobody strikes");
+    };
+    struck(&mut s);
+    run(&mut s, json!({"op":"save_slot","slot":"blows"}));
+    let saved = (left(&s), told(&mut s));
+    let down = |s: &mut Stream| {
+        for _ in 0..2000 {
+            if left(s).is_none() {
+                return s.cache.traffic().unwrap().tick;
+            }
+            run(s, json!({"op":"step","ticks":1}));
+        }
+        panic!("it never breaks");
+    };
+    let tick = down(&mut s);
+    let by: std::collections::BTreeSet<_> = s
+        .cache
+        .harm()
+        .blows()
+        .iter()
+        .map(|b| b.by.clone())
+        .collect();
+    assert_eq!(by, two.iter().cloned().collect());
+    let through = on_foot(&mut s, seat, within).unwrap();
+    assert!(through < round - 20., "{through} of {round}");
+    run(&mut s, json!({"op":"load_slot","slot":"blows"}));
+    assert_eq!((left(&s), told(&mut s)), saved);
+    assert_eq!(down(&mut s), tick);
+    // Undone like a break by hand, and whole again.
+    run(&mut s, json!({"op":"undo_layout"}));
+    assert_eq!(left(&s), None);
+    assert!(on_foot(&mut s, seat, within).unwrap() > through + 20.);
+}
+
+#[test]
+fn a_carrier_struck_down_lies_beside_their_load_through_a_save_and_the_next_delivery() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    s.execute(bread(1)).unwrap();
+    let one = striker(&mut s, [131., -14.]);
+    // The first one out carries a load. Whoever works somewhere walks alone.
+    let out = |a: &crate::traffic::Agent| a.lane.is_some() && a.position.is_some();
+    step_by(&mut s, |t| t.agents.iter().any(out));
+    let mut agents = s.cache.traffic().unwrap().agents.iter();
+    let carrier = agents.find(|a| out(a)).unwrap().person.clone().unwrap();
+    let home = s.cache.people.get(&carrier).cloned().unwrap();
+    strike(&mut s, &one, crate::harm::Target::Person(carrier.clone())).unwrap();
+    let lies = |t: &crate::traffic::Traffic| {
+        t.agents[t.seat(&carrier).unwrap()]
+            .fallen
+            .as_deref()
+            .cloned()
+    };
+    step_until(&mut s, |t| lies(t).is_some());
+    let fell = lies(s.cache.traffic().unwrap()).unwrap();
+    // The load is on record where it fell, and its unit is asked for again.
+    let trace = serde_json::to_value(
+        s.execute(Action::CustodyTrace {
+            since: None,
+            limit: None,
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(trace["lost"].as_array().map(Vec::len), Some(1), "{trace}");
+    assert_eq!(trace["lost"][0]["by"], json!(carrier));
+    assert!(fell.load.is_some());
+    let person = s.cache.people.get(&carrier).cloned().unwrap();
+    assert!(person.fallen() && person.home == home.home && person.work == home.work);
+    let resident = carrier.clone();
+    assert!(s.execute(Action::Duty { resident, on: true }).is_err());
+    run(&mut s, json!({"op":"save_slot","slot":"fell"}));
+    let saved = told(&mut s);
+    run(&mut s, json!({"op":"load_slot","slot":"fell"}));
+    assert_eq!(told(&mut s), saved);
+    // The same body and load without a delivery, and in the next one, which
+    // hires others.
+    run(&mut s, json!({"op":"clear_motion"}));
+    assert_eq!(lies(s.cache.traffic().unwrap()), Some(fell.clone()));
+    s.execute(bread(1)).unwrap();
+    let t = s.cache.traffic().unwrap();
+    assert_eq!(lies(t), Some(fell));
+    assert_eq!(t.agents[t.seat(&carrier).unwrap()].lane, None);
+}
+
+#[test]
+fn as_many_as_fit_strike_one_person_and_the_rest_wait_for_room() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let kind = "villager".parse().unwrap();
+    let at = [92., 20.];
+    let Reply::PersonPut {
+        resident: target, ..
+    } = s.execute(Action::PutPerson { kind, at }).unwrap()
+    else {
+        panic!("another reply")
+    };
+    let ring = [
+        [-10., 0.],
+        [-10., 4.],
+        [-10., -4.],
+        [-6., 8.],
+        [-2., 10.],
+        [3., 10.],
+        [8., 8.],
+        [10., 3.],
+        [10., -2.],
+        [8., -7.],
+        [2., -10.],
+        [-5., -9.],
+    ];
+    let group = ring.map(|[x, z]| striker(&mut s, [at[0] + x, at[1] + z]));
+    let waits = group.each_ref().map(|one| {
+        let target = crate::harm::Target::Person(target.clone());
+        strike(&mut s, one, target).unwrap()
+    });
+    let placed = waits.iter().filter(|w| w.is_none()).count();
+    assert!(placed >= 4 && placed < group.len(), "{waits:?}");
+    step_until(&mut s, |t| {
+        t.agents[t.seat(&target).unwrap()].fallen.is_some()
+    });
+    // It ends the order for everyone.
+    assert!(
+        !s.cache
+            .traffic()
+            .unwrap()
+            .agents
+            .iter()
+            .any(|a| a.strikes())
+    );
+}
+
 /// Eight people on their way over open ground, all to the point of it where
 /// a ninth stands.
 fn group_to(s: &mut Stream, to: [f64; 2]) -> Vec<crate::PersonId> {

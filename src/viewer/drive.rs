@@ -172,7 +172,7 @@ impl Milestone {
             }
             Self::Heard => cache.hearing_for().is_none(),
             Self::Fallen { agent: i } => t.agents[seat(i)?].fallen.is_some(),
-            Self::Harmed { id } => cache.harmed().any(|(site, ..)| site == id),
+            Self::Harmed { id } => cache.harmed().any(|h| h.site == id),
             Self::Broken { id, part } => {
                 // Its region is read anew once something breaks there.
                 (cache.loaded_site(id)).is_some_and(|s| !s.standing_parts().contains(&&**part))
