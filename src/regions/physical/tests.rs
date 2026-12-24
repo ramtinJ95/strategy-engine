@@ -1952,8 +1952,8 @@ fn a_delivery_takes_the_way_through_a_breach_and_undo_closes_it() {
             assert_eq!(report["rerouted"][0]["ids"], json!([0]));
             closed = true;
         }
-        // On its way through, the wall cannot come back in front of it.
-        if closed && !through && (x - 139.5).abs() < 0.5 && z < 1.5 {
+        // While it is in the gap the wall cannot come back on top of it.
+        if closed && !through && (x - 139.5).abs() < 0.5 && (z + 1.).abs() < 0.3 {
             undo(&mut s).unwrap();
             undo(&mut s).unwrap();
             undo(&mut s).unwrap_err();
