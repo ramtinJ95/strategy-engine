@@ -123,6 +123,13 @@ impl Custody {
         self.active = active.into_boxed_slice();
     }
 
+    /// There are this many requests now.
+    pub(super) fn more_requests(&mut self, requests: usize) {
+        let mut issued = std::mem::take(&mut self.issued).into_vec();
+        issued.resize(requests, 0);
+        self.issued = issued.into_boxed_slice();
+    }
+
     pub(super) fn tickets(&self, range: std::ops::Range<usize>) -> Vec<Ticket> {
         self.active[range]
             .iter()

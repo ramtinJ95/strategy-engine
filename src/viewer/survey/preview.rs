@@ -155,6 +155,52 @@ pub(super) fn falling(
     }
 }
 
+/// What will stand, over the land and unlit so that it reads at night: its
+/// outline, filled from the ground up to `done`.
+pub(super) fn draft(
+    p: &Painter,
+    rect: Rect,
+    camera: Camera,
+    draft: &crate::regions::view::Draft,
+    line: Color32,
+    done: f32,
+) {
+    let hulls = hulls(rect, camera, &draft.model, &draft.parts);
+    for hull in &hulls {
+        let bounds = Rect::from_points(hull);
+        let fill = |color: Color32| Shape::convex_polygon(hull.clone(), color, Stroke::NONE);
+        p.add(fill(line.gamma_multiply(0.2)));
+        let top = egui::lerp(bounds.bottom()..=bounds.top(), done);
+        let built = Rect::from_min_max(egui::pos2(bounds.left(), top), bounds.max);
+        (p.with_clip_rect(p.clip_rect().intersect(built))).add(fill(line.gamma_multiply(0.55)));
+    }
+    for hull in hulls {
+        p.add(Shape::closed_line(
+            hull.clone(),
+            Stroke::new(4., INK.gamma_multiply(0.65)),
+        ));
+        p.add(Shape::closed_line(hull, Stroke::new(2., line)));
+    }
+}
+
+/// The outline on screen of each named part of a model.
+fn hulls(
+    rect: Rect,
+    camera: Camera,
+    model: &crate::geometry::Model,
+    parts: &[String],
+) -> Vec<Vec<Pos2>> {
+    (model.spans.iter())
+        .filter(|s| parts.iter().any(|part| part == s.name))
+        .map(|s| {
+            let shapes = model.pieces[s.range.clone()]
+                .iter()
+                .map(|(shape, _)| *shape);
+            silhouette(rect, camera, model, shapes)
+        })
+        .collect()
+}
+
 /// Outline the outer silhouette of the same visible parts as the picker.
 /// A roof or waterwheel can project well outside the foundation.
 pub(super) fn outline(

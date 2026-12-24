@@ -1,7 +1,11 @@
 //! Who has which work, and giving it to somebody else: from the card of the
 //! person, and from the card of the building that is short of a hand. Who
 //! takes over is for the player to say.
-use super::{GOLD, MUTED, Survey, Ui, controls::Control, egui};
+use super::{
+    GOLD, MUTED, Survey, Ui,
+    controls::{Control, Stage},
+    egui,
+};
 use crate::{Listed, PersonId, people::Job, regions::Doing, traffic::employ::Opening};
 use serde::Serialize;
 
@@ -67,7 +71,7 @@ impl Survey {
             .count()
     }
 
-    fn work_name(&self, site: &str, makes: Option<&str>) -> String {
+    fn job_words(&self, site: &str, makes: Option<&str>) -> String {
         match makes {
             Some(good) => format!("making {good} at {}", self.site_name(site)),
             None => format!("carrying from {}", self.site_name(site)),
@@ -90,9 +94,7 @@ impl Survey {
         let has = p.work.as_ref() == Some(&job.site) && p.makes == job.makes;
         let t = self.live.cache.delivery();
         let agent = t.and_then(|t| Some((t, t.seat(&p.id)?)));
-        let held = agent.is_some_and(|(t, seat)| {
-            t.agents[seat].called.is_some() || t.changes_job(seat).is_some()
-        });
+        let held = agent.is_some_and(|(t, seat)| t.held(seat).is_some());
         able && !has && !held && !p.fallen()
     }
 
@@ -115,7 +117,7 @@ impl Survey {
             let menu = ui.menu_button("Give work…", |ui| {
                 for job in jobs {
                     let mut text =
-                        super::carriers::capital(&self.work_name(&job.site, job.makes.as_deref()));
+                        super::carriers::capital(&self.job_words(&job.site, job.makes.as_deref()));
                     if let Some(old) = &job.instead_of {
                         text += &format!(" · instead of {}", self.person_name(old));
                     }
@@ -160,7 +162,7 @@ impl Survey {
                             }
                             for who in people {
                                 let now = match &who.work {
-                                    Some(site) => self.work_name(site, who.makes.as_deref()),
+                                    Some(site) => self.job_words(site, who.makes.as_deref()),
                                     None => "without work".into(),
                                 };
                                 let row = format!("{} · {now}", who.name);
@@ -205,12 +207,12 @@ impl Survey {
         let now = match self.live.cache.person(&left.resident) {
             Ok(p) if p.fallen() => "fell".into(),
             Ok(p) => match &p.work {
-                Some(site) => format!("now {}", self.work_name(site, p.makes.as_deref())),
+                Some(site) => format!("now {}", self.job_words(site, p.makes.as_deref())),
                 None => "now without work".into(),
             },
             Err(_) => "gone".into(),
         };
-        let old = self.work_name(&left.site, left.makes.as_deref());
+        let old = self.job_words(&left.site, left.makes.as_deref());
         let who = self.person_name(&left.resident);
         format!("{who} left {old} · {now}")
     }
@@ -218,7 +220,7 @@ impl Survey {
     /// Whoever takes up other work once they are home from their trip.
     pub(super) fn coming_lines(&self) -> Vec<String> {
         let comes = self.openings().into_iter().filter_map(|o| {
-            let work = self.work_name(&o.job.site, o.job.makes.as_deref());
+            let work = self.job_words(&o.job.site, o.job.makes.as_deref());
             Some(format!(
                 "{} is home from a trip first, then {work}",
                 self.person_name(&o.comer?)
@@ -231,7 +233,7 @@ impl Survey {
     pub(super) fn next_work(&self, seat: usize) -> Option<String> {
         let job = self.live.cache.delivery()?.next_job(seat)?;
         Some(super::carriers::capital(
-            &self.work_name(&job.site, job.makes.as_deref()),
+            &self.job_words(&job.site, job.makes.as_deref()),
         ))
     }
 

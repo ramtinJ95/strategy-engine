@@ -11,6 +11,7 @@ use super::{
 use crate::harm::Target;
 use crate::viewer::hud::{ACCENT, MARGIN, SMALL};
 use egui::{Color32, Pos2, Stroke, Vec2};
+use glam::Vec3Swizzles;
 
 /// Metres across the view beyond which names help.
 const NEAR: f32 = 40.;
@@ -42,6 +43,14 @@ pub(super) fn glyph(p: &egui::Painter, at: Pos2, sign: &Sign) {
         return super::sightings::eye(p, at, *faded);
     }
     let line = Stroke::new(2., INK);
+    if matches!(sign, Sign::Goes(_)) {
+        p.circle_filled(at, 6.5, Color32::WHITE);
+        let tip = at + Vec2::new(2.2, 0.);
+        for y in [-3.2, 3.2] {
+            p.line_segment([at + Vec2::new(-1.4, y), tip], line);
+        }
+        return;
+    }
     p.circle_filled(at, 6.5, GOLD);
     if matches!(sign, Sign::Waits(_)) {
         // The outline of whoever is not there.
@@ -172,6 +181,17 @@ impl Survey {
         let hover = ui.input(|i| i.pointer.hover_pos());
         let over = |r: Rect| hover.is_some_and(|at| r.contains(at));
         let mut taken = self.hud.panels.clone();
+        // No name covers whoever works on an order or stands in its way.
+        let people = self.by_works().map(|(at, called)| {
+            let [feet, head] = [-1., 1.].map(|y| pixel(at.xz().as_vec2(), at.y as f32 + y));
+            let mut body = Rect::from_two_pos(feet, head);
+            body = body.expand2(Vec2::new(0.25 * (feet.y - head.y), 2.));
+            if called {
+                body |= super::groups::mark(head);
+            }
+            body
+        });
+        let people: Vec<_> = people.collect();
         // What a site has of the goods it uses up stands on its roof.
         let mut larders = Vec::new();
 
@@ -234,14 +254,22 @@ impl Survey {
                 // A name stands clear of its own pips.
                 few |= matches!(&place.thing, Thing::Site(id) if self.larder(id).is_some());
                 let lengths = &STEMS[..if few { STEMS.len() } else { 1 }];
-                let above = lengths
-                    .iter()
-                    .map(|&stem| plate(*at, -Vec2::Y, stem, name.3));
-                let spot = above.into_iter().find(|r| free(&taken, r));
+                let off = |way| lengths.iter().map(move |&stem| (way, stem));
+                // What is wrong there is told in any case: beside a crowd
+                // where there is no room over it.
+                let sides = [Vec2::Y, Vec2::X, -Vec2::X].into_iter();
+                let sides = sides.filter(|_| place.sign.is_some()).flat_map(off);
+                let ways = off(-Vec2::Y).chain(sides);
+                let mut open = ways
+                    .map(|(way, stem)| plate(*at, way, stem, name.3))
+                    .filter(|r| free(&taken, r));
+                let first = open.clone().next().filter(|_| place.sign.is_some());
+                let spot = open.find(|r| free(&people, r)).or(first);
                 taken.extend(spot);
                 spot
             })
             .collect();
+        taken.extend(people);
         // Any other place is a dot, unless a name covers it. What is painted
         // later lies on top and takes the click.
         let named = plates.iter().flatten().any(|r| over(*r));

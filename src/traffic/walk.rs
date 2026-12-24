@@ -386,6 +386,14 @@ impl Way {
             turns: Arc::new([]),
         }
     }
+
+    /// The way of someone who is to go where they are.
+    pub(crate) fn here(at: DVec3) -> Self {
+        Self {
+            turns: Arc::new([(0., at.xz(), true)]),
+            ..Self::none(at)
+        }
+    }
 }
 
 /// Whether someone who stands here still can.
@@ -1705,8 +1713,7 @@ impl Traffic {
     /// After a tick: whoever reached the end of their way is off the road.
     pub(super) fn walked(&mut self) {
         let mut any = false;
-        let mut home = Vec::new();
-        for (id, a) in self.agents.iter_mut().enumerate() {
+        for a in &mut self.agents {
             let Some(walk) = a.walk.as_mut().filter(|w| w.there()) else {
                 continue;
             };
@@ -1723,9 +1730,6 @@ impl Traffic {
                 (walk.elapsed, walk.next, walk.until) = (0, 1, 0);
             } else if door {
                 a.walk = None;
-                if a.lane.is_none() {
-                    home.push(id);
-                }
                 if let Some(board) = &mut self.supply {
                     board.wake = true;
                 }
@@ -1735,10 +1739,6 @@ impl Traffic {
         }
         if any {
             self.settle_roads();
-        }
-        // Whoever has no work here is at home like everyone else without.
-        for id in home.into_iter().rev() {
-            self.take_away(id);
         }
     }
 

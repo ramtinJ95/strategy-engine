@@ -1256,6 +1256,16 @@ jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | lengt
   .[6].roads.gates["wall1-gate1"])' target/breach.jsonl
 ```
 
+The build trace breaks a panel of the palisade and orders its repair as work.
+Timber comes from the Store and somebody walks there; taken off half way, the
+work waits for them, also after a load. Once the panel stands, a Send through
+the gap goes round again. Of two more repairs the second lacks timber.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-build.jsonl > target/build.jsonl
+jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | length == 8)' target/build.jsonl
+```
+
 The ruin trace lifts the roof of a house, then breaks its back wall from the
 card and the front wall of the mill during a delivery. Lifting a roof breaks
 nothing; a broken house cannot be moved. Carriers go on through the mill's

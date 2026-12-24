@@ -358,7 +358,8 @@ impl Survey {
 
     pub(super) fn outcome_toast(&mut self, ui: &Ui, rect: Rect) {
         let roads = &self.live.roads;
-        let mut offer_undo = roads.undo_depth > 0;
+        // An order is called off, not undone.
+        let mut offer_undo = roads.undo_depth > 0 && roads.last_order.is_none();
         let note = if let Some(error) = &self.live.error {
             offer_undo = false;
             self.blocker(error)

@@ -424,14 +424,20 @@ pub(crate) fn plan(
             || (production.iter().filter(|p| p.site == site))
                 .any(|p| p.inputs.iter().chain([&p.output]).any(|a| a.good == good))
     };
+    let lies = |(id, amount): (&str, &Amount)| Stock {
+        site: id.into(),
+        good: amount.good.clone(),
+        units: amount.units,
+    };
     let stock = all()
         .flat_map(|(id, role)| role.stock.iter().map(move |amount| (id, amount)))
         .filter(|(id, amount)| counts(id, &amount.good))
-        .map(|(id, amount)| Stock {
-            site: id.into(),
-            good: amount.good.clone(),
-            units: amount.units,
-        })
+        .map(lies)
+        .collect();
+    let carries = |site: &str| requests.iter().any(|r| r.from == site);
+    let kept = (all().flat_map(|(id, role)| role.stock.iter().map(move |a| (id, role, a))))
+        .filter(|(id, role, a)| role.keeps.contains(&a.good) && carries(id) && !counts(id, &a.good))
+        .map(|(id, _, a)| lies((id, a)))
         .collect();
     let crews = all()
         .filter(|(id, _)| requests.iter().any(|r| r.from == *id))
@@ -448,6 +454,7 @@ pub(crate) fn plan(
         requests,
         production,
         needs,
+        kept,
     })
 }
 

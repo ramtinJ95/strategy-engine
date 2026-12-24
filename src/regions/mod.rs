@@ -338,6 +338,17 @@ pub struct Broken {
     pub rerouted: Vec<crate::closure::Carriers>,
 }
 
+/// A broken part that stands again.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Repaired {
+    pub id: String,
+    pub part: String,
+    /// The parts that rest on it and came up with it.
+    pub raised: Vec<String>,
+    /// The carriers that took another way at once.
+    pub rerouted: Vec<crate::closure::Carriers>,
+}
+
 /// A wall or gate a tool is aiming, judged as the finished edit would be.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -594,6 +605,12 @@ pub enum Action {
         id: String,
         part: String,
     },
+    /// Put a broken part of a site up again at once, with all that rests on
+    /// it, whoever or whatever broke it.
+    Repair {
+        id: String,
+        part: String,
+    },
     /// Compile every lane before replacing the current trial. Requires --navigation.
     Traffic {
         #[schemars(length(min = 1, max = 256))]
@@ -654,6 +671,22 @@ pub enum Action {
     PreviewSend {
         resident: PersonId,
         to: traffic::walk::Place,
+    },
+    /// Have something built or repaired by the delivery that runs: goods come
+    /// from who has them, and somebody goes there to work. It stands once
+    /// both have come and the work is done.
+    OrderWork {
+        work: traffic::build::Job,
+        /// Without one it is the nearest who can work and has nothing to do.
+        worker: Option<PersonId>,
+        /// Without it, what the parts take by their kit.
+        takes: Option<crate::barrier::Takes>,
+        /// Where each of the goods comes from, if not from the nearest.
+        from: Option<Vec<String>>,
+    },
+    /// End an order for work that does not stand yet.
+    CancelWork {
+        order: String,
     },
     /// Order somebody to strike a person or a part of a site until they are
     /// told otherwise, or to stop with a null target. They walk to where they
@@ -976,6 +1009,7 @@ pub enum Reply<'a> {
         removed: Vec<String>,
     },
     Broken(Broken),
+    Repaired(Repaired),
     SendPreview(Box<traffic::walk::Outlook>),
     PutPreview(Box<traffic::walk::Landing>),
     Duty {
@@ -995,6 +1029,10 @@ pub enum Reply<'a> {
         name: String,
         #[serde(flatten)]
         sent: traffic::walk::Sent,
+    },
+    WorkOrdered(traffic::build::Taken),
+    WorkCancelled {
+        order: String,
     },
     Strike {
         resident: PersonId,
@@ -1220,9 +1258,12 @@ pub(crate) struct Cache {
     /// Decides what every crew loads. Not part of the delivery itself, so
     /// it changes between two ticks and outlives a delivery.
     slot: crate::script::Slot,
-    /// The rule hears the news of the tick the delivery is at. It goes on
-    /// from there with what comes back, and until then nothing changes it.
-    hearing: Option<rules::Hearing>,
+    /// A part is put up on the tick the delivery is at, or the rule hears
+    /// the news of it. It goes on from there with what comes back, and until
+    /// then nothing changes it.
+    awaited: Option<rules::Awaited>,
+    /// What the clock put up, until whoever shows it has taken note.
+    stood: Vec<Reply<'static>>,
     following: Option<harm::Following>,
     /// Nobody has told yet what they saw by the last tick, nor has the rule
     /// heard of it.
@@ -1365,7 +1406,8 @@ impl Cache {
             people: People::default(),
             played: None,
             slot: Default::default(),
-            hearing: None,
+            awaited: None,
+            stood: Vec::new(),
             following: None,
             untold: false,
             patience: None,
@@ -1824,6 +1866,13 @@ impl Cache {
                 let hire = Action::Hire(Box::new(hire));
                 (self.worker).live(self.revision, hire, self.prepared.as_ref())
             }
+            Action::OrderWork { .. } => {
+                let mut prepared = self.prepared.clone();
+                if let Some(p) = &mut prepared {
+                    p.hired = Some(Box::new(self.everyone()));
+                }
+                self.worker.live(self.revision, action, prepared.as_ref())
+            }
             Action::Supply { plan } => {
                 let request =
                     physical::Request::Supply(plan, Box::new(self.slot.again()?), self.folk());
@@ -1845,11 +1894,15 @@ impl Cache {
         })
     }
 
-    // Both the CLI barrier and viewer poll publish a complete snapshot.
-    fn apply_live(&mut self, update: physical::Update) -> Reply<'_> {
+    /// Both the CLI barrier and viewer poll publish a complete snapshot. None
+    /// if the delivery itself is all there is to tell.
+    fn apply_live(&mut self, update: physical::Update) -> Option<Reply<'static>> {
         let mut action = self.requested.take().expect("a live request");
-        match update {
-            physical::Update::Delivery(p) => self.begin(p, action),
+        Some(match update {
+            physical::Update::Delivery(p) => {
+                self.begin(p, action);
+                return None;
+            }
             physical::Update::Duty(p, duty) => {
                 self.prepared = Some(p);
                 self.ordered(&action);
@@ -1902,9 +1955,35 @@ impl Cache {
                     employed,
                 }
             }
-            physical::Update::Moved(p) => {
+            physical::Update::Ordered(p, taken) => {
                 self.prepared = Some(p);
-                self.reply_trial()
+                // All that was worked out goes on record, whatever the kits
+                // say by then.
+                if let Action::OrderWork {
+                    work,
+                    worker,
+                    takes,
+                    from,
+                } = &mut action
+                {
+                    work.clone_from(&taken.work);
+                    worker.clone_from(&taken.worker);
+                    (*takes, *from) = (Some(taken.takes.clone()), Some(taken.from.clone()));
+                }
+                self.ordered(&action);
+                Reply::WorkOrdered(taken)
+            }
+            physical::Update::Cancelled(p) => {
+                self.prepared = Some(p);
+                self.ordered(&action);
+                let Action::CancelWork { order } = action else {
+                    unreachable!("the answer to a cancelled order")
+                };
+                Reply::WorkCancelled { order }
+            }
+            physical::Update::Held(p) | physical::Update::Moved(p) => {
+                self.prepared = Some(p);
+                return None;
             }
             physical::Update::Strike(p, order) => {
                 self.prepared = Some(p);
@@ -2150,16 +2229,22 @@ impl Cache {
                     None => self.mend(|site, _| added.iter().chain(&removed).any(|id| id == site)),
                 }
                 match broken {
-                    Some(physical::Broken { part, dropped }) => Reply::Broken(Broken {
+                    Some(b) if b.mended => Reply::Repaired(Repaired {
                         id: report.id,
-                        part,
-                        dropped,
+                        part: b.part,
+                        raised: b.dropped,
+                        rerouted: report.rerouted,
+                    }),
+                    Some(b) => Reply::Broken(Broken {
+                        id: report.id,
+                        part: b.part,
+                        dropped: b.dropped,
                         rerouted: report.rerouted,
                     }),
                     None => Reply::Plots { added, removed },
                 }
             }
-        }
+        })
     }
 
     /// Publish a layout edit, or the undo of the last one, with what it
@@ -2184,17 +2269,23 @@ impl Cache {
         self.ordered(&action);
         if let Action::UndoLayout {} = action {
             let (_, moved) = self.edits.pop().expect("undo of a published layout");
-            self.people.undo(moved, &housing, &refitted, seed);
+            let trial = self.prepared.as_ref().map(|p| &p.trial);
+            let outside = match trial {
+                Some(Trial::Traffic(t)) => t.hired_outside(),
+                _ => Vec::new(),
+            };
+            (self.people).undo(moved, &housing, &refitted, &outside, seed);
         } else {
             let moved = self.people.edit(&housing, &refitted, seed);
             self.edits.push((action, moved));
         }
+        if let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) {
+            let left = t.rehouse(|id| self.people.get(id)?.home.clone());
+            left.into_iter()
+                .for_each(|(id, at)| self.people.note(&id, at));
+        }
         self.worker.navigation = Some(navigation);
         self.strike();
-    }
-
-    fn reply_trial(&self) -> Reply<'_> {
-        Reply::trial(&self.prepared.as_ref().expect("a delivery").trial)
     }
 
     fn group_numbers(&self) -> BTreeSet<u16> {
@@ -2253,7 +2344,7 @@ impl Cache {
         }
     }
 
-    fn begin(&mut self, mut prepared: physical::Prepared, start: Action) -> Reply<'_> {
+    fn begin(&mut self, mut prepared: physical::Prepared, start: Action) {
         match &prepared.hired {
             // They went on since it was asked for, and it has them back there.
             Some(people) => self.people.note_as_in(people),
@@ -2292,7 +2383,6 @@ impl Cache {
         self.harm.restart();
         self.prepared = Some(prepared);
         self.gather(true);
-        Reply::trial(&self.prepared.as_ref().expect("just begun").trial)
     }
 
     /// Load by another rule from the next tick on, or from the start of the
@@ -2456,7 +2546,8 @@ impl Cache {
         request: physical::Request,
     ) -> Result<Reply<'_>, String> {
         let prepared = self.worker.prepare(self.revision, request)?;
-        Ok(self.begin(prepared, start))
+        self.begin(prepared, start);
+        Ok(Reply::trial(self.trial().expect("just begun")))
     }
 
     fn traffic(&mut self) -> Result<&mut traffic::Traffic, String> {
@@ -2560,6 +2651,7 @@ impl Cache {
             | Action::FitOpening { .. }
             | Action::RemoveBarrier { .. }
             | Action::Break { .. }
+            | Action::Repair { .. }
             | Action::Duty { .. }
             | Action::Employ { .. }
             | Action::Send { .. }
@@ -2567,13 +2659,18 @@ impl Cache {
             | Action::Group { .. }
             | Action::PreviewGroup { .. }
             | Action::PutPerson { .. }
+            | Action::OrderWork { .. }
+            | Action::CancelWork { .. }
             | Action::PreviewPut { .. }
             | Action::PreviewSend { .. } => {
                 let update = self
                     .request_live(action)?
                     .recv()
                     .map_err(|e| e.to_string())??;
-                return Ok(self.apply_live(update));
+                return Ok(match self.apply_live(update) {
+                    Some(reply) => reply,
+                    None => Reply::trial(self.trial().expect("a delivery")),
+                });
             }
             Action::Traffic { flows } => {
                 if !self.navigation_enabled {
@@ -2774,11 +2871,12 @@ impl Cache {
                 if let Some(rest) = self.after_delivery() {
                     return self.execute(rest, renderer).map(|_| Reply::Applied);
                 }
+                self.let_stand()?;
                 self.part(None);
                 self.prepared = None;
                 self.played = None;
                 // Whatever a rule still answers is about a delivery that is over.
-                (self.hearing, self.untold) = (None, false);
+                (self.awaited, self.untold) = (None, false);
                 self.gather(false);
                 return Ok(Reply::Applied);
             }

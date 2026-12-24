@@ -110,6 +110,14 @@ pub enum Control {
     },
     /// Break one standing part of a site, by the name its kit gives it.
     Break { id: String, part: String },
+    /// Have a broken part put up again as work, for which goods and a worker
+    /// have to come. Without a worker it is the nearest who is free.
+    OrderWork {
+        work: crate::traffic::build::Job,
+        worker: Option<PersonId>,
+    },
+    /// End an order for work. What came for it is lost.
+    CancelWork { order: String },
     /// Save the live valley under a slot name, over what the slot held:
     /// its layout edits, delivery, stock and clock. The plan is not written.
     Save { slot: String },
@@ -241,6 +249,12 @@ pub(super) enum WallEdit {
     },
 }
 
+/// What is said of work that was ordered, or is to be.
+pub(super) enum WorkEdit {
+    Order(crate::traffic::build::Job, Option<PersonId>),
+    Cancel(String),
+}
+
 /// A road or building edit as the scene's own typed command receives it.
 pub(super) enum LayoutEdit {
     Road {
@@ -330,6 +344,9 @@ pub(super) trait Stage {
     }
     fn wall(&mut self, _edit: WallEdit) -> Result<(), String> {
         Err("wall edits require the live valley".into())
+    }
+    fn work(&mut self, _edit: WorkEdit) -> Result<(), String> {
+        Err("ordered work requires the live valley".into())
     }
     fn save(&mut self, _slot: &str) -> Result<(), String> {
         Err("saves require the live valley".into())
@@ -528,6 +545,8 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::FitGate { wall, at } => stage.wall(WallEdit::Fit { wall, at })?,
         Control::RemoveWall { id, line } => stage.wall(WallEdit::Remove { id, line })?,
         Control::Break { id, part } => stage.wall(WallEdit::Break { id, part })?,
+        Control::OrderWork { work, worker } => stage.work(WorkEdit::Order(work, worker))?,
+        Control::CancelWork { order } => stage.work(WorkEdit::Cancel(order))?,
         Control::Save { slot } => stage.save(&slot)?,
         Control::Load { slot } => stage.load(&slot)?,
         Control::NewGame { revision } => stage.new_game(revision)?,

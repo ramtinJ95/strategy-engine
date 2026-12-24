@@ -3,9 +3,7 @@
 //! every so many ticks while they do. What a blow does to the condition of
 //! its target is for the valley to say, which has the land and the register.
 use super::{
-    Agent, SPEED, State, Traffic, TrafficStatus, custody, priority,
-    stand::Stand,
-    walk::{Phase, Walk},
+    Agent, SPEED, State, Traffic, TrafficStatus, custody, priority, stand::Stand, walk::Phase,
 };
 use crate::{harm::Target, people::PersonId};
 use glam::{DVec2, DVec3, Vec3Swizzles};
@@ -157,7 +155,7 @@ impl Traffic {
         if a.kind.strike().is_none() {
             return Err(format!("{} has nothing to strike with", a.who(id)));
         }
-        if !a.off {
+        if !a.off || self.builds_now(a) {
             return Err("Take them off the job first".into());
         }
         if let Target::Person(who) = target {
@@ -387,6 +385,10 @@ impl Traffic {
             load: None,
         }));
         (a.off, a.strike, a.walk, a.moves) = (true, None, None, None);
+        if let Some(person) = a.person.clone() {
+            self.drop_work(&person);
+        }
+        let a = &mut self.agents[id];
         let on_trip = a.position.take().is_some();
         if let (Some(lane), Some(first), true) = (lane, first, on_trip) {
             let lane = &mut self.lanes[lane];
@@ -478,10 +480,11 @@ impl Traffic {
     }
 
     /// Everyone who stands in this area for as long as they like, and where.
+    /// Whoever builds there stays at it.
     pub(crate) fn stand_under(&self, area: crate::spatial::Rect) -> Vec<(usize, DVec2)> {
         let still = |a: &Agent| (a.walk.as_ref()).is_some_and(|w| w.phase == Phase::Stands);
         (self.agents.iter().enumerate())
-            .filter(|(_, a)| a.off && still(a))
+            .filter(|(_, a)| a.off && still(a) && !self.builds_now(a))
             .filter_map(|(id, a)| Some((id, a.at()?)))
             .map(|(id, p)| (id, p.xz()))
             .filter(|(_, p)| area.contains(*p))

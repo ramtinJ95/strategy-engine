@@ -15,6 +15,7 @@ use crate::{
     routes,
     traffic::{
         Bound, SupplyMap,
+        build::Job,
         group::{GroupOrder, GroupOutlook, Grouped, Refused, WayThere},
         strike::Wait,
     },
@@ -24,11 +25,13 @@ use std::{collections::BTreeMap, sync::Arc};
 
 mod barrier;
 mod bend;
+mod build;
 mod plots;
 pub(super) mod strike;
 mod undo;
 mod valley;
 mod ways;
+pub(in crate::regions) use build::stand;
 use plots::Plots;
 pub(in crate::regions) use undo::Undo;
 pub(in crate::regions) use valley::Heard;
@@ -72,6 +75,12 @@ pub(in crate::regions) enum Update {
     Employed(Prepared, crate::traffic::employ::Employed),
     /// The delivery with one of those off the job sent somewhere.
     Send(Prepared, crate::traffic::walk::Sent),
+    /// The delivery with an order for work taken.
+    Ordered(Prepared, crate::traffic::build::Taken),
+    /// The delivery with an order for work ended.
+    Cancelled(Prepared),
+    /// The delivery with a piece of work that is done but cannot stand yet.
+    Held(Prepared),
     /// The delivery with one of them ordered to strike, or to stop.
     Strike(Prepared, crate::traffic::strike::Order),
     /// The delivery with whoever had to go somewhere for what goes on in it.
@@ -138,11 +147,13 @@ pub(in crate::regions) enum Update {
     },
 }
 
-/// One part lost to a break command, and the parts that rested on it.
+/// One part lost to a break command or put up again by a repair, and the
+/// parts that rest on it.
 #[derive(Clone, Debug)]
 pub(in crate::regions) struct Broken {
     pub part: String,
     pub dropped: Vec<String>,
+    pub mended: bool,
 }
 
 impl Update {
@@ -789,6 +800,7 @@ pub(in crate::regions) fn prepare(
             | Action::Hire(_)
             | Action::Send { .. }
             | Action::PutPerson { .. }
+            | Action::CancelWork { .. }
             | Action::Strike { .. }
             | Action::Follow { .. }
             | Action::StandClear { .. }
@@ -828,9 +840,29 @@ pub(in crate::regions) fn prepare(
             Given::Employed(employed) => Update::Employed(prepared, employed),
             Given::Send(sent) => Update::Send(prepared, sent),
             Given::Put(at) => Update::Put(prepared, at),
+            Given::Cancelled => Update::Cancelled(prepared),
             Given::Strike(order) => Update::Strike(prepared, order),
             Given::Moved => Update::Moved(prepared),
         });
+    }
+    if let Action::OrderWork {
+        work,
+        worker,
+        takes,
+        from,
+    } = action
+    {
+        if sim.revision != revision {
+            return Err("stale physical read".into());
+        }
+        let prepared = prepared.ok_or("Nobody carries goods now · Start work first")?;
+        let asked = build::Asked {
+            work,
+            worker,
+            takes,
+            from,
+        };
+        return build::order(&stage, asked, prepared, sim, store);
     }
     if let Action::PreviewRoadWidth { id, width } = action {
         let edit = Action::RoadWidth {
@@ -1022,6 +1054,8 @@ enum Given {
     Send(crate::traffic::walk::Sent),
     /// Somebody new on the ground, and where.
     Put(crate::motion::End),
+    /// An order for work is over.
+    Cancelled,
     Strike(crate::traffic::strike::Order),
     /// Whoever had to, by themselves.
     Moved,
@@ -1046,11 +1080,43 @@ fn carrier_order(
     let given = match order {
         // Either one ends an order to strike, and one with others.
         Action::Duty { resident, on } => {
-            let seat = seat(t, resident)?;
-            let duty = t.duty(seat, *on, map)?;
-            t.hold(seat);
-            t.leave_group(seat);
-            Given::Duty(duty)
+            let ticket = None;
+            match t.hired_for(resident) {
+                Some(build) => {
+                    let seat = seat(t, resident)?;
+                    t.rest(build, *on, map)?;
+                    t.hold(seat);
+                    t.leave_group(seat);
+                    use crate::traffic::recall::{Duty, Outcome};
+                    let outcome = if *on {
+                        Outcome::BackToWork
+                    } else {
+                        Outcome::LeavesWork
+                    };
+                    Given::Duty(Duty {
+                        tick: t.tick,
+                        on: *on,
+                        outcome,
+                        ticket,
+                    })
+                }
+                None => {
+                    let seat = seat(t, resident)?;
+                    let duty = t.duty(seat, *on, map)?;
+                    t.hold(seat);
+                    t.leave_group(seat);
+                    Given::Duty(duty)
+                }
+            }
+        }
+        Action::CancelWork { order } => {
+            t.cancel_build(order, map)?;
+            Given::Cancelled
+        }
+        Action::Send { resident, .. }
+            if (t.builds_on(resident)).is_some_and(|b| !t.builds()[b].resting) =>
+        {
+            return Err("Take them off the job first".into());
         }
         Action::Hire(hire) => Given::Employed(t.employ(hire, map)?),
         Action::Send { resident, to } => {
@@ -1058,12 +1124,14 @@ fn carrier_order(
             let sent = t.send(seat, to.clone(), map)?;
             t.hold(seat);
             t.leave_group(seat);
+            t.stay_out(resident);
             Given::Send(sent)
         }
         Action::Strike { resident, target } => {
             let seat = seat(t, resident)?;
             let order = map.strike(t, seat, target.clone())?;
             t.leave_group(seat);
+            t.stay_out(resident);
             Given::Strike(order)
         }
         Action::Follow { seat } => {
@@ -1630,6 +1698,21 @@ fn check_width(width: Option<f64>) -> Result<f64, String> {
     }
 }
 
+/// Refuse an edit after which there is nothing left to do for an order: the
+/// thing is gone, or whole. Not the edit that such work itself ends in.
+fn keeps_work(t: &crate::traffic::Traffic, store: &Store) -> Result<(), String> {
+    let broken = |work: &Job| {
+        let Job::Repair { id, part } = work;
+        let site = store.plots.get(id).and_then(Plot::site);
+        site.is_some_and(|site| site.broken.contains(part))
+    };
+    let mut open = t.builds().iter().filter(|b| b.open());
+    if t.due_build().is_none() && open.any(|b| !broken(&b.work)) {
+        return Err("Its repair is ordered · Call it off first".into());
+    }
+    Ok(())
+}
+
 fn migrate(
     map: &mut Map<'_>,
     prepared: &mut Option<Prepared>,
@@ -1643,7 +1726,9 @@ fn migrate(
         ..
     }) = prepared
     {
+        keeps_work(t, map.store)?;
         let crews = t.crew_legs();
+        map.drops = t.drops();
         let mut profiles = Profiles::new(map);
         t.migrate(navigation.closed.as_deref(), report, |leg, avoid| {
             if avoid.is_some() {

@@ -113,6 +113,11 @@ fn refusals(text: &str) -> Vec<Refused> {
     refused
 }
 
+/// What the mark of whoever is in a group covers, over their head.
+pub(super) fn mark(head: Pos2) -> Rect {
+    Rect::from_center_size(head - egui::vec2(0., 14.), egui::Vec2::splat(19.))
+}
+
 impl Survey {
     pub fn chosen(&self) -> &[PersonId] {
         &self.group.chosen
@@ -406,7 +411,7 @@ impl Survey {
                 stroke(&line, Stroke::new(3., CLEAR.gamma_multiply(0.6)));
             }
             // Filled for whoever is there, hollow for whoever comes.
-            let at = head - egui::vec2(0., 14.);
+            let at = mark(head).center();
             let diamond = |r: f32| {
                 let to = [(0., -r), (r, 0.), (0., r), (-r, 0.)];
                 to.map(|(x, y)| at + egui::vec2(x, y)).to_vec()

@@ -82,7 +82,7 @@ pub(crate) struct Handovers {
 }
 
 impl Handovers {
-    fn note(&mut self, handed: Handed) {
+    pub(super) fn note(&mut self, handed: Handed) {
         if self.kept.len() == HISTORY {
             self.dropped = self.kept.pop_front().map(|old| old.tick);
         }
@@ -124,6 +124,22 @@ impl Traffic {
         Some(format!("{who} is home from a trip first, and then at {to}"))
     }
 
+    /// Why somebody can neither leave their job nor get another now: which
+    /// order they are under, and what frees them.
+    pub(crate) fn held(&self, seat: usize) -> Option<String> {
+        let a = &self.agents[seat];
+        let who = a.who(seat);
+        if let Some(called) = &a.called {
+            let group = called.group;
+            return Some(format!("{who} is of group {group}: stand it down first"));
+        }
+        if let Some(build) = self.builds_on(a.person.as_ref()?) {
+            let order = &self.builds()[build].id;
+            return Some(format!("{who} has {order} to do: cancel it first"));
+        }
+        self.changes_job(seat)
+    }
+
     /// Whether a place is nobody's, or of somebody who fell.
     fn free(&self, seat: usize) -> bool {
         let a = &self.agents[seat];
@@ -136,9 +152,7 @@ impl Traffic {
         let who = a.who(seat);
         if a.fallen.is_some() {
             None
-        } else if let Some(called) = &a.called {
-            Some(in_group(&who, called.group))
-        } else if let Some(why) = self.changes_job(seat) {
+        } else if let Some(why) = self.held(seat) {
             Some(why)
         } else if !a.off {
             Some(format!(
@@ -206,14 +220,10 @@ impl Traffic {
         }
         let seat = self.seat(&who.id);
         if let Some(seat) = seat {
-            let a = &self.agents[seat];
-            if a.fallen.is_some() {
+            if self.agents[seat].fallen.is_some() {
                 return Err(format!("{} has fallen", who.id));
             }
-            if let Some(called) = &a.called {
-                return Err(in_group(&who.id.to_string(), called.group));
-            }
-            if let Some(why) = self.changes_job(seat) {
+            if let Some(why) = self.held(seat) {
                 return Err(why);
             }
         }
@@ -223,6 +233,8 @@ impl Traffic {
         }
         let place = self.place(job, instead_of.as_ref().map(|k| &k.id))?;
         let before = self.agents[place].person.clone();
+        // What they built is over, and has no claim on them any more.
+        self.drop_work(&who.id);
         ways.anew();
         self.displace(place, instead_of.as_ref(), ways)?;
         ways.anew();
@@ -488,8 +500,4 @@ impl Traffic {
     pub(crate) fn next_job(&self, seat: usize) -> Option<Job> {
         self.job(self.agents[seat].moves?)
     }
-}
-
-fn in_group(who: &str, group: u16) -> String {
-    format!("{who} is of group {group}: stand it down first")
 }

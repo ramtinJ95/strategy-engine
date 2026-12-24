@@ -4457,10 +4457,17 @@ fn work_that_somebody_leaves_goes_to_another_and_everyone_has_theirs_the_next_da
         .find(|p| p.work.is_none() && p.home.is_some())
         .unwrap()
         .id;
-    // The baker is struck down on the way to work. Somebody without any has
-    // that now, and comes from their house.
-    let one = striker(&mut s, [112., 0.]);
-    step_until(&mut s, |t| t.agents[7].at().is_some());
+    // The baker is struck down off the job. Somebody without any has that work
+    // now, and comes from their house.
+    let one = striker(&mut s, [106., 20.]);
+    run(&mut s, json!({"op":"duty","resident":baker,"on":false}));
+    run(
+        &mut s,
+        json!({"op":"send","resident":baker,"to":{"ground":[100,20]}}),
+    );
+    step_until(&mut s, |t| {
+        (t.agents[7].walk.as_ref()).is_some_and(|w| w.phase == crate::traffic::walk::Phase::Stands)
+    });
     strike(&mut s, &one, crate::harm::Target::Person(baker.clone())).unwrap();
     step_until(&mut s, |t| t.agents[7].fallen.is_some());
     // Neither a stranger nor a place that is taken: nothing changes.
@@ -4500,10 +4507,9 @@ fn work_that_somebody_leaves_goes_to_another_and_everyone_has_theirs_the_next_da
     // The one who lost it has no work, and takes the seat that is free now.
     assert_eq!(job(&s, &miller), (None, None));
     run(&mut s, give(&miller, &crew));
-    step_until(&mut s, |t| {
-        [0, 1].iter().all(|&job| made(t, job).0 == made(t, job).1)
-    });
-    step_until(&mut s, |t| t.status == TrafficStatus::Complete);
+    // All the flour is made, and bread until the fuel here is used up.
+    step_until(&mut s, |t| made(t, 0).0 == made(t, 0).1 && made(t, 1).0 > 0);
+    step_until(&mut s, |t| t.status == TrafficStatus::Shortage);
     // What the seat did before is still on record as the other's.
     let trace = s
         .execute(action(json!({"op":"custody_trace","limit":256})))
@@ -4788,4 +4794,326 @@ fn a_group_without_work_holds_through_a_delivery_and_goes_back_where_it_stood() 
             .zip(&left[1..])
             .all(|(a, b)| a.distance(*b) < 3.)
     );
+}
+
+#[test]
+fn a_repair_stands_by_the_clock_and_a_load_and_an_undo_agree_on_it() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, cmd: Value| s.execute(action(cmd)).map(drop);
+    let digest = |s: &Stream| s.cache.outcome("plan").unwrap();
+    let phase = |t: &crate::traffic::Traffic| t.builds()[0].phase.clone();
+    let broken = |s: &Stream| {
+        let nav = s.navigation().unwrap();
+        (nav.passages.get("watch2-b3")).is_some_and(|site| !site.broken.is_empty())
+    };
+    run(&mut s, json!({"op":"start_work"})).unwrap();
+    run(
+        &mut s,
+        json!({"op":"break","id":"watch2-b3","part":"stakes"}),
+    )
+    .unwrap();
+    let order =
+        json!({"op":"order_work","work":{"kind":"repair","id":"watch2-b3","part":"stakes"}});
+    run(&mut s, order.clone()).unwrap();
+    assert!(run(&mut s, order).is_err(), "ordered twice");
+    for takes_it in [
+        json!({"op":"undo_layout"}),
+        json!({"op":"remove_barrier","id":"watch2-b3"}),
+        json!({"op":"repair","id":"watch2-b3","part":"stakes"}),
+    ] {
+        assert!(run(&mut s, takes_it).is_err());
+    }
+
+    // Off the work half way, it waits. Saved there, it goes on the same.
+    step_until(&mut s, |t| matches!(phase(t), Phase::Runs { .. }));
+    assert!(broken(&s));
+    let worker = s.cache.traffic().unwrap().builds()[0].worker.clone();
+    let duty = |on| json!({"op":"duty","resident":worker,"on":on});
+    run(&mut s, duty(false)).unwrap();
+    run(&mut s, json!({"op":"step","ticks":900})).unwrap();
+    assert!(matches!(
+        phase(s.cache.traffic().unwrap()),
+        Phase::Waits { .. }
+    ));
+    let half = digest(&s);
+    run(&mut s, json!({"op":"save_slot","slot":"half"})).unwrap();
+    let rest = |s: &mut Stream| {
+        run(s, duty(true)).unwrap();
+        step_until(s, |t| matches!(phase(t), Phase::Stands { .. }));
+        assert!(!broken(s));
+        run(s, json!({"op":"step","ticks":600})).unwrap();
+        digest(s)
+    };
+    let end = rest(&mut s);
+    run(&mut s, json!({"op":"load_slot","slot":"half"})).unwrap();
+    assert_eq!(digest(&s), half);
+    assert_eq!(rest(&mut s), end);
+
+    // A part that stood half way through the log stands again in a replay,
+    // and its undo takes it down.
+    run(&mut s, json!({"op":"save_slot","slot":"end"})).unwrap();
+    run(&mut s, json!({"op":"undo_layout"})).unwrap();
+    assert!(broken(&s));
+    let undone = digest(&s);
+    run(&mut s, json!({"op":"load_slot","slot":"end"})).unwrap();
+    assert_eq!(digest(&s), end);
+    run(&mut s, json!({"op":"undo_layout"})).unwrap();
+    assert_eq!(digest(&s), undone);
+}
+
+#[test]
+fn the_last_timber_goes_to_the_older_of_two_repairs() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let mut run = |cmd| s.execute(action(cmd)).map(drop).unwrap();
+    run(json!({"op":"start_work"}));
+    // The store has four, and each takes three of them.
+    for id in ["watch2-b3", "watch2-b4"] {
+        run(json!({"op":"break","id":id,"part":"stakes"}));
+        run(
+            json!({"op":"order_work","work":{"kind":"repair","id":id,"part":"stakes"},
+            "takes":{"goods":[{"good":"timber","units":3}],"ticks":60}}),
+        );
+    }
+    step_until(&mut s, |t| {
+        matches!(t.builds()[0].phase, Phase::Stands { .. })
+    });
+    let t = s.cache.traffic().unwrap();
+    assert_eq!(t.builds()[1].phase, Phase::Gathers);
+}
+
+/// The work of a builder who is struck down goes to somebody else, and a save
+/// made after it ends the same.
+#[test]
+fn work_goes_on_with_another_builder_once_the_first_has_fallen() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    run(&mut s, json!({"op":"start_work"}));
+    run(
+        &mut s,
+        json!({"op":"break","id":"watch2-b3","part":"stakes"}),
+    );
+    run(
+        &mut s,
+        json!({"op":"order_work","work":{"kind":"repair","id":"watch2-b3","part":"stakes"},
+            "takes":{"goods":[],"ticks":1200}}),
+    );
+    let runs = |t: &crate::traffic::Traffic| matches!(t.builds()[0].phase, Phase::Runs { .. });
+    step_until(&mut s, runs);
+    let worker = |s: &mut Stream| s.cache.traffic().unwrap().builds()[0].worker.clone();
+    let first = worker(&mut s).unwrap();
+    let foe = striker(&mut s, [112., 0.]);
+    strike(&mut s, &foe, crate::harm::Target::Person(first.clone())).unwrap();
+    step_until(&mut s, |t| {
+        t.agents[t.seat(&first).unwrap()].fallen.is_some()
+    });
+    run(&mut s, json!({"op":"save_slot","slot":"fell"}));
+    let second = worker(&mut s).expect("somebody else is free");
+    assert_ne!(first, second);
+    let stands = |s: &mut Stream| {
+        step_until(s, |t| matches!(t.builds()[0].phase, Phase::Stands { .. }));
+        let t = s.cache.traffic().unwrap();
+        // They lie there still, and count as out like anybody who fell.
+        assert!(t.agents[t.seat(&first).unwrap()].fallen.is_some());
+        assert!(s.cache.people.get(&first).unwrap().out.is_some());
+        told(s)
+    };
+    let ends = stands(&mut s);
+    run(&mut s, json!({"op":"load_slot","slot":"fell"}));
+    assert_eq!(stands(&mut s), ends);
+}
+
+/// Whoever holds with others when their work is called off stays with them
+/// until they stand down. Whose house is undone while they are out stays
+/// too, on their feet or fallen.
+#[test]
+fn whoever_is_out_for_work_stays_through_a_call_off_and_the_undo_of_their_house() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let who: crate::PersonId = "new1.1".parse().unwrap();
+    let order = json!({"op":"order_work","worker":who,
+        "work":{"kind":"repair","id":"watch2-b3","part":"stakes"},
+        "takes":{"goods":[],"ticks":1200}});
+    let runs = |t: &crate::traffic::Traffic| {
+        matches!(t.builds().last().unwrap().phase, Phase::Runs { .. })
+    };
+    run(&mut s, json!({"op":"start_work"}));
+    run(
+        &mut s,
+        json!({"op":"break","id":"watch2-b3","part":"stakes"}),
+    );
+    run(
+        &mut s,
+        json!({"op":"place_site","id":"new1","role":"house","center":[125.2,6.9],"turn":0.0}),
+    );
+    run(&mut s, order.clone());
+    step_until(&mut s, runs);
+    let group = [who.clone(), striker(&mut s, [112., -6.])];
+    s.execute(group_order(&group, json!({"go":{"ground":[112.,4.]}})))
+        .unwrap();
+    stops(&mut s, &group);
+    run(&mut s, json!({"op":"cancel_work","order":"build#1"}));
+    run(&mut s, json!({"op":"step","ticks":1200}));
+    assert_eq!(s.cache.groups()[0].people.len(), 2);
+    s.execute(group_order(&group, json!("stand_down"))).unwrap();
+    step_until(&mut s, |t| t.seat(&who).is_none());
+
+    run(&mut s, order);
+    step_until(&mut s, runs);
+    run(&mut s, json!({"op":"save_slot","slot":"works"}));
+    let foe = striker(&mut s, [112., 0.]);
+    for falls in [false, true] {
+        if falls {
+            run(&mut s, json!({"op":"load_slot","slot":"works"}));
+            striker(&mut s, [112., 0.]);
+            strike(&mut s, &foe, crate::harm::Target::Person(who.clone())).unwrap();
+            step_until(&mut s, |t| t.agents[t.seat(&who).unwrap()].fallen.is_some());
+        }
+        run(&mut s, json!({"op":"undo_layout"}));
+        let person = s.cache.people.get(&who).expect("in the census");
+        assert!(person.home.is_none() && person.out.is_some());
+        step_until(&mut s, |t| {
+            matches!(t.builds()[1].phase, Phase::Stands { .. })
+        });
+    }
+}
+
+/// Whoever is stopped on open ground is told to go where they are: a builder
+/// on the way to the work, and one on the way home from it.
+#[test]
+fn a_builder_under_way_in_the_open_can_be_stopped_and_sent_on() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    run(&mut s, json!({"op":"start_work"}));
+    run(
+        &mut s,
+        json!({"op":"break","id":"watch2-b3","part":"stakes"}),
+    );
+    run(
+        &mut s,
+        json!({"op":"order_work","work":{"kind":"repair","id":"watch2-b3","part":"stakes"},
+            "takes":{"goods":[],"ticks":1200}}),
+    );
+    let who = s.cache.traffic().unwrap().builds()[0]
+        .worker
+        .clone()
+        .unwrap();
+    let group = [who.clone()];
+    // Within a few metres of the work there is no road.
+    let near = |s: &mut Stream| {
+        step_by(s, |t| {
+            let at = t.agents[t.seat(&who).unwrap()].at();
+            at.is_some_and(|at| (1.0..4.0).contains(&at.xz().distance(t.builds()[0].spot)))
+        });
+        places(s, &group)[0]
+    };
+    let at = near(&mut s);
+    run(&mut s, json!({"op":"duty","resident":who,"on":false}));
+    assert!(stops(&mut s, &group)[0].distance(at) < 1.);
+    run(&mut s, json!({"op":"duty","resident":who,"on":true}));
+    step_until(&mut s, |t| {
+        matches!(t.builds()[0].phase, Phase::Runs { .. })
+    });
+    run(&mut s, json!({"op":"cancel_work","order":"build#1"}));
+    near(&mut s);
+    s.execute(group_order(&group, json!({"go":{"ground":[116.,-3.]}})))
+        .unwrap();
+    let there = stops(&mut s, &group)[0].xz();
+    assert!(there.distance(DVec2::new(116., -3.)) < 1.);
+    s.execute(group_order(&group, json!("stand_down"))).unwrap();
+    let at = near(&mut s);
+    // Called back on the way, they hold where they are.
+    s.execute(group_order(&group, json!("hold"))).unwrap();
+    assert!(stops(&mut s, &group)[0].distance(at) < 1.);
+    s.execute(group_order(&group, json!("stand_down"))).unwrap();
+    let at = near(&mut s);
+    // And by a script that wants them to stay where they are.
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+        "return {{ version = 1, every = 60, tick = function(event, ask, order)
+            local p = ask.person('{who}')
+            if p.doing == 'walking' then order.send('{who}', p.x, p.z) end
+        end }}"
+    )));
+    let stops_at = stops(&mut s, &group)[0];
+    assert!(s.cache.slot.failed().is_none() && s.cache.slot.refused().is_none());
+    assert!(stops_at.distance(at) < 3.);
+}
+
+#[test]
+fn work_that_finds_nobody_free_gets_whoever_is_free_next() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, cmd: Value| s.execute(action(cmd)).map(drop).unwrap();
+    // Few enough are free.
+    for house in 8..12 {
+        run(
+            &mut s,
+            json!({"op":"vacate_site","id":format!("plot{house}")}),
+        );
+    }
+    run(&mut s, json!({"op":"start_work"}));
+    let mut workers = Vec::new();
+    for n in 1..9 {
+        let (id, part) = (format!("watch2-b{n}"), "stakes");
+        run(&mut s, json!({"op":"break","id":id,"part":part}));
+        let work = json!({"kind":"repair","id":id,"part":part});
+        let takes = json!({"goods":[],"ticks":600});
+        let order = json!({"op":"order_work","work":work,"takes":takes});
+        match s.execute(action(order)).unwrap() {
+            Reply::WorkOrdered(taken) => workers.push(taken.worker),
+            _ => panic!("another reply"),
+        }
+        if workers.last() == Some(&None) {
+            break;
+        }
+    }
+    assert_eq!(workers.last(), Some(&None), "more work than people");
+
+    // One of them can not go home, and is as free as the others. One has no
+    // home any more, and is out on the ground like anybody else.
+    let home = |s: &Stream, who: &crate::PersonId| s.cache.person(who).unwrap().home;
+    let cut = workers[0].clone().unwrap();
+    let house = home(&s, &cut).expect("they live here");
+    let mut others = workers.iter().flatten();
+    let lost = others.find(|who| home(&s, who).as_ref() != Some(&house));
+    let lost = lost.expect("somebody from another house").clone();
+    let road = |on: bool| json!({"op":"connect_site","id":house,"connected":on});
+    step_until(&mut s, |t| {
+        let mut theirs = (t.builds().iter()).filter(|b| b.worker.is_some());
+        theirs.all(|b| matches!(b.phase, Phase::Runs { .. }))
+    });
+    run(&mut s, road(false));
+    let gone = home(&s, &lost);
+    run(&mut s, json!({"op":"vacate_site","id":gone}));
+    let out: Vec<_> = (workers.iter().flatten())
+        .filter(|who| home(&s, who).is_none())
+        .cloned()
+        .collect();
+    assert!(out.contains(&lost));
+    step_until(&mut s, |t| {
+        let stands = |b: &crate::traffic::build::Build| matches!(b.phase, Phase::Stands { .. });
+        t.builds().iter().all(stands)
+    });
+    run(&mut s, road(true));
+    step_until(&mut s, |t| {
+        let workers = t.builds().iter().filter_map(|b| b.worker.as_ref());
+        { workers }.all(|who| t.seat(who).is_none() != out.contains(who))
+    });
+    assert!(s.cache.people.get(&lost).unwrap().out.is_some());
 }
