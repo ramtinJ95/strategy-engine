@@ -105,6 +105,17 @@ pub(crate) struct PutAim {
     pub found: bool,
 }
 
+/// What an order to several people would do.
+#[derive(Serialize)]
+pub(crate) struct GroupAim {
+    pub look: crate::traffic::group::GroupOutlook,
+    /// Whether that is for this order, not the last one asked about.
+    pub found: bool,
+    /// Where they were when it was last asked for.
+    #[serde(skip)]
+    from: Vec<Option<DVec3>>,
+}
+
 /// How far someone goes on before the way shown for them is looked up again.
 const MOVED_ON: f64 = 1.;
 
@@ -143,6 +154,7 @@ pub(crate) struct Roads {
     pub width_preview: Option<WidthAim>,
     pub send_preview: Option<SendAim>,
     pub put_preview: Option<PutAim>,
+    pub group_preview: Option<GroupAim>,
     /// Roads that later edits leave as they are.
     pub pinned: BTreeSet<String>,
     /// Buildings a carrier can walk to from each door.
@@ -416,6 +428,7 @@ impl Live {
         self.roads.width_preview = None;
         self.roads.send_preview = None;
         self.roads.put_preview = None;
+        self.roads.group_preview = None;
         self.roads.last_link = None;
         self.roads.last_wall = None;
         self.roads.last_break = None;
@@ -480,7 +493,9 @@ impl Live {
     /// Whether all that is under way is the search for a way someone may be
     /// sent, or for a place to put somebody.
     pub fn seeking(&self) -> bool {
-        let aims = self.roads.send_preview.is_some() || self.roads.put_preview.is_some();
+        let aims = self.roads.send_preview.is_some()
+            || self.roads.put_preview.is_some()
+            || self.roads.group_preview.is_some();
         self.roads.checking && aims && !self.roads.confirming
     }
 
@@ -772,6 +787,11 @@ impl Live {
                 kind: p.landing.kind,
                 at: p.landing.at,
             }
+        } else if let Some(p) = &self.roads.group_preview {
+            Action::PreviewGroup {
+                people: p.look.people.clone(),
+                order: p.look.order.clone(),
+            }
         } else {
             return Ok(());
         };
@@ -779,10 +799,17 @@ impl Live {
             Action::PreviewSend { resident, .. } => self.whereabouts(resident),
             _ => None,
         };
+        let stood = match &action {
+            Action::PreviewGroup { people, .. } => self.all_whereabouts(people),
+            _ => Vec::new(),
+        };
         self.pending = Some(self.cache.request_live(action)?);
         self.roads.checking = true;
         if let Some(aim) = &mut self.roads.send_preview {
             aim.from = from;
+        }
+        if let Some(aim) = &mut self.roads.group_preview {
+            aim.from = stood;
         }
         Ok(())
     }
@@ -835,17 +862,50 @@ impl Live {
         self.check_aim()
     }
 
+    /// Look for what an order to several people would do. What was found last
+    /// stays in view until then.
+    fn aim_group(
+        &mut self,
+        people: Vec<crate::PersonId>,
+        order: crate::traffic::group::GroupOrder,
+    ) -> Result<(), String> {
+        let old = self.roads.group_preview.take();
+        if let Some(aim) = &old
+            && aim.look.people == people
+            && aim.look.order == order
+        {
+            self.roads.group_preview = old;
+            return Ok(());
+        }
+        self.roads.group_preview = Some(GroupAim {
+            look: crate::traffic::group::GroupOutlook {
+                people,
+                order,
+                ways: old.map_or_else(Vec::new, |old| old.look.ways),
+                were_off: Vec::new(),
+                refused: Vec::new(),
+            },
+            found: false,
+            from: Vec::new(),
+        });
+        self.check_aim()
+    }
+
     /// Whom a way is shown for may walk on meanwhile, and a click sends them
     /// from where they are by then. An order or an edit drops the way itself.
     fn follow_aim(&mut self) -> Result<(), String> {
+        if let Some(aim) = self.roads.group_preview.as_ref().filter(|p| p.found) {
+            let now = self.all_whereabouts(&aim.look.people);
+            if moved_on(&aim.from, &now) && !self.preparing() {
+                return self.check_aim();
+            }
+            return Ok(());
+        }
         let Some(aim) = self.roads.send_preview.as_ref().filter(|p| p.found) else {
             return Ok(());
         };
-        let moved = match (aim.from, self.whereabouts(&aim.way.resident)) {
-            (Some(a), Some(b)) => a.distance(b) >= MOVED_ON,
-            (a, b) => a.is_some() != b.is_some(),
-        };
-        if moved && !self.preparing() {
+        let now = self.whereabouts(&aim.way.resident);
+        if moved_on(&[aim.from], &[now]) && !self.preparing() {
             return self.check_aim();
         }
         Ok(())
@@ -854,6 +914,10 @@ impl Live {
     fn whereabouts(&self, who: &crate::people::PersonId) -> Option<DVec3> {
         let t = self.cache.delivery()?;
         t.agents[t.seat(who)?].at()
+    }
+
+    fn all_whereabouts(&self, people: &[crate::people::PersonId]) -> Vec<Option<DVec3>> {
+        people.iter().map(|who| self.whereabouts(who)).collect()
     }
 
     /// The first wall id no road, loaded site or session wall uses, even
@@ -1073,7 +1137,8 @@ impl Live {
                 // An aim is no order: it shows at once, and is gone when dropped.
                 Action::PreviewSite { .. }
                 | Action::PreviewSend { .. }
-                | Action::PreviewPut { .. } => {}
+                | Action::PreviewPut { .. }
+                | Action::PreviewGroup { .. } => {}
                 Action::ClearMotion {} => self.after_hearing.clear(),
                 action => {
                     self.after_hearing.push_back(action);
@@ -1088,6 +1153,7 @@ impl Live {
                     Action::PreviewSite { .. }
                         | Action::PreviewSend { .. }
                         | Action::PreviewPut { .. }
+                        | Action::PreviewGroup { .. }
                         | Action::Step { .. }
                         | Action::ClearMotion {}
                 ))
@@ -1102,6 +1168,7 @@ impl Live {
             Action::PreviewSite { edit } => return self.preview(edit),
             Action::PreviewSend { resident, to } => return self.aim_send(resident, to),
             Action::PreviewPut { kind, at } => return self.aim_put(kind, at),
+            Action::PreviewGroup { people, order } => return self.aim_group(people, order),
             Action::Supply { .. }
             | Action::PlaceSite { .. }
             | Action::RefitSite(_)
@@ -1120,6 +1187,7 @@ impl Live {
             | Action::Break { .. }
             | Action::Duty { .. }
             | Action::Send { .. }
+            | Action::Group { .. }
             | Action::PutPerson { .. } => {
                 let undone = (matches!(action, Action::UndoLayout {}))
                     .then(|| Some(edit_name(&self.cache.edits.last()?.0)));
@@ -1275,6 +1343,14 @@ impl Live {
                 let aim = self.roads.put_preview.as_mut();
                 match aim.filter(|p| (p.landing.kind, p.landing.at) == (landing.kind, landing.at)) {
                     Some(aim) => (aim.landing, aim.found) = (*landing, true),
+                    None => self.error = self.check_aim().err(),
+                }
+                return;
+            }
+            Reply::GroupPreview(look) => {
+                let aim = self.roads.group_preview.as_mut();
+                match aim.filter(|p| p.look.people == look.people && p.look.order == look.order) {
+                    Some(aim) => (aim.look, aim.found) = (*look, true),
                     None => self.error = self.check_aim().err(),
                 }
                 return;
@@ -1451,6 +1527,14 @@ impl Live {
             self.roads.undo_depth = self.cache.edits.len().min(super::LAYOUT_HISTORY);
         }
     }
+}
+
+/// Whether somebody is far enough from where they were, or in or out since.
+fn moved_on(from: &[Option<DVec3>], now: &[Option<DVec3>]) -> bool {
+    from.iter().zip(now).any(|(from, now)| match (from, now) {
+        (Some(a), Some(b)) => a.distance(*b) >= MOVED_ON,
+        (a, b) => a.is_some() != b.is_some(),
+    })
 }
 
 impl crate::motion::Footing for Cache {
