@@ -10,10 +10,21 @@
 
 -- Civil minutes: when each part of the day begins.
 local DAWN, DUSK, NIGHT = 360, 1080, 1320
--- Which houses eat, how many units of what, and every how many ticks. It is
+-- What the houses eat, every how many ticks, and how many units each. A house
+-- with 0 eats nothing; one that is not here eats as the valley has it. It is
 -- settled at dawn.
-local EATS = { "plot4", "plot5", "plot6", "plot7", "plot8", "plot9", "plot10", "plot11", "plot12" }
-local MEAL = { good = "bread", units = 1, ticks = 3600 }
+local MEAL = { good = "bread", ticks = 3600 }
+local EATS = {
+	{ site = "plot4", units = 1 },
+	{ site = "plot5", units = 1 },
+	{ site = "plot6", units = 1 },
+	{ site = "plot7", units = 1 },
+	{ site = "plot8", units = 1 },
+	{ site = "plot9", units = 1 },
+	{ site = "plot10", units = 1 },
+	{ site = "plot11", units = 1 },
+	{ site = "plot12", units = 1 },
+}
 -- Who musters, and where. News older than this many minutes calls nobody.
 local LEVY = { ["plot4.1"] = true, ["plot4.3"] = true, ["plot5.2"] = true }
 local GATE = { x = 134, z = -27, within = 10 }
@@ -139,7 +150,7 @@ return {
 	tick = function(event, ask, order)
 		if event.minute == DAWN then
 			for _, house in EATS do
-				order.set_need(house, MEAL.good, MEAL.units, MEAL.ticks)
+				order.set_need(house.site, MEAL.good, house.units, MEAL.ticks)
 			end
 		end
 		-- The two take turns, for want of steps.
