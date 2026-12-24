@@ -292,7 +292,11 @@ fn edit_name(edit: &Action) -> &'static str {
 
 impl super::saves::Retake for Live {
     fn over(cache: Cache) -> Self {
-        Self::new(cache)
+        let edits = cache.edits.len();
+        let mut live = Self::new(cache);
+        live.roads.undo_depth = edits.min(super::LAYOUT_HISTORY);
+        live.publish_road = edits > 0;
+        live
     }
     fn take(&mut self, action: Action) -> Result<(), String> {
         self.execute(action)?;

@@ -3,8 +3,8 @@
 //! again, so it outlives a change of the rules. What of it is kept is said
 //! beside each struct, see `state`, and from `Cache` on down.
 //!
-//! Still taken again, on a copy of the package beside the running valley, are
-//! the accepted layout edits. What the delivery made of them is state.
+//! The land is not in it. A load opens a copy of the package beside the
+//! running valley, puts the saved town on it, and refuses other land.
 use super::{Action, Area, Cache, storage};
 use crate::{
     Trial,
@@ -60,6 +60,10 @@ struct Header {
     engine: String,
     plan: String,
     seed: u32,
+    /// The ground, water, trees and rocks. None in a save from before it was
+    /// noted, which goes by `plan` alone.
+    #[serde(default)]
+    land: Option<String>,
 }
 
 /// This engine's version and when it was built, in seconds since 1970.
@@ -161,6 +165,7 @@ impl Cache {
             format: Some(FORMAT),
             engine: engine(),
             plan: plan.finish(),
+            land: self.digest.clone(),
             seed: self.land.map_or(recipe.seed, |(relief, _)| relief.seed),
         })
     }
@@ -274,11 +279,16 @@ impl Cache {
                 "This save is from another version of this valley: its land or its roads have changed since".into(),
             );
         }
+        if saved.land.is_some() && here.land.is_some() && saved.land != here.land {
+            return Err("This save cannot be loaded here: the land has changed since".into());
+        }
         let by = saved.engine;
         let damaged = move |e| format!("This save cannot be read here: {e} (written by {by})");
         let state: Value = serde_json::from_slice(&payload).map_err(|e| damaged(e.to_string()))?;
-        let edits: Vec<(Action, Moved)> = (Fields::of(state.clone()))
-            .and_then(|mut all| all.take("edits", None))
+        // A save from before it held the town has the edits that made it.
+        let edits: Option<Vec<(Action, Moved)>> = (state.get("town").is_none())
+            .then(|| Fields::of(state.clone())?.take("edits", None))
+            .transpose()
             .map_err(&damaged)?;
         let scratch = storage::Temporary::new().map_err(|e| e.to_string())?;
         let path = scratch.0.join("regions.sqlite");
@@ -292,11 +302,18 @@ impl Cache {
             cache.scratch = Some(scratch);
             cache.navigation_enabled = true;
             cache.saves = Some(dir);
-            let mut next = S::over(cache);
-            retake(&mut next, edits.iter().map(|(edit, _)| edit))
-                .map_err(|e| format!("This save no longer fits here: {e}"))?;
+            let mut next = if let Some(edits) = edits {
+                let mut next = S::over(cache);
+                retake(&mut next, edits.iter().map(|(edit, _)| edit))
+                    .map_err(|e| format!("This save no longer fits here: {e}"))?;
+                next.as_mut().read_state(state).map_err(&damaged)?;
+                next
+            } else {
+                cache.read_state(state).map_err(&damaged)?;
+                cache.window.plot = cache.window.plot.max(2. * cache.worker.reach);
+                S::over(cache)
+            };
             let cache = next.as_mut();
-            cache.read_state(state).map_err(&damaged)?;
             if cache.slot.check_again(cache.trial_tick()) {
                 cache.rule_changed();
             }

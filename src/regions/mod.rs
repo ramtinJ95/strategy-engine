@@ -1289,6 +1289,8 @@ pub(crate) struct Cache {
     source: (Recipe, Vec<crate::Command>),
     /// The relief and river under the package, when it has a river.
     pub(crate) land: Option<(crate::Relief, crate::Hydrology)>,
+    /// That land with its trees and rocks, by what it is.
+    digest: Option<String>,
     /// Committed session edits in order, taken again by new land, each with
     /// what it changed in the register.
     edits: Vec<(Action, Moved)>,
@@ -1301,16 +1303,16 @@ pub(crate) struct Cache {
     scratch: Option<storage::Temporary>,
 }
 
-// The root of a save. What is made is the land under the package, the layout
-// as its edits were taken again, and the view.
+// The root of a save. What is made is the package, open, and the view.
 state!(over Cache {
     kept: prepared, people, harm, played, parted, environment, sightings, edits,
         slot = Default::default();
-    made: worker, baked, navigation_enabled, patience, saves, stood,
+    held: town by worker;
+    made: baked, navigation_enabled, patience, saves, stood,
         #[cfg(feature = "viewer")] overview, #[cfg(feature = "viewer")] reserved_ids,
         #[cfg(feature = "viewer")] spillway, window, side, revision, focus, pins, wanted,
         published, evicted, discarded, layout, #[cfg(feature = "viewer")] id, source, land,
-        persisted, scratch;
+        digest, persisted, scratch;
     passing: derives, awaited, following, untold, giver, requested;
 });
 
@@ -1432,6 +1434,7 @@ impl Cache {
             },
             source: (header.recipe, header.scene.clone()),
             land: header.land,
+            digest: header.digest.clone(),
             edits: Vec::new(),
             requested: None,
             persisted: store.saved().map_err(|e| e.to_string())?,

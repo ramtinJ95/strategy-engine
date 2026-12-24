@@ -28,11 +28,13 @@ mod bend;
 mod build;
 mod plots;
 pub(super) mod strike;
+mod town;
 mod undo;
 mod valley;
 mod ways;
 pub(in crate::regions) use build::stand;
 use plots::Plots;
+pub(in crate::regions) use town::{Stood, Town};
 pub(in crate::regions) use undo::Undo;
 pub(in crate::regions) use valley::Heard;
 pub(crate) use valley::{Doing, Valley};
@@ -340,20 +342,7 @@ impl Map<'_> {
             self.on_dug(header, &what, Footing::path(path))?;
         }
         let approach = foundation
-            .map(|base| match &path {
-                Some(path) => self.approach(base, path).map(Arc::new),
-                // The steps stand without a path at their foot.
-                None => {
-                    let (door, outside) = line;
-                    let walk = base.walk(door, (outside - door).normalize());
-                    Ok(Arc::new(crate::regions::navigation::Approach {
-                        landing: walk.len() - 1,
-                        walk: walk.into(),
-                        paint: Box::new([]),
-                        base,
-                    }))
-                }
-            })
+            .map(|base| self.approach(base, line, path.as_deref()).map(Arc::new))
             .transpose()?;
         let mut entry = crate::regions::navigation::Entrance::fitted(plan, path, key);
         entry.approach = approach;
@@ -1420,9 +1409,8 @@ fn prepare_layout(
         && report.stranded.is_empty()
     {
         dirty.push(key);
-        let plot = &store.plots[&id];
-        let whole = plot.site().is_some_and(|site| site.broken.is_empty());
-        if !report.closed && whole && plot.baked().is_some() {
+        let plan = store.plots[&id].site().expect("a gate");
+        if (store.stands_as_baked(&id, plan)).map_err(|e| e.to_string())? {
             store.plots.remove(&id);
         }
     } else if stage.preview.is_some() || !matches!(result, Ok(Update::Site { .. })) {

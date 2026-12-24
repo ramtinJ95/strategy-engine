@@ -7,6 +7,8 @@ use super::{Change, Chunk, Key, SIDE, owner, start};
 use crate::{
     Landscape, PlacedSite, Recipe, Relief, Site,
     barrier::seat::Seat,
+    fingerprint::{Canonical, Section},
+    state::{Fields, Saved},
     terrain::{Lattice, Sample},
 };
 use glam::{DVec2, Vec2};
@@ -93,6 +95,9 @@ pub(super) struct Header {
     /// The sites whose race the bake dug: a typed baked fact, never
     /// inferred from plan text or today's kit. Older packages dug none.
     pub races: std::collections::BTreeSet<String>,
+    /// The land under the town by what it is, see `land_digest`. None for a
+    /// bake-only package from before the bake noted it.
+    pub digest: Option<String>,
 }
 
 impl Header {
@@ -557,6 +562,8 @@ fn write_package(
         {
             return Err("settlement exceeds the region site budget".into());
         }
+        tx.execute_batch("CREATE TABLE land(digest TEXT NOT NULL);")?;
+        tx.execute("INSERT INTO land VALUES(?)", [land_digest(&tx)?])?;
         tx.commit()?;
         // A package this build writes is one this build reads.
         Ok(Store::read(db)?.0.db)
@@ -604,6 +611,40 @@ impl Plot {
             Self::Building { site, .. } => Some(site),
             Self::Barrier { site, .. } => Some(site),
             Self::Vacant => None,
+        }
+    }
+
+    /// How far it reaches from its middle.
+    pub(super) fn reach(&self) -> f64 {
+        self.cover().map_or(0., |(at, cover)| {
+            (cover.max - at).max(at - cover.min).max_element()
+        })
+    }
+
+    /// A plan as it stands, over the package's row for it if there is one.
+    pub(super) fn standing(
+        id: &str,
+        site: Site,
+        baked: Option<Key>,
+        foundation: Option<crate::geometry::Foundation>,
+    ) -> Self {
+        if site.defence() {
+            Self::barrier(id, site, baked)
+        } else {
+            Self::building(id, site, baked, foundation)
+        }
+    }
+
+    /// The same plot over this package, and as the kits build it now.
+    pub(super) fn fitted(self, id: &str, baked: Option<Key>) -> Self {
+        match self {
+            Self::Building {
+                site, foundation, ..
+            } => Self::building(id, *site, baked, foundation),
+            Self::Barrier { site, .. } => {
+                Self::barrier(id, std::sync::Arc::unwrap_or_clone(site), baked)
+            }
+            Self::Vacant => Self::Vacant,
         }
     }
 
@@ -666,6 +707,53 @@ impl Plot {
     }
 }
 
+// Its cover and the row it lies over are made, see `Plot::fitted`.
+impl Saved for Plot {
+    fn write(&self) -> std::result::Result<serde_json::Value, String> {
+        let (site, foundation) = match self {
+            Self::Building {
+                site,
+                foundation,
+                baked: _,
+                cover: _,
+            } => (Some((**site).clone()), foundation.clone()),
+            Self::Barrier {
+                site,
+                baked: _,
+                cover: _,
+            } => (Some((**site).clone()), None),
+            Self::Vacant => (None, None),
+        };
+        let mut out = Fields::default();
+        out.put("site", &site)?;
+        out.put("foundation", &foundation)?;
+        Ok(out.done())
+    }
+
+    fn read(from: serde_json::Value) -> std::result::Result<Self, String> {
+        let mut from = Fields::of(from)?;
+        let site: Option<Site> = from.take("site", None)?;
+        let foundation = from.take("foundation", None)?;
+        from.end(&[])?;
+        let (baked, cover) = (None, DVec2::ZERO);
+        let cover = crate::spatial::Bounds::segment(cover, cover);
+        Ok(match site {
+            None => Self::Vacant,
+            Some(site) if site.defence() => Self::Barrier {
+                site: site.into(),
+                baked,
+                cover,
+            },
+            Some(site) => Self::Building {
+                site: site.into(),
+                foundation,
+                baked,
+                cover,
+            },
+        })
+    }
+}
+
 pub(super) struct Store {
     db: Connection,
     pub(super) plots: BTreeMap<String, Plot>,
@@ -680,7 +768,58 @@ pub(super) struct Store {
     floor: f32,
 }
 
+/// What a session made of the package: its plots, the inverse of each edit
+/// that can be undone, and how many edits are in force.
+pub(super) type Edited = (
+    BTreeMap<String, Plot>,
+    std::collections::VecDeque<super::physical::Undo>,
+    usize,
+);
+
 impl Store {
+    /// All that a save holds of this. The rest is the package, open.
+    pub(super) fn edited(&self) -> Edited {
+        let Self {
+            plots,
+            undo,
+            edits,
+            db: _,
+            side: _,
+            halo: _,
+            legacy: _,
+            openings: _,
+            wet: _,
+            floor: _,
+        } = self;
+        (plots.clone(), undo.clone(), *edits)
+    }
+
+    /// Every building and wall piece that the bake put up, as baked.
+    pub(super) fn baked_town(&self) -> Result<BTreeMap<String, Site>> {
+        let mut query = (self.db)
+            .prepare("SELECT id, plan FROM sites WHERE json_extract(plan, '$.prop') IS NULL")?;
+        let mut rows = query.query([])?;
+        let mut town = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let id: String = row.get(0)?;
+            let site = self.baked_site(&id, row.get_ref(1)?.as_str()?)?;
+            town.insert(id, site);
+        }
+        Ok(town)
+    }
+
+    /// Whether the package's own row says just this.
+    pub(super) fn stands_as_baked(&self, id: &str, site: &Site) -> Result<bool> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT plan FROM sites WHERE id=?")?;
+        let row: Option<String> = query.query_row([id], |r| r.get(0)).optional()?;
+        Ok(match row {
+            Some(plan) => self.baked_site(id, &plan)? == *site,
+            None => false,
+        })
+    }
+
     pub fn open(path: &Path) -> Result<(Self, Header)> {
         Self::read(connect(path)?)
     }
@@ -710,6 +849,13 @@ impl Store {
             |row| row.get::<_, i64>(0).map(|n| n == 1),
         )?;
         let races = races(&db)?;
+        let digest = if db.table_exists(None, "land")? {
+            Some(db.query_one("SELECT digest FROM land", [], |row| row.get(0))?)
+        } else if Recipe::bake_only(recipe.side) {
+            None
+        } else {
+            Some(land_digest(&db)?)
+        };
         if !openings && !recipe.walls.is_empty() {
             return Err("this package predates baked openings; bake the recipe again".into());
         }
@@ -778,6 +924,7 @@ impl Store {
             scene,
             land,
             races,
+            digest,
             recipe,
             bounds: [floor, ceiling],
             plot: plot as f32,
@@ -1322,6 +1469,29 @@ impl Store {
         tx.commit()?;
         Ok((revision, touched))
     }
+}
+
+/// What a town stands on and a save does not hold: the ground, its water, and
+/// the trees and rocks. A save of other land is refused.
+fn land_digest(db: &Connection) -> Result<String> {
+    let mut out = Section::new("bake/land");
+    let mut query = db.prepare("SELECT x,z,samples,water FROM terrain ORDER BY x,z")?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        [row.get::<_, i32>(0)?, row.get(1)?].feed(&mut out);
+        out.blob(row.get_ref(2)?.as_blob()?);
+        out.blob(row.get_ref(3)?.as_blob_or_null()?.unwrap_or_default());
+    }
+    let mut query = db.prepare(
+        "SELECT id,plan FROM sites WHERE json_extract(plan, '$.prop') IS NOT NULL
+         ORDER BY id COLLATE BINARY",
+    )?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        row.get_ref(0)?.as_str()?.feed(&mut out);
+        baked_plan(row.get_ref(1)?.as_str()?)?.feed(&mut out);
+    }
+    Ok(out.finish())
 }
 
 /// The races a package dug. A race dug for other wheel or race parameters

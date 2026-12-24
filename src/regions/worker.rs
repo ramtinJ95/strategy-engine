@@ -3,11 +3,11 @@
 //! has its own reply slot so neither can block the other on a full result.
 use super::{
     Change, Chunk, Key, Probe, Reading,
-    physical::{Owners, Prepared, Request, Simulation, Stats},
+    physical::{Owners, Prepared, Request, Simulation, Stats, Stood, Town},
     sight::{Asked, Ground, Watcher},
     storage::{Header, Store},
 };
-use crate::{render::RegionMeshes, sight::Tile};
+use crate::{render::RegionMeshes, sight::Tile, state::Held};
 use glam::{DVec2, DVec3};
 use std::{
     collections::BTreeSet,
@@ -55,6 +55,10 @@ enum Job {
         Option<Arc<super::Navigation>>,
         SyncSender<Saved>,
     ),
+    /// The town with this layout, for a save.
+    Town(Arc<super::Navigation>, SyncSender<Result<Town, String>>),
+    /// A saved town, to stand in place of the package's own.
+    Settle(Box<Town>, SyncSender<Result<Stood, String>>),
     /// What stands in one region, for sight.
     Tile(
         Key,
@@ -124,8 +128,25 @@ pub(super) struct Worker {
     /// The package's road beds and decks as baked. Navigation carries what
     /// play has laid since; a package without one keeps these.
     pub laid: Arc<super::navigation::Laid>,
+    /// How far the widest plot of a loaded town reaches.
+    pub reach: f32,
     #[cfg(test)]
     pub requests: u64,
+}
+
+impl Held for Worker {
+    type State = Town;
+
+    fn fetch(&self) -> Result<Town, String> {
+        let nav = (self.navigation.clone()).ok_or("package has no navigation section")?;
+        self.ask(|tx| Job::Town(nav, tx))
+    }
+
+    fn give_back(&mut self, town: Town) -> Result<(), String> {
+        let (nav, reach) = self.ask(|tx| Job::Settle(Box::new(town), tx))?;
+        (self.navigation, self.reach) = (Some(nav), reach);
+        Ok(())
+    }
 }
 
 // Each region paints the cells it owns from its own ground, so a ribbon or
@@ -277,6 +298,16 @@ impl Worker {
                         Some(Job::Tile(key, nav, revision, reply)) => {
                             let _ = reply.send(sim.tile(&store, &nav, revision, key));
                         }
+                        Some(Job::Town(layout, reply)) => {
+                            let _ = reply.send(Town::of(layout, &store));
+                        }
+                        Some(Job::Settle(town, reply)) => {
+                            let stood = town.stand(&mut sim, &mut store, &header);
+                            if let Ok((nav, _)) = &stood {
+                                sim.laid = nav.laid.clone();
+                            }
+                            let _ = reply.send(stood);
+                        }
                         Some(Job::Tower(id, revision, reply)) => {
                             let _ = reply.send(sim.tower(&store, &id, revision));
                         }
@@ -318,6 +349,7 @@ impl Worker {
             pending: None,
             navigation: None,
             laid: Arc::default(),
+            reach: 0.,
             #[cfg(test)]
             requests: 0,
         };
@@ -326,6 +358,11 @@ impl Worker {
         worker.navigation = navigation.map(Arc::new);
         worker.laid = laid;
         Ok(worker)
+    }
+
+    /// Ask the storage owner, and wait for the answer.
+    fn ask<T>(&self, job: impl FnOnce(SyncSender<Result<T, String>>) -> Job) -> Result<T, String> {
+        Stands(self.jobs.clone()).get(job)
     }
 
     /// Whoever works out what is seen, from the first question on.
