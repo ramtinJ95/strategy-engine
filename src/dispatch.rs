@@ -98,9 +98,21 @@ const VOICES: usize = 4;
 struct Speaker {
     voice: Voice,
     handlers: Vec<&'static CStr>,
+    /// What they took of the steps of this tick.
+    spent: u64,
 }
 
 impl Speaker {
+    fn name(&self) -> String {
+        match self.voice.others() {
+            [] => "the valley's handlers".into(),
+            kinds => {
+                let kinds: Vec<_> = kinds.iter().map(|kind| kind.name()).collect();
+                format!("the voice for {}", kinds.join(" and "))
+            }
+        }
+    }
+
     /// Take a named function for a handler, if it is one.
     fn declare(&mut self, name: &str) -> Result<(), String> {
         let mut known = api::HANDLERS.iter();
@@ -200,6 +212,7 @@ impl Draft {
         let mut own = Speaker {
             voice: Voice::valley(),
             handlers: Vec::new(),
+            spent: 0,
         };
         let mut steps = full();
         vm.entries(0, &mut steps, &mut |_, entry, _| {
@@ -288,6 +301,7 @@ impl Draft {
         let mut speaker = Speaker {
             voice: Voice::of(&kinds)?,
             handlers: Vec::new(),
+            spent: 0,
         };
         handlers.iter().try_for_each(|name| speaker.declare(name))?;
         Ok(speaker)
@@ -377,6 +391,7 @@ impl Draft {
     ) -> Result<Vec<Orders>, String> {
         if first {
             self.news = full();
+            self.speakers.iter_mut().for_each(|s| s.spent = 0);
         }
         if !self.hears(news) {
             return Ok(Vec::new());
@@ -385,7 +400,8 @@ impl Draft {
         let questions: Vec<_> = api::QUESTIONS.iter().map(|h| h.name).collect();
         let orders: Vec<_> = api::ORDERS.iter().map(|h| h.name).collect();
         let mut all: Vec<Orders> = Vec::new();
-        for (voice, speaker) in self.speakers.iter().enumerate() {
+        for voice in 0..self.speakers.len() {
+            let speaker = &self.speakers[voice];
             let asker = Asker::new(valley, &speaker.voice);
             if !speaker.handlers.contains(&handler) || !asker.hears(news) {
                 continue;
@@ -402,7 +418,8 @@ impl Draft {
             let mut refusals = Vec::new();
             let mut copy = None;
             let mut given = Ok(Vec::new());
-            self.vm.call(&ask, &mut self.news, &mut |row, args, left| {
+            let had = self.news.steps;
+            let called = self.vm.call(&ask, &mut self.news, &mut |row, args, left| {
                 let Some(order) = row.checked_sub(api::QUESTIONS.len()) else {
                     let question = &api::QUESTIONS[row];
                     api::charge(left, (question.steps)(args))?;
@@ -429,7 +446,18 @@ impl Draft {
                 } else {
                     vm::Answer::Nil
                 })
-            })?;
+            });
+            if let Err(why) = called {
+                let most = self.speakers.iter().max_by_key(|s| s.spent);
+                let most = most.filter(|s| s.spent > 0 && vm::overran(&why));
+                let before = most.map_or(String::new(), |s| {
+                    format!(" · {} took {} steps of that before", s.name(), s.spent)
+                });
+                return Err(match speaker.voice.others() {
+                    [] => why + &before,
+                    _ => format!("{}: {why}{before}", speaker.name()),
+                });
+            }
             let (taken, after) = match given {
                 Ok(orders) => (orders, copy),
                 Err(why) => {
@@ -443,6 +471,7 @@ impl Draft {
                 after,
                 refused: refusals,
             });
+            self.speakers[voice].spent += had - self.news.steps;
         }
         self.decided = true;
         Ok(all)

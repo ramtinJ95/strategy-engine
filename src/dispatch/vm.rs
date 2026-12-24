@@ -286,6 +286,11 @@ pub(super) struct Budget {
 const MEMORY: &str = "VM memory";
 const STEPS: &str = "step budget";
 
+/// Whether this is the reason of a call that had too few steps left.
+pub(super) fn overran(why: &str) -> bool {
+    why.contains(STEPS) || why.contains(" in one tick")
+}
+
 pub fn version() -> Option<&'static str> {
     lua::luau_version()
 }

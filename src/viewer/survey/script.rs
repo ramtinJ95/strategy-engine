@@ -161,8 +161,8 @@ pub(super) fn label(name: &str) -> &str {
 }
 
 /// What is wrong with a script, in the panel's words.
-fn explain(reason: &str) -> &str {
-    match reason {
+fn explain(reason: &str) -> String {
+    let said = match reason {
         "expected --!strict" => "The first line must be --!strict",
         "step budget" => "Too many steps in one tick · Does a loop never end?",
         "VM memory" => "It needs too much memory",
@@ -172,8 +172,9 @@ fn explain(reason: &str) -> &str {
         }
         "cannot skip the last eligible request" => "It returned 0 with no other job left to take",
         "checker unavailable" => "The script checker is missing or cannot run",
-        other => other,
-    }
+        other => return other.replace("step budget", "too many steps in one tick"),
+    };
+    said.into()
 }
 
 fn unfit_line(unfit: &script::Unfit) -> String {
@@ -324,7 +325,7 @@ impl Survey {
             let note = format!(
                 "{} failed · {} · Crews now follow: {}{}",
                 label(&failed.name),
-                self.with_names(explain(&failed.reason)),
+                self.with_names(&explain(&failed.reason)),
                 self.running_rule(),
                 self.left_off(),
             );
