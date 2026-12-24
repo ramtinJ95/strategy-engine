@@ -10,6 +10,7 @@ mod environment;
 mod fingerprint;
 mod generate;
 mod geometry;
+pub mod harm;
 pub mod journal;
 mod kit;
 mod motion;

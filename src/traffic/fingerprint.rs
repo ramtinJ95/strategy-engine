@@ -4,6 +4,7 @@ use super::{
     State, Stock, Traffic, TrafficStatus, Work,
     control::Detour,
     recall::{Phase as Leaving, Recall},
+    strike::{Strike, Strikes},
     walk::Walk,
 };
 use crate::{
@@ -122,6 +123,28 @@ impl Canonical for &Walk {
     }
 }
 
+impl Canonical for Strikes {
+    fn feed(&self, out: &mut Section) {
+        self.sought.feed(out);
+    }
+}
+
+impl Canonical for &Strike {
+    fn feed(&self, out: &mut Section) {
+        let Strike {
+            target,
+            hit,
+            look,
+            lost,
+            waits: _, // Words for `lost` and `look`.
+        } = self;
+        target.feed(out);
+        hit.map(|h| h.at).feed(out);
+        look.feed(out);
+        lost.feed(out);
+    }
+}
+
 impl Canonical for &Recall {
     fn feed(&self, out: &mut Section) {
         let Recall {
@@ -205,6 +228,7 @@ impl Traffic {
             pool: _,
             workers_last_tick: _,
             task_workers_last_tick: _,
+            strikes,
         } = self;
 
         let mut clock = Section::new("clock");
@@ -235,6 +259,9 @@ impl Traffic {
             called: _,
             person: _,
             kind: _,
+            strike: _,
+            ready: _,
+            fallen: _,
         } in agents
         {
             // Whoever has none is out alone: `loose.v1` tells.
@@ -287,6 +314,17 @@ impl Traffic {
             }
         }
 
+        // Optional: nobody strikes here, and nobody has fallen.
+        let struck = |a: &Agent| a.strike.is_some() || a.fallen.is_some() || a.ready > *tick;
+        if agents.iter().any(struck) {
+            "harm.v1".feed(&mut residents);
+            strikes.feed(&mut residents);
+            for agent in agents {
+                agent.strike.as_deref().feed(&mut residents);
+                agent.ready.feed(&mut residents);
+                agent.fallen.as_deref().map(|f| f.at).feed(&mut residents);
+            }
+        }
         // Optional: nobody was ever ordered with others.
         if agents.iter().any(|a| a.called.is_some()) {
             "group.v1".feed(&mut residents);
@@ -356,6 +394,12 @@ impl Traffic {
 
         let mut deliveries = Section::new("custody");
         custody.feed(&mut deliveries);
+        for loss in self.losses() {
+            "lost.v1".feed(&mut deliveries);
+            loss.tick.feed(&mut deliveries);
+            loss.ticket.feed(&mut deliveries);
+            loss.at.feed(&mut deliveries);
+        }
         // Only where the walkers are somebody.
         let staffed = agents.iter().any(|a| a.person.is_some());
         let people = staffed.then(|| {

@@ -106,7 +106,7 @@ impl Place {
             None => self.name.clone(),
             Some(Sign::Closed) => format!("{} · closed", self.name),
             Some(Sign::Blocked) => format!("{} · blocked", self.name),
-            Some(Sign::Waits(who)) => format!("{} · waits for {who}", self.name),
+            Some(Sign::Waits(who)) => format!("{} · {who}", self.name),
             Some(Sign::Seen { age, .. }) => format!("{} · {age}", self.name),
             Some(Sign::Short(good)) => format!("{} · needs {good}", self.name),
         }
@@ -186,10 +186,10 @@ impl Survey {
         let t = self.live.cache.delivery()?;
         let board = t.supply.as_ref()?;
         let job = super::super::playback::station_at(id, t)?;
-        if let Some(names) =
+        if let Some(missing) =
             super::super::playback::missing_hands(job, t, |id| self.person_name(id))
         {
-            return Some(Sign::Waits(names));
+            return Some(Sign::Waits(missing));
         }
         let item = job.missing(&board.stock);
         item.filter(|_| t.status == TrafficStatus::Shortage)

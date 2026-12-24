@@ -5,6 +5,7 @@
 use super::{Cache, sight::Asked};
 use crate::{
     At, PersonId, Trial,
+    people::Person,
     script::Report,
     sightings::{Account, Book, Glimpse, Moment, Told, rules},
     traffic::walk::{Phase, Place},
@@ -200,9 +201,10 @@ impl Cache {
     }
 
     /// Let time pass: the time of day, the trial if there is one, and what
-    /// people see and tell meanwhile. On each tick with news a rule hears it,
-    /// also what somebody just told, and what it orders comes before anybody
-    /// looks. Stops at a tick whose news a rule still hears.
+    /// people see and tell meanwhile. Blows land first on a tick. Then a rule
+    /// hears its news, also what somebody just told, and what it orders comes
+    /// before anybody looks. Stops at a tick whose news a rule still hears, or
+    /// on which a way to follow somebody is looked for.
     pub(super) fn pass(&mut self, ticks: u32) -> Result<(), String> {
         let goal = self.sightings.now.tick + u64::from(ticks);
         while self.sightings.now.tick < goal {
@@ -215,7 +217,13 @@ impl Cache {
                 Some(trial) => {
                     let before = trial.tick();
                     let result = match trial {
-                        Trial::Traffic(t) => self.slot.advance(t, before + u64::from(ticks)),
+                        Trial::Traffic(t) => {
+                            // A part that can take no more is tried again on
+                            // its own tick.
+                            let goal = before + u64::from(ticks);
+                            let next = self.harm.next(before);
+                            (self.slot).advance(t, next.map_or(goal, |next| next.min(goal)))
+                        }
                         Trial::Solo(_) => {
                             let rule = &mut crate::traffic::Dispatcher::Native;
                             trial.advance(ticks, false, rule).map(drop)
@@ -228,8 +236,8 @@ impl Cache {
             (self.sightings.now).pass(passed.into(), self.environment);
             result?;
             self.sightings.unlooked = true;
-            let told = self.tell()?;
-            self.spread(told)?;
+            self.strikes()?;
+            self.untold = true;
         }
         self.hear_out(self.patience).map(drop)
     }
@@ -252,7 +260,7 @@ impl Cache {
 
     /// Take the look that is due and hear whoever came to tell. No rule is at
     /// the news of a tick now, so the look can read the land.
-    fn tell(&mut self) -> Result<Vec<Report>, String> {
+    pub(super) fn tell(&mut self) -> Result<Vec<Report>, String> {
         if self.sightings.asleep {
             return Ok(Vec::new());
         }
@@ -269,7 +277,10 @@ impl Cache {
                 unreachable!("just awaited")
             };
             for glimpse in glimpses {
-                self.sightings.book.note(glimpse, look.at, self.side);
+                // Whoever fell since has nobody to tell.
+                if !self.people.get(&glimpse.by).is_some_and(Person::fallen) {
+                    self.sightings.book.note(glimpse, look.at, self.side);
+                }
             }
             self.strike();
         }
@@ -329,6 +340,13 @@ impl Cache {
             .into_iter()
             .partition(|(id, _)| out(id));
         self.sightings.book.carried = stay;
+        self.sightings.lost.extend(lost);
+    }
+
+    /// What somebody who fell had not told is told by nobody.
+    pub(super) fn silence(&mut self, who: &PersonId) {
+        let carried = self.sightings.book.carried.remove(who);
+        let lost = carried.map(|account| (who.clone(), account));
         self.sightings.lost.extend(lost);
     }
 

@@ -444,9 +444,10 @@ impl Live {
             || self.roads.width_preview.is_some()
     }
 
-    /// Whether a rule is still at the news of the tick the delivery stands at.
+    /// Whether a rule is still at the news of the tick the delivery stands
+    /// at, or somebody's way is looked for there.
     pub fn hearing(&self) -> bool {
-        self.cache.hearing_for().is_some()
+        self.cache.hearing_for().is_some() || self.cache.follows()
     }
 
     /// Go on from what the rule ordered once it is through, then with what
@@ -908,7 +909,7 @@ impl Live {
 
     fn whereabouts(&self, who: &crate::people::PersonId) -> Option<DVec3> {
         let t = self.cache.delivery()?;
-        t.agents[t.seat(who)?].at()
+        t.body(t.seat(who)?)
     }
 
     fn all_whereabouts(&self, people: &[crate::people::PersonId]) -> Vec<Option<DVec3>> {
@@ -1186,6 +1187,7 @@ impl Live {
             | Action::Break { .. }
             | Action::Duty { .. }
             | Action::Send { .. }
+            | Action::Strike { .. }
             | Action::Group { .. }
             | Action::PutPerson { .. } => {
                 let undone = (matches!(action, Action::UndoLayout {}))
@@ -1204,8 +1206,17 @@ impl Live {
                 self.cache.execute(action, None)?;
                 self.clear_feedback();
             }
-            Action::Step { .. }
-            | Action::Restock { .. }
+            Action::Step { .. } => {
+                let layout = self.cache.layout;
+                self.cache.execute(action, None)?;
+                // Something came down while it played.
+                if self.cache.layout != layout {
+                    self.refresh_layout();
+                    self.publish_road = true;
+                    self.roads.undo_depth = self.cache.edits.len().min(super::LAYOUT_HISTORY);
+                }
+            }
+            Action::Restock { .. }
             | Action::Reorder { .. }
             | Action::RemovePerson { .. }
             | Action::SetNeed { .. } => {
@@ -1797,6 +1808,7 @@ impl Cache {
                 self.window.bounds[0],
             );
         }
+        self.show_harm(frame);
     }
 
     pub(crate) fn on_deck(&self, p: DVec2) -> bool {

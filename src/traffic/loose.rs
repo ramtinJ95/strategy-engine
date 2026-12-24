@@ -15,7 +15,7 @@ use glam::{DVec3, Vec3Swizzles};
 const TOO_MANY: &str = "there are too many people here already";
 
 impl Agent {
-    fn loose(kind: Kind, walk: Walk) -> Self {
+    pub(super) fn loose(kind: Kind, walk: Walk) -> Self {
         Self {
             kind,
             lane: None,
@@ -35,6 +35,9 @@ impl Agent {
             walk: Some(Box::new(walk)),
             called: None,
             person: None,
+            strike: None,
+            ready: 0,
+            fallen: None,
         }
     }
 
@@ -80,12 +83,14 @@ impl Traffic {
     }
 
     /// Everyone on no crew as they are, for the trial after this one, if any
-    /// of them is under way. A walk goes on as it is: the ground they gave
-    /// each other on it is what keeps them from meeting where neither gets
-    /// past.
+    /// of them is under way or struck just now. A walk goes on as it is: the
+    /// ground they gave each other on it is what keeps them from meeting where
+    /// neither gets past.
     pub(crate) fn going_on(&self) -> Option<Vec<Agent>> {
-        let mut loose: Vec<_> = self.agents.iter().filter(|a| a.lane.is_none()).collect();
-        if !loose.iter().any(|a| a.under_way()) {
+        let goes = |a: &&Agent| a.lane.is_none() || a.fallen.is_some();
+        let mut loose: Vec<_> = self.agents.iter().filter(goes).collect();
+        let busy = |a: &&Agent| a.under_way() || a.strikes() || a.ready > self.tick;
+        if !loose.iter().any(busy) {
             return None;
         }
         let asked = |a: &Agent| a.walk.as_ref().map(|w| w.asked);
@@ -94,6 +99,14 @@ impl Traffic {
         for walk in walkers.iter_mut().filter_map(|a| a.walk.as_mut()) {
             // The clock starts anew. By seat they go in the same order.
             (walk.asked, walk.waits_for) = (0, None);
+        }
+        for a in &mut walkers {
+            // Whoever fell on a crew is on none after it.
+            (a.lane, a.task, a.release) = (None, None, 0);
+            a.ready = a.ready.saturating_sub(self.tick);
+            if let Some(strike) = &mut a.strike {
+                strike.look = 0;
+            }
         }
         Some(walkers)
     }
@@ -142,6 +155,11 @@ impl Traffic {
     /// Where someone on no crew is by now, for the trial after this one.
     pub(crate) fn out(&self, person: &PersonId) -> Option<Out> {
         let a = &self.agents[self.seat(person)?];
+        let called = a.called.as_deref().cloned();
+        if let Some(fallen) = &a.fallen {
+            let at = Out::at(End::Here(fallen.at.xz()));
+            return Some(Out { called, ..at });
+        }
         let walk = a.walk.as_deref().filter(|_| a.lane.is_none())?;
         let stands = walk.phase == Phase::Stands;
         let at = match walk.phase {
@@ -150,7 +168,6 @@ impl Traffic {
             _ => End::Here(walk.position.expect("out on the ground").xz()),
         };
         let to = (walk.to.clone()).filter(|_| !stands || walk.barred);
-        let called = a.called.as_deref().cloned();
         Some(Out { at, to, called })
     }
 
@@ -177,7 +194,7 @@ impl Traffic {
     }
 
     /// The list of people has changed its length.
-    fn recount(&mut self) {
+    pub(super) fn recount(&mut self) {
         let n = self.agents.len();
         self.districts.resize(n);
         if let Some(custody) = &mut self.custody {
@@ -189,6 +206,9 @@ impl Traffic {
 
     /// Where someone is seen, with their crew or on their own.
     pub(super) fn stands(&self, a: &Agent, member: Member<'_>) -> Option<Stand> {
+        if let Some(fallen) = &a.fallen {
+            return Some(fallen.stand());
+        }
         match a.lane {
             Some(lane) => self.lanes[lane].stands(a, member),
             None => a.alone()?.stand(),

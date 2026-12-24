@@ -362,7 +362,19 @@ impl Traffic {
         kept
     }
 
+    /// Refuse to build on ground that somebody walks over, stands or lies on.
     pub(crate) fn check_retained_paths(&self, area: crate::spatial::Rect) -> Result<(), String> {
+        use glam::Vec3Swizzles;
+        let under = area.expanded(crate::routes::PATH_RADIUS);
+        let lies = |a: &Agent| (a.fallen.as_ref()).is_some_and(|f| under.contains(f.at.xz()));
+        if let Some((id, a)) = (self.agents.iter().enumerate()).find(|(_, a)| lies(a)) {
+            return Err(format!("{} lies there", a.who(id)));
+        }
+        self.check_ways(area)
+    }
+
+    /// The same for what may come to lie on whoever fell.
+    pub(crate) fn check_ways(&self, area: crate::spatial::Rect) -> Result<(), String> {
         let keep_clear = area.expanded(crate::routes::PATH_RADIUS);
         match self.retained_carrier(|a, b| keep_clear.cuts(a, b)) {
             Some(id) => Err(self.needs_ground(id)),
@@ -388,6 +400,10 @@ impl Traffic {
         use glam::Vec3Swizzles;
         let under = area.expanded(crate::routes::PATH_RADIUS);
         for (i, member, a) in self.members() {
+            // Nobody waits for good on whoever lies there.
+            if a.fallen.is_some() {
+                continue;
+            }
             let Some(stand) = self.stands(a, member) else {
                 continue;
             };
