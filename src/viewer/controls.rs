@@ -123,10 +123,12 @@ pub enum Control {
     /// End an order for work. What came for it is lost.
     CancelWork { order: String },
     /// Save the live valley under a slot name, over what the slot held:
-    /// its layout edits, delivery, stock and clock. The plan is not written.
+    /// its layout edits, delivery, stock, rule and clock. The plan is not
+    /// written.
     Save { slot: String },
-    /// Put back a valley saved on this plan, paused. It is built beside the
-    /// running one, which stays as it is if the save cannot be taken.
+    /// Put back a valley saved on this plan, paused, with the rule it had. It
+    /// is built beside the running one, which stays as it is if the save
+    /// cannot be taken.
     Load { slot: String },
     /// Leave the valley that is played, and what was not saved of it, for a
     /// new game on a published revision, or on the valley that comes with

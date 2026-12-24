@@ -11,9 +11,11 @@ use crate::harm::{Blow, Condition, Outcome, Target};
 use crate::people::{People, PersonId};
 use crate::regions::{Action, Valley};
 use crate::sightings::{Moment, Sighting};
+use crate::state::Saved;
 use crate::traffic::{Dispatcher, Reason, Traffic, Tryout, group::NEXT_REASON};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// The scripts that come with the game, by name.
 pub(crate) const LIBRARY: [(&str, &str); 8] = [
@@ -315,23 +317,176 @@ pub enum Task {
 /// The refusals a delivery keeps.
 const REFUSALS: usize = 16;
 
-/// The rule in force on a session, and the one it falls back to.
+/// A script as a save holds it. The built-in rule has none.
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
+pub struct Text {
+    /// These as in `Rule`.
+    pub name: String,
+    pub identity: String,
+    /// The version of the API it is written for.
+    pub api: u32,
+    pub source: String,
+    /// Whether it had shown that it works.
+    pub decided: bool,
+}
+
+crate::state::state!(Text { kept: name, identity, api, source, decided; then: Text::whole; });
+
+/// Whether a script written for this version of the API is one here.
+pub(crate) fn same_api(written: u32) -> Result<(), String> {
+    let here = api_version().ok_or(NO_SCRIPTS)?;
+    (written == here).then_some(()).ok_or_else(|| {
+        format!("written for version {written} of the rules, and this is version {here}")
+    })
+}
+
+impl Text {
+    fn whole(&mut self) -> Result<(), String> {
+        let same = identity(&self.source) == self.identity;
+        (same.then_some(())).ok_or_else(|| "is not the text it was saved with".into())
+    }
+
+    /// The rule it is here, without the strict checker's pass.
+    fn prepare(&self) -> Result<Dispatcher, String> {
+        same_api(self.api)?;
+        #[cfg(feature = "luau-dispatch")]
+        return crate::dispatch::Draft::saved(self.name.clone(), self.source.clone(), self.decided)
+            .map(|draft| Dispatcher::Luau(Box::new(draft)));
+        #[cfg(not(feature = "luau-dispatch"))]
+        Err(NO_SCRIPTS.into())
+    }
+}
+
+/// The last script that failed in play. It is not in force any more, so its
+/// text is kept here for whoever wants to put it right.
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
+pub struct Failed {
+    #[serde(flatten)]
+    pub failure: Failure,
+    pub text: Text,
+}
+
+crate::state::state!(Failed { kept: failure, text; });
+
+/// A script that a load found in a save and this engine refused. It is not in
+/// force, and only applying it puts it back. Until another rule is applied it
+/// stays, also in the next saves, so that its text is not lost.
+#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
+pub struct Unfit {
+    #[serde(flatten)]
+    pub text: Text,
+    /// Whether it was the rule in force, which the built-in one then took over
+    /// from. If not, it was the one before that.
+    pub in_force: bool,
+    /// Why, as the last load found it. None if it would run here now.
+    pub reason: Option<String>,
+}
+
+crate::state::state!(Unfit { kept: text, in_force, reason; });
+
+/// The rule in force on a session, and the one it falls back to. A save has
+/// the `Text` of both.
 #[derive(Default)]
-pub(crate) struct Slot {
-    rule: Dispatcher,
+pub(crate) struct Slot<R = Dispatcher> {
+    rule: R,
     /// The last rule before it that made a decision or heard news.
-    before: Dispatcher,
+    before: R,
     /// The delivery's tick when `rule` took over.
     since: Option<u64>,
-    /// The last failure, until another rule is applied or a delivery starts.
-    failed: Option<Failure>,
+    /// Until another rule is applied or a delivery starts.
+    failed: Option<Failed>,
     /// The last orders of this script that were refused.
     refused: Option<Refused>,
+    /// What loads refused: the rule in force, the one before it, or both.
+    unfit: Vec<Unfit>,
+    /// Whether the last of them was the rule that the save had in force. A
+    /// load sees to it in `check_again`.
+    lost: bool,
+}
+
+crate::state::state!(Slot<Option<Text>> {
+    kept: rule, before, since, failed, refused, unfit = Vec::new();
+    passing: lost;
+});
+
+impl Saved for Slot {
+    fn write(&self) -> Result<Value, String> {
+        Slot {
+            rule: self.rule.text(),
+            before: self.before.text(),
+            since: self.since,
+            failed: self.failed.clone(),
+            refused: self.refused.clone(),
+            unfit: self.unfit.clone(),
+            lost: self.lost,
+        }
+        .write()
+    }
+
+    /// A script that is none here is no damage: see `unfit`. `check_again`
+    /// comes before any of them runs.
+    fn read(from: Value) -> Result<Self, String> {
+        let kept = Slot::<Option<Text>>::read(from)?;
+        let mut slot = Self {
+            since: kept.since,
+            failed: kept.failed,
+            refused: kept.refused,
+            unfit: kept.unfit,
+            ..Self::default()
+        };
+        for (text, in_force) in [(kept.rule, true), (kept.before, false)] {
+            let Some(text) = text else { continue };
+            match text.prepare() {
+                Err(why) => slot.leave_out(text, in_force, why),
+                Ok(rule) if in_force => slot.rule = rule,
+                Ok(rule) => slot.before = rule,
+            }
+        }
+        Ok(slot)
+    }
 }
 
 impl Slot {
-    pub fn built_in(&self) -> bool {
-        self.rule.built_in()
+    /// Hold the scripts of a save to the strict checker, on any thread, as
+    /// when they were applied, and try again what an earlier load refused.
+    /// Whether the rule that was in force is refused only now: the built-in
+    /// one takes over at this tick.
+    pub fn check_again(&mut self, now: Option<u64>) -> bool {
+        for unfit in &mut self.unfit {
+            let rule = unfit.text.prepare();
+            unfit.reason = rule.and_then(|rule| rule.check_again()).err();
+        }
+        if let Err(why) = self.rule.check_again() {
+            let text = self.rule.text().expect("a script");
+            self.leave_out(text, true, why);
+        }
+        if let Err(why) = self.before.check_again() {
+            let text = self.before.text().expect("a script");
+            self.leave_out(text, false, why);
+        }
+        let lost = std::mem::take(&mut self.lost);
+        if lost {
+            (self.since, self.refused) = (now, None);
+        }
+        lost
+    }
+
+    fn leave_out(&mut self, text: Text, in_force: bool, reason: String) {
+        if in_force {
+            self.rule = Dispatcher::Native;
+            self.lost = true;
+        } else {
+            self.before = Dispatcher::Native;
+        }
+        self.unfit.push(Unfit {
+            text,
+            in_force,
+            reason: Some(reason),
+        });
+    }
+
+    pub fn unfit(&self) -> &[Unfit] {
+        &self.unfit
     }
 
     /// Whether the rule wants to hear any news.
@@ -349,7 +504,7 @@ impl Slot {
     }
 
     #[cfg(any(test, feature = "viewer"))]
-    pub fn failed(&self) -> Option<&Failure> {
+    pub fn failed(&self) -> Option<&Failed> {
         self.failed.as_ref()
     }
 
@@ -361,6 +516,7 @@ impl Slot {
     /// Put a rule in force. Whether it is another than the one that was.
     pub fn apply(&mut self, rule: Dispatcher, now: Option<u64>) -> bool {
         self.failed = None;
+        self.unfit.clear();
         if rule.source() == self.rule.source() {
             return false;
         }
@@ -381,6 +537,8 @@ impl Slot {
             since: self.since,
             failed: self.failed.clone(),
             refused: self.refused.clone(),
+            unfit: self.unfit.clone(),
+            lost: self.lost,
         })
     }
 
@@ -400,8 +558,7 @@ impl Slot {
         self.refused = None;
         let Some(board) = &t.supply else { return };
         for failure in &board.rule_failures {
-            self.rule = std::mem::take(&mut self.before);
-            self.failed = Some(failure.clone());
+            self.put_out(failure.clone());
         }
         if board.scripted {
             self.rule.mark_decided();
@@ -495,13 +652,19 @@ impl Slot {
             tick,
             reason: reason.into(),
         };
-        self.rule = std::mem::take(&mut self.before);
+        self.put_out(failure.clone());
         self.since = Some(t.tick);
         self.refused = None;
         let board = t.supply.as_mut().expect("a rule only runs on a supply");
-        board.rule_failures.push(failure.clone());
-        self.failed = Some(failure);
+        board.rule_failures.push(failure);
         Ok(())
+    }
+
+    /// The rule before takes over from the script that failed.
+    fn put_out(&mut self, failure: Failure) {
+        let rule = std::mem::replace(&mut self.rule, std::mem::take(&mut self.before));
+        let text = rule.text().expect("a script");
+        self.failed = Some(Failed { failure, text });
     }
 }
 
@@ -643,6 +806,29 @@ impl Dispatcher {
         }
     }
 
+    /// What a save holds of it.
+    fn text(&self) -> Option<Text> {
+        match self {
+            Self::Native => None,
+            #[cfg(feature = "luau-dispatch")]
+            Self::Luau(draft) => Some(Text {
+                name: draft.name.clone(),
+                identity: identity(draft.source()),
+                api: crate::dispatch::API,
+                source: draft.source().into(),
+                decided: draft.decided,
+            }),
+        }
+    }
+
+    fn check_again(&self) -> Result<(), String> {
+        match self {
+            Self::Native => Ok(()),
+            #[cfg(feature = "luau-dispatch")]
+            Self::Luau(draft) => draft.check_again(),
+        }
+    }
+
     /// The same rule for another thread or session. Its text was checked.
     fn again(&self) -> Result<Self, String> {
         match self {
@@ -663,9 +849,8 @@ impl Dispatcher {
             #[cfg(feature = "luau-dispatch")]
             Self::Luau(draft) => {
                 let source = draft.source();
-                let named = LIBRARY.iter().find(|s| s.1 == source);
                 Rule {
-                    name: named.map_or("edited", |s| s.0).into(),
+                    name: draft.name.clone(),
                     source: Some(source.into()),
                     identity: Some(identity(source)),
                     tick,

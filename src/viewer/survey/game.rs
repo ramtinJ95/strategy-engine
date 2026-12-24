@@ -67,7 +67,7 @@ impl Game {
         live.take(Action::Step { ticks: 1 })?;
         // Like a script that is applied, one that fails at once is refused.
         if let Some(failed) = live.cache.rule_failed() {
-            return Err(format!("its script failed: {}", failed.reason));
+            return Err(format!("its script failed: {}", failed.failure.reason));
         }
         Ok(Self {
             live,
@@ -167,6 +167,10 @@ impl Survey {
     /// Where the rule in force came from, in the panel's words.
     pub(super) fn rule_origin(&self) -> Option<String> {
         let began = self.began.as_ref()?;
+        // The save had another, which is said beside it.
+        if self.live.cache.rules_unfit().iter().any(|u| u.in_force) {
+            return None;
+        }
         let rule = self.rule_name(&began.rule, began.identity.as_deref());
         Some(match (&began.from, self.on_first_rule()) {
             (Origin::Revision(name), true) => format!("The rule that {name} starts on"),
