@@ -1780,7 +1780,7 @@ return {
   and where from, is nothing the valley was told.
 - **Orders** are the player's commands and go into the same log. The orders
   given on one event are taken together or not at all, and hold from the next
-  tick. `duty` takes someone off the job or puts them back, and `send` sends
+  tick. What is heard later on the same tick finds them given already. `duty` takes someone off the job or puts them back, and `send` sends
   whoever is off it. While a rule thinks, the clock stands and the view goes
   on; from half a second the clock says so. What the player orders meanwhile
   comes after the rule's orders, so it wins. A notice says whom a script took
