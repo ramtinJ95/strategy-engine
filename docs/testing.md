@@ -1016,6 +1016,40 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-harm.jsonl > target/harm
 jq -c 'select(.png_base64) | [.traffic.tick, .valley.harm, [.traffic.agents[]? | select(.fallen) | .person]]' target/harm.jsonl
 ```
 
+### Give several people one order in the streamed valley
+
+Drag a box over the ground to choose everyone in it, also those indoors.
+Shift-click adds or drops one, and Shift-drag adds a box. Their card has
+**Send**, **Hold** and **Stand down**, and lists the work each left and what
+waits for it. Before the click, every way is drawn with the spot at its end.
+A hollow mark over someone means on the way, a filled one that they hold, and a
+red one that no way leads on. If one of them cannot follow an order, nobody
+does, and the list gives each who cannot the reason. Standing down puts everyone back to
+their work, or to where they stood; Undo covers the layout, not this. Whoever is
+ordered alone leaves the group. So does a crew when its delivery ends or another
+starts, and a notice names them. Whoever falls stays on the list as fallen and
+follows no order: Shift-click them out of the choice and the others do. An order
+to a group ends what any of them strikes, and nobody who strikes asks one of a
+group to make room.
+
+```json
+{"op":"control","control":"choose_people","people":["plot12.1","plot5.1"]}
+{"op":"control","control":"aim_group","people":["plot12.1","plot5.1"],"order":{"go":{"ground":[128,-36]}}}
+{"op":"control","control":"group","people":["plot12.1","plot5.1"],"order":"hold"}
+{"op":"control","control":"group","people":["plot12.1","plot5.1"],"order":"stand_down"}
+{"op":"control","control":"read_parted"}
+```
+
+Once settled, `roads.group_preview.look` holds the `ways` or everyone who is
+`refused`. Every reply has the `chosen`, the `groups`, who was `refused` last,
+and `parted_unread` until the notice of who left is read. In a
+`--regions --navigation` session, send `group`, `preview_group` and `groups`.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-group.jsonl > target/group.jsonl
+jq -c '.groups[]? | [.group, (.people[] | [.resident, .doing, .site, .waits])]' target/group.jsonl | uniq
+```
+
 ### Find who lives and works in the streamed valley
 
 Everyone has an id for good, such as `plot4.2`: the second person registered

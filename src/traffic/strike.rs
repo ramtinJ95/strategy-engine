@@ -443,13 +443,19 @@ impl Traffic {
     }
 
     /// Somebody who fell in an earlier delivery lies where they did.
-    pub(crate) fn lay(&mut self, id: PersonId, kind: crate::Kind, fallen: Fallen) {
+    pub(crate) fn lay(
+        &mut self,
+        (id, kind): (PersonId, crate::Kind),
+        fallen: Fallen,
+        called: Option<super::group::Called>,
+    ) {
         let at = fallen.at;
         let end = End::Here(at.xz());
         let mut a = Agent::loose(kind, Walk::standing(at, end, self.tick));
         a.walk = None;
         a.fallen = Some(Box::new(fallen));
         a.person = Some(id);
+        a.called = called.map(Box::new);
         self.agents.push(a);
         self.recount();
     }
@@ -486,7 +492,7 @@ impl Traffic {
     }
 
     /// Those of them who make room for somebody who strikes this: all but the
-    /// target and whoever has theirs in reach.
+    /// target, whoever has theirs in reach, and a group, which holds there.
     pub(crate) fn idle_in(
         &self,
         area: crate::spatial::Rect,
@@ -498,7 +504,10 @@ impl Traffic {
             let struck = matches!(target, Target::Person(who) if a.person.as_ref() == Some(who));
             let aim = |s: &Strike| self.aim(&s.target, s.hit);
             let strikes = a.strike.as_deref().and_then(aim);
-            id == seat || struck || strikes.is_some_and(|at| self.in_reach(id, at))
+            id == seat
+                || struck
+                || a.called.is_some()
+                || strikes.is_some_and(|at| self.in_reach(id, at))
         };
         let mut idle = self.stand_under(area);
         idle.retain(|(id, _)| !stays(*id));

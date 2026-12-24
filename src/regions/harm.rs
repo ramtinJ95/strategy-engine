@@ -278,8 +278,10 @@ impl Cache {
         let t = self.struck_in().expect("a delivery with blows");
         t.fall(seat);
         t.hold_all(|target| matches!(target, Target::Person(p) if p == who));
-        let fallen = t.agents[seat].fallen.as_deref().expect("they fell").clone();
-        self.people.lay(who, &fallen);
+        let a = &t.agents[seat];
+        let fallen = a.fallen.as_deref().expect("they fell").clone();
+        let called = a.called.as_deref().cloned();
+        self.people.lay(who, &fallen, called);
         self.silence(who);
         Some((left, Outcome::Falls))
     }

@@ -274,7 +274,7 @@ fn seat_again(map: &mut Map, t: &mut Traffic, people: &People) -> Result<(), Str
         .try_for_each(|(person, kind, out)| {
             map.cost.visits = 0;
             if let Some(fallen) = people.get(person).and_then(|p| p.lies.as_deref()) {
-                t.lay(person.clone(), kind, fallen.clone());
+                t.lay((person.clone(), kind), fallen.clone(), out.called.clone());
                 return Ok(());
             }
             t.seat_again((person.clone(), kind), out, map)

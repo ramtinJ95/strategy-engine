@@ -9,7 +9,7 @@ use crate::{
     generate::Stream,
     harm::Condition,
     motion::End,
-    traffic::{strike::Fallen, walk::Place},
+    traffic::{group::Called, strike::Fallen, walk::Place},
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
@@ -197,9 +197,20 @@ pub(crate) struct Out {
     pub at: End,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Place>,
+    /// The group they are of, if they were ordered with others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called: Option<Called>,
 }
 
 impl Out {
+    pub(crate) fn at(at: End) -> Self {
+        Self {
+            at,
+            to: None,
+            called: None,
+        }
+    }
+
     pub(crate) fn point(&self) -> DVec2 {
         match self.at {
             End::Beside { side: at, .. } | End::At(at) | End::Here(at) => at,
@@ -313,7 +324,7 @@ impl People {
             })
             .find(|id| !self.0.contains_key(id))
             .expect("fewer people than numbers");
-        self.register(&id, seed).out = Some(Out { at, to: None });
+        self.register(&id, seed).out = Some(Out::at(at));
         id
     }
 
@@ -347,11 +358,11 @@ impl People {
     }
 
     /// They lie there from now on, whatever is delivered.
-    pub(crate) fn lay(&mut self, id: &PersonId, fallen: &Fallen) {
+    pub(crate) fn lay(&mut self, id: &PersonId, fallen: &Fallen, called: Option<Called>) {
         let person = self.0.get_mut(id).expect("someone here");
         person.out = Some(Out {
-            at: End::Here(fallen.at.xz()),
-            to: None,
+            called,
+            ..Out::at(End::Here(fallen.at.xz()))
         });
         person.lies = Some(Box::new(fallen.clone()));
     }
@@ -645,7 +656,7 @@ impl Canonical for People {
             "kind.v1".feed(out);
             id.feed(out);
             kind.feed(out);
-            if let Some(Out { at, to }) = on {
+            if let Some(Out { at, to, called }) = on {
                 at.feed(out);
                 match to {
                     None => 0u8.feed(out),
@@ -657,6 +668,10 @@ impl Canonical for People {
                         2u8.feed(out);
                         at.feed(out);
                     }
+                }
+                if let Some(called) = called {
+                    "group.v1".feed(out);
+                    called.feed(out);
                 }
             }
         }

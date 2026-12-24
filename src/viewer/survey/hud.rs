@@ -165,10 +165,19 @@ impl Survey {
                 format!("{site} waits for")
             }
         };
-        let waits = t.unstaffed().map(|(order, units, off)| {
+        // The notice of a group says what waits for its people, but not
+        // that nobody can bring one of them back.
+        let alone = |seat: &usize| {
+            let a = &t.agents[*seat];
+            a.called.is_none() || a.fallen.is_some()
+        };
+        let waits = t
+            .unstaffed()
+            .filter(|(.., off)| off.is_empty() || off.iter().any(alone));
+        let waits = waits.map(|(order, units, off)| {
             let from = self.site_name(&order.from);
             for seat in off {
-                if let Some(who) = t.agents[seat].person.clone() {
+                if let Some(who) = t.agents[seat].person.clone().filter(|_| alone(&seat)) {
                     missing.push((lacks(from.clone(), seat), self.carrier_name(seat), who));
                 }
             }
@@ -176,7 +185,8 @@ impl Survey {
         });
         for job in t.supply.iter().flat_map(|b| &b.production) {
             for seat in t.waits_for(job) {
-                if let Some(who) = t.agents[seat].person.clone().filter(|_| t.agents[seat].off) {
+                let a = &t.agents[seat];
+                if let Some(who) = (a.person.clone()).filter(|_| a.off && alone(&seat)) {
                     let site = self.site_name(&job.process.site);
                     missing.push((lacks(site, seat), self.carrier_name(seat), who));
                 }

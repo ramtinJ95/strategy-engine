@@ -51,6 +51,11 @@ fn fingerprint_tracks_each_delivery_field() {
             task ["work"] => *v = Some(Assignment::new(0)),
             off ["residents"] => *v = true,
             recall ["residents"] => *v = Some(crate::traffic::recall::Recall::new(crate::traffic::recall::Phase::Home)),
+            called ["residents"] => *v = Some(Box::new(crate::traffic::group::Called {
+                group: 1,
+                left: None,
+                was_off: false,
+            })),
             ; skip tail, walk, person, strike, fallen
         }),
     );

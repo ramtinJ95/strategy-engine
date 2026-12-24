@@ -10,7 +10,7 @@ The valley can already be read, shaped, lit, rained on, breached, saved and give
 | **Built. The valley so far** | **11 done** | A streamed, editable river town that reads with roofs on, by day, by lamplight and in rain, and breaks by its supports |
 | **A1. People with day jobs** | **0 of 4 done** | Persons with a home and a workplace, whose absence stops work and whose needs use up goods |
 | **A2. Work that changes the valley** | **0 of 2 done** | Roles and goods as data; building and repair that take goods and labour |
-| **A3. Bodies off the road** | **0 of 4 done** | Any kind of actor on open ground, able to harm actors and parts, ordered as a group |
+| **A3. Bodies off the road** | **1 of 4 done** | Any kind of actor on open ground, able to harm actors and parts, ordered as a group |
 | **A4. Knowing** | **1 of 2 done** | Sight through the real world, and sightings that carry the tick they were seen and the tick they were reported |
 | **A5. Rules in Luau, and saves that survive them** | **1 of 4 done** | Events, queries and commands for scripts; saves that load after a rule changes |
 | **Finish. After the first siege day** | **Deferred** | Painted atlases, HDR, falls and foam, a gorge, planting tools, rain sound |
@@ -67,8 +67,7 @@ A new part may use stand-in looks until the day runs. A second kind of actor can
   - *In progress.* A kind is a kit entry: a body, a gait, and whether it can carry, work, see or have a house. In the default valley a second kind is put on the ground, picked, sent and removed beside the carriers, takes its own way over open ground, stays out through deliveries and saves, and is refused what it cannot do. Scripts read each person's kind, and the second kind strikes (see Harm).
 - [ ] **Harm:** Actors and parts have a condition. A strike is a typed event from an actor to an actor or to a part. A part that fails breaks by the same support rules as `break`. An actor that falls leaves the job, and the load stays where it fell, on record.
   - *In progress.* In the default valley the player orders someone of the second kind to strike a person or a part of a wall, a building or a prop that they can reach. Several strike one target, the rest wait for room, and whoever is struck is followed. A hit part shows it and then breaks as by `break`; whoever falls leaves the job and lies there beside their load, through saves and the next delivery. Missing: nobody gets near enough to the leaves of a gate, nobody takes over the work or the load of the fallen, nothing heals or is repaired, and scripts can ask who is hurt but cannot give or hear a strike.
-- [ ] **Group orders:** Select several people and give one order (go, hold, stand down). Reject an invalid order before anyone's work changes. Show who left which job.
-  - *Not started.* `Duty` and `Send` take one carrier.
+- [x] **Group orders:** Select several people and give one order (go, hold, stand down). Reject an invalid order before anyone's work changes. Show who left which job. Done (#420): in the default valley a dragged box, Shift-click or a typed command chooses people, and one order sends, holds or stands down all of them or nobody, naming who cannot follow it. The list shows the work each left and what waits for it. Six called from the mill, the bakery and the Store hold by the gate, and go back to the same jobs.
 
 **Exit check:** Send a group of the second kind from the trees to the palisade. The group crosses open ground, breaks a part, passes the breach and meets a group that was ordered to hold the gate. Routes, shelter and light follow the breach as they do for `break`.
 

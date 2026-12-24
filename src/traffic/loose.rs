@@ -33,6 +33,7 @@ impl Agent {
             off: true,
             recall: None,
             walk: Some(Box::new(walk)),
+            called: None,
             person: None,
             strike: None,
             ready: 0,
@@ -73,10 +74,7 @@ impl Traffic {
         if self.agents.len() == super::MAX_AGENTS {
             return Err(TOO_MANY.into());
         }
-        let spot = Out {
-            at: end.clone(),
-            to: None,
-        };
+        let spot = Out::at(end.clone());
         let at = ways.ground(spot.point())?;
         let walk = Walk::standing(at, end, self.tick);
         self.agents.push(Agent::loose(kind, walk));
@@ -139,6 +137,7 @@ impl Traffic {
         };
         self.seat_at(kind, end, ways)?;
         self.introduce(person);
+        self.agents.last_mut().expect("seated").called = was.called.clone().map(Box::new);
         Ok(())
     }
 
@@ -156,9 +155,10 @@ impl Traffic {
     /// Where someone on no crew is by now, for the trial after this one.
     pub(crate) fn out(&self, person: &PersonId) -> Option<Out> {
         let a = &self.agents[self.seat(person)?];
+        let called = a.called.as_deref().cloned();
         if let Some(fallen) = &a.fallen {
-            let at = End::Here(fallen.at.xz());
-            return Some(Out { at, to: None });
+            let at = Out::at(End::Here(fallen.at.xz()));
+            return Some(Out { called, ..at });
         }
         let walk = a.walk.as_deref().filter(|_| a.lane.is_none())?;
         let stands = walk.phase == Phase::Stands;
@@ -168,7 +168,7 @@ impl Traffic {
             _ => End::Here(walk.position.expect("out on the ground").xz()),
         };
         let to = (walk.to.clone()).filter(|_| !stands || walk.barred);
-        Some(Out { at, to })
+        Some(Out { at, to, called })
     }
 
     /// Take someone on no crew off the ground. Whoever waited for them looks

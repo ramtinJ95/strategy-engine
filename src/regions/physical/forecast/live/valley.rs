@@ -32,8 +32,9 @@ pub(crate) struct Valley<'a> {
 }
 
 /// What someone is about, as their card says it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Doing {
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Doing {
     /// They have no part in the delivery.
     Home,
     /// Indoors with nothing to carry or make.

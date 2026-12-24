@@ -139,6 +139,7 @@ impl Cache {
                     | Action::Convoy { .. }
                     | Action::Duty { .. }
                     | Action::Send { .. }
+                    | Action::Group { .. }
                     | Action::PutPerson { .. }
                     | Action::RemovePerson { .. }
                     | Action::Strike { .. }
