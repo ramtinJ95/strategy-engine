@@ -260,7 +260,11 @@ impl Survey {
             Vec::new()
         };
         let t = self.live.cache.delivery();
-        let up = |seat: usize| t.is_some_and(|t| t.agents[seat].fallen.is_none());
+        // Whoever is at home is picked by name: a box over the roofs means
+        // those who are about.
+        let up = |seat: usize| {
+            t.is_some_and(|t| t.agents[seat].fallen.is_none() && !t.agents[seat].rests_indoors())
+        };
         for (seat, at, _) in self.whereabouts() {
             let at = camera.project((at + DVec3::Y * (BODY.y * 0.5)).as_vec3());
             let at = response.rect.min + egui::vec2(at.x, at.y) * scale;

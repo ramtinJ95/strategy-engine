@@ -29,7 +29,7 @@ pub(super) use forecast::live::{
     Broken, Heard, RoadChange, SiteChange, Undo, Update, hear, prepare, stand,
 };
 pub(crate) use forecast::live::{Doing, Valley};
-pub(super) use forecast::{Folk, Request, Walks, probe_props};
+pub(super) use forecast::{Folk, Request, Walks, probe_props, settle_in};
 #[cfg(test)]
 mod tests;
 

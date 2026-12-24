@@ -31,6 +31,7 @@ fn fingerprint_tracks_each_delivery_field() {
             custody ["custody"] => *v = None,
             distance ["lanes"] => *v = None,
             work ["work"] => *v = Some(Work::default()),
+            gathers ["residents"] => *v = Some("plot1".into()),
             handed ["residents"] => v.note(crate::traffic::employ::Handed {
                 tick: 1,
                 seat: 0,
@@ -57,6 +58,8 @@ fn fingerprint_tracks_each_delivery_field() {
             off ["residents"] => *v = true,
             recall ["residents"] => *v = Some(crate::traffic::recall::Recall::new(crate::traffic::recall::Phase::Home)),
             moves ["residents"] => *v = Some(0),
+            home ["residents"] => *v = Some("plot1".into()),
+            free ["residents"] => *v = true,
             called ["residents"] => *v = Some(Box::new(crate::traffic::group::Called {
                 group: 1,
                 left: None,

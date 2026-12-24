@@ -20,7 +20,7 @@ use crate::{
         walk::{Place, Ways},
     },
 };
-use glam::DVec2;
+use glam::{DVec2, Vec3Swizzles};
 
 /// From a piece to whoever works on it.
 const REACH: f64 = 1.;
@@ -508,26 +508,19 @@ fn source(
     })
 }
 
-/// Everyone who can work and has nothing to do, the nearest first, with the
-/// house they would set out from unless they are out already.
-fn idle(
-    nav: &Navigation,
-    t: &Traffic,
-    people: &People,
-    at: DVec2,
-) -> Vec<(PersonId, Kind, Option<String>)> {
-    let mut idle: Vec<_> = (people.iter())
-        .filter(|(_, p)| p.kind.works() && p.work.is_none() && p.out.is_none())
-        .filter_map(|(id, p)| {
-            let (from, home) = match t.stranded(id) {
-                Some(from) => (from, None),
-                None if t.seat(id).is_some() => return None,
-                None => (nav.paths.get(p.home.as_ref()?)?.center, p.home.clone()),
+/// Everyone who can work and is free, the nearest first.
+fn idle(nav: &Navigation, t: &Traffic, at: DVec2) -> Vec<PersonId> {
+    let mut idle: Vec<_> = (t.agents.iter().enumerate())
+        .filter(|(_, a)| a.free && a.kind.works())
+        .filter_map(|(seat, a)| {
+            let from = match a.at() {
+                Some(p) => p.xz(),
+                None => nav.paths.get(t.inside(seat).ok()?)?.center,
             };
-            Some((from.distance(at), (id.clone(), p.kind, home)))
+            Some((from.distance(at), a.person.clone()?))
         })
         .collect();
-    idle.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.0.cmp(&b.1.0)));
+    idle.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     idle.into_iter().map(|(_, who)| who).collect()
 }
 
@@ -555,27 +548,21 @@ fn hire(
             return Err(format!("{} has something to build already", person.name));
         }
         map.cost.visits = 0;
-        t.give_work(
-            build,
-            (id.clone(), person.kind, person.home.clone()),
-            spot.clone(),
-            map,
-        )?;
+        t.give_work(build, &id, spot.clone(), map)?;
         return Ok(Some(id));
     }
     let at = spot.spot().expect("somewhere to stand");
-    for who in idle(map.nav, t, people, at).into_iter().take(8) {
+    for who in idle(map.nav, t, at).into_iter().take(8) {
         map.cost.visits = 0;
-        let id = who.0.clone();
-        if t.give_work(build, who, spot.clone(), map).is_ok() {
-            return Ok(Some(id));
+        if t.give_work(build, &who, spot.clone(), map).is_ok() {
+            return Ok(Some(who));
         }
     }
     Ok(None)
 }
 
-/// Look again for a worker, or for the way home of one who is done.
-fn find_people(
+/// Look again for a worker.
+fn find_worker(
     stage: &Stage<'_>,
     build: usize,
     prepared: &mut Prepared,
@@ -587,18 +574,14 @@ fn find_people(
     let t = traffic(prepared)?;
     t.look_later(build);
     let b = t.builds()[build].clone();
-    if b.open() && idle(stage.nav, t, people, b.spot).is_empty() {
+    if idle(stage.nav, t, b.spot).is_empty() {
         return Ok(());
     }
-    let lot = (b.open().then(|| lot(stage, b.work.clone(), sim, store))).transpose()?;
+    let lot = lot(stage, b.work.clone(), sim, store)?;
     let mut map = stage.map(sim, store);
     map.owners = owners;
-    if let Some(lot) = lot {
-        let spot = spot(&mut map, t, &lot, b.drop)?;
-        hire(&mut map, t, people, build, None, &spot)?;
-    } else {
-        t.go_home(build, &mut map);
-    }
+    let spot = spot(&mut map, t, &lot, b.drop)?;
+    hire(&mut map, t, people, build, None, &spot)?;
     prepared.owners = map.owners.into();
     Ok(())
 }
@@ -625,7 +608,7 @@ pub(in crate::regions) fn stand(
             ..Stage::new(nav, header, revision)
         };
         // If the place is not free now, the next look may find it so.
-        let _not_yet = find_people(&stage, build, &mut prepared, &people, sim, store);
+        let _not_yet = find_worker(&stage, build, &mut prepared, &people, sim, store);
         return Ok(Update::Held(prepared));
     }
     let edit = Action::from(t.builds()[build].work.clone());

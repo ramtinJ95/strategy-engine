@@ -179,6 +179,9 @@ impl Cache {
                 self.bring_down(tick, part);
             }
         }
+        if self.struck_in().is_some_and(|t| t.looks_again()) {
+            self.send_strays();
+        }
         // All of that ends orders, and maybe theirs.
         let trial = self.struck_in();
         let seeks = seeks.filter(|&seat| trial.is_some_and(|t| t.agents[seat].strikes()));
@@ -314,6 +317,17 @@ impl Cache {
         Ok(())
     }
 
+    /// Whoever is free and not at their place goes there. Should that not work
+    /// out now, they are looked after again as time passes.
+    pub(super) fn send_strays(&mut self) {
+        let Some(nav) = self.worker.navigation.clone() else {
+            return;
+        };
+        if (self.struck_in()).is_some_and(|t| t.adrift(|site| nav.stands(site))) {
+            self.derive(Action::Disperse {}).ok();
+        }
+    }
+
     fn ask(&self, action: &Action) -> Result<Receiver<LiveResult>, String> {
         (self.worker).follow_up(self.revision, action.clone(), self.prepared.as_ref())
     }
@@ -324,9 +338,9 @@ impl Cache {
         answer: LiveResult,
     ) -> Result<Option<Reply<'static>>, String> {
         let waiting = self.requested.replace(action);
-        self.derives = true;
+        let derives = std::mem::replace(&mut self.derives, true);
         let reply = self.apply_live(answer);
-        self.derives = false;
+        self.derives = derives;
         self.requested = waiting;
         reply
     }

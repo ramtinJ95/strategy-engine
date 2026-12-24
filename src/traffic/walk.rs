@@ -991,6 +991,7 @@ impl Traffic {
         }
         let goal = ways.stop(a.kind, &to, &self.claims(id))?;
         self.head_for(id, Some(to.clone()), goal, ways)?;
+        self.agents[id].free = false;
         let walk = self.agents[id].walk.as_ref().expect("sent");
         Ok(Sent {
             tick: self.tick,
@@ -1026,6 +1027,7 @@ impl Traffic {
             (r.agent.person.as_ref()).and_then(|p| Some(&self.builds()[self.builds_on(p)?]));
         let builds = |b: &build::Build| !b.resting && matches!(b.phase, build::Phase::Runs { .. });
         Ok(match walk {
+            _ if r.agent.rests_indoors() && r.agent.home.is_some() => Doing::Home,
             Some(_) if build.is_some_and(builds) => Doing::Working,
             Some(walk) if walk.barred => Doing::Stopped,
             Some(walk) if walk.phase == Phase::Stands => Doing::Waiting,
@@ -1040,7 +1042,8 @@ impl Traffic {
     }
 
     /// Before the first tick: whoever has their work at a building and lives
-    /// in another sets out from home. Those without a house are there.
+    /// in another sets out from home, and whoever is out comes from where they
+    /// are. Those without a house or a way are there.
     pub(crate) fn come_to_work(
         &mut self,
         home: impl Fn(&PersonId) -> Option<String>,
@@ -1051,7 +1054,11 @@ impl Traffic {
             return Ok(());
         }
         let carriers = board.choices.len();
-        for id in 0..self.agents.len() {
+        let crews: usize = self.lanes.iter().map(|l| usize::from(l.flow.count)).sum();
+        for id in 0..crews {
+            if self.fetch(id, ways) {
+                continue;
+            }
             let a = &self.agents[id];
             let Some(lane) = a.lane.filter(|&lane| lane >= carriers) else {
                 continue;
@@ -1468,7 +1475,9 @@ impl Traffic {
 
     /// Someone's way starts or ends.
     pub(super) fn settle_roads(&mut self) {
-        let out = |a: &Agent| (a.walk.as_ref()).is_some_and(|w| w.phase != Phase::Pending);
+        let out = |a: &Agent| {
+            (a.walk.as_ref()).is_some_and(|w| w.phase != Phase::Pending) && !a.rests_indoors()
+        };
         self.districts
             .join(self.agents.iter().any(out), &self.lanes);
     }
@@ -1743,6 +1752,8 @@ impl Traffic {
                 (walk.to, walk.way, walk.then) = (next.to, next.way, next.then);
                 walk.former = None;
                 (walk.elapsed, walk.next, walk.until) = (0, 1, 0);
+            } else if door && a.lane.is_none() {
+                (walk.phase, a.free) = (Phase::Stands, a.called.is_none());
             } else if door {
                 a.walk = None;
                 if let Some(board) = &mut self.supply {
@@ -1782,7 +1793,9 @@ impl Traffic {
             if let Some(old) = self.agents[id].walk.clone() {
                 ways.anew();
                 let stopped = old.barred;
-                let (walk, keeps) = self.keep(id, *old, ways).map_err(|e| (id, e))?;
+                let (walk, keeps) = (self.keep(id, (*old).clone(), ways))
+                    .or_else(|why| Ok((self.lets_go(id, &old, ways).ok_or(why)?, false)))
+                    .map_err(|why: String| (id, why))?;
                 *goes_on = keeps;
                 if stopped && !walk.barred {
                     // Out once more, also where nobody else was left moving.

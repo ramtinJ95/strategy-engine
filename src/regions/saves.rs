@@ -300,6 +300,8 @@ impl Cache {
             if cache.slot.check_again(cache.trial_tick()) {
                 cache.rule_changed();
             }
+            // A save from before everybody had a seat gives them theirs here.
+            cache.settle_in();
             cache.sound().map_err(&damaged)?;
             if let Some((at, pins)) = view {
                 let around = Area::around(at, [DVec2::ZERO; 2]);

@@ -78,7 +78,7 @@ impl Survey {
         let job = t.works_on(seat);
         let what = match job {
             Some(job) => super::barriers::title(&job.process.output.good) + " maker",
-            None if t.hired_for(id).is_some() => "Builder".into(),
+            None if t.builds_on(id).is_some() => "Builder".into(),
             None => "Carrier".into(),
         };
         let name = self.live.cache.name(id);
@@ -186,7 +186,7 @@ impl Survey {
         })
     }
 
-    /// The people of the selected building. Whoever carries can be picked.
+    /// The people of the selected building, each of whom can be picked.
     pub(super) fn household_lines(&self, ui: &mut Ui) -> Option<Control> {
         let Household {
             lives,
@@ -228,20 +228,19 @@ impl Survey {
                 if let Some(agent) = seat {
                     if agent.fallen.is_some() {
                         line += " · Fallen";
-                    } else if agent.off {
+                    } else if agent.off && agent.lane.is_some() {
                         line += " · Off the job";
                     }
-                    if ui.link(line).on_hover_text(super::groups::PICK).clicked() {
-                        control = Some(self.pick_or_add(ui.ctx(), person.id));
-                    }
-                } else {
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(line);
-                        let idle = person.work.is_none() && delivery.is_some();
-                        if idle && let Some(work) = self.work_menu(ui, &person) {
+                        let idle = agent.free && person.work.is_none();
+                        if ui.link(line).on_hover_text(super::groups::PICK).clicked() {
+                            control = Some(self.pick_or_add(ui.ctx(), person.id.clone()));
+                        } else if idle && let Some(work) = self.work_menu(ui, &person) {
                             control = Some(work);
                         }
                     });
+                } else {
+                    ui.label(line);
                 }
             }
         }
@@ -562,6 +561,18 @@ impl Survey {
                 (None, None) => end(r.from),
             };
             let still = walk.phase == walk::Phase::Stands;
+            if still && walk.position.is_none() {
+                let now = match self.person(id) {
+                    Some(who) if t.at_home(who) => "At home".into(),
+                    _ => format!("In {}", site(t.inside(id).ok()?)),
+                };
+                let then = match () {
+                    () if walk.barred => "Goes on once a way opens",
+                    () if r.agent.free => "Stays there until there is something to do",
+                    () => "Stays there until sent",
+                };
+                return Some(vec![("Now", now), ("Then", then.into())]);
+            }
             let now = match walk.waits_for {
                 _ if walk.barred && still => format!("Stopped · No way to {to}"),
                 _ if walk.barred => format!("Steps aside · No way to {to}"),
@@ -578,6 +589,7 @@ impl Survey {
                 _ if walk.barred => "Goes on once a way opens".into(),
                 (_, Some(_)) => format!("Walks to {to}"),
                 _ if home.is_some() => "Stays at home, without work".into(),
+                _ if r.agent.free => "Stays there, without a house or work".into(),
                 _ if r.from.is_none() => "Waits there to be sent".into(),
                 (true, _) => "Off the job".into(),
                 (false, _) => "To work".into(),
@@ -703,10 +715,8 @@ impl Survey {
         }
         self.group_button(ui, id);
         let following = self.navigation.leading();
-        let builds = (self.live.cache.delivery())
-            .and_then(|t| Some(&t.builds()[t.hired_for(&person)?]))
-            .filter(|b| b.open() || b.resting);
-        let over = builds.is_some_and(|b| !b.open());
+        let builds =
+            (self.live.cache.delivery()).and_then(|t| Some(&t.builds()[t.builds_on(&person)?]));
         let (off, crew) = (self.live.cache.delivery())
             .and_then(|t| t.agents.get(id))
             .map_or((false, false), |a| (a.off, a.lane.is_some()));
@@ -715,6 +725,7 @@ impl Survey {
         let agent = (self.live.cache.delivery()).and_then(|t| t.agents.get(id));
         let fallen = agent.is_some_and(|a| a.fallen.is_some());
         let strikes = agent.is_some_and(|a| a.strike.is_some());
+        let sent = agent.is_some_and(|a| a.lane.is_none() && !a.free && a.home.is_some());
         let can_strike = agent.is_some_and(|a| a.kind.strike().is_some());
         ui.horizontal(|ui| {
             let button = egui::Button::new("Follow").selected(following);
@@ -727,8 +738,8 @@ impl Survey {
                     carrier: (!following).then(|| person.clone()),
                 });
             }
-            let (label, hint) = if over {
-                ("Send home", "What they were to build is over")
+            let (label, hint) = if !crew {
+                ("Send home", "They go back to their house")
             } else if off {
                 ("Back to work", "They go back to their work")
             } else {
@@ -737,7 +748,7 @@ impl Survey {
                     "They bring back what they carry, and their work waits",
                 )
             };
-            if crew && !fallen && ui.button(label).on_hover_text(hint).clicked() {
+            if (crew || sent) && !fallen && ui.button(label).on_hover_text(hint).clicked() {
                 self.control(Control::Duty {
                     carrier: person.clone(),
                     on: off,

@@ -207,6 +207,15 @@ impl Navigation {
         self.paths.contains_key(id)
     }
 
+    /// The building by whose door those without a home stay: the first one
+    /// whose role says so, or else the first one there is.
+    pub(super) fn gathers(&self) -> Option<&str> {
+        let sites = self.paths.iter();
+        let first =
+            sites.min_by_key(|(id, door)| (!door.role.entry().gathers, super::numbered(id)));
+        first.map(|(id, _)| id.as_str())
+    }
+
     /// The way between two buildings in metres, if a road joins them.
     pub(super) fn far(&self, from: &str, to: &str) -> Option<f64> {
         use crate::network::Routing;
