@@ -2,6 +2,7 @@
 //! existing device and texture; the grid shows residency, not a second map.
 mod barriers;
 mod carriers;
+mod groups;
 mod hud;
 pub(super) use hud::waiting;
 pub(super) use needs::Unmet;
@@ -288,11 +289,31 @@ impl Stage for Survey {
     ) -> Result<(), String> {
         self.live.execute(Action::PreviewSend { resident, to })
     }
+    fn choose_people(&mut self, people: Vec<PersonId>) -> Result<(), String> {
+        self.choose(people)
+    }
+    fn order_group(
+        &mut self,
+        people: Vec<PersonId>,
+        order: crate::traffic::group::GroupOrder,
+    ) -> Result<(), String> {
+        self.live.after_preview(Action::Group { people, order })?;
+        self.ordered = true;
+        Ok(())
+    }
+    fn aim_group(
+        &mut self,
+        people: Vec<PersonId>,
+        order: crate::traffic::group::GroupOrder,
+    ) -> Result<(), String> {
+        self.live.execute(Action::PreviewGroup { people, order })
+    }
     fn apply_script(&mut self, script: crate::Script) -> Result<(), String> {
         Survey::apply_script(self, script)
     }
     fn set_selected(&mut self, id: Option<String>) {
         self.carrier = None;
+        self.group.chosen.clear();
         self.stop_sending();
         self.navigation.release();
         self.live.roads.selected = None;
@@ -331,6 +352,10 @@ impl Stage for Survey {
     }
     fn set_sight(&mut self, viewer: Option<crate::regions::Viewer>) -> Result<(), String> {
         self.watch(viewer)
+    }
+    fn read_parted(&mut self) -> Result<(), String> {
+        Survey::read_parted(self);
+        Ok(())
     }
     fn set_reports(&mut self, shown: bool) -> Result<(), String> {
         self.reports.shown = shown;
@@ -389,6 +414,7 @@ pub(super) struct Survey {
     carrier: Option<PersonId>,
     /// Whom the next click on the map sends somewhere, while still picked.
     sending: Option<PersonId>,
+    group: groups::Choice,
     /// The kind the next click puts on the ground.
     putting: Option<crate::Kind>,
     /// Their order is on its way. A refusal leaves the tool in hand.
@@ -515,6 +541,7 @@ impl Survey {
             selected: None,
             carrier: None,
             sending: None,
+            group: Default::default(),
             putting: None,
             ordered: false,
             refitting: false,
@@ -1105,6 +1132,7 @@ impl Survey {
             self.hud.panels.push(card);
         }
         self.outcome_toast(ui, rect);
+        self.group_notice(ui, rect);
         self.pins(ui, rect, subject);
         if let Some((at, text, color)) = hint {
             preview::caption(&p, rect, card, at, text, color);

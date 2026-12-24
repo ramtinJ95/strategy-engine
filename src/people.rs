@@ -8,7 +8,7 @@ use crate::{
     fingerprint::{Canonical, Section},
     generate::Stream,
     motion::End,
-    traffic::walk::Place,
+    traffic::{group::Called, walk::Place},
 };
 use glam::{DVec2, DVec3};
 use schemars::JsonSchema;
@@ -182,9 +182,20 @@ pub(crate) struct Out {
     pub at: End,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<Place>,
+    /// The group they are of, if they were ordered with others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub called: Option<Called>,
 }
 
 impl Out {
+    pub(crate) fn at(at: End) -> Self {
+        Self {
+            at,
+            to: None,
+            called: None,
+        }
+    }
+
     pub(crate) fn point(&self) -> DVec2 {
         match self.at {
             End::Beside { side: at, .. } | End::At(at) | End::Here(at) => at,
@@ -276,7 +287,7 @@ impl People {
             })
             .find(|id| !self.0.contains_key(id))
             .expect("fewer people than numbers");
-        self.register(&id, seed).out = Some(Out { at, to: None });
+        self.register(&id, seed).out = Some(Out::at(at));
         id
     }
 
@@ -585,7 +596,7 @@ impl Canonical for People {
             "kind.v1".feed(out);
             id.feed(out);
             kind.feed(out);
-            if let Some(Out { at, to }) = on {
+            if let Some(Out { at, to, called }) = on {
                 at.feed(out);
                 match to {
                     None => 0u8.feed(out),
@@ -597,6 +608,10 @@ impl Canonical for People {
                         2u8.feed(out);
                         at.feed(out);
                     }
+                }
+                if let Some(called) = called {
+                    "group.v1".feed(out);
+                    called.feed(out);
                 }
             }
         }

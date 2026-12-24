@@ -10,6 +10,7 @@ pub mod custody;
 mod distance;
 pub use distance::{CellDistance, SurfaceDistance};
 mod fingerprint;
+pub mod group;
 pub mod impact;
 mod loose;
 mod migration;
@@ -294,6 +295,7 @@ impl Lane {
             off: false,
             recall: None,
             walk: None,
+            called: None,
             person: None,
         }
     }
@@ -352,6 +354,7 @@ impl Lane {
             next.kind = a.kind;
             next.off = a.off;
             next.walk = a.walk.take();
+            next.called = a.called.take();
             next.person = a.person.take();
             if keep_roster {
                 next.state = if a.state == State::Arrived {
@@ -875,6 +878,9 @@ pub struct Agent {
     /// Out alone, or about to be. The crew sees them idle at home.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub walk: Option<Box<walk::Walk>>,
+    /// Whom they are off the job with, by one order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) called: Option<Box<group::Called>>,
     /// Who they are. A load trial walks nobody in particular.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub person: Option<PersonId>,
