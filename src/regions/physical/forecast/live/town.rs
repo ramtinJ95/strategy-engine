@@ -17,8 +17,9 @@ pub(in crate::regions) struct Town {
 
 state!(Town { kept: layout, plots, undo, edits, baked; });
 
-/// The town in its place: its layout, and how far its widest plot reaches.
-pub(in crate::regions) type Stood = (Arc<Navigation>, f32);
+/// The town in its place: its layout, how far its widest plot reaches, and
+/// how many edits can be undone.
+pub(in crate::regions) type Stood = (Arc<Navigation>, f32, usize);
 
 impl Town {
     pub(in crate::regions) fn of(layout: Arc<Navigation>, store: &Store) -> Result<Self, String> {
@@ -39,6 +40,7 @@ impl Town {
         store: &mut Store,
         header: &Header,
     ) -> Result<Stood, String> {
+        self.knows_parts()?;
         self.keep_place(&store.baked_town().map_err(|e| e.to_string())?);
         let Self {
             mut layout,
@@ -74,7 +76,42 @@ impl Town {
             nav.ground(sim, store, header, &mut steps)?;
         }
         store.undo = undo;
-        Ok((layout, reach as f32))
+        Ok((layout, reach as f32, store.undo.len()))
+    }
+
+    /// Whether every part that is broken, now or after an undo, still has its
+    /// name. It would stand again otherwise.
+    fn knows_parts(&self) -> Result<(), String> {
+        let layouts = (self.undo.iter().map(|edit| &edit.navigation)).chain([&self.layout]);
+        let mut props = BTreeSet::new();
+        let mut sites = BTreeMap::new();
+        let mut knows = |id, site: &Site| {
+            // One layout to the next, most damage is the same.
+            if site.broken.is_empty() || sites.get(id) == Some(site) {
+                return Ok(());
+            }
+            sites.insert(id, site.clone());
+            (site.unknown_part(&site.broken))
+                .map_or(Ok(()), |part| Err(format!("{id} has no part {part} here")))
+        };
+        for nav in layouts {
+            for (id, site) in &nav.passages {
+                knows(id, site)?;
+            }
+            for (id, broken) in &nav.props {
+                if props.insert((id, broken)) {
+                    crate::dressing::validate(id, broken)?;
+                }
+            }
+        }
+        let old = (self.undo.iter().flat_map(|edit| &edit.plots))
+            .filter_map(|(id, plot)| Some((id, plot.as_ref()?)));
+        for (id, plot) in self.plots.iter().chain(old) {
+            if let Some(site) = plot.site() {
+                knows(id, site)?;
+            }
+        }
+        Ok(())
     }
 
     /// Lay the saved town over whatever this package has otherwise, also
@@ -100,7 +137,8 @@ impl Town {
 }
 
 /// Doorsteps that were made already, by their building.
-type Steps = BTreeMap<String, (Option<crate::Road>, Arc<Approach>)>;
+type Steps = BTreeMap<String, (Option<crate::Road>, Line, Arc<Approach>)>;
+type Line = (glam::DVec2, glam::DVec2);
 
 impl Navigation {
     /// Make what a save leaves to the ground: that with this layout's decks
@@ -128,14 +166,16 @@ impl Navigation {
                 continue;
             };
             let same = made.get(id);
-            if same.is_none_or(|(road, old)| *road != door.road || old.base != *base) {
+            if same.is_none_or(|(road, line, old)| {
+                (road, *line, &old.base) != (&door.road, door.line, base)
+            }) {
                 let steps = map.steps(base.clone(), door.line, door.road.as_deref())?;
-                made.insert(id.clone(), (door.road.clone(), Arc::new(steps)));
+                made.insert(id.clone(), (door.road.clone(), door.line, Arc::new(steps)));
             }
         }
         for (id, door) in &mut self.paths {
             if door.approach.is_some() {
-                door.approach = Some(made[id].1.clone());
+                door.approach = Some(made[id].2.clone());
             }
         }
         Ok(())

@@ -310,6 +310,7 @@ impl Cache {
                 next
             } else {
                 cache.read_state(state).map_err(&damaged)?;
+                cache.worker.knows(cache.parts_struck()).map_err(&damaged)?;
                 cache.window.plot = cache.window.plot.max(2. * cache.worker.reach);
                 S::over(cache)
             };

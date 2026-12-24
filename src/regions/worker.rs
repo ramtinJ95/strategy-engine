@@ -59,6 +59,8 @@ enum Job {
     Town(Arc<super::Navigation>, SyncSender<Result<Town, String>>),
     /// A saved town, to stand in place of the package's own.
     Settle(Box<Town>, SyncSender<Result<Stood, String>>),
+    /// Whether what stands has these parts.
+    Parts(Vec<super::harm::Part>, SyncSender<Result<(), String>>),
     /// What stands in one region, for sight.
     Tile(
         Key,
@@ -130,6 +132,8 @@ pub(super) struct Worker {
     pub laid: Arc<super::navigation::Laid>,
     /// How far the widest plot of a loaded town reaches.
     pub reach: f32,
+    /// How many edits can be undone.
+    pub undos: usize,
     #[cfg(test)]
     pub requests: u64,
 }
@@ -143,8 +147,8 @@ impl Held for Worker {
     }
 
     fn give_back(&mut self, town: Town) -> Result<(), String> {
-        let (nav, reach) = self.ask(|tx| Job::Settle(Box::new(town), tx))?;
-        (self.navigation, self.reach) = (Some(nav), reach);
+        let (nav, reach, undos) = self.ask(|tx| Job::Settle(Box::new(town), tx))?;
+        (self.navigation, self.reach, self.undos) = (Some(nav), reach, undos);
         Ok(())
     }
 }
@@ -189,9 +193,13 @@ impl Worker {
         let (jobs, rx) = mpsc::sync_channel(4);
         let (send, ready) = mpsc::sync_channel(1);
         let (answer, physical) = mpsc::sync_channel(1);
+        #[cfg(test)]
+        let wider = crate::routes::WIDER.get();
         let thread = thread::Builder::new()
             .name("regions".into())
             .spawn(move || {
+                #[cfg(test)]
+                crate::routes::WIDER.set(wider);
                 // Loads can be queued on either side of a live edit, at
                 // the same save revision. Tag the layout actually read.
                 let mut layout = 0;
@@ -303,10 +311,14 @@ impl Worker {
                         }
                         Some(Job::Settle(town, reply)) => {
                             let stood = town.stand(&mut sim, &mut store, &header);
-                            if let Ok((nav, _)) = &stood {
+                            if let Ok((nav, ..)) = &stood {
                                 sim.laid = nav.laid.clone();
                             }
                             let _ = reply.send(stood);
+                        }
+                        Some(Job::Parts(parts, reply)) => {
+                            let known = parts.iter().try_for_each(|at| store.has_part(at));
+                            let _ = reply.send(known);
                         }
                         Some(Job::Tower(id, revision, reply)) => {
                             let _ = reply.send(sim.tower(&store, &id, revision));
@@ -350,6 +362,7 @@ impl Worker {
             navigation: None,
             laid: Arc::default(),
             reach: 0.,
+            undos: 0,
             #[cfg(test)]
             requests: 0,
         };
@@ -559,6 +572,11 @@ impl Worker {
             .try_send(job(nav, tx))
             .map_err(|e| e.to_string())?;
         Ok(rx)
+    }
+
+    /// Whether what stands here has all these parts, by its kit.
+    pub fn knows(&self, parts: Vec<super::harm::Part>) -> Result<(), String> {
+        self.ask(|tx| Job::Parts(parts, tx))
     }
 
     /// Copy the package as saved to a new file. The worker holds the only

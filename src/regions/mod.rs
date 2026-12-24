@@ -2199,6 +2199,7 @@ impl Cache {
         self.ordered(&action);
         if let Action::UndoLayout {} = action {
             let (_, moved) = self.edits.pop().expect("undo of a published layout");
+            self.worker.undos -= 1;
             let trial = self.prepared.as_ref().map(|p| &p.trial);
             let outside = match trial {
                 Some(Trial::Traffic(t)) => t.hired_outside(),
@@ -2208,6 +2209,7 @@ impl Cache {
         } else {
             let moved = self.people.edit(&housing, &refitted, seed);
             self.edits.push((action, moved));
+            self.worker.undos = (self.worker.undos + 1).min(LAYOUT_HISTORY);
         }
         if let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) {
             let left = t.rehouse(|id| self.people.get(id)?.home.clone());

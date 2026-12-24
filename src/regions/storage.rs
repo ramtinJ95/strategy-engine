@@ -1325,6 +1325,27 @@ impl Store {
         }
     }
 
+    /// Whether what stands under that name has such a part, by its kit.
+    pub(super) fn has_part(
+        &self,
+        (id, part): &super::harm::Part,
+    ) -> std::result::Result<(), String> {
+        let parts = std::slice::from_ref(part);
+        if crate::dressing::is_prop(id) {
+            return crate::dressing::validate(id, parts);
+        }
+        let find = || -> Result<_> {
+            let Some(key) = self.site_owner(id)? else {
+                return Ok(None);
+            };
+            Ok(self.load(key)?.sites.get(id).cloned())
+        };
+        let site = find().map_err(|e| e.to_string())?;
+        let site = site.ok_or_else(|| format!("nothing stands as {id}"))?;
+        (site.plan.unknown_part(parts))
+            .map_or(Ok(()), |part| Err(format!("{id} has no part {part} here")))
+    }
+
     pub fn visit_sites(
         &self,
         coord: Key,

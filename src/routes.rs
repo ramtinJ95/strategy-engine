@@ -13,6 +13,11 @@ pub(crate) const MAX_CART_POINTS: usize = 32;
 pub(crate) const PATH_RADIUS: f64 = 0.5;
 pub(crate) const DOOR_LANDING: f64 = 1.5;
 pub(crate) const SETBACK: f64 = PATH_RADIUS + 0.25;
+#[cfg(test)]
+thread_local! {
+    /// An engine that wants this much more room around everything.
+    pub(crate) static WIDER: std::cell::Cell<f64> = const { std::cell::Cell::new(0.) };
+}
 
 /// A single-surface road or doorway connection. Plain arrays are the
 /// original wire format. On layered maps they must avoid crossings and
@@ -552,6 +557,9 @@ impl Site {
     }
 
     pub(crate) fn setback(&self) -> Rect {
+        #[cfg(test)]
+        return self.padded(SETBACK + WIDER.get());
+        #[cfg(not(test))]
         self.padded(SETBACK)
     }
 

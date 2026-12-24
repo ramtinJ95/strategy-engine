@@ -1053,13 +1053,21 @@ impl Site {
         Some(Model::build("", self, 0., 0.).ground_blocks(|_| 0.))
     }
 
+    /// The first of these parts that its kit does not name.
+    pub(crate) fn unknown_part<'a>(&self, parts: &'a [String]) -> Option<&'a String> {
+        if parts.is_empty() {
+            return None;
+        }
+        let known = self.mended().standing_parts();
+        parts.iter().find(|n| !known.contains(&n.as_str()))
+    }
+
     /// Check the damage of a plan against the parts its kit names.
     pub(crate) fn validate_damage(&self) -> Result<(), String> {
         if self.broken.is_empty() {
             return Ok(());
         }
-        let parts = self.mended().standing_parts();
-        if let Some(name) = self.broken.iter().find(|n| !parts.contains(&n.as_str())) {
+        if let Some(name) = self.unknown_part(&self.broken) {
             return Err(format!("no part {name} to break"));
         }
         if !self.broken.is_sorted_by(|a, b| a < b) {

@@ -125,6 +125,16 @@ impl Cache {
         &self.harm
     }
 
+    /// Every part that stands and was hit, or that somebody strikes.
+    pub(super) fn parts_struck(&self) -> Vec<Part> {
+        let agents = self.walked().into_iter().flat_map(|t| &t.agents);
+        let aims = agents.filter_map(|a| match &a.strike.as_ref()?.target {
+            Target::Part { site, part } => Some((site.clone(), part.clone())),
+            Target::Person(_) => None,
+        });
+        self.harm.parts.keys().cloned().chain(aims).collect()
+    }
+
     #[cfg(feature = "viewer")]
     pub(crate) fn harmed(&self) -> impl Iterator<Item = Harmed<'_>> {
         self.harm.list()

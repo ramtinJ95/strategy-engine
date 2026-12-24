@@ -1435,13 +1435,76 @@ fn whole(s: &mut Stream) -> [String; 4] {
     t.replace_range(grid, "");
     let people = format!("{:?}", s.cache.people);
     let nav = s.navigation().unwrap();
-    let doors: Vec<_> = nav.paths.iter().map(|(id, p)| (id, p.center)).collect();
+    let doors: Vec<_> = (nav.paths.iter())
+        .map(|(id, p)| {
+            let steps = p.approach.as_ref();
+            let steps = steps.map(|a| (&a.walk, a.landing, &a.paint));
+            (id, p.center, steps, nav.reaches(id))
+        })
+        .collect();
+    let decks = nav.laid.ground.as_ref().map(|ground| &ground.decks);
     [
         state,
         people,
-        format!("{:?} {:?} {doors:?}", nav.closed, nav.layout()),
+        format!("{:?} {:?} {decks:?} {doors:?}", nav.closed, nav.layout()),
         t,
     ]
+}
+
+/// Undo every edit there is to undo: each reply, and all there is after it.
+fn undo_all(s: &mut Stream) -> Vec<String> {
+    s.execute(Action::ClearMotion {}).unwrap();
+    // Nothing is put up again where somebody stands.
+    for who in ["stranger#1", "stranger#2", "stranger#4"] {
+        let leave = action(json!({"op":"remove_person","resident":who}));
+        s.execute(leave).unwrap();
+    }
+    let mut seen = Vec::new();
+    loop {
+        let reply = s.execute(Action::UndoLayout {});
+        let done = reply.map(|reply| serde_json::to_string(&reply).unwrap());
+        seen.push(format!("{done:?}"));
+        if done.is_err() {
+            return seen;
+        }
+        let nav = s.navigation().unwrap();
+        let doors: Vec<_> = nav.paths.iter().map(|(id, p)| (id, p.center)).collect();
+        seen.push(format!("{:?} {doors:?} {:?}", nav.layout(), nav.closed));
+        seen.push(serde_json::to_string(&s.cache.write_state().unwrap()).unwrap());
+    }
+}
+
+/// The same package as another engine might have baked it: one house stands
+/// a little further on, with its door path from there.
+fn baked_otherwise(package: &std::path::Path, to: &std::path::Path, id: &str) {
+    std::fs::copy(package, to).unwrap();
+    let db = rusqlite::Connection::open(to).unwrap();
+    let text = |sql: &str| {
+        db.query_one(sql, [], |row| row.get::<_, String>(0))
+            .unwrap()
+    };
+    let mut plan: Value =
+        serde_json::from_str(&text(&format!("SELECT plan FROM sites WHERE id='{id}'"))).unwrap();
+    let was: crate::Site = serde_json::from_value(plan.clone()).unwrap();
+    plan["center"][1] = json!(was.center.y + 0.125);
+    let now: crate::Site = serde_json::from_value(plan).unwrap();
+    let [from, door] = [&was, &now].map(|site| site.entrance().unwrap().0);
+    let mut paths: Vec<Vec<glam::DVec2>> =
+        serde_json::from_str(&text("SELECT paths FROM routes")).unwrap();
+    let path = paths.iter_mut().find(|path| path[0] == from).unwrap();
+    path[0] = door;
+    let points: Vec<u8> = (path.iter().flat_map(|p| p.to_array()))
+        .flat_map(f64::to_le_bytes)
+        .collect();
+    let (plan, paths) = (
+        serde_json::to_string(&now).unwrap(),
+        serde_json::to_string(&paths).unwrap(),
+    );
+    db.execute("UPDATE sites SET plan=? WHERE id=?", (plan, id))
+        .unwrap();
+    db.execute("UPDATE nav_lines SET points=? WHERE id=?", (points, id))
+        .unwrap();
+    db.execute("UPDATE routes SET paths=?", [paths]).unwrap();
 }
 
 /// The one test of what a save holds. Whoever adds something that lasts adds
@@ -1465,10 +1528,15 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             "work":{"kind":"repair","id":site,"part":"stakes"}})
     };
     let mut s = open();
+    s.execute(action(json!({"op":"save_slot","slot":"fresh"})))
+        .unwrap();
     for line in [
         json!({"op":"refit_site","id":"plot3","turn":15}),
         json!({"op":"wall","id":"w1","kit":"palisade",
             "points":[[107,-80],[107,-74],[107,-58]],"openings":[[107,-70]]}),
+        json!({"op":"road","id":"span","points":[[136,-45],[136,-66],[127,-72]],
+            "deck":{"kit":"timber"}}),
+        json!({"op":"place_site","id":"hill1","role":"house","center":[147.5,3]}),
         json!({"op":"set_time","minute":1100}),
         json!({"op":"break","id":"watch2-b7","part":"stakes"}),
         json!({"op":"break","id":"watch2-b8","part":"stakes"}),
@@ -1478,6 +1546,8 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     ] {
         s.execute(action(line)).unwrap();
     }
+    let nav = s.navigation().unwrap();
+    assert!(nav.paths["hill1"].approach.is_some(), "it stands level");
     s.execute(bread(1)).unwrap();
     // A rule that orders more once, and is there when the next one fails.
     let first = "return { version = 1, every = 60, tick = function(event, ask, order)
@@ -1538,10 +1608,8 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             put([110., 30.]),
             json!({"op":"send","resident":"stranger#4","to":{"site":"plot2"}}),
             strike("stranger#2", panel("watch2-b3")),
-            build(
-                "watch2-b8",
-                json!({"goods":[{"good":"grain","units":1}],"ticks":60}),
-            ),
+            json!({"op":"order_work","takes":{"goods":[{"good":"grain","units":1}],"ticks":60},
+                "work":{"kind":"building","id":"yard1","role":"house","center":[112,-42]}}),
             step(191),
         ],
         vec![], // Until the last of the first crew is in, below.
@@ -1632,10 +1700,53 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     assert!(lies(&mut s) < with, "the house had nothing in it");
     let undone = whole(&mut s);
     play(&mut s, &[json!({"op":"save_slot","slot":"undone"})]);
+    let undo = undo_all(&mut s);
+    assert!(undo.len() >= 3 * 9, "{} {:?}", undo.len(), undo.last());
     drop(s);
     let mut s = open();
     play(&mut s, &[json!({"op":"load_slot","slot":"undone"})]);
     same_whole("undone", &whole(&mut s)[..3], &undone[..3]);
+    same_whole("undo after a load", &undo_all(&mut s), &undo);
+    // Data that has another name for a broken part has no breach to show.
+    let dir = slots.0.join("saves");
+    let (_, head, state) = crate::scenario::fetch(&dir, "undone").unwrap();
+    let mut state: Value = serde_json::from_slice(&state).unwrap();
+    let town = state["town"].to_string().replace("\"stakes\"", "\"poles\"");
+    state["town"] = serde_json::from_str(&town).unwrap();
+    let state = serde_json::to_vec(&state).unwrap();
+    crate::scenario::store(&dir, "renamed", &head, &state).unwrap();
+    s.execute(action(json!({"op":"load_slot","slot":"renamed"})))
+        .unwrap_err();
+    drop(s);
+    // Where the package and the save differ, the saved town stands, also once
+    // every edit is undone.
+    let other = slots.0.join("other.sqlite");
+    baked_otherwise(&pkg.0, &other, "plot5");
+    let mut s = Stream::open_with_navigation(&other).unwrap();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let place = |s: &Stream| s.navigation().unwrap().paths["plot5"].center;
+    let baked = place(&s);
+    // What the view draws of a town that nobody has changed: the loaded
+    // page of the house, and the ground's paths, laid out anew.
+    let load = (s.cache).load_slot::<crate::regions::view::Live>("fresh", false);
+    let (live, _) = load.unwrap()().unwrap();
+    let nav = live.cache.worker.navigation().unwrap();
+    let (key, center) = (nav.paths["plot5"].owner, nav.paths["plot5"].center);
+    let page = (live.cache.worker).run(move |_, store, _| store.load(key).unwrap());
+    assert!(center != baked && page.sites["plot5"].plan.center == center);
+    assert!(live.publish_road, "the package's own paths are drawn");
+    play(&mut s, &[json!({"op":"load_slot","slot":"undone"})]);
+    assert_ne!(place(&s), baked);
+    same_whole("other", &whole(&mut s)[1..3], &undone[1..3]);
+    undo_all(&mut s);
+    let nav = s.navigation().unwrap();
+    let (key, center) = (nav.paths["plot5"].owner, place(&s));
+    assert_ne!(center, baked);
+    let stands = s.cache.worker.run(move |_, store, _| {
+        let sites = store.load(key).unwrap().sites;
+        sites["plot5"].plan.center
+    });
+    assert_eq!(stands, center);
     drop(s);
     // From each save on to the moment of the next one.
     let then = saved.iter().skip(1).chain([&end]);
@@ -1787,6 +1898,11 @@ fn a_breach_comes_back_from_a_save_with_its_rubble_and_the_roads_it_cut() {
     for id in ["plot8", "plot9", "plot10", "plot11", "plot12"] {
         run(&mut s, vec![json!({"op":"vacate_site","id":id})]);
     }
+    // As near to plot1 as a house can be.
+    let near = (0..80).map(|n| json!([131, 15. - 0.1 * f64::from(n)]));
+    let near = near.map(|at| json!({"op":"place_site","id":"near","role":"house","center":at}));
+    let mut near = near.map(|line| s.execute(action(line)).is_ok());
+    assert!(near.any(|stands| stands));
     run(
         &mut s,
         vec![
@@ -1844,10 +1960,42 @@ fn a_breach_comes_back_from_a_save_with_its_rubble_and_the_roads_it_cut() {
     run(&mut s, rest());
     let end = told(&mut s);
     assert_eq!(s.cache.traffic().unwrap().status, TrafficStatus::Complete);
-    run(&mut s, vec![json!({"op":"load_slot","slot":"breach"})]);
-    assert_eq!((told(&mut s), ruins(&mut s)), (saved, lies));
+    let load = |s: &mut Stream, slot| {
+        s.execute(action(json!({"op":"load_slot","slot":slot})))
+            .map(drop)
+    };
+    load(&mut s, "breach").unwrap();
+    assert!((told(&mut s), ruins(&mut s)) == (saved.clone(), lies.clone()));
     run(&mut s, rest());
     assert_eq!(told(&mut s), end);
+
+    // As an engine wrote it that kept the town as its edits, and one from
+    // before the data lost a kit.
+    let dir = slots.0.join("saves");
+    let (_, head, state) = crate::scenario::fetch(&dir, "breach").unwrap();
+    let mut old: Value = serde_json::from_slice(&state).unwrap();
+    drop(old.as_object_mut().unwrap().remove("town").unwrap());
+    crate::scenario::store(&dir, "edits", &head, &serde_json::to_vec(&old).unwrap()).unwrap();
+    let lost = String::from_utf8(state)
+        .unwrap()
+        .replace("palisade", "wattle");
+    crate::scenario::store(&dir, "lost", &head, lost.as_bytes()).unwrap();
+    load(&mut s, "edits").unwrap();
+    assert!((told(&mut s), ruins(&mut s)) == (saved.clone(), lies.clone()));
+    // An engine that wants a little more room between things has none for
+    // these edits. The town is there all the same.
+    crate::routes::WIDER.set(0.06);
+    run(&mut s, vec![step(60)]);
+    let before = told(&mut s);
+    load(&mut s, "edits").unwrap_err();
+    let lost = load(&mut s, "lost").unwrap_err();
+    assert!(lost.contains("wattle"), "{lost}");
+    assert!(told(&mut s) == before);
+    load(&mut s, "breach").unwrap();
+    assert!((told(&mut s), ruins(&mut s)) == (saved, lies));
+    run(&mut s, vec![step(3600), step(3600)]);
+    assert_eq!(s.cache.traffic().unwrap().status, TrafficStatus::Complete);
+    crate::routes::WIDER.set(0.);
 }
 
 #[test]
@@ -1886,6 +2034,7 @@ fn a_refused_load_leaves_the_running_valley_as_it_is() {
     store("log", &|head, _| {
         drop(head.as_object_mut().unwrap().remove("format"))
     });
+    store("land", &|head, _| head["land"] = json!("other trees"));
     // The same recipe on another seed.
     let other = Package::with(RIVER, |recipe| {
         recipe.homes = 4;
@@ -1897,7 +2046,7 @@ fn a_refused_load_leaves_the_running_valley_as_it_is() {
         .unwrap();
 
     let before = told(&mut s);
-    for slot in ["more", "turned", "unknown", "log", "other", "never"] {
+    for slot in ["more", "turned", "unknown", "log", "land", "other", "never"] {
         let load = action(json!({"op":"load_slot","slot":slot}));
         assert!(s.execute(load).is_err(), "{slot}");
         assert_eq!(told(&mut s), before, "{slot}");

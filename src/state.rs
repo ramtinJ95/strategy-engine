@@ -24,8 +24,8 @@ pub(crate) trait Held {
     fn fetch(&self) -> Result<Self::State, String>;
     fn give_back(&mut self, state: Self::State) -> Result<(), String>;
     /// To read by the type it has.
-    fn read(&self, from: Value) -> Result<Option<Self::State>, String> {
-        Option::read(from)
+    fn read(&self, from: Value) -> Result<Self::State, String> {
+        Self::State::read(from)
     }
 }
 
@@ -103,8 +103,9 @@ impl Fields {
 
     /// What another thread is to have again, if the save has it.
     pub fn held<T: Held>(&mut self, held: &T, name: &str) -> Result<Option<T::State>, String> {
-        let from = self.0.remove(name).unwrap_or(Value::Null);
-        held.read(from).map_err(|e| within(name, e))
+        let from = self.0.remove(name);
+        from.map(|from| held.read(from).map_err(|e| within(name, e)))
+            .transpose()
     }
 
     /// Whatever is left has no place here.
