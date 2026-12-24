@@ -1,15 +1,16 @@
 //! Answers what someone in the live valley sees, on a thread of its own. The
 //! storage owner hands it one region at a time between its other work, so
-//! neither a frame nor an edit ever waits for a view.
+//! neither a frame nor an edit ever waits for a view. A rule is heard by the
+//! storage owner itself, which reads the ground for it there.
 use super::{
-    Cache, Navigation,
+    Cache, Key, Navigation,
     sightings::{Round, Seen},
     worker::Stands as Source,
 };
 use crate::{
-    At, PersonId,
+    At, Listed, PersonId,
     environment::Seeing,
-    sight::{Eye, Look, Post, Sighting, Stands, View},
+    sight::{Eye, Look, Post, Sighting, Stands, Tile, View},
     sightings::Glimpse,
 };
 use glam::{DVec2, DVec3};
@@ -33,6 +34,15 @@ pub enum Viewer {
 }
 
 impl Viewer {
+    /// A person by their id, or else a tower.
+    #[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+    pub fn named(id: &str) -> Self {
+        match id.parse() {
+            Ok(person) => Self::Person(person),
+            Err(_) => Self::Tower(id.into()),
+        }
+    }
+
     pub fn missing(&self) -> String {
         match self {
             Self::Person(id) => format!("nobody here is {id}"),
@@ -48,10 +58,18 @@ const LEAN: f64 = 0.3;
 const THERE: f64 = 1.;
 
 /// The layout and the air that somebody looks at.
+#[derive(Clone)]
 pub(crate) struct Asked {
     pub air: Seeing,
     pub(super) layout: Arc<Navigation>,
     pub(super) revision: i64,
+}
+
+/// Where the ground that somebody looks at is read.
+pub(super) trait Ground {
+    fn tile(&mut self, key: Key, asked: &Asked) -> Result<Arc<Tile>, String>;
+    /// Where a wall's tower stands, and its plan. None if it does not.
+    fn tower(&mut self, id: &str, revision: i64) -> Result<Option<(DVec2, DVec2)>, String>;
 }
 
 pub(crate) struct Question {
@@ -66,6 +84,50 @@ pub(crate) struct Question {
 }
 
 impl Question {
+    /// What `viewer` is to look at on a land `side` metres across, with
+    /// everyone where the `census` has them. None if they are not here.
+    pub fn new(
+        viewer: Viewer,
+        census: Vec<Listed>,
+        at: Option<(DVec2, Option<f64>)>,
+        side: i32,
+        asked: Asked,
+    ) -> Result<Option<Self>, String> {
+        let feet = match &viewer {
+            Viewer::Tower(_) => None,
+            Viewer::Person(id) => {
+                let Some(person) = census.iter().find(|p| p.id == *id) else {
+                    return Ok(None);
+                };
+                if !person.kind.sees() {
+                    return Err(format!("{id} sees nothing"));
+                }
+                Some(match &person.at {
+                    At::Ground(at) => (*at).into(),
+                    At::Site(site) => {
+                        let door = asked.layout.paths.get(site);
+                        let (door, outside) = door.ok_or("a building without a door")?.line;
+                        door + (outside - door).normalize() * LEAN
+                    }
+                })
+            }
+        };
+        if let Some((at, _)) = at {
+            super::check_point(side, at)?;
+        }
+        let out = |p: Listed| match p.at {
+            At::Ground(at) => Some((p.id, at.into())),
+            At::Site(_) => None,
+        };
+        Ok(Some(Self {
+            viewer,
+            feet,
+            people: census.into_iter().filter_map(out).collect(),
+            at,
+            asked,
+        }))
+    }
+
     #[cfg(feature = "viewer")]
     pub fn viewer(&self) -> &Viewer {
         &self.viewer
@@ -113,7 +175,7 @@ pub(super) struct Watcher {
 }
 
 impl Watcher {
-    pub fn spawn(side: i32, source: Source) -> Result<Self, String> {
+    pub fn spawn(side: i32, mut source: Source) -> Result<Self, String> {
         let (ask, questions) = mpsc::channel::<Ask>();
         let thread = thread::Builder::new()
             .name("sight".into())
@@ -133,10 +195,10 @@ impl Watcher {
                     // Nobody listens once the player has moved on.
                     match ask {
                         Ask::View(question, reply) => {
-                            let _ = reply.send(answer(question, stands, &source));
+                            let _ = reply.send(answer(question, stands, &mut source));
                         }
                         Ask::Look(round, reply) => {
-                            let _ = reply.send(look(round, stands, &source));
+                            let _ = reply.send(look(round, stands, &mut source));
                         }
                     }
                 }
@@ -179,18 +241,18 @@ impl Drop for Watcher {
 /// never depends on which of it something else had loaded.
 fn read(
     stands: &mut Stands,
-    source: &Source,
+    source: &mut impl Ground,
     asked: &Asked,
     [at, step]: [DVec2; 2],
 ) -> Result<(), String> {
     for key in stands.missing(at, step) {
-        stands.hold(key, source.tile(key, &asked.layout, asked.revision)?);
+        stands.hold(key, source.tile(key, asked)?);
     }
     Ok(())
 }
 
 /// Whom and which squares of ground each of them sees from where they are.
-fn look(round: Round, stands: &mut Stands, source: &Source) -> Seen {
+fn look(round: Round, stands: &mut Stands, source: &mut Source) -> Seen {
     let began = Instant::now();
     let reach = crate::sightings::rules().reach;
     let mut glimpses = Vec::new();
@@ -224,8 +286,13 @@ fn look(round: Round, stands: &mut Stands, source: &Source) -> Seen {
     Ok((glimpses, began.elapsed()))
 }
 
-fn answer(question: Question, stands: &mut Stands, source: &Source) -> Reply {
-    let began = Instant::now();
+/// The eye of whoever is to look, over ground that is read by then. None if
+/// they are not here.
+pub(super) fn eye(
+    question: &Question,
+    stands: &mut Stands,
+    source: &mut impl Ground,
+) -> Result<Option<Eye>, String> {
     let post = match (&question.viewer, question.feet) {
         (Viewer::Tower(id), _) => {
             let Some((center, size)) = source.tower(id, question.asked.revision)? else {
@@ -244,20 +311,44 @@ fn answer(question: Question, stands: &mut Stands, source: &Source) -> Reply {
         Post::Atop { center, half, .. } => (DVec2::from(*center), DVec2::from(*half)),
     };
     read(stands, source, &question.asked, [at, step])?;
-    let read = began.elapsed();
-    let eye: Eye = stands.eye(&post).ok_or("point outside baked terrain")?;
-    let air = &question.asked.air;
-    let point = (question.at).map(|(at, height)| stands.sees(&eye, at, height, air));
-    let view = question.at.is_none().then(|| stands.view(&eye, air));
-    let me = match &question.viewer {
-        Viewer::Person(id) => Some(id),
-        Viewer::Tower(_) => None,
+    Ok(Some(
+        stands.eye(&post).ok_or("point outside baked terrain")?,
+    ))
+}
+
+impl Question {
+    /// Who else is in reach of `eye`, and whether they are seen.
+    pub(super) fn people(&self, stands: &Stands, eye: &Eye) -> BTreeMap<PersonId, Look> {
+        let me = match &self.viewer {
+            Viewer::Person(id) => Some(id),
+            Viewer::Tower(_) => None,
+        };
+        (self.people.iter())
+            .filter(|(id, _)| Some(id) != me)
+            .map(|(id, at)| {
+                let look = stands.sees(eye, *at, None, &self.asked.air).look;
+                (id.clone(), look)
+            })
+            .filter(|(_, look)| *look != Look::Far)
+            .collect()
+    }
+
+    /// The one point asked about.
+    pub(super) fn point(&self, stands: &Stands, eye: &Eye) -> Option<Sighting> {
+        (self.at).map(|(at, height)| stands.sees(eye, at, height, &self.asked.air))
+    }
+}
+
+fn answer(question: Question, stands: &mut Stands, source: &mut Source) -> Reply {
+    let began = Instant::now();
+    let Some(eye) = eye(&question, stands, source)? else {
+        return Ok(None);
     };
-    let people = (question.people.iter())
-        .filter(|(id, _)| Some(id) != me)
-        .map(|(id, at)| (id.clone(), stands.sees(&eye, *at, None, air).look))
-        .filter(|(_, look)| *look != Look::Far)
-        .collect();
+    let read = began.elapsed();
+    let air = &question.asked.air;
+    let point = question.point(stands, &eye);
+    let view = question.at.is_none().then(|| stands.view(&eye, air));
+    let people = question.people(stands, &eye);
     let took = [read, began.elapsed() - read];
     Ok(Some(Answer {
         question,
@@ -277,39 +368,13 @@ impl Cache {
         viewer: &Viewer,
         at: Option<(DVec2, Option<f64>)>,
     ) -> Result<Option<Question>, String> {
-        let asked = self.asked()?;
-        if let Viewer::Person(id) = viewer {
-            match self.people.get(id) {
-                None => return Ok(None),
-                Some(p) if !p.kind.sees() => return Err(format!("{id} sees nothing")),
-                Some(_) => {}
-            }
-        }
-        let feet = match viewer {
-            Viewer::Tower(_) => None,
-            Viewer::Person(id) => Some(match self.person(id)?.at {
-                At::Ground(at) => at.into(),
-                At::Site(site) => {
-                    let door = asked.layout.paths.get(&site);
-                    let (door, outside) = door.ok_or("a building without a door")?.line;
-                    door + (outside - door).normalize() * LEAN
-                }
-            }),
-        };
-        if let Some((at, _)) = at {
-            super::check_point(self.side, at)?;
-        }
-        let out = |p: crate::Listed| match p.at {
-            At::Ground(at) => Some((p.id, at.into())),
-            At::Site(_) => None,
-        };
-        Ok(Some(Question {
-            viewer: viewer.clone(),
-            feet,
-            people: self.listing()?.into_iter().filter_map(out).collect(),
+        Question::new(
+            viewer.clone(),
+            self.listing()?,
             at,
-            asked,
-        }))
+            self.side,
+            self.asked()?,
+        )
     }
 
     #[cfg(feature = "viewer")]

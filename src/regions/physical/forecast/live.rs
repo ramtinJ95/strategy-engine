@@ -10,6 +10,7 @@ use crate::{
         Action, Carried, Crossing, DoorPath, RefitSite, SitePreview, WallPreview, check_point,
         owner,
         storage::{Header, Plot},
+        worker::Hearing,
     },
     routes,
     traffic::{
@@ -1033,19 +1034,15 @@ fn carrier_order(
 }
 
 /// Let the rule hear what the last tick brought.
-#[expect(clippy::too_many_arguments, reason = "all that the worker holds")]
 pub(in crate::regions) fn hear(
-    news: &[crate::script::News],
-    slot: crate::script::Slot,
-    prepared: Prepared,
-    people: &crate::people::People,
+    hearing: Hearing,
     sim: &mut Simulation,
     store: &Store,
-    nav: &std::sync::Arc<Navigation>,
     header: &Header,
-    revision: i64,
 ) -> Result<Heard, String> {
-    super::Closed::keep(&mut sim.closed, nav, revision);
+    let layout = hearing.asked.layout.clone();
+    let (nav, revision) = (&*layout, hearing.asked.revision);
+    super::Closed::keep(&mut sim.closed, &layout, revision);
     let stage = Stage {
         nav,
         header,
@@ -1055,7 +1052,7 @@ pub(in crate::regions) fn hear(
         released: false,
     };
     let map = stage.map(sim, store);
-    valley::hear(news, slot, prepared, people, &stage, map)
+    valley::hear(hearing, &stage, map)
 }
 
 struct Stage<'a> {

@@ -1,21 +1,27 @@
 //! What a rule can see of the valley, and the hearing that it is given. It
 //! runs on the region worker, where the land is: a search for a way reads
 //! that, and takes too long for a frame.
-use super::{Given, Map, Navigation, Prepared, Stage, carrier_order};
+use super::{Given, Hearing, Map, Navigation, Prepared, Stage, carrier_order};
 use crate::{
     At, Kind, PersonId, Trial,
     motion::End,
     people::People,
-    regions::{Action, Cache},
+    regions::{
+        Action, Cache, Key, Viewer, check_point,
+        physical::{Simulation, Store},
+        sight::{self, Asked, Ground, Question},
+    },
     routes,
-    script::{Giver, News, Slot},
+    script::{Giver, Slot, Tellers},
+    sight::{Eye, Look, Stands, Tile},
+    sightings::{Around, Book, Moment, Sighting, Untold},
     traffic::{
         Traffic,
         walk::{Place, Ways},
     },
 };
 use glam::{DVec2, Vec3Swizzles};
-use std::cell::RefCell;
+use std::{cell::RefCell, sync::Arc};
 
 /// The valley on the tick of an event, as every question of a script sees
 /// it. Nothing here changes any of it: an order is tried on a copy of the
@@ -27,8 +33,31 @@ pub(crate) struct Valley<'a> {
     pub traffic: Traffic,
     pub people: &'a People,
     nav: &'a Navigation,
+    /// Metres across.
+    side: i32,
+    now: Moment,
+    /// What it was told of by now, and what people carry.
+    book: &'a Book,
+    /// By the orders up to here.
+    tellers: Tellers,
     /// None where a script is only tried before it is applied.
     land: Option<RefCell<Map<'a>>>,
+    /// The layout and the air on this tick, for whoever looks.
+    asked: Option<&'a Asked>,
+}
+
+/// The ground as the region worker reads it for itself.
+struct Here<'m, 'a>(&'m mut Map<'a>);
+
+impl Ground for Here<'_, '_> {
+    fn tile(&mut self, key: Key, asked: &Asked) -> Result<Arc<Tile>, String> {
+        let (sim, store): (&mut Simulation, &Store) = (self.0.sim, self.0.store);
+        sim.tile(store, &asked.layout, asked.revision, key)
+    }
+
+    fn tower(&mut self, id: &str, revision: i64) -> Result<Option<(DVec2, DVec2)>, String> {
+        self.0.sim.tower(self.0.store, id, revision)
+    }
 }
 
 /// What someone is about, as their card says it.
@@ -50,6 +79,14 @@ pub enum Doing {
     Stopped,
 }
 
+/// What someone sees.
+#[derive(Default)]
+pub(crate) struct Seen {
+    pub people: Vec<crate::Listed>,
+    /// Of the point asked about.
+    pub point: Option<crate::sight::Sighting>,
+}
+
 pub(crate) struct Found {
     pub at: At,
     /// Where that is on the map.
@@ -59,6 +96,8 @@ pub(crate) struct Found {
     pub off: bool,
     /// The building they were sent to.
     pub to: Option<String>,
+    /// Who gave them their last order, if anyone did.
+    pub told_by: Option<String>,
 }
 
 /// The delivery after a rule heard the news of a tick, and what it ordered.
@@ -71,13 +110,81 @@ pub(in crate::regions) struct Heard {
 #[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
 impl<'a> Valley<'a> {
     /// One to try a script on, without the land.
-    pub fn imagined(traffic: Traffic, people: &'a People, nav: &'a Navigation) -> Self {
+    pub fn imagined(
+        traffic: Traffic,
+        people: &'a People,
+        nav: &'a Navigation,
+        side: i32,
+        book: &'a Book,
+    ) -> Self {
         Self {
             traffic,
             people,
             nav,
+            side,
+            now: Moment::default(),
+            book,
+            tellers: Tellers::new(),
             land: None,
+            asked: None,
         }
+    }
+
+    /// Whom the valley was told of, newest first, as the player's map has
+    /// them.
+    pub fn sightings(&self) -> Result<Vec<Sighting>, String> {
+        (self.book.known).list(self.now, |id| self.people.called(id))
+    }
+
+    /// What someone has yet to tell, as their card says it.
+    pub fn untold(&self, id: &PersonId) -> Result<Option<Untold>, String> {
+        (self.people.get(id)).ok_or_else(|| format!("nobody here is {id}"))?;
+        (self.book).untold(id, self.now, |id| self.people.called(id))
+    }
+
+    /// What the valley was told of the ground within so many metres.
+    pub fn around(&self, at: DVec2, metres: f64) -> Result<Around, String> {
+        check_point(self.side, at)?;
+        if !(metres >= 0. && metres.is_finite()) {
+            return Err(format!("{metres} is no distance"));
+        }
+        let blank = self.book.blank(self.side);
+        let called = |id: &PersonId| self.people.called(id);
+        (self.book.known).around(at, metres, &blank, self.now, called)
+    }
+
+    /// Whom a person or a tower sees on this tick, and how one point looks to
+    /// them. It is the answer to the player's question, with the ground read
+    /// here: nothing in it depends on when it is asked or what was loaded.
+    /// Nobody sees anything while a script is tried. Whoever does not tell the
+    /// valley what they see does not tell a rule either, nor by that where
+    /// they are.
+    pub fn sight(&self, viewer: &str, at: Option<DVec2>) -> Result<Seen, String> {
+        let viewer = Viewer::named(viewer);
+        if let Viewer::Person(id) = &viewer
+            && let Some(person) = self.people.get(id)
+            && !person.kind.tells()
+        {
+            return Err(format!("{id} does not tell the valley what they see"));
+        }
+        let missing = viewer.missing();
+        let (Some(land), Some(asked)) = (&self.land, self.asked) else {
+            return Ok(Seen::default());
+        };
+        let census = Cache::census(self.people, Some(&self.traffic))?;
+        let mut everyone = census.clone();
+        let at = at.map(|at| (at, None));
+        let question = Question::new(viewer, census, at, self.side, asked.clone())?;
+        let question = question.ok_or_else(|| missing.clone())?;
+        let mut stands = Stands::new(self.side);
+        let eye: Eye = sight::eye(&question, &mut stands, &mut Here(&mut land.borrow_mut()))?
+            .ok_or(missing)?;
+        let looks = question.people(&stands, &eye);
+        everyone.retain(|p| looks.get(&p.id) == Some(&Look::Seen));
+        Ok(Seen {
+            people: everyone,
+            point: question.point(&stands, &eye),
+        })
     }
 
     pub fn whereabouts(&self, id: &PersonId) -> Result<Found, String> {
@@ -100,6 +207,7 @@ impl<'a> Valley<'a> {
             },
             // Whoever is on no crew has no job to be off.
             off: agent.is_some_and(|a| a.off && a.lane.is_some()),
+            told_by: self.tellers.get(id).cloned(),
             to: match sent {
                 Some(Place::Site(site)) => Some(site.clone()),
                 _ => None,
@@ -200,14 +308,17 @@ impl<'a> Valley<'a> {
 
 /// Tell the rule everything the last tick brought, in order. What it orders
 /// on one piece of news is done before it hears the next.
-pub(super) fn hear(
-    news: &[News],
-    mut slot: Slot,
-    prepared: Prepared,
-    people: &People,
-    stage: &Stage<'_>,
-    mut map: Map<'_>,
-) -> Result<Heard, String> {
+pub(super) fn hear(hearing: Hearing, stage: &Stage<'_>, mut map: Map<'_>) -> Result<Heard, String> {
+    let Hearing {
+        news,
+        mut slot,
+        prepared,
+        people,
+        now,
+        book,
+        tellers,
+        asked,
+    } = hearing;
     let Trial::Traffic(traffic) = prepared.trial else {
         return Err("start a supply trial first".into());
     };
@@ -217,13 +328,21 @@ pub(super) fn hear(
     map.owners = (*prepared.owners).clone();
     let mut valley = Valley {
         traffic,
-        people,
+        people: &people,
         nav: stage.nav,
+        side: map.sim.side,
+        now,
+        book: &book,
+        tellers,
         land: Some(map.into()),
+        asked: Some(&asked),
     };
     let mut orders = Vec::new();
     for (n, news) in news.iter().enumerate() {
         if let Some((given, by)) = slot.hear(&mut valley, news, n == 0)? {
+            for who in given.iter().flat_map(Action::told) {
+                valley.tellers.insert(who.clone(), by.script.clone());
+            }
             orders.extend(given.into_iter().map(|order| (order, by.clone())));
         }
     }

@@ -12,16 +12,12 @@ fn budget(steps: u64) -> Budget {
 fn call(vm: &mut Vm, n: f64, budget: &mut Budget) -> Result<Option<f64>, String> {
     let ask = Ask {
         handler: c"f",
-        facts: &[Value::Text("n"), Value::Number(n)],
+        facts: &Answer::Record(vec![("n", Answer::Number(n))]),
         questions: &["twice", "people"],
         orders: &[],
     };
-    let person = |id: &str, home| {
-        Answer::Record(vec![
-            ("id".into(), Answer::Text(id.into())),
-            ("home".into(), home),
-        ])
-    };
+    let person =
+        |id: &str, home| Answer::Record(vec![("id", Answer::Text(id.into())), ("home", home)]);
     vm.call(&ask, budget, &mut |row, args, _| match (row, args) {
         (0, [Value::Number(n)]) => Ok(Answer::Number(2. * n)),
         (1, []) => Ok(Answer::List(vec![
