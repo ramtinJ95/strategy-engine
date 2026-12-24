@@ -31,9 +31,10 @@ const MEANT: f64 = 1.;
 /// middle of someone's body stands.
 pub(super) const CLEAR: f64 = 0.65;
 /// How far off the plot of a gate it is, once it stands in nobody's way
-/// there: the plot has the leaves, whichever way they swing. Whoever steps
-/// aside from a road keeps farther off, for the file that goes through.
-const BY_GATE: f64 = PAST * 0.5;
+/// there: the plot has the leaves, whichever way they swing. It is what a gate
+/// needs free to shut, and a little more. Whoever steps aside from a road
+/// keeps farther off, for the file that goes through.
+pub(super) const BY_GATE: f64 = routes::PATH_RADIUS + EPS;
 
 /// How far apart two people stand: a third gets through between them, on the
 /// grid a way is looked for on. So no crowd shuts anyone in.

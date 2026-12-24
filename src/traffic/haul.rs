@@ -101,6 +101,11 @@ impl Loss {
         !matches!(self.now, Now::Brought { .. })
     }
 
+    /// Whether somebody has it in hand.
+    pub(super) fn carried(&self) -> bool {
+        matches!(self.now, Now::Carried { .. })
+    }
+
     /// The order somebody brings it for.
     pub(super) fn counts_for(&self) -> Option<usize> {
         match self.now {
@@ -123,6 +128,23 @@ impl Loss {
             load: self.by.clone()?,
             bound: self.bound.clone(),
         })
+    }
+}
+
+/// What somebody has in hand, however they came by it.
+pub(crate) enum InHand<'a> {
+    /// Of their crew's trip. None if that is on no order.
+    Crews(Option<&'a str>),
+    /// It lay on the ground.
+    Found(&'a Loss),
+}
+
+impl<'a> InHand<'a> {
+    pub(crate) fn good(&self) -> Option<&'a str> {
+        match *self {
+            Self::Crews(good) => good,
+            Self::Found(loss) => Some(&loss.good),
+        }
     }
 }
 
@@ -189,26 +211,26 @@ impl Supply {
             // This delivery never had it.
             *self.restocked.entry(bin).or_default() += 1;
         }
-        self.stock[bin].units += 1;
-        self.total += 1;
-        if let Some(id) = request {
-            self.requests[id].delivered += 1;
-            match self.arrived.iter_mut().find(|a| a.0 == id) {
-                Some(came) => came.1 += 1,
-                None => self.arrived.push((id, 1)),
-            }
+        match request {
+            Some(id) => self.receive(id, 1),
+            None => self.put_back(bin),
         }
         self.lost[row].now = Now::Brought { to, on: tick };
-        self.wake = true;
     }
 }
 
 impl Traffic {
-    /// What somebody has in hand that lay on the ground.
-    pub(crate) fn in_hand(&self, a: &Agent) -> Option<&Loss> {
+    /// What somebody has in hand.
+    pub(crate) fn in_hand(&self, a: &Agent) -> Option<InHand<'_>> {
+        let lane = a.lane.map(|lane| &self.lanes[lane]);
+        if let Some(lane) = lane.filter(|lane| lane.carrying(a)) {
+            let order = lane.delivery.as_ref().zip(self.supply.as_ref());
+            let good = order.map(|(d, board)| board.requests[d.request].demand.good.as_str());
+            return Some(InHand::Crews(good));
+        }
         let who = a.person.as_ref()?;
-        let theirs = |l: &&Loss| matches!(&l.now, Now::Carried { taker, .. } if taker == who);
-        self.losses().iter().find(theirs)
+        let theirs = |l: &&Loss| l.carried() && l.now.taker() == Some(who);
+        self.losses().iter().find(theirs).map(InHand::Found)
     }
 
     /// What somebody is on the way to, or has in hand.
@@ -217,10 +239,13 @@ impl Traffic {
         self.losses().iter().find(|l| l.now.taker() == Some(who))
     }
 
-    /// Why somebody follows no other order: they have such a load in hand.
+    /// Why somebody follows no other order: they have a load in hand that lay
+    /// on the ground. With one of their crew's they bring it back first.
     pub(crate) fn hands_full(&self, seat: usize) -> Option<String> {
         let a = &self.agents[seat];
-        let loss = self.in_hand(a)?;
+        let InHand::Found(loss) = self.in_hand(a)? else {
+            return None;
+        };
         let Now::Carried { to, .. } = &loss.now else {
             unreachable!("it is in hand")
         };
@@ -312,11 +337,9 @@ impl Traffic {
         if (self.stops_at(seat)).is_none_or(|stop| stop.distance(at.xz()) > BESIDE) {
             return Err("There is no room to stand by it".into());
         }
-        let lost = &mut self.supply.as_mut().expect("just asked").lost;
-        for other in lost.iter_mut().filter(|l| l.now.taker() == Some(&taker)) {
-            other.now = Now::Lies;
-        }
-        (lost[row].now, lost[row].look) = (Now::Awaits { taker }, 0);
+        self.let_lie(seat);
+        let loss = &mut self.supply.as_mut().expect("just asked").lost[row];
+        (loss.now, loss.look) = (Now::Awaits { taker }, 0);
         Ok(Taking {
             tick: self.tick,
             load: load.clone(),
@@ -327,8 +350,41 @@ impl Traffic {
         })
     }
 
-    /// Somebody stands by a load: they take it up and set out with it, if a
-    /// way leads to where it is to go. Else they try again.
+    /// Who comes for whose load, for the trial after this one.
+    pub(crate) fn comers(&self) -> Vec<[PersonId; 2]> {
+        let comes = |l: &Loss| match &l.now {
+            Now::Awaits { taker } => Some([taker.clone(), l.by.clone()?]),
+            _ => None,
+        };
+        self.losses().iter().filter_map(comes).collect()
+    }
+
+    /// They do so still, from the trial before. Whoever is on a crew now has
+    /// their work.
+    pub(crate) fn come_on(&mut self, comers: Vec<[PersonId; 2]>) {
+        for [taker, load] in comers {
+            let out = (self.seat(&taker)).is_some_and(|seat| self.agents[seat].lane.is_none());
+            let mut lost = self.supply.iter_mut().flat_map(|board| &mut board.lost);
+            if out && let Some(loss) = lost.find(|l| l.by.as_ref() == Some(&load)) {
+                loss.now = Now::Awaits { taker };
+            }
+        }
+    }
+
+    /// Somebody comes for no load any more. Anybody else may.
+    pub(super) fn let_lie(&mut self, seat: usize) {
+        let Some(who) = &self.agents[seat].person else {
+            return;
+        };
+        for loss in self.supply.iter_mut().flat_map(|board| &mut board.lost) {
+            if matches!(&loss.now, Now::Awaits { taker } if taker == who) {
+                loss.now = Now::Lies;
+            }
+        }
+    }
+
+    /// Somebody stands by a load: they take it up and set out with it, if it
+    /// has somewhere to go and a way leads there. Else they try again.
     pub(crate) fn lift(&mut self, seat: usize, ways: &mut impl Ways) {
         let taker = self.agents[seat].person.clone();
         let board = self.supply.as_ref().expect("a load is on record");
@@ -338,7 +394,6 @@ impl Traffic {
             return;
         };
         let goals = board.goals(&board.lost[row]);
-        let nowhere = goals.is_empty();
         let sent = goals.into_iter().find(|(to, _)| {
             ways.anew();
             let to = self.by_door(to);
@@ -348,17 +403,12 @@ impl Traffic {
         let loss = &mut board.lost[row];
         let Some((to, request)) = sent else {
             loss.look = self.tick + RETRY;
-            if nowhere {
-                loss.now = Now::Lies;
-            }
             return;
         };
         let taker = taker.expect("whoever takes it is somebody");
         loss.now = Now::Carried { taker, to, request };
         let load = loss.by.clone();
-        if let Some(id) = request {
-            board.requests[id].unclaimed -= 1;
-        }
+        board.find(request);
         let mut agents = self.agents.iter_mut();
         let beside = agents.find(|a| a.lies_with().is_some() && a.lies_with() == load.as_ref());
         if let Some(fallen) = beside.and_then(|a| a.fallen.as_deref_mut()) {
@@ -422,9 +472,7 @@ impl Traffic {
         };
         loss.at = at;
         let load = (loss.good.clone(), loss.known());
-        if let Some(id) = request {
-            board.requests[id].unclaimed += 1;
-        }
+        board.lose(request);
         Some(load)
     }
 
@@ -464,8 +512,7 @@ impl Agent {
 impl crate::fingerprint::Canonical for Now {
     fn feed(&self, out: &mut crate::fingerprint::Section) {
         match self {
-            // As a loss was before anybody could take it up.
-            Self::Lies => {}
+            Self::Lies => "lies".feed(out),
             Self::Awaits { taker } => {
                 "awaits".feed(out);
                 taker.feed(out);

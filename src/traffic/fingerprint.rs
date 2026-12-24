@@ -410,12 +410,13 @@ impl Traffic {
         let mut deliveries = Section::new("custody");
         custody.feed(&mut deliveries);
         for loss in self.losses() {
-            "lost.v1".feed(&mut deliveries);
+            "lost.v2".feed(&mut deliveries);
             loss.tick.feed(&mut deliveries);
-            match loss.ticket {
-                Some(ticket) => ticket.feed(&mut deliveries),
-                None => loss.by.feed(&mut deliveries),
-            }
+            loss.ticket.feed(&mut deliveries);
+            loss.good.feed(&mut deliveries);
+            loss.by.feed(&mut deliveries);
+            let bound = loss.bound.as_ref();
+            (bound.map(|b| [b.from.clone(), b.to.clone()])).feed(&mut deliveries);
             loss.at.feed(&mut deliveries);
             loss.now.feed(&mut deliveries);
             if loss.look != 0 {

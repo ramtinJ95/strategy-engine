@@ -76,6 +76,10 @@
 {"op":"control","control":"speed","rate":0}
 {"op":"capture"}
 {"op":"inspect"}
+{"op":"control","control":"order_work","work":{"kind":"repair","id":"watch-gate1","part":"leaf_a"}}
+{"op":"settle"}
+{"op":"control","control":"order_work","work":{"kind":"repair","id":"watch-gate1","part":"leaf_b"}}
+{"op":"settle"}
 {"op":"control","control":"set_time","minute":1080}
 {"op":"settle"}
 {"op":"control","control":"put_person","kind":"villager","at":[142,-26]}
@@ -94,7 +98,11 @@
 {"op":"inspect"}
 {"op":"control","control":"speed","rate":4}
 {"op":"advance","frames":540}
+{"op":"wait_for","until":{"state":"work","order":"build#1","phase":"stands"},"max_frames":1200}
+{"op":"wait_for","until":{"state":"work","order":"build#2","phase":"stands"},"max_frames":1200}
 {"op":"control","control":"speed","rate":0}
+{"op":"control","control":"gate","id":"watch-gate1","action":"close"}
+{"op":"settle"}
 {"op":"inspect"}
 {"op":"advance","frames":2}
 {"op":"capture"}

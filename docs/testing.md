@@ -1033,7 +1033,7 @@ the clock, never the picture, once `window_pace` is on as in a window.
 whoever fell. It keeps the name of whom it fell from first, in every delivery.
 As they take it up it is settled where it goes: to its order while that wants
 one more, else back to where it came from. They follow no other order until it
-is there. `traffic.supply.lost` in the reply has every load that fell, and
+is there, and no delivery ends or starts before. `traffic.supply.lost` in the reply has every load that fell, and
 `now`: it `lies`, `awaits` or is `carried` by its `taker`, or was `brought`.
 
 ```json

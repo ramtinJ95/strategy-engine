@@ -1550,8 +1550,18 @@ impl Cache {
         people
     }
 
+    /// Refuse to end a delivery while somebody has a load in hand that lay on
+    /// the ground. It is in no stock, and who is on a crew leaves the ground
+    /// with the delivery: the load would be gone.
+    fn hands_free(&self) -> Result<(), String> {
+        let full =
+            (self.walked()).and_then(|t| (0..t.agents.len()).find_map(|seat| t.hands_full(seat)));
+        full.map_or(Ok(()), Err)
+    }
+
     /// Who the next trial starts with.
-    fn folk(&self) -> physical::Folk {
+    fn folk(&self) -> Result<physical::Folk, String> {
+        self.hands_free()?;
         let walks = self.prepared.as_ref().and_then(|p| match &p.trial {
             Trial::Traffic(t) => Some(physical::Walks {
                 walkers: t.going_on()?,
@@ -1559,11 +1569,12 @@ impl Cache {
             }),
             Trial::Solo(_) => None,
         });
-        physical::Folk {
+        Ok(physical::Folk {
             people: self.everyone(),
             seed: self.source.0.seed,
             walks,
-        }
+            comers: (self.walked()).map_or_else(Vec::new, traffic::Traffic::comers),
+        })
     }
 
     /// What goes on when a delivery ends: a trial with no crews, for as long
@@ -1912,7 +1923,7 @@ impl Cache {
             }
             Action::Supply { plan } => {
                 let request =
-                    physical::Request::Supply(plan, Box::new(self.slot.again()?), self.folk());
+                    physical::Request::Supply(plan, Box::new(self.slot.again()?), self.folk()?);
                 self.worker.start(self.revision, request)
             }
             edit => (self.worker).live(self.revision, edit, self.prepared.as_ref()),
@@ -2477,6 +2488,7 @@ impl Cache {
         hydrology: crate::Hydrology,
         renderer: Option<&Renderer>,
     ) -> Result<(), String> {
+        self.hands_free()?;
         let land = self.bake_land(relief, hydrology)?()?;
         *self = self.on_land(land, renderer)?;
         Ok(())
@@ -2660,6 +2672,7 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("travel requires --regions --navigation".into());
                 }
+                self.hands_free()?;
                 let prepared = self
                     .worker
                     .prepare(self.revision, physical::Request::Solo(request))?;
@@ -2713,6 +2726,7 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("traffic requires --regions --navigation".into());
                 }
+                self.hands_free()?;
                 return self.start_trial(physical::Request::Traffic(flows));
             }
             Action::StartWork {} => {
@@ -2727,7 +2741,7 @@ impl Cache {
                     return Err("supply requires --regions --navigation".into());
                 }
                 let slot = self.slot.again()?;
-                let request = physical::Request::Supply(plan, Box::new(slot), self.folk());
+                let request = physical::Request::Supply(plan, Box::new(slot), self.folk()?);
                 return self.start_trial(request);
             }
             Action::RemovePerson { resident } => {
@@ -2902,6 +2916,7 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("clear_motion requires --regions --navigation".into());
                 }
+                self.hands_free()?;
                 if let Some(rest) = self.after_delivery() {
                     return self.execute(rest, renderer).map(|_| Reply::Applied);
                 }

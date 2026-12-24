@@ -1951,14 +1951,13 @@ fn live_harm_opens_a_shut_gate_and_a_load_and_the_hurt_come_right() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let (mut shut, mut struck, mut ways) = (Vec::new(), Vec::new(), Vec::new());
     let (mut loads, mut hurt, mut through) = (Vec::new(), Vec::new(), None);
+    let mut refusals = 0;
     for line in include_str!("../../../tests/traces/live-harm-rest.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         // Whoever cannot carry is told to take the load, and it stays.
         let refused = f.view.editor_error.is_some();
-        assert!(
-            !refused || line.contains("take_load") || loads.len() == 1,
-            "{line}"
-        );
+        refusals += usize::from(refused && line.contains("take_load"));
+        assert!(!refused || loads == [Now::Lies], "{line}");
         let roads = f.view.roads.as_ref().unwrap();
         let t = f.traffic.as_ref().unwrap();
         t.sound().unwrap();
@@ -1994,12 +1993,15 @@ fn live_harm_opens_a_shut_gate_and_a_load_and_the_hurt_come_right() {
     // A leaf was struck from either side, open and then shut, and the way
     // through is shorter than the way round.
     assert!(
-        !shut[0] && shut[1] && struck[..2] == [2, 2],
+        !shut[0] && shut[1] && struck[0] > 0 && struck[1] > 0,
         "{shut:?} {struck:?}"
     );
     assert!(ways.last() < ways.first(), "{ways:?}");
     assert!(through.is_some());
-    // The load goes where its order wants it.
+    // Both leaves were mended as work, and it shuts again.
+    assert!(shut.last() == Some(&true) && struck.last() == Some(&0));
+    // The load goes where its order wants it, once somebody can carry it.
+    assert!(refusals > 0);
     let [
         Now::Lies,
         Now::Awaits { .. },

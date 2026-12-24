@@ -1238,7 +1238,7 @@ impl Traffic {
                 held: false,
                 yield_to: None,
                 yield_walker: None,
-                carrying: false,
+                carrying: self.in_hand(agent).is_some(),
                 from: None,
                 to: None,
                 agent,
@@ -1271,7 +1271,7 @@ impl Traffic {
             held: !idle && lane.held,
             yield_to: if idle { None } else { lane.yield_to },
             yield_walker: if idle { None } else { lane.yield_walker },
-            carrying: lane.carrying(agent),
+            carrying: self.in_hand(agent).is_some(),
             agent,
             order: agent.task.as_ref().map(|t| &flow.orders[t.order]),
         })
@@ -1725,14 +1725,9 @@ impl Traffic {
             let Some(stand) = self.stands(a, i) else {
                 continue;
             };
-            let lane = a.lane.map(|lane| &self.lanes[lane]);
-            let load = match lane.filter(|lane| lane.carrying(a)) {
-                None => (self.in_hand(a)).map_or(Load::EMPTY, |loss| Load::for_good(&loss.good)),
-                Some(lane) => lane.delivery.as_ref().map_or(Load::UNKNOWN, |delivery| {
-                    let board = self.supply.as_ref().expect("delivery without supply");
-                    Load::for_good(&board.requests[delivery.request].demand.good)
-                }),
-            };
+            let load = self.in_hand(a).map_or(Load::EMPTY, |load| {
+                load.good().map_or(Load::UNKNOWN, Load::for_good)
+            });
             let p = stand.at;
             let mut held = load;
             if let Some(cart) = &stand.cart {
@@ -1759,7 +1754,7 @@ impl Traffic {
             let Some(ground) = footing(p) else { continue };
             let (leg, next) = match a.alone() {
                 Some(walk) => (&*walk.way.leg, walk.next),
-                None => (lane.expect("a crew").leg_for(a), a.next),
+                None => (self.lanes[a.lane.expect("a crew")].leg_for(a), a.next),
             };
             let pose = stand.pose(leg, ground, next);
             let body = Walker::pose(a.kind, a.look(id), p, BODY, stand.facing, pose);

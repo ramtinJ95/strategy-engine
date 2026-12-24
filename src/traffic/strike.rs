@@ -183,7 +183,8 @@ impl Traffic {
     /// and no order to strike.
     pub(crate) fn at_ease(&self, seat: usize) -> bool {
         let a = &self.agents[seat];
-        a.off && !a.strikes() && !self.builds_now(a) && self.hauls(seat).is_none()
+        let load = self.in_hand(a).is_some() || self.hauls(seat).is_some();
+        a.off && !a.strikes() && !self.builds_now(a) && !load
     }
 
     /// From now on they strike this.
@@ -428,7 +429,7 @@ impl Traffic {
                     to: demand.to.clone(),
                 });
                 let ticket = (self.custody.as_mut().expect("supply trial")).lose(self.tick, id);
-                board.lose(request);
+                board.lose(Some(request));
                 let fallen = a.fallen.as_mut().expect("they fell");
                 fallen.load = Some(good.clone());
                 fallen.known = a.person.clone().map(|load| Known {

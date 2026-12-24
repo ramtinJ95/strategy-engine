@@ -153,7 +153,8 @@ impl Supply {
             })?;
         }
         let there = (self.stock.iter().map(|b| u64::from(b.units)).sum::<u64>())
-            + (0..self.requests.len()).map(under_way).sum::<u64>();
+            + (0..self.requests.len()).map(under_way).sum::<u64>()
+            + self.lost.iter().filter(|l| l.carried()).count() as u64;
         check(there == u64::from(self.total), || {
             format!("there are {there} units, and {} on the books", self.total)
         })?;

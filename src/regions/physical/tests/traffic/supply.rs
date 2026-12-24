@@ -4012,11 +4012,31 @@ fn a_carrier_struck_down_lies_beside_their_load_through_a_save_and_the_next_deli
     let before = told(&mut s);
     assert!(take(&mut s, &one).is_err());
     assert_eq!(told(&mut s), before);
+    let now = |t: &crate::traffic::Traffic| t.losses()[0].now.clone();
+    // Whoever comes for it and is taken away leaves it to others.
+    let placed = json!({"op":"put_person","kind":"villager","at":[131., -14.]});
+    let Reply::PersonPut { resident, .. } = s.execute(action(placed)).unwrap() else {
+        panic!("somebody was put")
+    };
+    take(&mut s, &resident).unwrap();
+    // They come for it in the next delivery as well.
+    run(&mut s, json!({"op":"clear_motion"}));
+    s.execute(bread(1)).unwrap();
+    assert!(matches!(
+        now(s.cache.traffic().unwrap()),
+        Now::Awaits { .. }
+    ));
+    s.execute(Action::RemovePerson { resident }).unwrap();
+    assert_eq!(now(s.cache.traffic().unwrap()), Now::Lies);
     let other = who(&mut s, 0);
     run(&mut s, json!({"op":"duty","resident":other,"on":false}));
     take(&mut s, &other).unwrap();
-    let now = |t: &crate::traffic::Traffic| t.losses()[0].now.clone();
     step_until(&mut s, |t| matches!(now(t), Now::Carried { .. }));
+    // No delivery ends or starts over it.
+    let held = told(&mut s);
+    assert!(s.execute(action(json!({"op":"clear_motion"}))).is_err());
+    assert!(s.execute(bread(1)).is_err());
+    assert_eq!(told(&mut s), held);
     assert_eq!(lies(s.cache.traffic().unwrap()).unwrap().load, None);
     run(&mut s, json!({"op":"save_slot","slot":"taken"}));
     let brought = |s: &mut Stream| {
