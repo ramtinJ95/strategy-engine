@@ -9,7 +9,7 @@ use crate::{
     PersonId, Rule, Script,
     environment::hour,
     regions::Action,
-    script::{self, Giver, News},
+    script::{self, Giver, News, Task},
     traffic::{Dispatcher, custody::Ordered},
     viewer::controls::Stage,
 };
@@ -72,6 +72,8 @@ pub(super) struct Scripts {
     told: Option<script::Failure>,
     /// Why orders were refused, as the player was last told.
     told_refusal: Option<String>,
+    /// And the last report that they were given on.
+    refused_on: Option<News>,
     /// The last news on which a script gave orders, once they were told.
     told_orders: Option<Giver>,
 }
@@ -84,6 +86,7 @@ impl Default for Scripts {
             refused: None,
             told: None,
             told_refusal: None,
+            refused_on: None,
             told_orders: None,
         }
     }
@@ -108,6 +111,7 @@ pub(super) fn label(name: &str) -> &str {
         "keep_stocked" => "Keep stocked",
         "feed_the_short" => "Feed the short",
         "lookout" => "Lookout",
+        "stand_to" => "Stand to",
         "edited" => "Edited script",
         other => other,
     }
@@ -126,14 +130,6 @@ fn explain(reason: &str) -> &str {
         "cannot skip the last eligible request" => "It returned 0 with no other job left to take",
         "checker unavailable" => "The script checker is missing",
         other => other,
-    }
-}
-
-/// Whom an order is about, if it is one to a person.
-fn ordered(order: &Action) -> Option<&PersonId> {
-    match order {
-        Action::Duty { resident, .. } | Action::Send { resident, .. } => Some(resident),
-        _ => None,
     }
 }
 
@@ -223,13 +219,20 @@ impl Survey {
     pub(super) fn tell_trouble(&mut self) {
         self.tell_orders();
         let refused = self.live.cache.order_refused();
-        let why = refused.map(|r| &r.reason);
-        if why != self.scripts.told_refusal.as_ref() {
-            self.scripts.told_refusal = why.cloned();
+        let on = refused.map(|r| r.by.on.clone());
+        let why = refused.map(|r| r.reason.clone());
+        // Again for each report, which the player reads too. Not each time
+        // that a script tries once more by itself.
+        let report = on.clone().filter(|on| matches!(on, News::Sighting(_)));
+        let again = report.is_some() && report != self.scripts.refused_on;
+        if why != self.scripts.told_refusal || again {
+            self.scripts.refused_on = report;
+            self.scripts.told_refusal = why;
             if let Some(why) = &self.scripts.told_refusal {
                 let name = self.live.cache.rule().name;
                 let why = self.with_names(why);
-                self.note(format!("{} · Order refused · {why}", label(&name)));
+                let note = format!("{} · Order refused · {why}", label(&name));
+                self.note_on(on.as_ref(), note);
             }
         }
         let failed = self.live.cache.rule_failed();
@@ -238,14 +241,27 @@ impl Survey {
         }
         self.scripts.told = failed.cloned();
         if let Some(failed) = &self.scripts.told {
-            self.note(format!(
+            let note = format!(
                 "{} failed · {} · Crews now follow: {}{}",
                 label(&failed.name),
-                explain(&failed.reason),
+                self.with_names(explain(&failed.reason)),
                 label(&self.live.cache.rule().name),
                 self.left_off(),
-            ));
+            );
+            let on = match &failed.at {
+                Task::News(on) => Some(on.clone()),
+                Task::Load(_) => None,
+            };
+            self.note_on(on.as_ref(), note);
         }
+    }
+
+    /// Say what a script did, below the news that it did it on.
+    fn note_on(&mut self, on: Option<&News>, note: String) {
+        self.note(match on.and_then(|on| self.said(on)) {
+            Some(said) => format!("{said}\n{note}"),
+            None => note,
+        });
     }
 
     /// Tell the player whom the running script took off the job, sent or put
@@ -258,15 +274,20 @@ impl Survey {
         let mut news: Vec<(&PersonId, &Action, &Giver)> = Vec::new();
         let scripted = || (cache.orders().rev()).filter_map(|o| Some((o.order, o.by?)));
         for (order, by) in scripted().take_while(|(_, by)| Some(*by) != told) {
-            if let Some(who) = ordered(order).filter(|_| running.as_ref() == Some(&by.identity))
-                && !news.iter().any(|n| n.0 == who)
-            {
-                news.push((who, order, by));
+            if running.as_ref() != Some(&by.identity) {
+                continue;
+            }
+            for who in order.told() {
+                if !news.iter().any(|n| n.0 == who) {
+                    news.push((who, order, by));
+                }
             }
         }
         news.reverse();
         let note = news.first().map(|&(.., by)| {
-            let mut note = match news.iter().all(|n| n.2 == by) {
+            // The news itself stands above.
+            let alone = self.said(&by.on).is_none() && news.iter().all(|n| n.2 == by);
+            let mut note = match alone {
                 true => self.giver(by),
                 false => label(&by.script).into(),
             };
@@ -278,11 +299,11 @@ impl Survey {
                     _ => format!(" · {who} back to work"),
                 };
             }
-            note
+            (by.on.clone(), note)
         });
         self.scripts.told_orders = scripted().next().map(|(_, by)| by.clone());
-        if let Some(note) = note {
-            self.note(note);
+        if let Some((on, note)) = note {
+            self.note_on(Some(&on), note);
         }
     }
 
@@ -292,6 +313,13 @@ impl Survey {
             News::Tick(on) => format!("at {}", hour(on.minute)),
             News::Arrival(on) => format!("as {} came to {}", on.good, self.site_name(&on.site)),
             News::UnmetNeed(on) => format!("as {} lacked {}", self.site_name(&on.site), on.good),
+            News::Sighting(on) => {
+                format!(
+                    "as {} told of {}",
+                    self.person_name(&on.by),
+                    self.seen(&on.people)
+                )
+            }
         };
         format!("{} {on}", label(&by.script))
     }
@@ -299,7 +327,7 @@ impl Survey {
     /// Who last took someone off the job, sent them or put them back.
     pub(super) fn told_by(&self, id: &PersonId) -> Option<String> {
         let last = self.live.cache.orders().rev();
-        let last = { last }.find(|o| ordered(o.order) == Some(id))?;
+        let last = { last }.find(|o| o.order.told().contains(id))?;
         Some(match last.by {
             None => "You".into(),
             Some(by) if self.runs(by) => self.giver(by),
@@ -322,7 +350,7 @@ impl Survey {
         off.filter_map(|a| {
             let id = a.person.as_ref()?;
             let mut orders = self.live.cache.orders().rev();
-            let by = orders.find(|o| ordered(o.order) == Some(id))?.by?;
+            let by = orders.find(|o| o.order.told().contains(id))?.by?;
             (!self.runs(by)).then(|| (label(&by.script).to_owned(), id.clone()))
         })
         .collect()
@@ -355,7 +383,7 @@ impl Survey {
         ui.heading("Crew script");
         ui.colored_label(
             MUTED,
-            "What crews take, and what is ordered when a load comes in, a need is not met or time has passed",
+            "What crews take, and what is ordered when a load comes in, a need is not met, someone tells whom they saw or time has passed",
         );
         let running = self.live.cache.rule();
         ui.label(match running.tick {

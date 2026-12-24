@@ -1,12 +1,12 @@
-//! A delivery under a rule in Luau: its ticks, and the orders that the rule
-//! gives between them. The region worker lets the rule hear the news and
+//! A delivery under a rule in Luau: the news of its ticks, and the orders that
+//! the rule gives between them. The region worker lets the rule hear the news and
 //! takes its orders on the delivery by the handlers that take the player's;
 //! they go into the same log here with the name of who gave them. A replay
 //! takes them from there and must not run a handler for them again.
 use super::{Action, Cache, worker};
 use crate::{
     Trial,
-    script::{News, Tick},
+    script::{News, Report, Tellers, Tick},
     traffic::custody::{Ordered, Trace},
 };
 use std::{
@@ -20,62 +20,55 @@ pub(super) struct Hearing {
 }
 
 impl Cache {
-    /// Play a delivery. After a tick with news the rule hears it, and what
+    /// Let the rule hear what this tick brought and what was told on it. What
     /// it orders holds from the next tick on. A window does not wait long for
-    /// that: the delivery then stands at that tick until `hear_out`.
-    pub(super) fn play(&mut self, ticks: u32) -> Result<(), String> {
-        let began = self.trial_tick().unwrap_or(0);
-        let goal = began + u64::from(ticks);
-        loop {
-            if !self.hear_out(self.patience)? {
-                return Ok(());
-            }
-            let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) else {
-                return Ok(());
-            };
-            if t.tick >= goal {
-                return Ok(());
-            }
-            self.slot.advance(t, goal)?;
-            if !self.slot.listens() {
-                continue;
-            }
-            // The clock moves on with the ticks, once they are played.
-            let mut clock = self.environment;
-            clock.advance((t.tick - began) as u32);
-            let tick = News::Tick(Tick {
-                tick: t.tick,
-                minute: clock.minute(),
-            });
-            let mut news: Vec<_> = t.news().chain([tick]).collect();
-            if !news.iter().any(|news| self.slot.hears(news)) {
-                continue;
-            }
-            // Only a rule that hears of this tick is told of it.
-            if !news.last().is_some_and(|tick| self.slot.hears(tick)) {
-                news.pop();
-            }
-            let hearing = worker::Hearing {
-                news,
-                slot: self.slot.again()?,
-                prepared: self.prepared.clone().expect("a delivery"),
-                people: self.people.clone(),
-                navigation: (self.worker.navigation.clone())
-                    .ok_or("package has no navigation section")?,
-                revision: self.revision,
-            };
-            self.hearing = Some(Hearing {
-                since: Instant::now(),
-                heard: self.worker.hear(hearing)?,
-            });
+    /// that: the delivery then stands at this tick until `hear_out`.
+    pub(super) fn spread(&mut self, told: Vec<Report>) -> Result<(), String> {
+        let Some(Trial::Traffic(t)) = self.prepared.as_ref().map(|p| &p.trial) else {
+            return Ok(());
+        };
+        if !self.slot.listens() {
+            return Ok(());
         }
+        let now = self.now();
+        let tick = News::Tick(Tick {
+            tick: t.tick,
+            minute: now.minute,
+            time: now.minutes(),
+        });
+        let mut news: Vec<_> = (t.news())
+            .chain(told.into_iter().map(News::Sighting))
+            .chain([tick])
+            .collect();
+        if !news.iter().any(|news| self.slot.hears(news)) {
+            return Ok(());
+        }
+        // Only a rule that hears of this tick is told of it.
+        if !news.last().is_some_and(|tick| self.slot.hears(tick)) {
+            news.pop();
+        }
+        let hearing = worker::Hearing {
+            news,
+            slot: self.slot.again()?,
+            prepared: self.prepared.clone().expect("a delivery"),
+            people: self.people.clone(),
+            now,
+            book: self.sightings.book.clone(),
+            tellers: self.tellers(),
+            asked: self.asked()?,
+        };
+        self.hearing = Some(Hearing {
+            since: Instant::now(),
+            heard: self.worker.hear(hearing)?,
+        });
+        Ok(())
     }
 
     /// Go on from what the rule ordered, if it is through. Whether nothing is
     /// still being heard. It waits this long at most, or until it is there.
     pub(crate) fn hear_out(&mut self, patience: Option<Duration>) -> Result<bool, String> {
         let Some(hearing) = &self.hearing else {
-            self.notice()?;
+            self.look()?;
             return Ok(true);
         };
         let heard = match patience {
@@ -95,7 +88,7 @@ impl Cache {
             self.ordered(&order);
         }
         self.giver = None;
-        self.notice()?;
+        self.look()?;
         Ok(true)
     }
 
@@ -122,6 +115,18 @@ impl Cache {
                     | Action::RemovePerson { .. }
             )
         })
+    }
+
+    /// Who gave everyone the last order they had, as their card says it.
+    fn tellers(&self) -> Tellers {
+        let mut tellers = Tellers::new();
+        for o in self.orders().rev() {
+            let by = o.by.map_or("player", |by| &by.script);
+            for who in o.order.told() {
+                tellers.entry(who.clone()).or_insert_with(|| by.into());
+            }
+        }
+        tellers
     }
 
     pub(super) fn custody(

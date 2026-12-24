@@ -61,9 +61,8 @@ struct Call {
     uint64_t fuel;
     // Null to list what the module declares.
     const char* handler;
-    // Name, value, name, value.
+    // The table it is given, with all it holds.
     const Value* facts;
-    size_t fact_values;
     // The names of the host functions: the questions, then the orders.
     const Value* hosts;
     size_t questions;
@@ -218,12 +217,7 @@ int enter(lua_State* state) {
         return 0;
     }
     lua_rawgetfield(state, 1, call.handler);
-    lua_createtable(state, 0, int(call.fact_values / 2));
-    for (size_t i = 0; i < call.fact_values; i += 2) {
-        push(state, call.facts[i]);
-        push(state, call.facts[i + 1]);
-        lua_rawset(state, -3);
-    }
+    push_all(state, call.facts);
     lua_setreadonly(state, -1, 1);
     int args = 1;
     if (call.questions + call.orders != 0) {

@@ -129,8 +129,8 @@ fn order_label(ordered: &Ordered<'_>, names: &Names) -> String {
     format!("t{} · {} ← {by}", ordered.tick, facts(ordered.order, names))
 }
 
-/// A command or a piece of news in words: its name, then what it holds. Its
-/// tick is told already.
+/// A command or a piece of news in words: its name, then what it holds, of a
+/// list only how much. Its tick is told already, and says when.
 pub(in crate::viewer) fn facts(of: &impl serde::Serialize, names: &Names) -> String {
     fn words(value: &serde_json::Value, names: &Names, out: &mut Vec<String>) {
         let serde_json::Value::Object(fields) = value else {
@@ -142,12 +142,15 @@ pub(in crate::viewer) fn facts(of: &impl serde::Serialize, names: &Names) -> Str
         for (name, value) in fields {
             let name = name.replace('_', " ");
             match value {
-                _ if name == "op" || (name == "tick" && value.is_number()) => {}
+                _ if name == "op" || (matches!(&*name, "tick" | "time") && value.is_number()) => {}
                 serde_json::Value::Object(_) => {
                     out.push(name);
                     words(value, names, out);
                 }
-                serde_json::Value::String(id) if name == "site" || name == "resident" => {
+                serde_json::Value::Array(list) if list.iter().all(|one| one.is_object()) => {
+                    out.push(format!("{name} {}", list.len()));
+                }
+                serde_json::Value::String(id) if matches!(&*name, "site" | "resident" | "by") => {
                     out.push(format!("{name} {}", names.of(id)));
                 }
                 serde_json::Value::String(text) => out.push(format!("{name} {text}")),

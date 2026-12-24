@@ -149,6 +149,76 @@ fn a_script_posts_a_lookout_where_there_is_a_way() {
     assert!(!says(slice(last), "no longer runs"));
 }
 
+/// A scout tells of strangers at home, and that alone calls two people from
+/// their work to the gate, until the news is old. A gate shut on the scout's
+/// way makes all of it later. Without the script nobody goes.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_script_stands_to_when_a_scout_has_told_of_strangers() {
+    let trace = include_str!("traces/live-reports.jsonl");
+    let frames = play(trace);
+    for f in &frames {
+        let script = &f["script"];
+        let wrong = [&f["editor_error"], &script["order_refused"]];
+        assert!(wrong.iter().all(|w| w.is_null()), "{wrong:?}");
+        assert!(script["failed"].is_null() && script["refused"].is_null());
+    }
+    let loads: Vec<_> = (trace.lines().enumerate())
+        .filter(|(_, line)| line.contains("\"load\""))
+        .map(|(n, _)| n)
+        .collect();
+    let [shut, without] = loads[..] else {
+        panic!("{loads:?}");
+    };
+    let given = |frames: &[Value]| -> Vec<Value> {
+        let orders = frames.last().unwrap()["script"]["orders"].as_array();
+        orders.cloned().unwrap_or_default()
+    };
+    let open = given(&frames[..shut]);
+    let [off, out, off2, out2, back, back2] = &open[..] else {
+        panic!("{open:?}");
+    };
+    let news = &off["by"]["on"]["sighting"];
+    for [off, out, back] in [[off, out, back], [off2, out2, back2]] {
+        assert_eq!(&off["by"]["on"]["sighting"], news);
+        assert_eq!(
+            (&off["order"]["on"], &back["order"]["on"]),
+            (&json!(false), &json!(true))
+        );
+        let who = &off["order"]["resident"];
+        assert_eq!(
+            (who, who),
+            (&out["order"]["resident"], &back["order"]["resident"])
+        );
+        assert!(!back["by"]["on"]["tick"].is_null());
+        let stood = |f: &Value| {
+            let mut agents = f["traffic"]["agents"].as_array().unwrap().iter();
+            agents.any(|a| &a["person"] == who && a["walk"]["phase"] == "stands")
+        };
+        assert!(frames[..shut].iter().any(stood), "{who}");
+        assert!(!frames[without..].iter().any(stood), "{who}");
+    }
+    assert_eq!(news["people"].as_array().unwrap().len(), 3);
+    let time = |news: &Value| news["time"].as_f64().unwrap();
+    assert!(
+        news["people"][0]["seen"]["lived"].as_u64()
+            < news["people"][0]["reported"]["lived"].as_u64()
+    );
+    let late = given(&frames[shut..without]);
+    assert!(time(&late[0]["by"]["on"]["sighting"]) > time(news) + 1.);
+    assert!(given(&frames[without..]).is_empty());
+    // The notice says why they go.
+    let says = |f: &Value| {
+        let labels = f["labels"].as_array().unwrap();
+        labels.iter().any(|l| {
+            let text = l[0].as_str().unwrap();
+            text.contains(" tells: ") && text.contains("sent to open ground")
+        })
+    };
+    assert!(frames[..shut].iter().any(says) && !frames[without..].iter().any(says));
+}
+
 /// At a window's pace a slow script holds the clock and nothing else. What
 /// the player orders meanwhile comes after what the script orders.
 #[cfg(feature = "viewer")]
