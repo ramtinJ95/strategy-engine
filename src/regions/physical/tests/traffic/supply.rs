@@ -4293,7 +4293,9 @@ fn a_building_that_comes_to_stand_joins_the_delivery_that_runs() {
 #[test]
 fn no_goods_come_with_a_building_that_joins() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
     let run = |s: &mut Stream, line: &Value| {
         let done = s.execute(action(line.clone())).map(drop);
         done.unwrap_or_else(|e| panic!("{line}: {e}"));
@@ -4311,9 +4313,26 @@ fn no_goods_come_with_a_building_that_joins() {
     let place = |id: &str, role: &str, at: [f64; 2]| json!({"op":"place_site","id":id,"role":role,"center":at});
     let road = |on: bool| json!({"op":"connect_site","id":"plot8","connected":on});
     let undo = json!({"op":"undo_layout"});
+    // One that stood when work started got its goods then.
+    run(&mut s, &place("new0", "house", [147.5, 3.]));
     run(&mut s, &json!({"op":"start_work"}));
     run(&mut s, &json!({"op":"step","ticks":100}));
     let was = goods(&mut s);
+    assert!(s.execute(action(undo.clone())).is_err());
+    assert_eq!(goods(&mut s), was);
+    let meal = |s: &mut Stream| {
+        let mut needs = s
+            .cache
+            .traffic()
+            .unwrap()
+            .supply
+            .as_ref()
+            .unwrap()
+            .needs
+            .iter();
+        needs.find(|n| n.site == "plot8").unwrap().due
+    };
+    let due = meal(&mut s);
     for line in [
         place("new1", "house", [156., -34.]),
         place("new2", "bakery", [124., 6.]),
@@ -4331,7 +4350,20 @@ fn no_goods_come_with_a_building_that_joins() {
     let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
     let larder = |site: &str| (board.stock.iter()).find(|b| b.site == site && b.good == "bread");
     assert_eq!(larder("plot8").unwrap().units, 5);
-    assert!((board.needs.iter()).any(|n| n.site == "plot8" && n.schedule.is_some()));
+    assert_eq!(meal(&mut s), due, "no road puts a meal off");
+    // A meal between two edits of its road stays eaten when both are undone.
+    step_by(&mut s, |t| {
+        let mut needs = t.supply.as_ref().unwrap().needs.iter();
+        needs.any(|n| n.site == "plot8" && n.used == 1)
+    });
+    let was = goods(&mut s);
+    run(&mut s, &undo);
+    run(&mut s, &undo);
+    assert_eq!(goods(&mut s), was);
+    let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+    let mut needs = board.needs.iter();
+    assert!(needs.any(|n| n.site == "plot8" && n.schedule.is_some() && n.used == 1));
+    run(&mut s, &json!({"op":"save_slot","slot":"fed"}));
 }
 
 #[test]
@@ -4343,11 +4375,18 @@ fn an_undo_never_takes_what_was_brought_to_a_house_that_joined() {
     for i in 5..=12 {
         run(&mut s, json!({"op":"vacate_site","id":format!("plot{i}")})).unwrap();
     }
-    run(&mut s, json!({"op":"start_work"})).unwrap();
+    // The bakery bakes once, so that all the bread is ordered in the end.
+    let mut plan = s.cache.work().unwrap();
+    let bakery = |p: &&mut crate::traffic::Process| p.site == "plot3";
+    plan.production.iter_mut().find(bakery).unwrap().batches = 1;
+    let bakes = |d: &&mut crate::traffic::Demand| d.from == "plot3";
+    plan.requests.iter_mut().find(bakes).unwrap().units = 2;
+    s.execute(Action::Supply { plan }).unwrap();
     run(&mut s, json!({"op":"step","ticks":600})).unwrap();
-    let place = json!({"op":"place_site","id":"new1","role":"house","center":[126,0]});
-    let bread = json!({"site":"plot1","good":"bread","units":4});
-    run(&mut s, place).unwrap();
+    let house =
+        |id: &str, at: [i32; 2]| json!({"op":"place_site","id":id,"role":"house","center":at});
+    let bread = json!({"site":"plot1","good":"bread","units":2});
+    run(&mut s, house("new1", [126, 0])).unwrap();
     run(&mut s, json!({"op":"restock","stock":bread})).unwrap();
     step_until(&mut s, |t| {
         let mut orders = t.supply.as_ref().unwrap().requests.iter();
@@ -4361,6 +4400,24 @@ fn an_undo_never_takes_what_was_brought_to_a_house_that_joined() {
     let was = there(&mut s);
     assert!(was > 0 && run(&mut s, json!({"op":"undo_layout"})).is_err());
     assert_eq!(there(&mut s), was);
+    // With no bread left anywhere the next house is to get its own from where
+    // it would if work started now.
+    let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+    let left = |site: &str| {
+        (board.stock.iter()).any(|b| b.site == site && b.good == "bread" && b.units != 0)
+    };
+    assert!(!left("plot1") && !left("plot3"));
+    run(&mut s, house("new2", [156, -34])).unwrap();
+    let to = |d: &crate::traffic::Demand| (d.to == "new2").then(|| format!("{d:?}"));
+    let plan = s.cache.work().unwrap();
+    let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+    let open = board.requests.iter().filter(|r| !r.closed);
+    let orders: Vec<_> = open.filter_map(|r| to(&r.demand)).collect();
+    assert!(!orders.is_empty());
+    assert_eq!(
+        orders,
+        plan.requests.iter().filter_map(to).collect::<Vec<_>>()
+    );
 }
 
 #[test]

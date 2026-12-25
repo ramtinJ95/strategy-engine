@@ -132,7 +132,8 @@ impl Supply {
         }
         let mut left = Left::default();
         for d in &after.plan.requests {
-            left.gives.insert((d.from.clone(), d.good.clone()));
+            left.gives
+                .insert([d.from.clone(), d.to.clone(), d.good.clone()]);
         }
         let mut other = BTreeMap::<(&str, &str), u32>::new();
         for (share, rows) in open {
@@ -314,10 +315,13 @@ impl Traffic {
             let same = |n: &&needs::Use| n.site == need.site && n.good == need.good;
             // One that a card or a script ended stays so.
             let joins = need.site == joins.id && joins.returns.is_none();
-            if (board.needs.iter().find(same)).is_none_or(|n| joins && n.schedule.is_none()) {
-                let schedule = Some(need.schedule);
-                (board.set_need(tick, &need.site, &need.good, schedule, &|_| true))
-                    .map_err(full)?;
+            let stood = before.roles.contains_key(&need.site);
+            let schedule = need.schedule;
+            match board.needs.iter().position(|n| same(&n)) {
+                Some(i) if !joins || board.needs[i].schedule.is_some() => {}
+                Some(i) if stood => board.resume_need(i, schedule, tick),
+                _ => (board.set_need(tick, &need.site, &need.good, Some(schedule), &|_| true))
+                    .map_err(full)?,
             }
         }
         let mut crews = Vec::new();
@@ -349,8 +353,8 @@ impl Traffic {
     }
 
     /// Why a building cannot be taken back out as if it had never come, if
-    /// something was done for it or by it: a unit to it or from it is claimed
-    /// or was put there, a batch began, somebody has work there, or somebody
+    /// something was done for it or by it: a unit to it or from it is claimed,
+    /// goods lie there, a batch began, somebody has work there, or somebody
     /// who came with it has work anywhere. If it `stands` with another role
     /// then, it keeps its goods and its people.
     pub(crate) fn may_leave(&self, id: &str, stands: bool) -> Result<(), String> {
@@ -373,19 +377,43 @@ impl Traffic {
                 (" and ", "have")
             };
             return Err(format!(
-                "{}{and}{last} from there {have} work now",
+                "{}{and}{last} from {id} {have} work now",
                 rest.join(", ")
             ));
         }
+        if let Some(why) = self.occupied(id) {
+            return Err(why);
+        }
+        let mut lies = board.stock.iter().filter(|bin| bin.site == id);
+        if let Some(bin) = lies.find(|bin| !stands && bin.units != 0) {
+            return Err(format!("{id} holds {} {}", bin.units, bin.good));
+        }
         let about = |r: &&Request| !r.closed && (r.demand.from == id || r.demand.to == id);
-        let idle = !self.site_in_use(id)
-            && (board.requests.iter().filter(about)).all(|r| r.unclaimed == r.demand.units)
-            && !(board.restocked.keys()).any(|&bin| !stands && board.stock[bin].site == id)
-            && (board.production.iter().filter(|p| p.process.site == id))
-                .all(|p| p.batch.is_none() && p.finished == 0)
-            && !works.any(|(_, a)| a.lane.is_some_and(|lane| self.lanes[lane].flow.from == id));
-        idle.then_some(())
-            .ok_or_else(|| "it is part of the work under way".into())
+        let mut orders = board.requests.iter().filter(about);
+        if orders.any(|r| r.unclaimed != r.demand.units) {
+            return Err(format!("goods were already taken to or from {id}"));
+        }
+        let mut makes = board.production.iter().filter(|p| p.process.site == id);
+        if let Some(job) = makes.find(|p| p.finished != 0) {
+            let made = &job.process.output.good;
+            return Err(format!("{id} has already made {made}"));
+        }
+        let there = |a: &Agent| a.lane.is_some_and(|lane| self.lanes[lane].flow.from == id);
+        match works.find(|(_, a)| there(a)) {
+            Some((seat, a)) => Err(format!("{} works at {id} now", a.who(seat))),
+            None => Ok(()),
+        }
+    }
+
+    /// What is under way in a building or on its way to it or from it.
+    pub(crate) fn occupied(&self, id: &str) -> Option<String> {
+        self.site_in_use(id).then(|| {
+            let mut all = (self.supply.iter()).flat_map(|board| &board.production);
+            match all.find(|p| p.process.site == id && p.batch.is_some()) {
+                Some(job) => format!("{id} is making {}", job.process.output.good),
+                None => format!("{id} has a delivery under way"),
+            }
+        })
     }
 
     /// A crew of nobody yet, whose places are given to whoever is free.

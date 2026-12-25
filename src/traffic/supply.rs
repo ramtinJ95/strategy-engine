@@ -942,8 +942,8 @@ impl Traffic {
         last.is_some_and(|was| was.edit == edit)
     }
 
-    /// Give back what this edit took out, if it did. A need goes on with the
-    /// wait it had left: nobody was there to use anything up meanwhile.
+    /// Give back what this edit took out, if it did, less what was brought
+    /// since. A need goes on with the wait it had left.
     pub(crate) fn rejoin(&mut self, edit: usize) -> Result<(), String> {
         let Some(board) = &mut self.supply else {
             return Ok(());
@@ -953,7 +953,10 @@ impl Traffic {
         };
         for (id, units, unclaimed) in was.orders {
             let r = &mut board.requests[id];
-            (r.demand.units, r.unclaimed, r.closed) = (units, unclaimed, false);
+            // Nobody was on the way when it was taken out, nor is now.
+            let since = r.delivered - (units - unclaimed);
+            r.unclaimed = unclaimed.saturating_sub(since);
+            (r.demand.units, r.closed) = (r.delivered + r.unclaimed, false);
         }
         board.choose(&self.lanes);
         board.resume_needs(was.needs, self.tick - was.tick);

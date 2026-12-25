@@ -342,8 +342,9 @@ pub(crate) struct Left {
     pub units: BTreeMap<Share, u32>,
     /// Orders that stay as they are: how much from or to whom.
     pub stays: BTreeMap<Share, Vec<(String, u32)>>,
-    /// Who gives a good once there is none left anywhere.
-    pub gives: BTreeSet<(String, String)>,
+    /// From whom to whom a good goes when work starts: who is asked for it
+    /// once there is none left anywhere.
+    pub gives: BTreeSet<[String; 3]>,
 }
 
 /// The ways from each building to the others, the nearest first.
@@ -438,8 +439,6 @@ fn share(buildings: &[(&str, Role)], near: &Near<'_>, left: Option<&Left>) -> Ve
         }
         gives.retain(|_, units| *units != 0);
         let sources: BTreeSet<_> = gives.keys().copied().collect();
-        let ever =
-            |at: &str| left.is_some_and(|left| left.gives.contains(&(at.into(), good.id.clone())));
         for (id, role) in all().filter(|(_, role)| !keeps(role)) {
             let needed = Share::Needed(id.into(), good.id.clone());
             if let Some(stays) = stays(&needed) {
@@ -455,7 +454,10 @@ fn share(buildings: &[(&str, Role)], near: &Near<'_>, left: Option<&Left>) -> Ve
             let mut from = who(id, &|_| true);
             match from.iter().any(|at| sources.contains(at)) {
                 true => from.retain(|at| sources.contains(at)),
-                false => from.retain(|at| ever(at)),
+                false => from.retain(|&at| {
+                    let way = [at, id, &good.id].map(String::from);
+                    left.is_some_and(|left| left.gives.contains(&way))
+                }),
             }
             for (from, units) in deal(wants, lot, &from, &mut gives) {
                 order(from, id, good, units);

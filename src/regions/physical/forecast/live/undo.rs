@@ -102,8 +102,8 @@ impl Undo {
             let Trial::Traffic(t) = &p.trial else {
                 return Err("Finish the walk first".into());
             };
-            if site && t.site_in_use(&id) {
-                return Err("Building busy · Undo after this delivery".into());
+            if site && let Some(why) = t.occupied(&id) {
+                return Err(format!("cannot undo: {why}"));
             }
             // What joined goes again as long as nothing was done for it or by
             // it. One that only gets goods could be let go later as well, and

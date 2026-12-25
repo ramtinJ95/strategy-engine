@@ -189,6 +189,7 @@ impl Supply {
             .max(tick + 1);
         if let Some(place) = place {
             let need = &mut self.needs[place];
+            need.lacked &= need.schedule.is_some();
             (need.schedule, need.since, need.due) = (Some(schedule), since, due);
         } else {
             if self.needs.len() == MAX_FLOWS {
@@ -217,17 +218,29 @@ impl Supply {
 
     pub(super) fn end_needs(&mut self, site: &str) {
         for need in self.needs.iter_mut().filter(|n| n.site == site) {
-            (need.schedule, need.lacked) = (None, false);
+            need.schedule = None;
         }
         self.plan_needs();
     }
 
-    /// Take up needs again as they were, `away` ticks later.
+    /// Go on with an ended need where it stood: due when it was, or at once.
+    pub(super) fn resume_need(&mut self, place: usize, schedule: Schedule, tick: u64) {
+        let need = &mut self.needs[place];
+        need.schedule = Some(schedule);
+        let last = tick.saturating_add(u64::from(schedule.ticks));
+        need.due = need.due.clamp(tick + 1, last);
+        self.plan_needs();
+    }
+
+    /// Take up needs again as they were, `away` ticks later. What was used up
+    /// and what was missed since still counts.
     pub(super) fn resume_needs(&mut self, needs: Vec<(usize, Use)>, away: u64) {
         for (id, mut need) in needs {
             need.due += away;
             need.since += away;
-            self.needs[id] = need;
+            let now = &mut self.needs[id];
+            (need.used, need.met, need.missed) = (now.used, now.met, now.missed);
+            *now = need;
         }
         self.plan_needs();
     }
