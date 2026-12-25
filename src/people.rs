@@ -391,6 +391,16 @@ impl People {
         self.0.get_mut(id).expect("someone here").lies = fallen.cloned().map(Box::new);
     }
 
+    /// The delivery gave somebody a job. Whoever had it and fell keeps the name
+    /// of the work they had.
+    pub(crate) fn job_given(&mut self, who: &PersonId, job: Job, instead_of: Option<&PersonId>) {
+        let loses = instead_of.filter(|id| self.get(id).is_some_and(|p| !p.fallen()));
+        if let Some(id) = loses {
+            self.let_go(id);
+        }
+        self.employ(who, job);
+    }
+
     /// They have this job from now on, wherever they were before.
     pub(crate) fn employ(&mut self, id: &PersonId, job: Job) {
         let person = self.0.get_mut(id).expect("someone here");
@@ -398,7 +408,7 @@ impl People {
     }
 
     /// Somebody else has their job.
-    pub(crate) fn let_go(&mut self, id: &PersonId) {
+    fn let_go(&mut self, id: &PersonId) {
         self.0.get_mut(id).expect("someone here").work = None;
     }
 
