@@ -4318,6 +4318,62 @@ fn an_undo_gives_a_house_back_its_goods_order_and_need() {
 }
 
 #[test]
+fn one_more_is_carried_to_a_house_from_where_the_good_lies() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let undo = json!({"op":"undo_layout"});
+    // An edit that closed a house's order does not keep out bread ordered after
+    // it, and what the undo gives back is on top of that.
+    let orders = |t: &crate::traffic::Traffic, site: &str| {
+        let all = t.supply.as_ref().unwrap().requests.iter();
+        Vec::from_iter(all.filter(|r| r.demand.to == site).cloned())
+    };
+    let connect = |on: bool| json!({"op":"connect_site","id":"plot8","connected":on});
+    let more = |site: &str| json!({"op":"order_good","site":site,"good":"bread","units":1});
+    let restock =
+        |site: &str| json!({"op":"restock","stock":{"site":site,"good":"bread","units":30}});
+    let store = json!({"op":"refit_site","id":"plot8","role":"store"});
+    for edits in [vec![store.clone()], vec![connect(false), connect(true)]] {
+        run(&mut s, json!({"op":"start_work"}));
+        for edit in &edits {
+            run(&mut s, edit.clone());
+        }
+        run(&mut s, restock("plot1"));
+        run(&mut s, more("plot8"));
+        step_until(&mut s, |t| {
+            orders(t, "plot8")[0].delivered == 1 && t.keeps("plot8").is_ok()
+        });
+        // The way it is brought by now stays: only the refit is undone.
+        if edits.len() > 1 {
+            continue;
+        }
+        run(&mut s, undo.clone());
+        let r = orders(s.cache.traffic().unwrap(), "plot8").remove(0);
+        assert!(!r.closed && r.unclaimed != 0);
+        assert_eq!(r.demand.units, r.delivered + r.unclaimed);
+    }
+    // Nobody carries from a store that came later. One more does not wait at
+    // the empty one: it is refused, and the store that has bread is named.
+    run(&mut s, json!({"op":"start_work"}));
+    run(&mut s, store);
+    run(&mut s, restock("plot8"));
+    let before = told(&mut s);
+    let why = s.execute(action(more("plot4"))).map(drop).unwrap_err();
+    assert!(why.to_string().contains("plot8"), "{why}");
+    assert_eq!(told(&mut s), before);
+    // With two stores from the start, it is asked of the one that has any.
+    run(&mut s, json!({"op":"start_work"}));
+    let two = orders(s.cache.traffic().unwrap(), "plot4");
+    assert!(two.len() == 2);
+    run(&mut s, restock(&two[1].demand.from));
+    run(&mut s, more("plot4"));
+    let now = orders(s.cache.traffic().unwrap(), "plot4");
+    let grew = |n: usize| now[n].demand.units - two[n].demand.units;
+    assert_eq!([grew(0), grew(1)], [0, 1]);
+}
+
+#[test]
 fn a_person_is_the_same_one_when_their_house_is_rebuilt_and_after_a_load() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let slots = crate::regions::storage::Temporary::new().unwrap();

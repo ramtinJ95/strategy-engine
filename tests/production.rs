@@ -228,12 +228,14 @@ fn what_is_ordered_follows_the_goods_among_those_who_bring_them() {
         let units: Vec<_> = board.requests.iter().map(|r| r.demand.units).collect();
         (units, board.needs[0].missed)
     };
+    let all = |s: &Session| orders(s).0.iter().sum::<u32>();
+    let ordered = all(&s);
     step(&mut s, 3600);
     step(&mut s, 2300);
-    assert_eq!(
-        (orders(&s), stock(&s, "bakery", "bread")),
-        ((vec![0, 2], 0), 3)
-    );
+    // Nothing waits where there is none, and it is as much as before.
+    let board = s.traffic().unwrap().supply.as_ref().unwrap();
+    assert!(stock(&s, "store", "bread") == 0 && board.requests[0].unclaimed == 0);
+    assert!(all(&s) == ordered && stock(&s, "bakery", "bread") == 3);
 
     send(&mut s, json!({"op":"restock","stock":bread("store", 8)}));
     let mut before = orders(&s).0;

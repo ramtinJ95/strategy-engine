@@ -973,15 +973,15 @@ impl Traffic {
         let Some(was) = board.released.pop_if(|was| was.edit == edit) else {
             return Ok(());
         };
-        for (id, units, unclaimed) in was.orders {
+        // On top of what each came to: it may have opened again meanwhile.
+        for (id, _, unclaimed) in was.orders {
             let r = &mut board.requests[id];
-            (r.demand.units, r.unclaimed, r.closed) = (units, unclaimed, false);
+            let units = r.demand.units.checked_add(unclaimed);
+            r.demand.units = units.ok_or("too many units requested")?;
+            r.unclaimed += unclaimed;
+            r.closed = false;
         }
-        for (lane, ids) in self.lanes.iter().zip(&mut board.choices) {
-            let open = (board.requests.iter().enumerate())
-                .filter(|(_, r)| !r.closed && r.demand.from == lane.flow.from);
-            *ids = open.map(|(id, _)| id).collect();
-        }
+        board.choose(&self.lanes);
         board.resume_needs(was.needs, self.tick - was.tick);
         for (bin, units) in was.stock {
             board.total = (board.total.checked_add(units)).ok_or("too many stocked units")?;
@@ -1413,6 +1413,16 @@ impl Supply {
         r.unclaimed += units;
         self.wake = true;
         Ok(())
+    }
+
+    /// Tell each crew of the open orders from where it fetches, in the order
+    /// they were given. One that opens again is not known to any before this.
+    fn choose(&mut self, lanes: &[Lane]) {
+        for (lane, ids) in lanes.iter().zip(&mut self.choices) {
+            let open = (self.requests.iter().enumerate())
+                .filter(|(_, r)| !r.closed && r.demand.from == lane.flow.from);
+            *ids = open.map(|(id, _)| id).collect();
+        }
     }
 
     /// Hand units that nobody has claimed from one order on to another for the

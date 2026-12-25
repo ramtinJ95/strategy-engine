@@ -517,6 +517,29 @@ pub(super) fn source(
     })
 }
 
+/// Says so if a good lies in a place that keeps it and has no carriers.
+pub(super) fn out_of_reach(
+    nav: &Navigation,
+    t: &Traffic,
+    good: &str,
+    order: &str,
+) -> Result<(), String> {
+    let keeps = |id: &str| {
+        let role = nav.paths.get(id).map(|door| door.role);
+        role.is_some_and(|role| role.entry().keeps.iter().any(|g| g == good))
+    };
+    let mut lies = (t.supply.iter())
+        .flat_map(|board| &board.stock)
+        .filter(|bin| bin.good == good && bin.units != 0 && bin.site != order && keeps(&bin.site));
+    match lies.find(|bin| t.spares(&bin.site, good).is_none()) {
+        Some(bin) => Err(format!(
+            "{} {good} lies at {}, and nobody carries from there",
+            bin.units, bin.site
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Everyone who can work and has nothing to do, the nearest first, with the
 /// house they would set out from unless they are out already.
 fn idle(

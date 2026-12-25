@@ -264,10 +264,7 @@ impl Traffic {
         let board = self.supply.as_ref()?;
         let carriers = &self.lanes[..board.choices.len()];
         carriers.iter().find(|lane| lane.flow.from == site)?;
-        let bin = (board.stock.iter()).find(|s| s.site == site && s.good == good);
-        let theirs = |r: &&Request| r.demand.from == site && r.demand.good == good;
-        let taken = board.requests.iter().filter(theirs).map(|r| r.unclaimed);
-        Some(bin.map_or(0, |s| s.units).saturating_sub(taken.sum()))
+        Some(board.bin(site, good).map_or(0, |bin| board.spare(bin)))
     }
 
     /// Put an order on the board. All or nothing.

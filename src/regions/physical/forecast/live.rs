@@ -1185,15 +1185,31 @@ fn carrier_order(
             crate::roles::good(good)?;
             let door = map.nav.paths.get(site).map(|door| door.center);
             let door = door.ok_or_else(|| format!("no building at {site}"))?;
-            if let Some(id) = t.brings(site, good) {
-                t.reorder(id, *units)?;
-                return Ok(Given::OrderedGood);
-            }
             let takes = crate::traffic::Amount {
                 good: good.clone(),
                 units: *units,
             };
-            let from = build::source(map, t, &takes, (site, door))?;
+            // From where the good is, whether an order comes from there or
+            // not. One waits at an empty place only if there is none anywhere.
+            let brings = t.brings(site, good);
+            let from = match brings {
+                Some(true) => None,
+                _ => {
+                    let from = build::source(map, t, &takes, (site, door));
+                    let has = |id: &String| t.spares(id, good).is_some_and(|n| n != 0);
+                    if !from.as_ref().is_ok_and(has) {
+                        build::out_of_reach(map.nav, t, good, site)?;
+                    }
+                    match brings {
+                        Some(_) => from.ok().filter(has),
+                        None => Some(from?),
+                    }
+                }
+            };
+            let Some(from) = from else {
+                t.order_more(site, good, *units)?;
+                return Ok(Given::OrderedGood);
+            };
             let demand = crate::traffic::Demand {
                 from,
                 to: site.clone(),
