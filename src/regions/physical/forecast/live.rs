@@ -840,7 +840,13 @@ pub(in crate::regions) fn prepare(
         action,
         Action::PreviewSite { ordered: true, .. } | Action::PreviewWall { ordered: true, .. }
     );
-    let prepared = prepared.filter(|_| !ordered);
+    let (carried, prepared) = match ordered {
+        true => (prepared, None),
+        false => (None, prepared),
+    };
+    if ordered || matches!(action, Action::OrderWork { .. }) {
+        super::Closed::keep(&mut sim.closed, nav, revision);
+    }
     if let Action::OrderWork {
         work,
         worker,
@@ -953,12 +959,18 @@ pub(in crate::regions) fn prepare(
             .unwrap_or_default();
         let fit = planned
             .and_then(|plan| plots::preview(&stage, &plan, prepared, sim, store, &mut doors));
+        let goods = fit.and_then(|()| match edit.commit() {
+            Some(action) => build::outlook(&stage, &action, carried, sim, store),
+            None => Ok(None),
+        });
+        let (goods, refusal) = goods.map_or_else(|why| (None, Some(why)), |goods| (goods, None));
         return Ok(Update::WallPreview(Box::new(WallPreview {
             edit: edit.clone(),
-            refusal: fit.err(),
+            refusal,
             doors,
             roads,
             dropped,
+            goods,
         })));
     }
     let inverse = Undo::capture(&action, nav, store, revision);
@@ -969,9 +981,17 @@ pub(in crate::regions) fn prepare(
     } else {
         action
     };
+    let aimed = ordered.then(|| action.clone());
     let mut result = prepare_layout(&mut stage, action, prepared, sim, store);
-    if let Some(mut preview) = stage.preview {
-        preview.refusal = result.err().map(Denied::in_full);
+    if let Some(mut preview) = stage.preview.take() {
+        let goods = result.map_err(Denied::in_full).and_then(|_| match &aimed {
+            Some(action) => build::outlook(&stage, action, carried, sim, store),
+            None => Ok(None),
+        });
+        match goods {
+            Ok(goods) => preview.goods = goods,
+            Err(why) => preview.refusal = Some(why),
+        }
         if preview.refusal.is_some() {
             preview.wings_removed.clear();
         }
@@ -1204,7 +1224,7 @@ fn carrier_order(
             let from = match brings {
                 Some(true) => None,
                 _ => {
-                    let from = build::source(map, t, &takes, (site, door));
+                    let from = build::source_for(map, t, &takes, (site, door));
                     let has = |id: &String| t.spares(id, good).is_some_and(|n| n != 0);
                     if !from.as_ref().is_ok_and(has) {
                         build::out_of_reach(map.nav, t, good, site)?;
@@ -1600,6 +1620,7 @@ impl SitePreview {
             wings_removed: Vec::new(),
             bent: BTreeMap::new(),
             reaches: 0,
+            goods: None,
         }
     }
 
@@ -1857,11 +1878,14 @@ fn check_width(width: Option<f64>) -> Result<f64, String> {
     }
 }
 
+/// Take a delivery over to the layout of the map from the one before it. `next`
+/// is that layout, unless it is the same.
 fn migrate(
     map: &mut Map<'_>,
     prepared: &mut Option<Prepared>,
     report: &mut RoadClosure,
     nav: &Navigation,
+    next: Option<&Arc<Navigation>>,
     joins: Option<Joins<'_>>,
 ) -> Result<(), Denied> {
     let navigation = map.nav;
@@ -1872,7 +1896,15 @@ fn migrate(
         ..
     }) = prepared
     {
-        let must = std::mem::take(must);
+        // A gate shuts whoever needs the way through it: they wait.
+        let gate = (navigation.passages.get(&report.id)).filter(|_| report.closed);
+        let must = std::mem::take(must) || gate.is_some();
+        // What is known of the land before an edit outlives one that fails.
+        let before = next.and_then(|next| {
+            let before = map.sim.closed.take();
+            super::Closed::keep(&mut map.sim.closed, next, map.revision);
+            before
+        });
         map.drops = t.drops();
         map.stand = t.standing().collect();
         map.edit.clone_from(&report.id);
@@ -1881,19 +1913,21 @@ fn migrate(
         let joined = joins.map_or(Ok(()), |joins| join::follow(&mut relay, t, nav, joins));
         if let Err(why) = joined {
             map.sim.hold(super::super::ENTRIES);
+            if before.is_some() {
+                map.sim.closed = before;
+            }
             return Err(why.into());
         }
         let crews = t.crew_legs();
         t.migrate(navigation.closed.as_deref(), report, must, relay);
-        if report.closed
-            && let Some(gate) = navigation.passages.get(&report.id)
-        {
+        if let Some(gate) = gate {
             t.check_gate(gate, report);
         }
-        if report.stranded.is_empty()
-            && let Err((id, error)) = t.rewalk(&crews, map)
-        {
-            report.stranded.push(t.left_out(id, error));
+        if report.stranded.is_empty() {
+            t.turn_anew(map);
+            if let Err((id, error)) = t.rewalk(&crews, map) {
+                report.stranded.push(t.left_out(id, error));
+            }
         }
         *owners = map.owners.clone().into();
         let previous = nav.passages.get(&report.id).map_or_else(
@@ -1906,6 +1940,9 @@ fn migrate(
             false => Ok(()),
         };
         map.sim.hold(super::super::ENTRIES);
+        if before.is_some() {
+            map.sim.closed = before;
+        }
         yards?;
     }
     Ok(())
@@ -2049,6 +2086,7 @@ fn prepare_edit(
         }
         _ => return Err("not a layout edit".into()),
     };
+    let navigation = Arc::new(navigation);
     map.nav = &navigation;
     if matches!(
         site_change,
@@ -2083,7 +2121,14 @@ fn prepare_edit(
         people: household(&navigation, stage.header, &id),
         returns: None,
     });
-    migrate(&mut map, &mut prepared, &mut report, nav, joins)?;
+    migrate(
+        &mut map,
+        &mut prepared,
+        &mut report,
+        nav,
+        Some(&navigation),
+        joins,
+    )?;
     if let Some(change) = site_change {
         if let Some(no) = report.stranded.first() {
             return Err(cannot_edit(&report.id, no));
@@ -2107,7 +2152,7 @@ fn prepare_edit(
         };
         return Ok(Update::Site {
             plot_reach,
-            navigation: Arc::new(navigation),
+            navigation,
             prepared,
             id: report.id,
             change,
@@ -2129,7 +2174,7 @@ fn prepare_edit(
         }
     }
     Ok(Update::Edit {
-        navigation: Arc::new(navigation),
+        navigation,
         prepared,
         report,
         change,

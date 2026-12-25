@@ -521,6 +521,7 @@ impl Survey {
                 let closed = roads.closed_road.as_ref() == Some(id);
                 ("Over open ground", self.road_name(id), closed)
             }
+            _ if ahead.work => return "Over open ground · The work is off the road".into(),
             _ => return round.into(),
         };
         match closed {
@@ -697,6 +698,9 @@ impl Survey {
                 && r.agent.position.is_some() =>
             {
                 match recall.phase {
+                    Phase::On { .. } if state == State::Waiting => {
+                        "Waits with their crew · Turns back once it goes on".into()
+                    }
                     Phase::On { .. } => "Walks on to where there is room to turn back".into(),
                     Phase::Aside { .. } if t.followed(id) => {
                         "Turns back · Lets the others by".into()
@@ -726,7 +730,9 @@ impl Survey {
             State::Queued if let Some(who) = r.yield_walker => {
                 format!("Lets {} by first", name(who))
             }
-            State::Queued if let Some(who) = r.yield_to.and_then(|l| t.first_of(l)) => {
+            State::Queued | State::Waiting
+                if let Some(who) = r.yield_to.and_then(|l| t.first_of(l)) =>
+            {
                 format!("Lets the crew of {} through first", name(who))
             }
             State::Queued => "About to set out".into(),

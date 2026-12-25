@@ -107,11 +107,14 @@ impl Phase {
     }
 }
 
-/// Where a load is set down: off the road beside a point of it.
+/// Where goods lie: on open ground beside the work.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Drop {
-    pub road: DVec2,
     pub side: DVec2,
+    /// Only from an older save: the place is beside this point of a road, and
+    /// they go on to one by the work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub road: Option<DVec2>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -133,23 +136,32 @@ pub struct Build {
     /// The worker was taken off it, and is under an order of their own. Once
     /// the work is over that keeps them from going home.
     pub resting: bool,
-    /// When it looks again for a worker while it has none.
+    /// When it looks again for a worker while it has none, or for where its
+    /// goods can lie.
     #[serde(skip)]
     look: u64,
     /// Its orders for goods, in the order of `takes`.
     #[serde(skip)]
     pub(crate) requests: Vec<usize>,
+    /// Something came to lie where its goods were to, and there is no room
+    /// for them elsewhere yet.
+    pub crowded: bool,
 }
 
 state!(plain Job, Phase, Drop);
 state!(Build {
-    kept: id, work, takes, from, drop, spot, worker, ordered, phase, resting, look, requests;
+    kept: id, work, takes, from, drop, spot, worker, ordered, phase, resting, look, requests,
+        crowded = false;
     gone: house;
 });
 
 impl Build {
     pub fn open(&self) -> bool {
         !matches!(self.phase, Phase::Stands { .. } | Phase::Cancelled { .. })
+    }
+
+    pub(super) fn look_now(&mut self, tick: u64) {
+        self.look = tick;
     }
 
     /// The site it is about, which may not stand yet.
@@ -180,11 +192,13 @@ impl Build {
             resting,
             look,
             requests,
+            crowded,
         } = self;
         id.feed(out);
         out.blob(&serde_json::to_vec(&(work, takes, worker)).expect("plain data"));
         from.feed(out);
-        [drop.road, drop.side, *spot].feed(out);
+        [drop.side, *spot].feed(out);
+        drop.road.is_some().feed(out);
         ordered.feed(out);
         // Not in what words it was held up.
         let (tag, tick) = match phase {
@@ -200,6 +214,7 @@ impl Build {
         resting.feed(out);
         look.feed(out);
         requests.feed(out);
+        crowded.feed(out);
     }
 }
 
@@ -228,7 +243,7 @@ impl Traffic {
         self.supply.as_ref().map_or(&[], |board| &board.works)
     }
 
-    /// Where loads for each piece of work are set down.
+    /// Where the goods for each piece of work lie.
     pub(crate) fn drops(&self) -> BTreeMap<String, Drop> {
         (self.builds().iter())
             .map(|b| (b.id.clone(), b.drop))
@@ -313,6 +328,7 @@ impl Traffic {
             resting: false,
             look: tick + AGAIN,
             requests: (first..board.requests.len()).collect(),
+            crowded: false,
         });
         board.wake = true;
         (self.custody.as_mut().expect("supply trial")).more_requests(board.requests.len());
@@ -352,9 +368,31 @@ impl Traffic {
         }
     }
 
-    /// The first piece of work that looks again now for a worker.
+    /// Whether goods that work still needs have no way to where they are to
+    /// lie, or are to go elsewhere.
+    pub(crate) fn cut_off(&self, b: &Build) -> bool {
+        let board = self.supply.as_ref().expect("supply trial");
+        let short = |&r: &usize| {
+            let r = &board.requests[r];
+            (r.route.barred || b.drop.road.is_some()) && r.delivered < r.demand.units
+        };
+        matches!(b.phase, Phase::Gathers) && b.requests.iter().any(short)
+    }
+
+    /// Where the goods for a piece of work lie from now on, or that there is
+    /// no room for them.
+    pub(crate) fn lay_goods(&mut self, build: usize, drop: Option<Drop>) {
+        let b = &mut self.supply.as_mut().expect("supply trial").works[build];
+        b.crowded = drop.is_none();
+        b.drop = drop.unwrap_or(b.drop);
+    }
+
+    /// The first piece of work that looks again now: for a worker, or for where
+    /// its goods can lie.
     pub(crate) fn due_worker(&self) -> Option<usize> {
-        (self.builds().iter()).position(|b| b.look <= self.tick && b.open() && b.worker.is_none())
+        (self.builds().iter()).position(|b| {
+            b.look <= self.tick && b.open() && (b.worker.is_none() || self.cut_off(b))
+        })
     }
 
     pub(crate) fn look_later(&mut self, build: usize) {
@@ -385,6 +423,22 @@ impl Traffic {
         let b = &mut self.supply.as_mut().expect("supply trial").works[build];
         (b.worker, b.spot) = (Some(person.clone()), at);
         self.status = TrafficStatus::Running;
+        Ok(())
+    }
+
+    /// A piece of work is done from this place from now on.
+    pub(crate) fn work_from(
+        &mut self,
+        build: usize,
+        spot: End,
+        ways: &mut impl Ways,
+    ) -> Result<(), Denied> {
+        let (b, at) = (&self.builds()[build], spot.spot().expect("a place"));
+        let seat = b.worker.as_ref().and_then(|p| self.seat(p));
+        if let Some(seat) = seat.filter(|_| !b.resting && b.spot != at) {
+            self.head_for(seat, Some(Place::Ground(at.to_array())), spot, ways)?;
+        }
+        self.supply.as_mut().expect("supply trial").works[build].spot = at;
         Ok(())
     }
 
@@ -497,6 +551,15 @@ impl Traffic {
         self.close_build(build, ways);
     }
 
+    /// Whether somebody has goods for it in hand.
+    pub(crate) fn goods_come(&self, b: &Build) -> bool {
+        let on_it = |l: &super::Lane| {
+            let request = l.delivery.as_ref().map(|d| d.request);
+            !l.returning && request.is_some_and(|r| b.requests.contains(&r))
+        };
+        self.lanes.iter().any(on_it) || self.hauled_to(&b.id)
+    }
+
     /// End an order that is not through. What came for it is lost with it.
     pub(crate) fn cancel_build(&mut self, order: &str, ways: &mut impl Ways) -> Result<(), String> {
         let build = (self.builds().iter())
@@ -506,11 +569,7 @@ impl Traffic {
         if !b.open() {
             return Err(format!("{order} is over already"));
         }
-        let on_it = |r: usize| b.requests.contains(&r);
-        if (self.lanes.iter())
-            .any(|l| !l.returning && l.delivery.as_ref().is_some_and(|d| on_it(d.request)))
-            || self.hauled_to(order)
-        {
+        if self.goods_come(b) {
             return Err("Goods are on the way there · Cancel once they have come".into());
         }
         let tick = self.tick;

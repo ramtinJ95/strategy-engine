@@ -148,7 +148,7 @@ fn check(
     sim: &mut Simulation,
     store: &Store,
     doors: &mut Vec<DoorPath>,
-) -> Result<(Navigation, RoadClosure), String> {
+) -> Result<(Arc<Navigation>, RoadClosure), String> {
     let nav = stage.nav;
     let mut next = nav.rebuild_with(
         nav.layout(),
@@ -157,6 +157,7 @@ fn check(
         planned.passages.clone(),
     )?;
     next.props.extend(planned.prop.clone());
+    let next = Arc::new(next);
     let standing: Vec<&crate::Site> = planned.standing().collect();
     let owners = (prepared.as_ref()).map_or(Owners([0; 64]), |p| (*p.owners).clone());
     let mut map = Map::new(sim, store, &next, stage.revision, owners);
@@ -190,7 +191,7 @@ fn check(
     if (planned.broken.as_ref()).is_none_or(|b| b.mended) {
         stage.keeps_orders(&mut map)?;
     }
-    migrate(&mut map, prepared, &mut report, nav, None)
+    migrate(&mut map, prepared, &mut report, nav, Some(&next), None)
         .map_err(|e| format!("cannot edit {}: {}", planned.id, e.in_full()))?;
     if let Some(no) = report.stranded.first() {
         return Err(cannot_edit(&planned.id, no).in_full());
@@ -249,7 +250,7 @@ pub(super) fn publish(
         &mut Vec::new(),
     );
     let (navigation, report) = match result {
-        Ok((next, report)) => (Arc::new(next), report),
+        Ok(made) => made,
         Err(error) => {
             staged.restore(sim, store);
             return Err(error);

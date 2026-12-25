@@ -245,6 +245,8 @@ pub(super) struct Survey<'a> {
     free: Vec<Option<Box<[bool]>>>,
     /// Who stands on it, for the question now asked.
     others: Vec<(DVec2, f64)>,
+    /// The ground of planned work, shut to all.
+    pub works: Vec<Rect>,
 }
 
 impl<'a> Survey<'a> {
@@ -266,6 +268,7 @@ impl<'a> Survey<'a> {
             checked: Default::default(),
             free: Vec::new(),
             others: Vec::new(),
+            works: Vec::new(),
         }
     }
 
@@ -280,6 +283,7 @@ impl<'a> Survey<'a> {
     fn clear(&self, c: IVec2) -> bool {
         let at = middle(self.side, c);
         (self.others.iter()).all(|&(p, room)| (p - at).abs().max_element() >= room)
+            && !self.works.iter().any(|w| w.contains(at))
     }
 
     fn inside(&self, key: Key) -> bool {
@@ -434,6 +438,18 @@ impl<'a> Survey<'a> {
             }
         }
         Ok(Some(round))
+    }
+
+    /// Whether the way to a place can end there from this cell beside it. Those
+    /// who stand by it are in the way only if they are too near to that walk,
+    /// as they are told when they look for a place to stand.
+    pub fn comes(&mut self, sim: &mut Simulation, c: IVec2, p: DVec2) -> Result<bool, String> {
+        let leg = [middle(self.side, c), p];
+        let others = std::mem::take(&mut self.others);
+        let fits = self.round(sim, p);
+        self.others = others;
+        let meets = |&(q, room): &(DVec2, f64)| crate::traffic::walk::passes(leg, q, room);
+        Ok(fits?.is_some() && !self.others.iter().any(meets))
     }
 
     /// Whether a body can go straight from one place to another.

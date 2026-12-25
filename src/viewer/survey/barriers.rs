@@ -11,7 +11,7 @@ use crate::viewer::hud::{self, BACK, CANCEL, VACATE};
 use crate::{
     ClosureAction, Site,
     regions::{Cache, WallEdit, view::SiteTool},
-    traffic::build::Job,
+    traffic::build::{Job, ORDER},
     wall::line_of,
 };
 use glam::{DVec2, Vec3Swizzles};
@@ -572,6 +572,9 @@ impl Survey {
                 preview::hatch(p, base, BLOCKED);
             }
         }
+        if let Some(goods) = &aim.preview.goods {
+            super::works::ahead(p, rect, camera, goods, CLEAR);
+        }
         // A clear path is worth showing only right beside the line.
         let beside = |path: &[DVec2]| {
             pieces.iter().any(|(_, site)| {
@@ -701,10 +704,9 @@ pub(super) fn person_refusal(reason: &str) -> Option<String> {
     let rest = rest.strip_prefix("wait for ").unwrap_or(rest);
     // A name can hold a space.
     [
-        (" to pass", "is under it · Try again soon"),
-        (" to turn back", "is about to turn back · Try again soon"),
+        (" to pass", "has to pass first · Try again soon"),
         (" to clear the crossing", "is in the way · Try again soon"),
-        (" to clear the gate", "is in the way · Try again soon"),
+        (" to clear the gate", "is under it · Try again soon"),
         (
             " stands in the way",
             "stands in the way · Send them on first",
@@ -725,15 +727,25 @@ pub(super) fn person_refusal(reason: &str) -> Option<String> {
 }
 
 /// Refusals of the wall rules in the player's words, or None for a rule
-/// that is not about walls.
-pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<String> {
+/// that is not about walls. `comes` tells of ordered work whether somebody
+/// has goods for it in hand, and so cannot be called off yet.
+pub(super) fn refusal(
+    reason: &str,
+    name: &dyn Fn(&str) -> String,
+    comes: &dyn Fn(&str) -> bool,
+) -> Option<String> {
     let has = |text: &str| reason.contains(text);
     if let Some((id, why)) =
         (reason.strip_prefix("cannot edit ")).and_then(|rest| rest.split_once(": "))
     {
-        let name = name(id);
-        let why = refusal(why, &|_| name.clone())?;
-        return Some(format!("{name} unchanged · {why}"));
+        let edited = name(id);
+        // All it can say more is what work it bars.
+        let named = |id: &str| match id.starts_with(ORDER) {
+            true => name(id),
+            false => edited.clone(),
+        };
+        let why = refusal(why, &named, comes)?;
+        return Some(format!("{edited} unchanged · {why}"));
     }
     if has(" is ordered · ") {
         return Some(reason.into());
@@ -779,6 +791,18 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
         .or_else(|| reason.split_once(" needs a road approach;"))
     {
         return Some(format!("Cuts off the {}", name(id)));
+    }
+    if (has("no road connection from ") || has("no open way from "))
+        && let Some(order) = reason.split(' ').find(|word| word.starts_with(ORDER))
+    {
+        let when = match comes(order) {
+            true => "once its goods have come",
+            false => "first",
+        };
+        return Some(format!(
+            "Goods come this way for {} · Call it off {when}",
+            name(order)
+        ));
     }
     let words = if has("too wide for a gate") {
         "Too wide for a gate · Repave the road to 2 m first"

@@ -173,8 +173,15 @@ impl Undo {
                 people: household(&target, stage.header, &id),
                 returns: returns.then_some(before),
             });
-            migrate(&mut map, &mut prepared, &mut report, current, joins)
-                .map_err(|e| format!("cannot undo: {}", e.in_full()))?;
+            migrate(
+                &mut map,
+                &mut prepared,
+                &mut report,
+                current,
+                Some(&target),
+                joins,
+            )
+            .map_err(|e| format!("cannot undo: {}", e.in_full()))?;
             if let Some(no) = report.stranded.into_iter().next() {
                 return Err(format!("cannot undo: {}", no.error.in_full()));
             }

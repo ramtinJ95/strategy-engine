@@ -3,7 +3,7 @@
 use super::{Map, Navigation};
 use crate::{
     Motion, Road,
-    kit::villagers::Kind,
+    kit::villagers::{Gait, Kind},
     motion::{Between, End, Route},
     network::{EPS, Routing},
     regions::physical::{
@@ -43,7 +43,7 @@ pub(super) const APART: f64 = 2. * PAST + CELL;
 
 impl Navigation {
     /// The road someone who points here means, and the point on it.
-    fn road_at(&self, p: DVec2, reach: f64) -> Option<(&Road, DVec2)> {
+    pub(super) fn road_at(&self, p: DVec2, reach: f64) -> Option<(&Road, DVec2)> {
         (self.roads())
             .map(|(_, road)| (road, routes::closest(p, road)))
             .filter(|(road, at)| at.distance(p) <= road.width() * 0.5 + reach)
@@ -69,11 +69,12 @@ impl Navigation {
         }
     }
 
-    /// Whether someone here is off every road and door path, and this far off
-    /// every gate.
-    fn keeps_free(&self, p: DVec2, gates: f64) -> bool {
+    /// Whether someone here is off every road and door path, with this much
+    /// room to spare, and this far off every gate.
+    pub(super) fn keeps_free(&self, p: DVec2, gates: f64, spare: f64) -> bool {
         let off = |line: &[DVec2], width: f64| {
-            routes::closest(p, line).distance(p) >= (width * 0.5 + CLEAR).max(SIDESTEP) - EPS
+            routes::closest(p, line).distance(p)
+                >= (width * 0.5 + CLEAR).max(SIDESTEP) + spare - EPS
         };
         self.roads().all(|(_, road)| off(road, road.width()))
             && (self.paths.values())
@@ -134,7 +135,7 @@ impl Map<'_> {
             let to = to.filter(|to| from.is_some_and(|from| (to - from).abs() <= recall::STEP))?;
             return Some(DVec3::new(side.x, to + lift, side.y));
         }
-        if !self.nav.keeps_free(side, SIDESTEP + CLEAR) {
+        if !self.nav.keeps_free(side, SIDESTEP + CLEAR, 0.) {
             return None;
         }
         let at = DVec3::new(road.x, self.height(road).ok()? + lift, road.y);
@@ -147,23 +148,50 @@ impl Map<'_> {
         (others.leave(side, APART)).then_some(End::Beside { road, side })
     }
 
-    /// Somewhere to stand on open ground by a point of it.
-    fn clearing(&mut self, kind: Kind, at: DVec2, others: &Claims) -> Result<End, String> {
+    pub(super) fn off_works(&self, at: DVec2) -> bool {
+        !self.keep_off.iter().any(|area| area.contains(at))
+    }
+
+    /// Whether a body of this gait has room here, off every road.
+    pub(super) fn fits(&mut self, gait: &Gait, at: DVec2) -> bool {
+        self.off_works(at)
+            && self.nav.keeps_free(at, BY_GATE, 0.)
+            && (self.ask(gait, |land, sim| land.round(sim, at))).is_ok_and(|r| r.is_some())
+    }
+
+    /// The nearest free place on open ground by a point of it, for somebody of
+    /// this gait or their load. `rank` tells which will do: the first of the
+    /// lowest rank is taken, and one of rank 0 at once.
+    pub(super) fn clearing(
+        &mut self,
+        gait: &Gait,
+        at: DVec2,
+        others: &Claims,
+        rank: impl Fn(DVec2) -> Option<u8>,
+    ) -> Result<DVec2, String> {
         // The land alone says what ground they mean, whoever stands there.
-        let Some(meant) = around(at, MEANT).find(|&p| self.stands(kind, p)) else {
-            let bar = self.bars(kind.gait(), at)?;
+        let Some(meant) = around(at, MEANT).find(|&p| self.fits(gait, p)) else {
+            let bar = self.bars(gait, at)?;
             return Err(bar.unwrap_or("There is no room to wait here").into());
         };
+        let mut best: Option<(u8, DVec2)> = None;
         for p in around(meant, AROUND) {
+            let Some(rank) = rank(p).filter(|r| best.is_none_or(|b| *r < b.0)) else {
+                continue;
+            };
             // Never round a corner or behind a wall.
             if others.leave(p, APART)
-                && self.stands(kind, p)
-                && (p == meant || self.ask(kind.gait(), |land, sim| land.sees(sim, meant, p))?)
+                && self.fits(gait, p)
+                && (p == meant || self.ask(gait, |land, sim| land.sees(sim, meant, p))?)
             {
-                return Ok(End::At(p));
+                best = Some((rank, p));
+                if rank == 0 {
+                    break;
+                }
             }
         }
-        Err("Too many people stand here".into())
+        best.map(|b| b.1)
+            .ok_or_else(|| "Too many people stand here".into())
     }
 }
 
@@ -217,7 +245,10 @@ impl Ways for Map<'_> {
             }
             Place::Ground(at) => match nav.road_at((*at).into(), CLEAR) {
                 Some(found) => found,
-                None => return self.clearing(kind, (*at).into(), others),
+                None => {
+                    let spot = self.clearing(kind.gait(), (*at).into(), others, |_| Some(0));
+                    return spot.map(End::At);
+                }
             },
         };
         // The stations of that road by how far they are from the place.
@@ -267,8 +298,7 @@ impl Ways for Map<'_> {
     }
 
     fn stands(&mut self, kind: Kind, at: DVec2) -> bool {
-        self.nav.keeps_free(at, BY_GATE)
-            && (self.ask(kind.gait(), |land, sim| land.round(sim, at))).is_ok_and(|r| r.is_some())
+        self.fits(kind.gait(), at)
     }
 
     fn leaves(&mut self, kind: Kind, at: DVec2) -> bool {

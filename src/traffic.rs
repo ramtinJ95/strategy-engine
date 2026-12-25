@@ -874,11 +874,10 @@ impl Leg {
     // At a tight turn the leader can briefly double back in X or Z.
     // Don't let its follower fill the space it needs to finish turning.
     // Reserve the swept bounds of the next second on this lane only.
-    fn turn_space(&self, a: &Agent) -> Option<(DVec3, DVec3)> {
+    fn turn_space(&self, a: &Agent) -> Option<TurnSpace> {
         let mut start = a.position?;
         let (mut lo, mut hi) = (start, start);
-        let mut remaining =
-            (self.forecast.distance - self.forecast.goal(a.elapsed)).clamp(0., TURN_ROOM);
+        let mut remaining = self.to_come(a).clamp(0., TURN_ROOM);
         for &end in &self.forecast.points[a.next..] {
             if remaining <= 0. {
                 break;
@@ -895,7 +894,33 @@ impl Leg {
             start = end;
         }
         let clearance = gap(self.forecast.size);
-        Some((lo - clearance, hi + clearance))
+        Some(TurnSpace {
+            lo: lo - clearance,
+            hi: hi + clearance,
+            to_come: self.to_come(a) - clearance.x,
+        })
+    }
+
+    fn to_come(&self, a: &Agent) -> f64 {
+        self.forecast.distance - self.forecast.goal(a.elapsed)
+    }
+}
+
+/// The ground somebody needs to finish a turn, and how far someone clear
+/// ahead of them has to go at most.
+struct TurnSpace {
+    lo: DVec3,
+    hi: DVec3,
+    to_come: f64,
+}
+
+impl TurnSpace {
+    /// Whether whoever comes next in the crew, on this leg, may not step
+    /// there. On a shorter way they may have come past: whoever stands on
+    /// that ground with less to go has to leave it first.
+    fn keeps_off(&self, a: &Agent, leg: &Leg, step: DVec3) -> bool {
+        let within = |p: DVec3| p.cmpgt(self.lo).all() && p.cmplt(self.hi).all();
+        within(step) && !(a.position.is_some_and(within) && leg.to_come(a) < self.to_come)
     }
 }
 
@@ -1823,7 +1848,7 @@ fn move_agents(
     for group in groups {
         let lane = &mut *group.lane;
         let size = lane.leg.forecast.size;
-        let mut ahead: Option<(DVec3, DVec3)> = None;
+        let mut ahead: Option<TurnSpace> = None;
         let mut queued = false;
         let last = Agent::last_coming(group.agents);
         let mut order = Agent::next_to_leave(group.agents);
@@ -1856,10 +1881,20 @@ fn move_agents(
                 continue;
             }
             if lane.held || lane.waits() {
+                if lane.waits() && a.position.is_some() {
+                    a.state = State::Waiting;
+                }
                 a.wait_ticks = tick.saturating_sub(a.release + a.elapsed);
                 // A held crew can still receive orders, even if the group it
                 // yields to has hit an obstacle. Yielding alone is not progress.
                 progress |= lane.held;
+                continue;
+            }
+            // They stood where they turn round. A step further on it would
+            // lie behind them, towards whoever has closed up.
+            if a.step_out(order) {
+                (order, progress) = (order + 1, true);
+                grid.set(i, a.position, size);
                 continue;
             }
             if queued {
@@ -1876,7 +1911,7 @@ fn move_agents(
             let elapsed = a.elapsed + u64::from(a.position.is_some());
             let leg = a.path(&lane.leg, &lane.tails);
             let (point, next, state) = leg.sample(elapsed);
-            let turn = ahead.is_some_and(|(lo, hi)| point.cmpgt(lo).all() && point.cmplt(hi).all());
+            let turn = (ahead.as_ref()).is_some_and(|space| space.keeps_off(a, leg, point));
             if turn || grid.occupied(i, point, size) {
                 if a.position.is_some() {
                     a.state = State::Waiting;

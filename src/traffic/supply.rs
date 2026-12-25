@@ -132,6 +132,9 @@ pub struct Request {
     pub(super) target: usize,
     #[serde(skip)]
     pub(super) route: Lane,
+    /// The gate that shuts its way off, once it has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shut_by: Option<String>,
 }
 
 /// What a request brings its goods for.
@@ -455,7 +458,8 @@ crate::fingerprint::record!(Delivery: request, credited);
 
 state!(plain Stock, Demand);
 state!(Request {
-    kept: demand, unclaimed, delivered, closed, initial_units, source, target, route;
+    kept: demand, unclaimed, delivered, closed, initial_units, source, target, route,
+        shut_by = None;
 });
 state!(Delivery { kept: request, credited; });
 state!(Released { kept: edit, tick, orders, needs, stock; });
@@ -536,6 +540,7 @@ impl Request {
             unclaimed: demand.units,
             delivered: 0,
             closed: false,
+            shut_by: None,
             demand,
         })
     }
@@ -606,10 +611,15 @@ impl Supply {
             target,
             route,
             closed,
+            shut_by,
         } in requests
         {
             if *closed {
                 "closed.v1".feed(ledger);
+            }
+            if let Some(gate) = shut_by {
+                "shut_by.v1".feed(ledger);
+                gate.feed(ledger);
             }
             let Demand {
                 from,

@@ -62,6 +62,14 @@ impl Leg {
             .chain([self.point(to).0])
             .collect()
     }
+
+    /// The same as it lies on the ground.
+    pub(crate) fn on_ground(&self, from: f64, to: f64) -> Vec<DVec3> {
+        let lift = self.forecast.size.y * 0.5 + crate::geometry::BODY_CLEARANCE;
+        let mut line = self.between_places(from, to);
+        line.iter_mut().for_each(|p| p.y -= lift);
+        line
+    }
 }
 
 /// Ground a carrier still needs from before an edit.
@@ -134,7 +142,7 @@ impl Lane {
                 let turning = i > 0 && {
                     let (ahead, _) = out[i - 1];
                     (ahead.path(old, &self.tails).turn_space(ahead))
-                        .is_some_and(|(lo, hi)| next.cmpgt(lo).all() && next.cmplt(hi).all())
+                        .is_some_and(|space| space.keeps_off(a, leg, next))
                 };
                 turning
                     || (out.iter().enumerate())
@@ -274,8 +282,10 @@ impl Traffic {
             };
             let lane = &self.lanes[lane];
             let leg = lane.leg_for(a);
-            // Beside the road, or yet to go there, is on no route.
-            if let Some(side) = a.recall.as_ref().and_then(|r| r.side())
+            // Beside the road is on no route. Whoever is yet to go there
+            // looks for another place: see `turn_anew`.
+            if a.withdrawn()
+                && let Some(side) = a.recall.as_ref().and_then(|r| r.side())
                 && meets(side.xz(), leg.sample(a.elapsed).0.xz())
             {
                 return Some(i);
@@ -350,8 +360,11 @@ impl Traffic {
             };
             let lane = &self.lanes[lane];
             let leg = lane.leg_for(a);
-            if let Some(side) = a.recall.as_ref().and_then(|r| r.side()) {
-                let road = leg.sample(a.elapsed).0;
+            let road = leg.sample(a.elapsed).0;
+            if a.withdrawn()
+                && let Some(side) = a.recall.as_ref().and_then(|r| r.side())
+                && side != road
+            {
                 kept.push((id, Kept::Aside { road, side }));
             }
             if a.tail.is_none() {
@@ -490,24 +503,19 @@ impl Traffic {
             .distance
             .as_ref()
             .map(|_| self.surface_distance().expect("tracked"));
+        let rested = priority::resting(&self.lanes, &self.agents);
         let mut first = 0;
         for (index, lane) in self.lanes.iter_mut().enumerate() {
+            // What had no way before does not keep an edit from being made.
+            let must = must || lane.barred;
             let end = first + usize::from(lane.flow.count);
             let (earlier, rest) = self.agents.split_at_mut(first);
             let (people, later) = rest.split_at_mut(end - first);
             let traversal = self.distance.as_ref().map(|l| l.current(index, lane));
-            // The spot to turn back at was found along the old way.
-            let turning = (people.iter())
-                .position(|a| a.position.is_some() && a.recall.is_some() && !a.withdrawn());
             let result = if people.iter().any(|a| a.state == State::Blocked) {
                 Err((
                     lane.returning,
                     "cannot migrate a physically blocked crew".into(),
-                ))
-            } else if let Some(i) = turning {
-                Err((
-                    lane.returning,
-                    people[i].because(first + i, |who| format!("wait for {who} to turn back")),
                 ))
             } else {
                 match lane.replan(&mut relay) {
@@ -562,14 +570,27 @@ impl Traffic {
         if !reply.stranded.is_empty() {
             return;
         }
+        relay.past(self.lasting().collect());
         if let Some(board) = &mut self.supply {
             let open = (board.requests.iter_mut().enumerate()).filter(|(_, r)| !r.closed);
             for (id, request) in open {
                 let found = request.route.replan(&mut relay);
+                let must = must || request.route.barred;
                 let barred = found.is_err() && must && relay.shut();
+                request.shut_by = (barred.then(|| relay.gate(&request.route.leg))).flatten();
                 // It may be the first with a way that a crew can go again.
-                board.wake |= std::mem::replace(&mut request.route.barred, barred) && !barred;
+                let opens = std::mem::replace(&mut request.route.barred, barred) && !barred;
+                board.wake |= opens;
+                if opens {
+                    let work = board.works.iter_mut().find(|b| b.requests.contains(&id));
+                    work.into_iter().for_each(|b| b.crowded = false);
+                }
                 if barred {
+                    // Something may lie where the goods were to.
+                    let works = board.works.iter_mut();
+                    for b in works.filter(|b| b.requests.contains(&id)) {
+                        b.look_now(self.tick);
+                    }
                     continue;
                 }
                 if let Err((returning, error)) = found {
@@ -583,6 +604,8 @@ impl Traffic {
                 }
             }
             if board.right_of_way {
+                priority::ask_anew(&mut self.lanes, &self.agents, &rested);
+                let rests = priority::resting(&self.lanes, &self.agents);
                 // Pending grants can be arbitrated again. Nobody already on
                 // the street may be demoted to the queue to resolve a conflict.
                 let mut first = 0;
@@ -590,10 +613,12 @@ impl Traffic {
                     let end = first + usize::from(lane.flow.count);
                     if lane.active > lane.arrived
                         && !lane.waits()
+                        && !rests[i]
                         && let Some((j, _)) = self.lanes.iter().enumerate().find(|(j, other)| {
                             i != *j
                                 && other.active > other.arrived
                                 && !other.waits()
+                                && !rests[*j]
                                 && lane.conflicts(other)
                         })
                     {
@@ -608,7 +633,6 @@ impl Traffic {
                     }
                     first = end;
                 }
-                priority::admit(&mut self.lanes, &self.agents, None);
             }
         }
         if !reply.stranded.is_empty() {

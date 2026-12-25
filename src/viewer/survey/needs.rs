@@ -40,7 +40,10 @@ pub(in crate::viewer) fn cause(
     now: bool,
     name: impl Fn(&str) -> String,
 ) -> String {
-    let (good, site) = (miss.cause_good, miss.cause_site.map_or(String::new(), name));
+    let (good, site) = (
+        miss.cause_good,
+        miss.cause_site.map_or(String::new(), &name),
+    );
     let (is, waits) = match now {
         true => ("is", "waits"),
         false => ("was", "waited"),
@@ -50,10 +53,10 @@ pub(in crate::viewer) fn cause(
         Cause::NoCarrier => format!("{good} at {site} {waits} for a carrier"),
         Cause::OnTheWay => format!("{good} {is} on the way to {site}"),
         Cause::Making => format!("{site} {is} making {good}"),
-        Cause::NoWay => format!(
-            "there {} no way for {good} from {site}",
-            ["was", "is"][usize::from(now)]
-        ),
+        Cause::NoWay => match miss.shut_by.filter(|_| now) {
+            Some(gate) => format!("no way for {good} from {site} · {} is shut", name(gate)),
+            None => format!("there {is} no way for {good} from {site}"),
+        },
         Cause::NoHome => format!("nobody brings {good} to whoever has no house"),
         Cause::NoWorker => format!("{site} {waits} for someone to make {good}"),
     }
@@ -190,6 +193,7 @@ impl Survey {
     fn lack(&self, need: &Use) -> Option<String> {
         let t = self.live.cache.delivery()?;
         let (row, coming) = t.supply.as_deref()?.lack(t, need);
+        let row = t.stopped(row);
         let ordered = match coming {
             0 => String::new(),
             n => format!("{n} on order · "),

@@ -6019,34 +6019,42 @@ fn a_wall_goes_up_where_someone_set_out_who_now_waits_elsewhere() {
     assert!((t.agents.iter()).all(|a| a.walk.as_ref().is_none_or(|w| !w.barred)));
 }
 
-/// Whoever is sent to the street where goods are to be set down stands beside
+/// Whoever is sent to where goods for work are to be set down stands beside
 /// that place, so the crew gets there. So it stays until they are home again.
 #[test]
 fn nobody_stands_where_a_crew_has_to_set_down_its_goods() {
     use crate::traffic::build::Phase;
-    const AT: [f64; 2] = [136., -12.4];
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let mut s = pkg.stream();
     for line in [
         json!({"op":"start_work"}),
-        json!({"op":"break","id":"watch2-b1","part":"stakes"}),
-        json!({"op":"order_work","work":{"kind":"repair","id":"watch2-b1","part":"stakes"},
+        json!({"op":"break","id":"watch2-b2","part":"stakes"}),
+        json!({"op":"order_work","work":{"kind":"repair","id":"watch2-b2","part":"stakes"},
             "takes":{"goods":[{"good":"planks","units":2}],"ticks":1}}),
         json!({"op":"restock","stock":{"site":"plot1","good":"planks","units":2}}),
     ] {
         s.execute(action(line)).unwrap();
     }
-    let one = sent(&mut s, &[[134.4, 6.]], AT);
+    let pile = s.cache.traffic().unwrap().builds()[0].drop.side;
+    let one = sent(&mut s, &[[134.4, 6.]], pile.to_array());
+    step_until(&mut s, |t| stands(t, t.seat(&one[0]).unwrap()));
+    // All ways are looked for anew, past whoever stands there by now.
+    assert!(!matches!(
+        s.cache.traffic().unwrap().builds()[0].phase,
+        Phase::Stands { .. }
+    ));
+    let other = json!({"op":"break","id":"watch2-b4","part":"stakes"});
+    s.execute(action(other)).unwrap();
     step_until(&mut s, |t| {
         matches!(t.builds()[0].phase, Phase::Stands { .. })
     });
     // Those who brought the planks are still there.
-    send_all(&mut s, &one, AT).unwrap();
+    send_all(&mut s, &one, pile.to_array()).unwrap();
     s.execute(Action::Step { ticks: 2400 }).unwrap();
     let t = s.cache.traffic().unwrap();
     let seat = t.seat(&one[0]).unwrap();
     let at = t.agents[seat].at().unwrap().xz();
-    assert!(stands(t, seat) && at.distance(t.builds()[0].drop.side) > 0.9);
+    assert!(stands(t, seat) && at.distance(pile) > 0.9);
 }
 
 /// What nobody can walk through: whole pieces of walls and the closed leaves
@@ -6953,6 +6961,214 @@ fn the_last_of_a_good_goes_to_the_older_of_two_repairs() {
     assert_eq!(t.builds()[1].phase, Phase::Gathers);
 }
 
+/// Work out in the meadow gets its goods over the grass, half of them after
+/// a load. Behind a shut gate nothing comes, which the order says at once; and
+/// goods whose place something fell on go to another.
+#[test]
+fn goods_are_brought_to_the_work_wherever_it_stands() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop);
+    let takes = |units: u32| json!({"goods":[{"good":"timber","units":units}],"ticks":60});
+    let off_road = |s: &Stream, p: DVec2| {
+        let nav = s.navigation().unwrap();
+        let roads = nav
+            .roads()
+            .map(|(_, road)| crate::routes::closest(p, road).distance(p));
+        roads.fold(f64::INFINITY, f64::min)
+    };
+    run(&mut s, json!({"op":"start_work"})).unwrap();
+    let palisade = json!({"kind":"wall","id":"far","kit":"palisade",
+        "points":[[100,8],[100,14],[100,26]]});
+    run(
+        &mut s,
+        json!({"op":"order_work","work":palisade,"takes":takes(3)}),
+    )
+    .unwrap();
+    let pile = s.cache.traffic().unwrap().builds()[0].drop.side;
+    let beside = pile.distance(pile.clamp(DVec2::new(100., 8.), DVec2::new(100., 26.)));
+    assert!(beside < 6. && off_road(&s, pile) > 10., "{pile}");
+
+    // Aimed at, it leaves off for whatever else waits for the land.
+    let aim = |s: &mut Stream, waits: bool| {
+        let held = s.cache.worker.hold();
+        let edit = json!({"op":"wall","id":"next","kit":"palisade",
+            "points":[[-156,164],[-156,170],[-156,176]]});
+        let edit = serde_json::from_value(edit).unwrap();
+        let ordered = Action::PreviewWall {
+            edit,
+            ordered: true,
+        };
+        let answer = s.cache.request_live(ordered).unwrap();
+        let _next = waits.then(|| s.cache.worker.hold());
+        drop(held);
+        answer.recv().unwrap()
+    };
+    let gave_way = aim(&mut s, true).err();
+    assert_eq!(gave_way.as_deref(), Some(crate::regions::GAVE_WAY));
+    let seen = aim(&mut s, false).unwrap();
+    assert!(matches!(seen, crate::regions::physical::Update::WallPreview(p) if p.goods.is_some()));
+
+    // A wall comes to stand where the goods of a repair were to lie.
+    run(
+        &mut s,
+        json!({"op":"break","id":"watch2-b3","part":"stakes"}),
+    )
+    .unwrap();
+    let repair = json!({"kind":"repair","id":"watch2-b3","part":"stakes"});
+    let wall = json!({"kind":"wall","id":"near","kit":"palisade",
+        "points":[[124,-6],[124,0],[124,6]]});
+    for (work, takes) in [(repair, takes(2)), (wall, json!({"goods":[],"ticks":60}))] {
+        let order = json!({"op":"order_work","work":work,"takes":takes});
+        run(&mut s, order).unwrap();
+    }
+    let was = s.cache.traffic().unwrap().builds()[1].drop;
+    let stands =
+        |t: &crate::traffic::Traffic, i: usize| matches!(t.builds()[i].phase, Phase::Stands { .. });
+    step_until(&mut s, |t| stands(t, 2));
+    run(&mut s, json!({"op":"step","ticks":2})).unwrap();
+    let b = &s.cache.traffic().unwrap().builds()[1];
+    assert!(b.drop != was && !b.crowded, "{:?}", b.drop);
+
+    let come = |t: &crate::traffic::Traffic| t.supply.as_ref().unwrap().came_for(&t.builds()[0]);
+    step_until(&mut s, |t| (1..3).contains(&come(t)));
+    run(&mut s, json!({"op":"save_slot","slot":"half"})).unwrap();
+    let play = |s: &mut Stream| {
+        step_until(s, |t| stands(t, 0) && stands(t, 1));
+        told(s)
+    };
+    let end = play(&mut s);
+    run(&mut s, json!({"op":"load_slot","slot":"half"})).unwrap();
+    assert_eq!(play(&mut s), end);
+
+    // A bend of the river, shut off by a wall: that no way leads there is all
+    // that is known, and neither the land nor anything else gets the blame.
+    let neck = |openings: Value| {
+        json!({"op":"wall","id":"neck","kit":"palisade",
+            "points":[[107,-80],[107,-74],[107,-58]],"openings":openings})
+    };
+    let hut = json!({"op":"order_work","takes":takes(2),
+        "work":{"kind":"wall","id":"in","kit":"palisade","points":[[100,-74],[100,-68],[100,-62]]}});
+    run(&mut s, neck(json!([]))).unwrap();
+    let why = run(&mut s, hut.clone()).unwrap_err();
+    assert!(why.starts_with("No way") && !why.contains('·'), "{why}");
+    run(&mut s, json!({"op":"undo_layout"})).unwrap();
+
+    // With a gate in its neck that is shut, it is the gate.
+    run(&mut s, neck(json!([[107, -70]]))).unwrap();
+    let gate = |shut: &str| json!({"op":"gate_closure","id":"neck-gate1","action":shut});
+    run(&mut s, gate("close")).unwrap();
+    let before = whole(&mut s);
+    let why = run(&mut s, hut.clone()).unwrap_err();
+    assert!(why.contains("neck"), "{why}");
+    assert!(whole(&mut s) == before, "a refused order changed something");
+    run(&mut s, gate("open")).unwrap();
+    run(&mut s, hut).unwrap();
+
+    // It shuts all the same on goods that are on their way. They wait before
+    // it, whatever else is built meanwhile, and go on once it opens. Nobody
+    // who is taken off the job there holds that up: they turn back then.
+    let last = |t: &crate::traffic::Traffic| t.builds().last().unwrap().clone();
+    step_until(&mut s, |t| {
+        let out = |a: &crate::traffic::Agent| a.position.is_some_and(|p| p.z < -50.);
+        t.goods_come(&last(t)) && t.agents.iter().any(out)
+    });
+    run(&mut s, gate("close")).unwrap();
+    let shut_by = |s: &mut Stream| {
+        let t = s.cache.traffic().unwrap();
+        t.supply.as_ref().unwrap().requests[last(t).requests[0]]
+            .shut_by
+            .clone()
+    };
+    run(&mut s, json!({"op":"step","ticks":3600})).unwrap();
+    let t = s.cache.traffic().unwrap();
+    let left = |t: &crate::traffic::Traffic| {
+        let board = t.supply.as_ref().unwrap();
+        board.bins(last(t).requests[0]).0.units
+    };
+    let store = left(t);
+    let far = |a: &crate::traffic::Agent| {
+        let at = a.position.map(|p| p.xz().distance(DVec2::new(107., -70.)));
+        at.unwrap_or(f64::INFINITY)
+    };
+    let first =
+        (0..t.agents.len()).min_by(|&i, &j| far(&t.agents[i]).total_cmp(&far(&t.agents[j])));
+    let first = first.unwrap();
+    let off = json!({"op":"duty","resident":who(&mut s, first),"on":false});
+    run(&mut s, off).unwrap();
+    let shed = json!({"op":"wall","id":"shed","kit":"palisade",
+        "points":[[-156,164],[-156,170],[-156,176]]});
+    run(&mut s, shed).unwrap();
+    assert_eq!(shut_by(&mut s).as_deref(), Some("neck-gate1"));
+    assert_eq!(last(s.cache.traffic().unwrap()).phase, Phase::Gathers);
+    run(&mut s, gate("open")).unwrap();
+    assert_eq!(shut_by(&mut s), None);
+    step_until(&mut s, |t| {
+        let recall = t.agents[first].recall.as_ref();
+        recall.is_some_and(|r| r.phase == crate::traffic::recall::Phase::Home)
+    });
+    step_until(&mut s, |t| stands(t, t.builds().len() - 1));
+    let t = s.cache.traffic().unwrap();
+    assert!(t.agents[first].off && t.agents[first].position.is_none());
+    assert_eq!(left(t), store);
+}
+
+/// The yard of a building may be set out where its builder stood, a breach has
+/// its goods and its builder on the one side of it, and a gate has them by the
+/// gate and not by the wall it goes into.
+#[test]
+fn work_that_stands_is_in_the_way_of_neither_its_builder_nor_its_goods() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let takes = json!({"goods":[{"good":"timber","units":1}],"ticks":60});
+    for line in [
+        json!({"op":"start_work"}),
+        json!({"op":"order_work","takes":takes,"work":{
+            "kind":"building","id":"nb","role":"bakery","center":[124,6]}}),
+        json!({"op":"wall","id":"wall1","kit":"palisade",
+            "points":[[148,-41],[148,-34],[148,-27]]}),
+        json!({"op":"break","id":"wall1-a1","part":"stakes"}),
+        json!({"op":"order_work","takes":takes,"work":{
+            "kind":"repair","id":"wall1-a1","part":"stakes"}}),
+        json!({"op":"order_work","takes":takes,"work":{
+            "kind":"fit_opening","wall":"watch2","at":[119,-12]}}),
+    ] {
+        s.execute(action(line)).unwrap();
+    }
+    let breach = &s.cache.traffic().unwrap().builds()[1];
+    let [pile, builder] = [breach.drop.side, breach.spot].map(|p| p.x - 148.);
+    assert!(pile * builder > 0., "{pile} {builder}");
+    let gate = &s.cache.traffic().unwrap().builds()[2];
+    let [pile, builder] = [gate.drop.side, gate.spot].map(|p| p.distance(DVec2::new(119., -12.)));
+    assert!(pile < 6. && builder < 3., "{pile} {builder}");
+    step_until(&mut s, |t| {
+        (t.builds().iter()).all(|b| matches!(b.phase, Phase::Stands { .. }))
+    });
+
+    // With a tower and the panel beside it down, the tower's builder waits for
+    // timber off the panel's ground, and the panel is done first.
+    let late = json!({"goods":[{"good":"timber","units":9}],"ticks":60});
+    for line in [
+        json!({"op":"break","id":"wall1","part":"frame"}),
+        json!({"op":"break","id":"wall1-b1","part":"stakes"}),
+        json!({"op":"order_work","takes":{"goods":[],"ticks":60},"work":{
+            "kind":"repair","id":"wall1-b1","part":"stakes"}}),
+        json!({"op":"order_work","takes":late,"work":{
+            "kind":"repair","id":"wall1","part":"frame"}}),
+    ] {
+        s.execute(action(line)).unwrap();
+    }
+    step_until(&mut s, |t| {
+        let [panel, tower] = [3, 4].map(|i| &t.builds()[i].phase);
+        assert!(!matches!(panel, Phase::Held { .. }), "{panel:?}");
+        matches!(panel, Phase::Stands { .. }) && *tower == Phase::Gathers
+    });
+}
+
 /// Every part costs what its own kit says it is made of, and what an order
 /// has not taken when it is called off is still in the store. Work that takes
 /// two goods waits for both.
@@ -7103,6 +7319,10 @@ fn whoever_is_out_for_work_stays_through_a_call_off_and_the_undo_of_their_house(
             striker(&mut s, [112., 0.]);
             strike(&mut s, &foe, crate::harm::Target::Person(who.clone())).unwrap();
             step_until(&mut s, |t| t.agents[t.seat(&who).unwrap()].fallen.is_some());
+            // The next one comes out of the same house, and is off its ground
+            // when they work.
+            let next = |t: &crate::traffic::Traffic| t.builds()[1].worker != Some(who.clone());
+            step_until(&mut s, |t| next(t) && runs(t));
         }
         run(&mut s, json!({"op":"undo_layout"}));
         assert_eq!(s.cache.person(&who).unwrap().home, None);

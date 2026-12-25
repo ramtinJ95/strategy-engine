@@ -22,6 +22,7 @@
 {"op":"capture"}
 {"op":"control","control":"speed","rate":4}
 {"op":"wait_for","until":{"state":"work","order":"build#1","phase":"stands"},"max_frames":3600}
+{"op":"wait_for","until":{"state":"working","id":"shop"},"max_frames":3600}
 {"op":"wait_for","until":{"state":"work","order":"build#2","phase":"stands"},"max_frames":3600}
 {"op":"control","control":"speed","rate":0}
 {"op":"control","control":"set_time","minute":720}
@@ -35,7 +36,6 @@
 {"op":"settle"}
 {"op":"advance","frames":1}
 {"op":"control","control":"speed","rate":4}
-{"op":"wait_for","until":{"state":"working","id":"shop"},"max_frames":3600}
 {"op":"control","control":"restock","stock":{"site":"plot1","good":"timber","units":12}}
 {"op":"wait_for","until":{"state":"work","order":"build#3","phase":"stands"},"max_frames":3600}
 {"op":"control","control":"speed","rate":0}

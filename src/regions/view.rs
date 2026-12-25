@@ -782,6 +782,7 @@ impl Live {
                     doors: Vec::new(),
                     roads: Vec::new(),
                     dropped: Vec::new(),
+                    goods: None,
                 },
                 pieces,
             });
@@ -1476,6 +1477,18 @@ impl Live {
     fn finish(&mut self, result: LiveResult) {
         self.pending = None;
         self.roads.checking = false;
+        if result.as_ref().is_err_and(|e| e == super::GAVE_WAY) {
+            // On to what they did next, or to the newest aim.
+            let next = match self.after_check.take() {
+                Some(action) => {
+                    self.roads.confirming = false;
+                    self.execute(action)
+                }
+                None => self.check_aim(),
+            };
+            self.error = next.err().or(self.error.take());
+            return;
+        }
         let reply = match self.cache.apply_live(result) {
             Ok(reply) => reply,
             Err(error) => {

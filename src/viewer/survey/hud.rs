@@ -294,7 +294,7 @@ impl Survey {
                 .find(|b| b.phase == crate::traffic::build::Phase::Gathers)
                 .map(|b| format!("{} · {}", self.job_name(&b.work), self.work_sign(b).says()))
                 .or_else(|| {
-                    let row = t.supply.as_deref()?.waits(t)?;
+                    let row = t.stopped(t.supply.as_deref()?.waits(t)?);
                     let why = super::needs::cause(&row, true, |id| self.site_name(id));
                     let site = self.site_name(row.site?);
                     Some(format!("{site} waits for {} · {why}", row.good))

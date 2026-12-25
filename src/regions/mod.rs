@@ -321,6 +321,24 @@ pub struct SitePreview {
     pub bent: BTreeMap<String, Vec<DVec2>>,
     /// Other buildings a carrier could walk to from the door.
     pub reaches: usize,
+    pub goods: Option<GoodsAhead>,
+}
+
+/// The answer to an aim that left off for what waited for the land.
+pub(crate) const GAVE_WAY: &str = "the aim gave way";
+
+/// Before the site that shuts off a place where goods are to go, at the end
+/// of a refusal.
+pub(crate) const SHUT_BY: &str = "Shut off by ";
+
+/// The goods of work that is only aimed at yet.
+#[derive(Clone, Debug, Serialize)]
+pub struct GoodsAhead {
+    /// Where they would lie.
+    pub at: DVec2,
+    pub goods: Vec<crate::traffic::Amount>,
+    /// The way that each of them would come, on the ground.
+    pub ways: Vec<Vec<glam::DVec3>>,
 }
 
 /// Why a damaged building is neither moved nor refitted.
@@ -379,7 +397,6 @@ pub enum WallEdit {
 
 impl WallEdit {
     /// The edit to submit, or None while the line lacks a point.
-    #[cfg(feature = "viewer")]
     pub(crate) fn commit(&self) -> Option<Action> {
         Some(match self {
             Self::Wall {
@@ -433,6 +450,7 @@ pub struct WallPreview {
     pub roads: Vec<String>,
     /// The parts that would come down with a broken one.
     pub dropped: Vec<String>,
+    pub goods: Option<GoodsAhead>,
 }
 
 #[derive(Debug, Serialize)]
@@ -874,6 +892,20 @@ fn route_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
 }
 
 impl Action {
+    /// Whether it only looks at what the player aims at.
+    pub(crate) fn aims(&self) -> bool {
+        matches!(
+            self,
+            Self::PreviewSite { .. }
+                | Self::PreviewRoad { .. }
+                | Self::PreviewRoadWidth { .. }
+                | Self::PreviewWall { .. }
+                | Self::PreviewSend { .. }
+                | Self::PreviewPut { .. }
+                | Self::PreviewGroup { .. }
+        )
+    }
+
     /// All that was worked out of an order for work goes on record, whatever
     /// the kits say by then.
     pub(crate) fn settle(&mut self, taken: &traffic::build::Taken) {
@@ -2024,16 +2056,7 @@ impl Cache {
         if !self.navigation_enabled {
             return Err("live edits require --regions --navigation".into());
         }
-        let looks = matches!(
-            action,
-            Action::PreviewSite { .. }
-                | Action::PreviewRoad { .. }
-                | Action::PreviewRoadWidth { .. }
-                | Action::PreviewWall { .. }
-                | Action::PreviewSend { .. }
-                | Action::PreviewGroup { .. }
-        );
-        if !looks {
+        if !action.aims() {
             self.await_look()?;
         }
         self.begin_for(&action)?;
@@ -2861,13 +2884,18 @@ impl Cache {
             | Action::CancelWork { .. }
             | Action::PreviewPut { .. }
             | Action::PreviewSend { .. } => {
-                let answer = self.request_live(action)?.recv();
-                return Ok(
-                    match self.apply_live(answer.map_err(|e| e.to_string()).flatten())? {
-                        Some(reply) => reply,
-                        None => Reply::trial(self.trial().expect("a delivery")),
-                    },
-                );
+                let answer = loop {
+                    let answer = self.request_live(action.clone())?.recv();
+                    let answer = answer.map_err(|e| e.to_string()).flatten();
+                    // Nobody here moves the aim on, so it is asked again.
+                    if !answer.as_ref().is_err_and(|e| e == GAVE_WAY) {
+                        break answer;
+                    }
+                };
+                return Ok(match self.apply_live(answer)? {
+                    Some(reply) => reply,
+                    None => Reply::trial(self.trial().expect("a delivery")),
+                });
             }
             Action::Traffic { flows } => {
                 if !self.navigation_enabled {

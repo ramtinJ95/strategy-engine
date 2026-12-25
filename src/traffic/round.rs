@@ -14,13 +14,20 @@ pub(crate) trait Relay {
     fn shut(&self) -> bool {
         false
     }
+    /// The shut gate that keeps whoever goes this leg from its end.
+    fn gate(&mut self, _: &Leg) -> Option<String> {
+        None
+    }
+    /// Whom the ways asked for from here on go past.
+    fn past(&mut self, _: Vec<DVec2>) {}
     /// How far along a leg something now stops whoever has come so far.
     fn cut(&mut self, _: &Leg, _from: f64) -> Result<Option<f64>, String> {
         Ok(None)
     }
     /// This leg as far as `at`, and from there the best way to its end,
-    /// beside the file that comes after from `rear` on.
-    fn round(&mut self, _: &Leg, _at: f64, _rear: f64) -> Result<Arc<Leg>, String> {
+    /// beside the file that comes after from `rear` on. None if only that
+    /// file leaves no room for it.
+    fn round(&mut self, _: &Leg, _at: f64, _rear: f64) -> Result<Option<Arc<Leg>>, String> {
         Err("a crew keeps to its way here".into())
     }
 }
@@ -181,7 +188,8 @@ impl Lane {
 
     /// See to everyone who keeps an old leg that the edit has cut. `fresh` is
     /// the cohort it made: whoever set out behind it, or is to, had the same
-    /// leg until now. With no way round for them they stop if they `must`.
+    /// leg until now. With no way round for them they stop if they `must`, or
+    /// did already.
     pub(super) fn go_round(
         &mut self,
         (first_seat, people): (usize, &mut [Agent]),
@@ -203,7 +211,7 @@ impl Lane {
                 .map(|(k, a)| (far(a), k))
                 .collect();
             file.sort_by(|a, b| a.0.total_cmp(&b.0));
-            self.tails[i].barred = false;
+            let must = std::mem::take(&mut self.tails[i].barred) || must;
             let mut first = true;
             while let Some(&(rear, _)) = file.iter().find(|f| f.0 >= 0.) {
                 let Some(cut) = relay.cut(&leg, rear)? else {
@@ -217,11 +225,13 @@ impl Lane {
                 let (front, leader) = *now.last().expect("the rear one");
                 let who = people[leader].who(first_seat + leader);
                 let next = relay.round(&leg, front, rear).and_then(|next| {
-                    let line = next.between_places((rear - 1.).max(0.), front + LOOK);
-                    let line: Vec<_> = line.iter().map(|p| p.xz()).collect();
-                    let length = line.windows(2).map(|p| p[0].distance(p[1])).sum();
-                    (now.len() == 1 || passes_crew(&line, [0., length]))
-                        .then_some(next)
+                    let turns = |next: &Arc<Leg>| {
+                        let line = next.between_places((rear - 1.).max(0.), front + LOOK);
+                        let line: Vec<_> = line.iter().map(|p| p.xz()).collect();
+                        let length = line.windows(2).map(|p| p[0].distance(p[1])).sum();
+                        now.len() == 1 || passes_crew(&line, [0., length])
+                    };
+                    next.filter(turns)
                         .ok_or_else(|| format!("wait for {who} to pass"))
                 });
                 let (next, barred) = match next {
@@ -276,6 +286,8 @@ pub(crate) struct Ahead {
     pub line: Vec<glam::DVec3>,
     /// It leaves the roads still.
     pub open: bool,
+    /// One end of it is where goods for work lie, off the roads.
+    pub work: bool,
     /// The edit that took them off the roads, by what that was made to.
     pub cause: Option<String>,
     /// Their crew sets out by road the next time.
@@ -293,14 +305,16 @@ impl super::Traffic {
         let leg = lane.leg_for(a);
         let trip = &leg.forecast;
         let walked = trip.goal(a.elapsed).min(trip.distance);
+        let (from, to, _) = leg.endpoints();
         let to_come = trip.points.len().min(a.next.max(1))..trip.points.len();
-        let lift = glam::DVec3::Y * (trip.size.y * 0.5 + crate::geometry::BODY_CLEARANCE);
-        let line = leg.between_places(walked, trip.distance);
         Some(Ahead {
-            line: line.into_iter().map(|p| p - lift).collect(),
+            line: leg.on_ground(walked, trip.distance),
             open: to_come
                 .into_iter()
                 .any(|i| trip.ribbon_at(i) == Ribbon::Open),
+            work: [from, to]
+                .iter()
+                .any(|id| id.starts_with(super::build::ORDER)),
             cause: leg.cause.clone(),
             once: !lane.leg.course.open,
             stopped: lane.stops(a),
@@ -349,30 +363,45 @@ fn files_off_the_road_give_way_unless_they_only_cross() {
 
 #[test]
 fn a_crew_with_no_way_left_stops_and_goes_on_once_one_opens() {
-    use crate::{RoadClosure, Session, Trial, traffic::TrafficStatus};
-    /// Land that is shut just ahead of whoever is out, or open.
-    struct Land(bool);
+    use crate::{
+        RoadClosure, Session, Trial,
+        traffic::{TrafficStatus, walk::Nowhere},
+    };
+    /// Land that is shut between these pairs of houses, just ahead of whoever
+    /// is out.
+    struct Land(&'static [[&'static str; 2]]);
+    const ALL: &[[&str; 2]] = &[["mill", "store"], ["mill", "bakery"]];
+    impl Land {
+        fn keeps(&self, leg: &Leg) -> bool {
+            let (from, to, _) = leg.endpoints();
+            self.0.contains(&[from, to]) || self.0.contains(&[to, from])
+        }
+    }
     impl Relay for Land {
         fn leg(&mut self, leg: &Leg, _: Option<&str>) -> Result<Arc<Leg>, String> {
-            if self.0 {
+            if self.keeps(leg) {
                 return Err("no way".into());
             }
             Ok(Leg::compiled(leg.forecast.clone()))
         }
         fn shut(&self) -> bool {
-            self.0
+            !self.0.is_empty()
         }
-        fn cut(&mut self, _: &Leg, from: f64) -> Result<Option<f64>, String> {
-            Ok(self.0.then_some(from + 2.))
+        fn cut(&mut self, leg: &Leg, from: f64) -> Result<Option<f64>, String> {
+            Ok(self.keeps(leg).then_some(from + 2.))
         }
     }
-    let mut s = Session::default();
-    for line in include_str!("../../scenes/supply.jsonl").lines().take(2) {
-        s.execute(serde_json::from_str(line).unwrap()).unwrap();
-    }
-    let Some(Trial::Traffic(mut t)) = s.trial.take() else {
-        unreachable!()
+    let play = |scene: &str| {
+        let mut s = Session::default();
+        for line in scene.lines().take(2) {
+            s.execute(serde_json::from_str(line).unwrap()).unwrap();
+        }
+        let Some(Trial::Traffic(t)) = s.trial.take() else {
+            unreachable!()
+        };
+        t
     };
+    let mut t = play(include_str!("../../scenes/supply.jsonl"));
     let edit = |t: &mut super::Traffic, must, shut| {
         let mut reply = RoadClosure {
             id: "wall".into(),
@@ -382,21 +411,66 @@ fn a_crew_with_no_way_left_stops_and_goes_on_once_one_opens() {
             stranded: vec![],
         };
         t.migrate(None, &mut reply, must, Land(shut));
+        t.turn_anew(&mut Nowhere);
         reply.stranded.len()
     };
     let out = |t: &super::Traffic| -> Vec<_> { t.agents.iter().map(|a| a.position).collect() };
     t.advance(300).unwrap();
     assert!(out(&t).iter().flatten().count() > 0);
     // The player's own edit is refused, and so changes nothing for them.
-    assert!(edit(&mut t.clone(), false, true) > 0);
+    assert!(edit(&mut t.clone(), false, ALL) > 0);
     // What cannot be refused stops them where they are, with what they carry.
-    assert_eq!(edit(&mut t, true, true), 0);
+    assert_eq!(edit(&mut t, true, ALL), 0);
     let stopped = out(&t);
     t.advance(600).unwrap();
     assert_eq!(out(&t), stopped);
-    assert_eq!(edit(&mut t, false, false), 0);
+    assert_eq!(edit(&mut t, false, &[]), 0);
     for _ in 0..40 {
         t.advance(500).unwrap();
     }
     assert_eq!(t.status, TrafficStatus::Shortage);
+
+    // Two crews stop, one after the other, while a third goes on, and the
+    // front one of the first is off the job for a while. Whenever that is,
+    // the way opens to them at once and as much gets delivered.
+    const TO: [[&str; 2]; 4] = [
+        ["store", "mill"],
+        ["mill", "bakery"],
+        ["bakery", "store"],
+        ["store", "mill"],
+    ];
+    let mut t = play(include_str!("../../scenes/production.jsonl"));
+    let end = |t: &mut super::Traffic| {
+        for _ in 0..80 {
+            t.advance(500).unwrap();
+        }
+        let board = t.supply.as_ref().unwrap();
+        let there = board.requests.iter().map(|r| r.delivered);
+        (t.status, there.collect::<Vec<_>>())
+    };
+    let whole = end(&mut t.clone());
+    assert!(whole.1.iter().all(|&units| units > 0), "{whole:?}");
+    while t.status == TrafficStatus::Running {
+        for i in 0..3 {
+            let (one, both) = (&TO[i..=i], &TO[i..i + 2]);
+            let (mut t, at) = (t.clone(), t.tick);
+            assert_eq!(edit(&mut t, true, one), 0);
+            t.advance(400).unwrap();
+            assert_eq!(edit(&mut t, true, both), 0);
+            let front = (t.agents.iter())
+                .position(|a| a.lane == Some(i) && a.position.is_some() && t.lanes[i].stops(a));
+            if let Some(front) = front {
+                t.duty(front, false, &mut Nowhere).unwrap();
+            }
+            t.advance(1200).unwrap();
+            assert_eq!(edit(&mut t, false, &[]), 0, "{both:?} at {at}");
+            t.advance(3000).unwrap();
+            assert_ne!(t.status, TrafficStatus::Stalled, "{both:?} at {at}");
+            if let Some(front) = front {
+                t.duty(front, true, &mut Nowhere).unwrap();
+            }
+            assert_eq!(end(&mut t), whole, "{both:?} at {at}");
+        }
+        t.advance(250).unwrap();
+    }
 }

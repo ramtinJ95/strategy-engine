@@ -1,8 +1,14 @@
 //! Grant one convoy at a time on shared single-file segments. Even two
 //! groups going the same way can interleave and steal each other's turning
 //! space. Arbitrate only when legs change, never per person or per step.
-use super::{Agent, Lane, Leg};
-use glam::DVec3;
+//!
+//! A crew whose way is shut while it is out holds the road only where it
+//! stands. Once it has a way it asks for the road again, and waits there.
+use super::{
+    Agent, Lane, Leg, State,
+    walk::{PAST, passes},
+};
+use glam::{DVec2, DVec3, Vec3Swizzles};
 
 impl Leg {
     // Look for a common line segment walked in either direction.
@@ -51,23 +57,89 @@ pub(super) fn reassign(lanes: &mut [Lane], agents: &[Agent], crew: usize) {
     arbitrate(lanes, agents, |i, _| i == crew);
 }
 
+// An edit gave crews that stood on the road a way again.
+pub(super) fn ask_anew(lanes: &mut [Lane], agents: &[Agent], rested: &PerLane<bool>) {
+    arbitrate(lanes, agents, |i, _| rested[i]);
+}
+
+// At most one entry per validated flow (one per crew in supply).
+pub(super) type PerLane<T> = arrayvec::ArrayVec<T, { super::MAX_FLOWS }>;
+
+/// Which crews stand where their way is shut.
+pub(super) fn resting(lanes: &[Lane], agents: &[Agent]) -> PerLane<bool> {
+    let crews = crews(lanes, agents);
+    lanes.iter().zip(crews).map(|(l, c)| l.rests(c)).collect()
+}
+
+fn crews<'a>(lanes: &[Lane], mut agents: &'a [Agent]) -> PerLane<&'a [Agent]> {
+    let crew = |l: &Lane| {
+        agents
+            .split_off(..usize::from(l.flow.count))
+            .expect("its crew")
+    };
+    lanes.iter().map(crew).collect()
+}
+
 fn arbitrate(lanes: &mut [Lane], agents: &[Agent], new: impl Fn(usize, &Lane) -> bool) {
-    // At most one entry per validated flow (one per crew in supply).
-    let mut order: arrayvec::ArrayVec<_, { super::MAX_FLOWS }> = (0..lanes.len())
+    let crews = crews(lanes, agents);
+    let rests = resting(lanes, agents);
+    let mut order: PerLane<_> = (0..lanes.len())
         .filter(|&i| lanes[i].active > lanes[i].arrived)
         .collect();
-    let pending = |i, l: &Lane| l.waits() || new(i, l);
-    order.sort_unstable_by_key(|&i| (pending(i, &lanes[i]), lanes[i].started_at, i));
+    let mut asks: PerLane<_> = (lanes.iter().enumerate())
+        .map(|(i, l)| !rests[i] && (l.waits() || new(i, l)))
+        .collect();
+    // Whoever is out on the road and does not go on.
+    let spots = |i: usize| -> Vec<DVec2> {
+        crews[i]
+            .iter()
+            .filter_map(|a| Some(a.position?.xz()))
+            .collect()
+    };
+    let mut stood: PerLane<_> = (0..lanes.len())
+        .map(|i| {
+            if rests[i] || asks[i] {
+                spots(i)
+            } else {
+                Vec::new()
+            }
+        })
+        .collect();
+    let in_way = |stood: &PerLane<Vec<_>>, j: usize, i: usize| {
+        i != j && !stood[j].is_empty() && lanes[i].comes_past(crews[i], &stood[j])
+    };
+    // An edit may have led someone who goes on to where others stand.
+    for &i in &order {
+        if !rests[i] && !asks[i] && order.iter().any(|&j| in_way(&stood, j, i)) {
+            (asks[i], stood[i]) = (true, spots(i));
+        }
+    }
+    order.sort_unstable_by_key(|&i| (asks[i], stood[i].is_empty(), lanes[i].started_at, i));
+    // Whoever stands in another's way goes first.
+    for at in order.partition_point(|&i| !asks[i])..order.len() {
+        let rest = &order[at..];
+        let next = (rest.iter()).position(|&i| !rest.iter().any(|&j| in_way(&stood, j, i)));
+        order[at..=at + next.unwrap_or(0)].rotate_right(1);
+    }
+    let mut yields: PerLane<_> = lanes.iter().map(|l| (l.yield_to, l.yield_walker)).collect();
     for (rank, &i) in order.iter().enumerate() {
-        if !pending(i, &lanes[i]) {
+        if rests[i] {
+            yields[i] = (None, None);
+        }
+        if !asks[i] {
             continue;
         }
-        lanes[i].yield_to = order[..rank]
+        let first = order[..rank]
             .iter()
             .copied()
-            .find(|&j| lanes[i].conflicts(&lanes[j]));
-        lanes[i].yield_walker =
-            (agents.iter()).position(|a| a.walk.as_ref().is_some_and(|w| w.blocks(&lanes[i])));
+            .find(|&j| !rests[j] && lanes[i].conflicts(&lanes[j]) || in_way(&stood, j, i));
+        let blocks = |a: &Agent| a.walk.as_ref().is_some_and(|w| w.blocks(&lanes[i]));
+        // Whoever is out already is walked round, like any crew.
+        let walker = (stood[i].is_empty()).then(|| agents.iter().position(blocks));
+        yields[i] = (first, walker.flatten());
+    }
+    for (lane, yields) in lanes.iter_mut().zip(yields) {
+        (lane.yield_to, lane.yield_walker) = yields;
     }
 }
 
@@ -91,6 +163,39 @@ impl Lane {
     /// Whether the crew lets someone else use the road first.
     pub(super) fn waits(&self) -> bool {
         self.yield_to.is_some() || self.yield_walker.is_some()
+    }
+
+    /// Whether nobody of the crew goes on before an edit opens a way: they
+    /// stand where they are, or beside the road until the others are by.
+    fn rests(&self, people: &[Agent]) -> bool {
+        let last = Agent::last_coming(people);
+        self.active > self.arrived
+            && (people.iter())
+                .filter(|a| !matches!(a.state, State::Idle | State::Arrived))
+                .all(|a| match a.withdrawn() {
+                    true => {
+                        a.turned_aside()
+                            && (last.is_some_and(|at| at < Some(a.elapsed))
+                                || self.keeps_out(a, people))
+                    }
+                    false => self.stops(a),
+                })
+    }
+
+    /// Whether someone of the crew has yet to come past any of these spots.
+    fn comes_past(&self, people: &[Agent], spots: &[DVec2]) -> bool {
+        let under_way = |a: &&Agent| !matches!(a.state, State::Idle | State::Arrived);
+        people.iter().filter(under_way).any(|a| {
+            let trip = &self.leg_for(a).forecast;
+            let walked = (a.position).map_or(0., |_| trip.goal(a.elapsed).min(trip.distance));
+            let (from, to) = match a.withdrawn() {
+                true => (0., walked),
+                false => (walked, trip.distance),
+            };
+            let line = self.leg_for(a).between_places(from, to);
+            (line.windows(2))
+                .any(|p| (spots.iter()).any(|&at| passes([p[0].xz(), p[1].xz()], at, PAST)))
+        })
     }
 
     pub(super) fn conflicts(&self, other: &Self) -> bool {

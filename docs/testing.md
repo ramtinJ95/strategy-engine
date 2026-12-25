@@ -1323,6 +1323,17 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-build.jsonl > target/bui
 jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | length == 8)' target/build.jsonl
 ```
 
+The goods trace aims a palisade in the meadow as work: the pile and the way of
+its timber show before the click. The timber comes over the grass, also after a
+load, and the wall stands. A breach is supplied round the shut watch gate, and
+work in a bend of the river behind another shut gate is refused by its name.
+Then a raid breaks the panel again and meets the group that holds the gate.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-goods-to-work.jsonl > target/goods.jsonl
+jq -c 'select(.png_base64) | [.traffic.tick, .editor_error, (.traffic.supply.works[]? | [.id, .phase, .drop.side])]' target/goods.jsonl
+```
+
 What a part costs is `costs` of the material it falls as, in the kit's own
 file: the goods by their id in `assets/roles.json`, and the ticks of work. Every
 material has to say it, with no goods if it takes only the work. The materials

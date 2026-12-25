@@ -22,6 +22,9 @@ use glam::Vec3Swizzles;
 const PLAN: Color32 = Color32::from_rgb(226, 238, 240);
 /// How near to where an order is worked on somebody is there.
 const BY: f64 = 5.;
+const NO_ROOM: &str = "no room to set the goods down";
+/// Said of an edit that would have made something new.
+pub(super) const NOT_BUILT: &str = "Not built";
 const LOST: &str = "What came for it is lost";
 /// Units drawn at a site before each stands for several.
 const PILE: u32 = 8;
@@ -33,6 +36,8 @@ struct Lack<'a> {
     cause: Cause,
     /// It comes only once the player does something.
     stuck: bool,
+    /// The shut gate that leaves it no way.
+    gate: Option<String>,
 }
 
 /// One sign for every good that lacks. What the player has to see to comes
@@ -51,7 +56,10 @@ fn lack_sign(mut lacks: Vec<Lack>) -> Option<Sign> {
         let wait = if same.len() == 1 { "waits" } else { "wait" };
         says.push(match cause {
             Cause::NothingComing => goods,
-            Cause::NoWay => format!("no way for {goods}"),
+            Cause::NoWay => match same.iter().find_map(|l| l.gate.as_ref()) {
+                Some(gate) => format!("no way for {goods} · {gate} is shut"),
+                None => format!("no way for {goods}"),
+            },
             Cause::NoHome => format!("nobody brings {goods}"),
             Cause::NoCarrier => format!("{goods} {wait} for a carrier"),
             Cause::OnTheWay => format!("{goods} on the way"),
@@ -138,6 +146,12 @@ impl Survey {
         }
     }
 
+    /// Whether somebody has goods for an order in hand.
+    pub(super) fn goods_come(&self, order: &str) -> bool {
+        let t = self.live.cache.delivery().zip(self.build(order));
+        t.is_some_and(|(t, b)| t.goods_come(b))
+    }
+
     /// What an order for work is called, by its site in the delivery.
     pub(super) fn work_name(&self, order: &str) -> Option<String> {
         Some(self.job_name(&self.build(order)?.work))
@@ -167,12 +181,16 @@ impl Survey {
         };
         let goods = b.takes.goods.iter().zip(&b.requests);
         let lack = |(a, &r): (&'a crate::traffic::Amount, &usize)| {
-            let row = board.waits_for(t, r)?;
-            let why = super::needs::cause(&row, true, |id| self.site_name(id));
+            let row = t.stopped(board.waits_for(t, r)?);
+            let why = match b.crowded {
+                true => NO_ROOM.into(),
+                false => super::needs::cause(&row, true, |id| self.site_name(id)),
+            };
             let come = board.requests[r].delivered;
             let good = &a.good;
             let line = format!("{come} of {} {good} there · {why}", a.units);
             let stuck = match row.cause {
+                _ if b.crowded => true,
                 Cause::NothingComing | Cause::NoWay | Cause::NoHome | Cause::NoWorker => true,
                 Cause::NoCarrier => t.nobody_takes(r),
                 Cause::OnTheWay | Cause::Making => false,
@@ -182,6 +200,7 @@ impl Survey {
                 line,
                 cause: row.cause,
                 stuck,
+                gate: row.shut_by.map(|id| self.site_name(id)),
             })
         };
         goods.filter_map(lack).collect()
@@ -304,10 +323,14 @@ impl Survey {
         if let Phase::Held { why, .. } = &b.phase {
             // Who or what is in the way. What to do about it is with the order.
             let why = self.blocker(why);
-            let mut parts = why.split(" · ").filter(|p| !p.ends_with(" unchanged"));
+            let mut parts =
+                (why.split(" · ")).filter(|p| !p.ends_with(" unchanged") && *p != NOT_BUILT);
             return Sign::Blocked(parts.next().unwrap_or("cannot stand yet").into());
         }
-        let lack = lack_sign(self.lacks(b));
+        let lack = match b.crowded && b.phase == Phase::Gathers {
+            true => Some(Sign::Blocked(NO_ROOM.into())),
+            false => lack_sign(self.lacks(b)),
+        };
         let who = b.worker.as_ref().map(|id| self.person_name(id));
         let absent: &str = match &who {
             None => "a builder",
@@ -353,7 +376,7 @@ impl Survey {
     }
 
     /// Draw every open order: the outline of what will stand, filled from the
-    /// ground up as the work goes on, and by the road a mark for each unit in
+    /// ground up as the work goes on, and beside it a mark for each unit in
     /// the colour of its load, filled once it came. Gold means that it
     /// waits for the player.
     pub(super) fn paint_works(&mut self, p: &egui::Painter, rect: Rect, camera: Camera) {
@@ -377,21 +400,56 @@ impl Survey {
                 continue;
             };
             let board = self.live.cache.delivery().and_then(|t| t.supply.as_ref());
-            let all: u32 = b.takes.goods.iter().map(|a| a.units).sum();
-            let marks = (b.takes.goods.iter().zip(&b.requests)).flat_map(|(a, &r)| {
-                let there = board.map_or(0, |board| board.requests[r].delivered);
-                let n = match all {
-                    0..=PILE => a.units,
-                    _ => (a.units * PILE / all).max(1),
-                };
-                let [r, g, b] = crate::render::Load::dye(&a.good);
-                // Lighter than on the back, to read on the dark plate.
-                let color = Color32::from_rgb(r, g, b).lerp_to_gamma(Color32::WHITE, 0.3);
-                (0..n).map(move |i| (color, i < there * n / a.units))
-            });
-            pile(p, at, &marks.collect::<Vec<_>>(), stuck.then_some(GOLD));
+            let there = |i: usize| board.map_or(0, |board| board.requests[b.requests[i]].delivered);
+            let marks = marks(&b.takes.goods, there);
+            pile(p, at, &marks, stuck.then_some(GOLD));
         }
     }
+}
+
+/// Where the goods of work that is aimed at would lie, and the way they would
+/// come.
+pub(super) fn ahead(
+    p: &egui::Painter,
+    rect: Rect,
+    camera: Camera,
+    goods: &crate::regions::GoodsAhead,
+    color: Color32,
+) {
+    let scale = rect.size() / Vec2::from(camera.size.map(|n| n as f32));
+    let pixel = |v: glam::DVec3| {
+        let v = camera.project(v.as_vec3());
+        rect.min + Vec2::new(v.x, v.y) * scale
+    };
+    let lines = goods.ways.iter().map(|way| {
+        let line = way.iter().map(|&v| pixel(v + glam::DVec3::Y * 0.1));
+        line.collect::<Vec<_>>()
+    });
+    for line in lines {
+        p.add(egui::Shape::line(line.clone(), Stroke::new(7., INK)));
+        p.add(egui::Shape::line(line, Stroke::new(4., color)));
+    }
+    if let Some(&end) = goods.ways.iter().find_map(|way| way.last()) {
+        pile(p, pixel(end), &marks(&goods.goods, |_| 0), None);
+    }
+}
+
+/// A mark for each unit in the colour of its load, or for several of them, and
+/// whether it is there.
+fn marks(goods: &[crate::traffic::Amount], there: impl Fn(usize) -> u32) -> Vec<(Color32, bool)> {
+    let all: u32 = goods.iter().map(|a| a.units).sum();
+    let mut marks = Vec::new();
+    for (i, a) in goods.iter().enumerate() {
+        let n = match all {
+            0..=PILE => a.units,
+            _ => (a.units * PILE / all).max(1),
+        };
+        let [r, g, b] = crate::render::Load::dye(&a.good);
+        // Lighter than on the back, to read on the dark plate.
+        let color = Color32::from_rgb(r, g, b).lerp_to_gamma(Color32::WHITE, 0.3);
+        marks.extend((0..n).map(|k| (color, k < there(i) * n / a.units)));
+    }
+    marks
 }
 
 /// A mark for each unit in its colour, filled if it is there.

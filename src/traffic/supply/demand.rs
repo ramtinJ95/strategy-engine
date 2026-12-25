@@ -274,7 +274,7 @@ impl Supply {
                 return Ok(self.add_request(lanes, new));
             };
             let old = &mut self.requests[id];
-            (old.route, old.closed) = (new.route, false);
+            (old.route, old.shut_by, old.closed) = (new.route, None, false);
             self.choose(lanes);
         }
         let id = at.expect("found above");
