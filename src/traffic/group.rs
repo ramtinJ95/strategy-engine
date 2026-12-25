@@ -173,7 +173,7 @@ impl Traffic {
         ways: &mut impl Ways,
     ) -> Result<Grouped, Vec<Refused>> {
         let mut refused = Vec::new();
-        let (mut seats, mut idle) = (Vec::new(), Vec::new());
+        let mut seats = Vec::new();
         for who in people.iter().collect::<BTreeSet<_>>() {
             let why = match self.seat(who) {
                 Some(seat) if self.agents[seat].fallen.is_some() => "They have fallen",
@@ -182,10 +182,6 @@ impl Traffic {
                 }
                 Some(seat) if self.hands_full(seat).is_some() => {
                     "They bring a load where it belongs first"
-                }
-                Some(seat) if *order == GroupOrder::StandDown && !self.stands_down(seat) => {
-                    idle.push(seat);
-                    continue;
                 }
                 Some(seat) => {
                     seats.push(seat);
@@ -197,13 +193,6 @@ impl Traffic {
                 resident: who.clone(),
                 why: why.into(),
             });
-        }
-        if seats.is_empty() && refused.is_empty() {
-            // It would change nothing for anybody.
-            refused.extend(idle.into_iter().map(|seat| Refused {
-                resident: self.agents[seat].person.clone().expect("found by it"),
-                why: "They have no order to stand down from".into(),
-            }));
         }
         let were_off = |t: &Self, seats: &[usize], was: &dyn Fn(&Agent) -> bool| {
             let off = seats.iter().map(|&seat| &t.agents[seat]);

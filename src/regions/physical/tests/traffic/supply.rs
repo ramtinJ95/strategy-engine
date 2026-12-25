@@ -6284,7 +6284,8 @@ fn whoever_is_free_walks_from_where_they_are_and_holds_up_no_edit() {
     assert!(out(&mut s)[&sent].distance(before[&sent]) < 0.1);
     let back = || group_order(std::slice::from_ref(&sent), json!("stand_down"));
     s.execute(back()).unwrap();
-    assert!(s.execute(back()).is_err());
+    // Given again it changes nothing, and a script takes them over by it.
+    s.execute(back()).unwrap();
     step_until(&mut s, |t| t.at_home(&sent));
 
     // A house goes with nobody at work anywhere, and comes back on whoever
