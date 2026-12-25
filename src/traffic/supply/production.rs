@@ -11,8 +11,7 @@ pub struct Amount {
     pub units: u32,
 }
 
-#[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Process {
     pub site: String,

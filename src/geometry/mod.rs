@@ -72,13 +72,11 @@ impl Finish {
     }
 }
 
-// Plans predating the store archetype have a separately painted cap,
-// including lanterns added to a house or mill in the editor.
-fn lantern_tile(site: &Site, tile: Paint) -> Paint {
-    if site
-        .construction
-        .is_some_and(|c| c.archetype == crate::Archetype::Store)
-    {
+// A lantern that belongs to the building's shape is tiled as its roof is.
+// One added in the editor has a separately painted cap.
+fn lantern_tile(kit: &crate::kit::BuildingKit, site: &Site, tile: Paint) -> Paint {
+    let own = |c: crate::Construction| kit.building(c.archetype).landmark;
+    if site.construction.and_then(own) == Some(Landmark::Lantern) {
         tile
     } else {
         painted("tile", [81, 148, 127])

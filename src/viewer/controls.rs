@@ -65,6 +65,11 @@ pub enum Control {
     },
     /// Pave a drawn road wider or narrower along the same line.
     RoadWidth { id: String, width: f64 },
+    /// Close one road, with whatever crossing carries it, or open it again.
+    CloseRoad {
+        id: String,
+        action: crate::ClosureAction,
+    },
     /// Keep a road's line, or let it bend round what is built on it.
     PinRoad { id: String, pinned: bool },
     /// Lay or take up a building's path to the road.
@@ -76,7 +81,7 @@ pub enum Control {
     TurnSite { id: String, turn: Option<f64> },
     /// Lift one roof (or reveal one tunnel), or lower it again with null.
     Cutaway { id: Option<String> },
-    /// Centre the shown scene's camera on one loaded site.
+    /// Centre the shown scene's camera on one site.
     Focus { id: String },
     /// Draw or skip one presentation effect in the shown scene.
     Effect { effect: Effect, on: bool },
@@ -162,6 +167,10 @@ pub enum Control {
     /// Start the work the buildings have for each other by their roles and
     /// roads. Work under way ends, with its stock, needs and counts.
     StartWork {},
+    /// Start this delivery instead of the one that runs.
+    Supply { plan: crate::traffic::SupplyPlan },
+    /// End the delivery, with its stock, needs, counts and ordered work.
+    EndDelivery {},
     /// Take a carrier off the job, wherever they are, or put them back.
     Duty { carrier: PersonId, on: bool },
     /// Give somebody a job: to make a good at a building, or without one to
@@ -182,6 +191,8 @@ pub enum Control {
     },
     /// Add units to a request of the delivery, by its place in the plan.
     Reorder { request: usize, units: u32 },
+    /// Put units of a good into a building's stock, out of nothing.
+    Restock { stock: crate::traffic::Stock },
     /// Send a carrier who is off the job to a building or a point of the
     /// ground, on a road or off it.
     Send {
@@ -221,6 +232,9 @@ pub enum Control {
         carrier: PersonId,
         target: Option<crate::harm::Target>,
     },
+    /// Order somebody who is off the job to take up the load that fell from
+    /// somebody, and to bring it where it belongs.
+    TakeLoad { carrier: PersonId, load: PersonId },
     /// Turn all sound on or off, in every scene.
     Sound { on: bool },
     /// Set how loud all sound is, in percent.
@@ -272,6 +286,10 @@ pub(super) enum LayoutEdit {
         id: String,
         width: f64,
     },
+    Closure {
+        id: String,
+        action: crate::ClosureAction,
+    },
     Pin {
         id: String,
         pinned: bool,
@@ -311,6 +329,10 @@ pub(super) trait Stage {
     fn busy(&self) -> bool;
     /// A placed site, or None when it is unknown or not loaded.
     fn site(&self, id: &str) -> Option<&Site>;
+    /// Where the camera goes to show a site, which need not be loaded yet.
+    fn stands_at(&self, id: &str) -> Option<glam::DVec2> {
+        self.site(id).map(|site| site.center)
+    }
     /// Height the camera should rest on for a loaded site.
     fn elevation(&self, id: &str) -> f32;
     /// What can be heard where the camera looks.
@@ -380,6 +402,9 @@ pub(super) trait Stage {
     fn start_work(&mut self) -> Result<(), String> {
         Err("starting the valley's work requires the live valley".into())
     }
+    fn supply(&mut self, _plan: Option<crate::traffic::SupplyPlan>) -> Result<(), String> {
+        Err("starting or ending a delivery requires the live valley".into())
+    }
     fn duty(&mut self, _carrier: PersonId, _on: bool) -> Result<(), String> {
         Err("taking someone off the job requires the live valley".into())
     }
@@ -407,6 +432,9 @@ pub(super) trait Stage {
     ) -> Result<(), String> {
         Err("striking requires the live valley".into())
     }
+    fn take_load(&mut self, _carrier: PersonId, _load: PersonId) -> Result<(), String> {
+        Err("taking up a load requires the live valley".into())
+    }
     fn set_need(
         &mut self,
         _site: String,
@@ -417,6 +445,9 @@ pub(super) trait Stage {
     }
     fn reorder(&mut self, _request: usize, _units: u32) -> Result<(), String> {
         Err("adding to a request requires the live valley".into())
+    }
+    fn restock(&mut self, _stock: crate::traffic::Stock) -> Result<(), String> {
+        Err("adding to a building's stock requires the live valley".into())
     }
     fn send(&mut self, _carrier: PersonId, _to: crate::traffic::walk::Place) -> Result<(), String> {
         Err("taking someone off the job requires the live valley".into())
@@ -504,6 +535,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::SelectRoad { id } => stage.select_road(id)?,
         Control::LayRoad { points, width } => stage.layout(LayoutEdit::Road { points, width })?,
         Control::RoadWidth { id, width } => stage.layout(LayoutEdit::Width { id, width })?,
+        Control::CloseRoad { id, action } => stage.layout(LayoutEdit::Closure { id, action })?,
         Control::PinRoad { id, pinned } => stage.layout(LayoutEdit::Pin { id, pinned })?,
         Control::ConnectSite { id, connected } => {
             stage.layout(LayoutEdit::Connect { id, connected })?
@@ -529,11 +561,9 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         }
         Control::Effect { effect, on } => stage.effects().set(effect, on),
         Control::Focus { id } => {
-            let site = stage
-                .site(&id)
-                .ok_or_else(|| format!("no loaded site: {id}"))?;
+            let at = (stage.stands_at(&id)).ok_or_else(|| format!("no site: {id}"))?;
             return Ok(Some(Look {
-                target: site.center.as_vec2().to_array(),
+                target: at.as_vec2().to_array(),
                 elevation: stage.elevation(&id),
             }));
         }
@@ -571,6 +601,8 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::SelectCarrier { id } => stage.select_carrier(id)?,
         Control::Follow { carrier } => stage.follow(carrier)?,
         Control::StartWork {} => stage.start_work()?,
+        Control::Supply { plan } => stage.supply(Some(plan))?,
+        Control::EndDelivery {} => stage.supply(None)?,
         Control::Duty { carrier, on } => stage.duty(carrier, on)?,
         Control::Employ {
             carrier,
@@ -584,6 +616,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             schedule,
         } => stage.set_need(site, good, schedule)?,
         Control::Reorder { request, units } => stage.reorder(request, units)?,
+        Control::Restock { stock } => stage.restock(stock)?,
         Control::Send { carrier, to } => stage.send(carrier, to)?,
         Control::AimSend { carrier, to } => stage.aim_send(carrier, to)?,
         Control::ChoosePeople { people } => stage.choose_people(people)?,
@@ -594,6 +627,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
         Control::AimPut { kind, at } => stage.aim_put(kind, at)?,
         Control::RemovePerson { carrier } => stage.remove_person(carrier)?,
         Control::Strike { carrier, target } => stage.strike(carrier, target)?,
+        Control::TakeLoad { carrier, load } => stage.take_load(carrier, load)?,
         // The viewer owns the sound, whatever scene it shows.
         Control::Sound { .. } | Control::Volume { .. } => {
             return Err("sound is set on the viewer".into());

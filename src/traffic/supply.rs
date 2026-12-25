@@ -26,15 +26,14 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Crew {
     pub home: String,
     pub count: u16,
 }
 
-#[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stock {
     pub site: String,
@@ -42,8 +41,7 @@ pub struct Stock {
     pub units: u32,
 }
 
-#[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Demand {
     pub from: String,
@@ -52,7 +50,7 @@ pub struct Demand {
     pub units: u32,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SupplyPlan {
     /// Reserve shared single-file segments at the door. Disable for comparison.
@@ -125,6 +123,21 @@ pub struct Request {
     pub(super) target: usize,
     #[serde(skip)]
     pub(super) route: Lane,
+}
+
+/// What a request brings its goods for.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Serves {
+    /// Something that was ordered to be built or repaired.
+    Work,
+    /// What a site uses up on a schedule.
+    Need,
+    /// Something that is made of it there.
+    Batch,
+    /// Nothing yet: it is kept there.
+    #[default]
+    Stock,
 }
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -389,7 +402,7 @@ pub struct Supply {
     pub(super) arrived: ArrayVec<(usize, u32), MAX_FLOWS>,
     /// The loads that whoever carried them let fall.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(super) lost: Vec<super::strike::Loss>,
+    pub(super) lost: Vec<super::haul::Loss>,
 }
 
 crate::fingerprint::record!(Delivery: request, credited);
@@ -1148,13 +1161,15 @@ impl Traffic {
     }
 
     fn arrival(&self, request: usize, units: u32) -> News {
-        let demand = &self.supply.as_ref().expect("supply trial").requests[request].demand;
+        let board = self.supply.as_ref().expect("supply trial");
+        let demand = &board.requests[request].demand;
         News::Arrival(Arrival {
             tick: self.tick,
             request,
             site: demand.to.clone(),
             good: demand.good.clone(),
             units,
+            serves: board.serves(request),
         })
     }
 
@@ -1331,12 +1346,38 @@ impl Supply {
         self.stock.iter().find(bin).map(|s| s.units)
     }
 
+    /// What the goods of a request are for, by what its site does with them.
+    fn serves(&self, request: usize) -> Serves {
+        let r = &self.requests[request];
+        let eaten =
+            |n: &Use| n.schedule.is_some() && n.site == r.demand.to && n.good == r.demand.good;
+        if self.for_work(request) {
+            Serves::Work
+        } else if self.needs.iter().any(eaten) {
+            Serves::Need
+        } else if (self.production.iter()).any(|p| p.inputs.contains(&r.target)) {
+            Serves::Batch
+        } else {
+            Serves::Stock
+        }
+    }
+
+    fn for_work(&self, request: usize) -> bool {
+        self.works.iter().any(|b| b.requests.contains(&request))
+    }
+
+    /// How many units came for a piece of work, used by now or not.
+    #[cfg(any(feature = "viewer", feature = "luau-dispatch"))]
+    pub(crate) fn came_for(&self, b: &super::build::Build) -> u32 {
+        let came = b.requests.iter().map(|&r| self.requests[r].delivered);
+        came.sum()
+    }
+
     /// Whether more can be ordered on a request. Work has all that it needs on
     /// order from the start, and a load that is lost is brought again: more
     /// would still be on the way when the work is done.
     pub(crate) fn takes_more(&self, request: usize) -> bool {
-        let work = self.works.iter().any(|b| b.requests.contains(&request));
-        !work && self.requests.get(request).is_some_and(|r| !r.closed)
+        !self.for_work(request) && self.requests.get(request).is_some_and(|r| !r.closed)
     }
 
     pub(crate) fn reorder(&mut self, request: usize, units: u32) -> Result<(), String> {
@@ -1362,6 +1403,20 @@ impl Supply {
     pub(super) fn works(&self, bin: usize) -> bool {
         (self.requests.iter()).any(|r| !r.closed && (r.source == bin || r.target == bin))
             || (self.production.iter()).any(|p| p.output == bin || p.inputs.contains(&bin))
+    }
+
+    /// Whether a bin is there for work alone, which takes what it needs and no
+    /// more. The rest would lie there.
+    fn only_for_work(&self, bin: usize) -> bool {
+        let used = |(n, r): (usize, &Request)| {
+            !r.closed && (r.source == bin || r.target == bin && !self.for_work(n))
+        };
+        !self.used_up(bin)
+            && !self
+                .production
+                .iter()
+                .any(|p| p.output == bin || p.inputs.contains(&bin))
+            && !self.requests.iter().enumerate().any(used)
     }
 
     pub(super) fn used_up(&self, bin: usize) -> bool {
@@ -1400,6 +1455,9 @@ impl Supply {
                     item.good, item.site
                 )
             })?;
+        if self.only_for_work(index) {
+            return Err(format!("{} takes no more than it needs", item.site));
+        }
         self.total = self
             .total
             .checked_add(item.units)
@@ -1409,10 +1467,39 @@ impl Supply {
         Ok(index)
     }
 
-    /// One unit of this request is lost on the way, and to be brought again.
-    pub(super) fn lose(&mut self, request: usize) {
-        self.requests[request].unclaimed += 1;
+    /// One unit is lost on the way. If it was for a request, that one is to
+    /// be brought again.
+    pub(super) fn lose(&mut self, request: Option<usize>) {
         self.total -= 1;
+        if let Some(id) = request {
+            self.requests[id].unclaimed += 1;
+        }
+    }
+
+    /// Somebody has one in hand again that was lost.
+    pub(super) fn find(&mut self, request: Option<usize>) {
+        self.total += 1;
+        if let Some(id) = request {
+            self.requests[id].unclaimed -= 1;
+        }
+    }
+
+    /// So much of a request has come.
+    pub(super) fn receive(&mut self, request: usize, n: u32) {
+        let r = &mut self.requests[request];
+        r.delivered += n;
+        self.stock[r.target].units += n;
+        self.wake = true;
+        match self.arrived.iter_mut().find(|a| a.0 == request) {
+            Some(came) => came.1 += n,
+            None => self.arrived.push((request, n)),
+        }
+    }
+
+    /// One unit is back in the bin it came out of.
+    pub(super) fn put_back(&mut self, bin: usize) {
+        self.stock[bin].units += 1;
+        self.wake = true;
     }
 
     pub(super) fn settle(
@@ -1429,12 +1516,9 @@ impl Supply {
             for l in lanes.iter_mut().filter(|l| !l.returning && l.arrived != 0) {
                 let d = l.delivery.as_mut().expect("outbound assignment");
                 let n = u32::from(l.arrived - d.credited);
-                let r = &mut self.requests[d.request];
-                r.delivered += n;
-                self.stock[r.target].units += n;
                 d.credited = l.arrived;
                 if n != 0 {
-                    self.arrived.push((d.request, n));
+                    self.receive(d.request, n);
                 }
             }
         }
@@ -1466,7 +1550,9 @@ impl Supply {
                 s.reserved += m.at_source;
             }
         }
-        s.lost = self.lost.len();
+        let found = self.lost.iter().filter(|l| l.carried()).count();
+        s.carried += found as u32;
+        s.lost = self.lost.iter().filter(|l| l.out()).count() - found;
         s.available = self.stock.iter().map(|b| b.units).sum();
         for job in &self.production {
             s.processing += usize::from(job.batch.is_some());

@@ -659,7 +659,14 @@ role during a delivery, once nobody is on the way to it: its orders and needs
 end, and what lies there goes with it. **Undo** gives all of it back, and a need
 goes on with the wait it had left. A new role in `assets/roles.json` needs no Rust: name
 its shape, goods and process, and it is in the build bar and the **Role** menu.
-The workshop is such a role. The [roles trace](../tests/traces/live-roles.jsonl)
+A shape is an entry of `shapes` in `assets/buildings.json`: the size of its
+plot, ranges for its walls and roof, its bays and finishes, the props of its
+yard and the parts it `carries`, such as a wheel, a loft or a stack. What a part
+needs, such as a 4 m wall for a wheel, holds for every shape that names it. A shape
+needs at least one role. Without one of its own id, plans and saves name its role.
+The kiln in its shed is made that way, as a stand-in; the
+[shapes trace](../tests/traces/live-shapes.jsonl) puts one to work, breaks
+the back of its roof, which brings its stack down, saves it and loads it again. The workshop is a role alone. The [roles trace](../tests/traces/live-roles.jsonl)
 places it and a second mill, starts work again, and shows both staffed and at
 work:
 
@@ -985,7 +992,10 @@ something at a building, `home` before they get a house and `see` before anyone
 asks what they see. Who can `tell` reports what they saw, and it is those who
 cannot that they report. `strike` says how far someone reaches, how hard a blow
 is and how many ticks lie between two; `null` is a kind that cannot. `takes` is
-the harm a body of the kind can take. The first entry is the villager.
+the harm a body of the kind can take. `heals` says how much `harm` goes every so
+many `ticks`, and `when`: `always`, or `off_the_job`, while they have no work,
+load or order to strike. `null` is a kind that does not heal, and whoever has
+fallen never does. The first entry is the villager.
 
 Under **Scenario**, **Put on the ground** and a click put one there. Before the
 click a ring shows where they would stand, or a cross and why not; Escape or
@@ -1035,20 +1045,36 @@ With `kinds` for a target they strike at sight: whoever of these kinds they see
 for themselves, the nearest first. They finish the walk they are on until they
 see one, follow while each look has them, and take the next one when that one
 fell or is out of sight. With nobody in sight they stand and look on, until
-they are told otherwise. A walk after somebody they lose ends where they are. The
+they are told otherwise. Whoever loses sight of whom they walk after goes on to
+where they last saw them, and stands there if they see nobody by then, also if
+that one fell or is gone: they do not know. If they see them fall they stop at
+the first place with room. The
 same order again changes nothing. They look once a second and act on it a second
-later. Whom they see is told to nobody. `strike.prey.who` in the reply is whom
-they go for.
+later. Whom they see is told to nobody. In the reply `strike.prey.who` is whom
+they go for and `strike.prey.last` where they saw them last.
 
 In the reply an agent's `strike` holds the order, with `waits` (`room` or `way`)
 for whoever has no place in reach, `ready` the tick before which no blow of
 theirs lands, whatever they are told, and `fallen` where they lie. `valley.harm`
 lists every hit part that stands, what is left of it, who struck it last and
-why it has not come down. The census has everyone's `condition`. The engine's
-`custody_trace` adds the `lost` loads and the latest `blows`. A trace waits with
+why it has not come down. The census has everyone's `condition`, and whoever is
+hurt wears a bandage. The engine's `custody_trace` adds the latest `blows`. A trace waits with
 `{"state":"harmed","id":…}`, `{"state":"broken","id":…,"part":…}` and
 `{"state":"fallen","agent":…}`. Looking for a way to whom somebody follows holds
 the clock, never the picture, once `window_pace` is on as in a window.
+
+`take_load` has somebody who is off the job, and can carry, take up the load of
+whoever fell. It keeps the name of whom it fell from first, in every delivery.
+As they take it up it is settled where it goes: to its order while that wants
+one more, else back to where it came from. They follow no other order until it
+is there, and no delivery ends or starts before. With no way on and none back
+they set it down where they stand, for anybody to take. `traffic.supply.lost` in
+the reply has every load that fell, and `now`: it `lies`, `awaits` or is
+`carried` by its `taker`, or was `brought`.
+
+```json
+{"op":"control","control":"take_load","carrier":"villager#1","load":"plot12.2"}
+```
 
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-harm.jsonl > target/harm.jsonl
@@ -1231,7 +1257,7 @@ not moved or refitted until the break is undone. Lifting the roof only hides it.
 
 What is set out beside a building or a street breaks the same way: click a
 stall, barrel, sign, well or lamp post. `assets/props.json` gives each prop its `parts`,
-the rubble they fall as (`nothing` for water) and the `yards` that list them; a
+the rubble they fall as (`nothing` for water), and the `yard` of a building's shape lists them; a
 part that rests on `wall` hangs from the wall it is set out at and falls with
 it. The shapes and lights are in `assets/parts.json`, each `of` one part. A prop
 takes one shape at its `size`, more of them `with` it, or both: a stack is
@@ -1799,9 +1825,11 @@ as it is. So is a save from before saves held state.
 on one of them needs one word there: `kept: field = value`, with what an older
 save gets, `made` with the call that makes it again, or `passing` if a save has
 to wait for it. A field that goes is named under `gone`. Neither raises
-`FORMAT` in `src/regions/saves.rs`. A new thing that lasts gets an order in
-`a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved`, not a save
-test of its own.
+`FORMAT` in `src/regions/saves.rs`. A new thing that lasts gets an order before
+the one save of `a_busy_valley_plays_on_from_one_save`, not a save test of its
+own. Only one with another moment that is worth a stage goes into the long form
+as well, which takes minutes, is ignored, and is run by the gate with the filter
+`a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved`.
 
 ## Let time run
 
@@ -1847,9 +1875,12 @@ and its bread goes first to the houses that have had none.
 
 As a control: `{"op":"control","control":"set_need","site":"plot4","good":"bread","schedule":{"units":1,"ticks":3600}}`,
 with a null `schedule` to end it, and `{"op":"control","control":"reorder","request":3,"units":1}`
-for **Order +1**. A `--regions --navigation` session takes
+for **Order +1**. **Restock +1** and **Add 1 …** are `{"op":"control","control":"restock","stock":{"site":"plot4","good":"fuel","units":1}}`,
+and a road's **Close road** is `{"op":"control","control":"close_road","id":"stairs","action":"close"}`. A `--regions --navigation` session takes
 `set_need` with the same fields, and a script `order.set_need(site, good, units, ticks)`,
 where 0 units end it. A supply plan lists its own under `needs`.
+**End delivery** is `{"op":"control","control":"end_delivery"}`, and **Deliver 2 …**
+is `supply` with a `plan`.
 
 ## Apply a script during live play
 
@@ -1889,7 +1920,7 @@ can use**; they come from the rows in [`src/dispatch/api.rs`](../src/dispatch/ap
 return {
 	version = 2,
 	arrival = function(event, ask, order)
-		if ask.stock(event.site, event.good) < 2 then
+		if event.serves ~= "work" and ask.stock(event.site, event.good) < 2 then
 			order.reorder(event.request, 1)
 		end
 	end,
@@ -1902,8 +1933,11 @@ return {
   order isn't fixed, so a replay could decide otherwise.
 - **Budgets:** 32,768 steps for the loads of a tick and as many for its news,
   64 of them for a question or an order that looks something up, and 6,144 for
-  one that searches the land (`way`, `send`, and `duty` back to work), so five
-  searches fit in a tick. `sight` costs 1,024. Taking someone off the job is
+  one that searches the land (`way`, `send`, `call_off`, `gate`, `road`, and
+  `duty` back to work), so five searches fit in a tick. `repair` costs two of
+  them, so two parts are ordered on a tick. A third is left out and the player
+  is told; the first two are taken, and a script that goes by `broken` orders
+  the rest at its next looks. `sight` costs 1,024. Taking someone off the job is
   only a look: a muster of six takes all six off and sends five on one event,
   the sixth on the next, while `group` takes 1,024 for each one beside the
   first, so twenty go at once, and `"hold"` costs 64 for any number. `strike`
@@ -1911,7 +1945,9 @@ return {
   only the handler's own steps: twenty that land in one tick took a script that
   looks at each of them 240. Each value in an answer costs one more. A 1 MiB heap
   and 16 KiB of text.
-- **Events:** `arrival` is a load that came in, `unmet_need` a good that a site
+- **Events:** `arrival` is a load that came in, and `serves` says what for: a
+  building's own `need`, a `batch` of a workplace, a piece of `work`, or
+  `stock`, which is any other order. `unmet_need` is a good that a site
   was to use up and did not have. [`feed-the-short.luau`](../assets/scripts/feed-the-short.luau)
   answers the second with a reorder. `tick` is time that has passed: the module
   states `every`, at least 60 ticks, and hears of each tick that divides by it,
@@ -1939,8 +1975,9 @@ return {
   They share the steps of a tick, the valley's handler first. Nothing passes
   between them in the script, and the orders of each stand or fall by
   themselves. Whoever was not told of is answered as an id that never was, and
-  the reason of a refused order names nobody but the voice's own. That it was
-  refused can still come of somebody unknown who is in the way. What stands (`part`, `way`) is known to
+  the reasons that `way` and `group` give a voice name nobody but its own; the
+  player reads them in full. That an order was refused can still come of
+  somebody unknown who is in the way. What stands (`part`, `way`) is known to
   every voice; what is in store only to the valley's.
 - **`strike`** is a blow that landed: `by` whom, the `person` or the `site` and
   `part` it hit, the `harm` it did, what is `left` of what they take
@@ -1974,6 +2011,16 @@ return {
   first; `ground`, how many of the 8 m squares within so many metres of a point
   were told of, how long ago, and who was last seen there. What somebody has
   yet to tell no script can ask.
+- **Questions about work and ways:** `broken`, every part that can go up again,
+  with the `order` for it if there is one; `works`, every order for work of
+  this delivery with its `phase`, how much came of what it `takes` and who
+  gave it, also once it `stands` or is `cancelled`, which no event tells;
+  `shut`, every shut gate and the closed road, with who shut it; `passage`,
+  whether one gate or road is `open`, who last shut or opened it and `since`
+  when, or nil if there is none. An Undo counts as a change of it, and gives
+  the word back to whoever had it before. So an open gate with a `since` from
+  before some news is one that could not be shut on it, and one with a later
+  `since` was opened: leave that alone.
 - **`sight`** is how one point looks now to a person or from a tower, as
   `{"op":"sight"}` answers it. The light and the land are those of the event's
   tick, so it is the same at any speed. Whom they see there comes with their
@@ -1987,11 +2034,16 @@ return {
   list of kinds, `order.strike(id, { "villager" })`, they strike whoever of these
   they see. That is for a voice that knows nobody else: it is given no id, place
   or number of them, and only hears what came of its own people's blows.
+  `repair` puts a broken part up again as work and `call_off` ends an order for
+  work. `gate` and `road` shut a gate or a road with false and open it with
+  true. People on the way go round as they do for the player, and with
+  somebody in the gateway it is refused.
   `group` gives several people one order, `"go"` with a place, `"hold"` or
   `"stand_down"`, and answers with those who cannot follow it and why. With
   none it is taken. Otherwise nobody moves, the player is told, and the script
-  goes on and may order the others: this is the one refusal that does not drop
-  the rest that was ordered on the same event. The people are a list of at most
+  goes on and may order the others. This, and a `repair` that no longer fits in
+  the tick, are the only refusals that do not drop the rest that was ordered on
+  the same event. The people are a list of at most
   64 ids. One with a gap in it, as from filtering a roster by its index, or
   with anything else in it is refused whole, and drops the rest as well. Once
   an order was refused that way, later ones on that event are not tried, and
@@ -2060,6 +2112,20 @@ STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-
 jq -c 'select(.script.orders) | .script.orders[] | [.tick, .order.op, .order.resident, .by.on.sighting.by]' target/live-reports.jsonl | uniq
 ```
 
+[`gatekeeper.luau`](../assets/scripts/gatekeeper.luau) uses the work and the
+gates. `tests/traces/live-gatekeeper.jsonl` applies it: a panel of the palisade
+breaks and the script orders it up again, a scout tells of a stranger and it
+shuts the gate until the news is two hours old. The player opens it and it
+stays open; they undo that, and the script opens it in time. The trace then loads and plays
+`keep_stocked` beside a repair, which it leaves alone, tries two orders that
+cannot be followed, and breaks the panel once more without a script, where
+nothing is ordered.
+
+```sh
+STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-gatekeeper.jsonl > target/live-gatekeeper.jsonl
+jq -c 'select(.script.orders) | .script.orders[] | [.tick, .order, .by.script]' target/live-gatekeeper.jsonl | uniq
+```
+
 [`muster.luau`](../assets/scripts/muster.luau) and
 [`breach.luau`](../assets/scripts/breach.luau) use the blows and the groups.
 `tests/traces/live-raid.jsonl` applies the first: a scout tells of strangers,
@@ -2072,6 +2138,16 @@ followed, and plays it a last time without a script, where nobody moves.
 STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-raid.jsonl > target/live-raid.jsonl
 jq -c 'select(.script.orders) | .script.orders[] | [.tick, .by.script, (.by.on|keys[0]), .order.op, .order.people]' target/live-raid.jsonl | uniq
 ```
+
+[`siege-day.luau`](../assets/scripts/siege-day.luau) runs a whole day: meals, the
+levy, the watch gate, the raid and the repair. `tests/traces/live-day.jsonl`
+plays it from a scout's report to the mended palisade at the next dawn, saves
+while the repair runs, applies another rule and loads the save. The player puts
+the raiders on the ground, sends the scout, takes the miller off work and back
+and adds one fuel; the script does the rest. The raiders are a voice of their
+own there: it knows nobody of the levy, sends them to the far side of the gate
+and has them strike whom they see. Play it at 4 Hz, which takes about
+half a minute.
 
 In `--drive` each frame waits for the script, so a trace plays the same on any
 machine. After `{"op":"window_pace","on":true}` a frame waits no longer than a

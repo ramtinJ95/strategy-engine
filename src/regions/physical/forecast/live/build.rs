@@ -3,7 +3,8 @@
 //! at once, by the same rules.
 use super::{
     Action, Arc, Header, MOST_BUILDINGS, Map, Navigation, Prepared, Profiles, Simulation, Stage,
-    Store, Trial, Update, barrier, plots, prepare, prepare_layout, ways::CLEAR,
+    Store, Trial, Update, barrier, plots, prepare, prepare_layout,
+    ways::{BY_GATE, CLEAR},
 };
 use crate::{
     Kind,
@@ -14,7 +15,7 @@ use crate::{
     routes,
     spatial::{Bounds, Rect},
     traffic::{
-        Amount, SupplyMap, Traffic,
+        Amount, Denied, SupplyMap, Traffic,
         build::{Build, Drop, Job, Ordered, Taken},
         recall::SIDESTEP,
         walk::{Place, Ways},
@@ -26,7 +27,8 @@ use glam::DVec2;
 const REACH: f64 = 1.;
 /// How many roads are tried for one that goods can come by.
 const MOST_ROADS: usize = 6;
-/// How far whoever stands by a way or a gate keeps from it.
+/// How far goods and whoever stands by a way keep from it, and goods from a
+/// gate.
 const BESIDE: f64 = SIDESTEP + CLEAR;
 
 impl From<Job> for Action {
@@ -115,16 +117,20 @@ struct Lot {
     work: Job,
     takes: Takes,
     pieces: Vec<Bounds>,
-    /// What else has to be free when it stands: gateways and steps.
+    /// What else has to be free when it stands: the steps.
     ground: Vec<Rect>,
+    /// Nobody stands in a gateway.
+    gates: Vec<Rect>,
     /// The door path that a building brings.
     path: Vec<DVec2>,
 }
 
 impl Lot {
-    fn clear(&self, p: DVec2) -> bool {
+    /// Whether this is off all of it, and this far off a gate.
+    fn clear(&self, p: DVec2, gate: f64) -> bool {
         (self.pieces.iter()).all(|b| (p - p.clamp(b.min, b.max)).length() >= routes::SETBACK)
             && !self.ground.iter().any(|r| r.contains(p))
+            && !self.gates.iter().any(|r| r.expanded(gate).contains(p))
             && (self.path.is_empty() || routes::closest(p, &self.path).distance(p) >= BESIDE)
     }
 }
@@ -140,17 +146,17 @@ fn traffic(prepared: &mut Prepared) -> Result<&mut Traffic, String> {
 pub(super) fn order(
     stage: &Stage<'_>,
     asked: Asked,
+    people: &People,
     mut prepared: Prepared,
     sim: &mut Simulation,
     store: &mut Store,
-) -> Result<Update, String> {
+) -> Result<(Prepared, Taken), String> {
     let Asked {
         work,
         worker,
         takes,
         from,
     } = asked;
-    let people = (prepared.hired.take()).expect("everyone here comes with an order");
     let owners = (*prepared.owners).clone();
     let t = traffic(&mut prepared)?;
     let lot = lot(stage, work, sim, store)?;
@@ -176,9 +182,9 @@ pub(super) fn order(
     };
     t.order_work(ordered, &mut Profiles::new(&mut map))?;
     let build = t.builds().len() - 1;
-    let worker = hire(&mut map, t, &people, build, worker, &spot)?;
+    let worker = hire(&mut map, t, people, build, worker, &spot)?;
     prepared.owners = map.owners.into();
-    Ok(Update::Ordered(
+    Ok((
         prepared,
         Taken {
             order: id,
@@ -205,14 +211,13 @@ fn lot(
     let edit = barrier::Edit::of(&action).expect("an edit of parts");
     let planned = (stage.map(&mut *sim, &*store)).plan_barriers(stage.header, edit)?;
     let mut takes = Takes::default();
-    let (mut pieces, mut ground) = (Vec::new(), Vec::new());
+    let (mut pieces, mut gates) = (Vec::new(), Vec::new());
     for (_, plot) in &planned.plots {
         let Some(site) = plot.as_ref().and_then(Plot::site) else {
             continue;
         };
         pieces.push(site.padded(0.).bounds());
-        // Nobody stands in a gateway.
-        ground.extend(site.gate().then(|| site.padded(BESIDE)));
+        gates.extend(site.gate().then(|| site.padded(0.)));
         // The panels beside a gate are only laid anew.
         if matches!(&work, Job::FitOpening { at, .. }
             if !site.gate() || site.center != glam::IVec2::from(*at).as_dvec2())
@@ -232,7 +237,8 @@ fn lot(
         work,
         takes,
         pieces,
-        ground,
+        ground: Vec::new(),
+        gates,
         path: Vec::new(),
     })
 }
@@ -268,7 +274,7 @@ fn building(
         settled: stage.settled,
         ..Stage::new(stage.nav, stage.header, stage.revision)
     };
-    prepare_layout(&mut look, edit.into(), None, sim, store)?;
+    prepare_layout(&mut look, edit.into(), None, sim, store).map_err(Denied::in_full)?;
     let look = look.preview.expect("looked at");
     let site = look.plan.expect("a building that fits");
     let line = site.entrance().expect("building");
@@ -279,6 +285,7 @@ fn building(
             .flat_map(|base| base.footprints(line))
             .map(|pad| pad.expanded(routes::SETBACK))
             .collect(),
+        gates: Vec::new(),
         path: look.path,
         work: Job::Building {
             id,
@@ -430,7 +437,7 @@ fn roads(nav: &Navigation, lot: &Lot) -> Vec<DVec2> {
 fn drop(map: &mut Map<'_>, t: &Traffic, lot: &Lot, at: DVec2) -> Result<Drop, String> {
     let claims = t.claims(t.agents.len());
     match map.stop(Kind::default(), &Place::Ground(at.to_array()), &claims)? {
-        End::Beside { road, side } if lot.clear(side) => Ok(Drop { road, side }),
+        End::Beside { road, side } if lot.clear(side, BESIDE) => Ok(Drop { road, side }),
         _ => Err("there is no room by the road to set goods down".into()),
     }
 }
@@ -450,13 +457,13 @@ fn spot(map: &mut Map<'_>, t: &Traffic, lot: &Lot, drop: Drop) -> Result<End, St
                 DVec2::new(b.max.x + REACH, c.y),
             ]
         })
-        .filter(|p| lot.clear(*p))
+        .filter(|p| lot.clear(*p, BY_GATE))
         .collect();
     aims.sort_by(|a, b| (a.distance(drop.side)).total_cmp(&b.distance(drop.side)));
     for aim in aims.into_iter().take(8) {
         map.cost.visits = 0;
         if let Ok(end) = map.stop(Kind::default(), &Place::Ground(aim.to_array()), &claims)
-            && end.spot().is_some_and(|p| lot.clear(p))
+            && end.spot().is_some_and(|p| lot.clear(p, BY_GATE))
         {
             return Ok(end);
         }

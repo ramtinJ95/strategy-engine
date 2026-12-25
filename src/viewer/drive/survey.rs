@@ -623,8 +623,8 @@ fn kit_comparisons_name_every_kit_take_no_edit_and_return_to_the_same_tick() {
         panic!("{} captures", shots.len())
     };
     for (shot, scene, least) in [
-        (noon, Buildings, crate::Archetype::ALL.len()),
-        (dusk, Buildings, crate::Archetype::ALL.len()),
+        (noon, Buildings, crate::Archetype::all().len()),
+        (dusk, Buildings, crate::Archetype::all().len()),
         (walls, Barriers, crate::barrier::kit_names().count()),
         (crossings, Crossings, crate::DeckPlan::variants().count()),
     ] {
@@ -1869,11 +1869,77 @@ fn live_group_musters_from_work_and_goes_back_to_it() {
                 assert!(people.len() == 12 && people.iter().all(|p| p.holds));
             }
             // One of the group is left out for somebody who is of none.
-            14 => assert!(says("12 people chosen") && says("11 hold · 1 without an order")),
+            14 => {
+                let kind = crate::Kind::all().nth(1).unwrap();
+                assert!(groups[0].people.iter().all(|p| p.kind == kind));
+                assert!(says("12 people chosen") && says("11 Strangers hold · 1 without an order"));
+            }
             _ => unreachable!(),
         }
     }
     assert_eq!(shot, 14);
+}
+
+#[test]
+#[ignore = "a night with a breach, by its marks and lines; requires a wgpu adapter"]
+fn live_night_says_who_is_who_who_strikes_and_where_the_wall_is_open() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/live-night.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if line.contains("\"broken\"") {
+            // Their order ended with the wall, not who they are. Of the
+            // villagers only those under orders have a mark.
+            let crate::viewer::Mode::Survey(survey) = &driver.viewer.mode else {
+                unreachable!()
+            };
+            assert_eq!(survey.kept_clear().filter(|who| who.1).count(), 6);
+            continue;
+        }
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let open = &f.view.roads.as_ref().unwrap().breached;
+        let strikes = f.traffic.as_ref().unwrap().agents.iter();
+        let strikes = strikes.filter(|a| a.strikes()).count();
+        // The line of the notice has the wall as its button, the pin more.
+        let told = f.view.labels.iter().any(|l| l.0 == "Watch 2 wall");
+        let says = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
+        let at = glam::Vec2::from(f.view.camera.unwrap().target);
+        let off = at.distance(glam::vec2(107., -66.));
+        let kinds = |group: usize| {
+            let people = f.view.groups[group].people.iter();
+            people.map(|p| p.kind.name()).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(0), ["villager"; 3]);
+        match shot {
+            1 | 2 => assert!(strikes == 3 && open.is_empty() && told, "{shot}"),
+            3 | 4 => {
+                assert!(
+                    strikes == 0 && open.contains_key("watch2-b3") && told,
+                    "{shot}"
+                );
+                assert_eq!(kinds(1), ["stranger"; 3]);
+            }
+            // Looked at, and after a load not yet.
+            5 | 6 => assert!(open.len() == 1 && told == (shot == 6), "{shot}"),
+            7 => assert!(open.is_empty() && !told),
+            // Whoever strikes is of no group, yet has an order.
+            8 => assert!(says("1 Stranger comes to strike · 1 Villager holds")),
+            // The notice brings a whole panel into view whose land is not
+            // loaded.
+            9 => assert!(off > 200.),
+            10 => assert!(off < 20.),
+            // The way to somebody was shut behind the order.
+            11 => assert!(says("1 Stranger finds no way to strike")),
+            // And is open again, before anybody has moved.
+            12 => assert!(!says("no way to strike") && says("comes to strike")),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 12);
 }
 
 #[test]
@@ -1989,6 +2055,81 @@ fn live_harm_opens_a_wall_and_outlasts_a_load_and_a_delivery() {
     // Through the breach, to where there was no way.
     let (who, x) = last.unwrap();
     assert!(who.to_string() == "stranger#5" && x < 100., "{who} {x}");
+}
+
+#[test]
+#[ignore = "a gate struck open, a load taken up and somebody healed; requires a wgpu adapter"]
+fn live_harm_opens_a_shut_gate_and_a_load_and_the_hurt_come_right() {
+    use crate::traffic::haul::Now;
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shut, mut struck, mut ways) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut loads, mut hurt, mut through) = (Vec::new(), Vec::new(), None);
+    let mut refusals = 0;
+    for line in include_str!("../../../tests/traces/live-harm-rest.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        // Whoever cannot carry is told to take the load, and it stays.
+        let refused = f.view.editor_error.is_some();
+        refusals += usize::from(refused && line.contains("take_load"));
+        assert!(!refused || loads == [Now::Lies], "{line}");
+        let roads = f.view.roads.as_ref().unwrap();
+        let t = f.traffic.as_ref().unwrap();
+        t.sound().unwrap();
+        if let Some(aim) = roads.send_preview.as_ref().filter(|aim| aim.found) {
+            ways.push(
+                aim.way
+                    .points
+                    .windows(2)
+                    .map(|p| p[0].distance(p[1]))
+                    .sum::<f64>(),
+            );
+        }
+        let Some(people) = &f.view.people else {
+            continue;
+        };
+        shut.push(roads.gates["watch-gate1"]);
+        let harm = serde_json::to_value(&f.view.valley).unwrap()["harm"].clone();
+        struck.push(harm.as_array().map_or(0, Vec::len));
+        if let Some(seat) = t.seat(&"stranger#1".parse().unwrap()) {
+            through = through.or(t.agents[seat].at().filter(|p| p.z > -20.));
+        }
+        if let Some(loss) = t.losses().first()
+            && loads.last() != Some(&loss.now)
+        {
+            loads.push(loss.now.clone());
+        }
+        let of = |id: &str| {
+            let person = people.iter().find(|p| p.id.to_string() == id)?;
+            Some(person.condition.map_or(100, |c| c.left))
+        };
+        hurt.push((of("villager#2"), of("plot12.2")));
+    }
+    // A leaf was struck from either side, open and then shut, and the way
+    // through is shorter than the way round.
+    assert!(
+        !shut[0] && shut[1] && struck[0] > 0 && struck[1] > 0,
+        "{shut:?} {struck:?}"
+    );
+    assert!(ways.last() < ways.first(), "{ways:?}");
+    assert!(through.is_some());
+    // Both leaves were mended as work, and it shuts again.
+    assert!(shut.last() == Some(&true) && struck.last() == Some(&0));
+    // The load goes where its order wants it, once somebody can carry it.
+    assert!(refusals > 0);
+    let [
+        Now::Lies,
+        Now::Awaits { .. },
+        Now::Carried { .. },
+        Now::Brought { to, .. },
+    ] = &loads[..]
+    else {
+        panic!("{loads:?}")
+    };
+    assert_eq!(to, "plot2");
+    // Whoever was hurt is whole again. Whoever fell is not.
+    let [.., (Some(then), _), (Some(now), Some(fell))] = hurt[..] else {
+        panic!("{hurt:?}")
+    };
+    assert!(then < 100 && now == 100 && fell == 0);
 }
 
 #[test]
@@ -2276,6 +2417,41 @@ fn live_roles_put_a_second_mill_and_a_workshop_to_work() {
     assert_eq!(shot, 4);
 }
 
+/// A kiln in a shape that only assets/buildings.json knows, of parts that
+/// other shapes carry too: it works, breaks by its supports and is saved so.
+#[test]
+#[ignore = "a shape from data in the default valley; requires a wgpu adapter"]
+fn live_shapes_put_a_building_of_known_parts_to_work_and_in_a_save() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shot, mut done) = (0, Vec::new());
+    for line in include_str!("../../../tests/traces/live-shapes.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let supply = f.traffic.unwrap().supply.as_ref().unwrap();
+        let mut works = supply.production.iter();
+        let work = works.find(|p| p.process.site == "site1").unwrap();
+        assert!(work.due().is_some() || work.finished > 0);
+        done.push(work.finished);
+        let super::Mode::Survey(s) = &driver.viewer.mode else {
+            unreachable!()
+        };
+        let kiln = s.live.cache.loaded_site("site1").unwrap();
+        assert_eq!(kiln.shape(), crate::kit::shape("shed"));
+        assert_eq!(kiln.role().id(), "kiln");
+        let up = kiln.standing_parts();
+        let stands = |part: &str| up.contains(&part);
+        assert!(stands("wall_left") && stands("canopy"));
+        // Its stack rests on the back of its roof, and falls with it.
+        assert_eq!([stands("roof_back"), stands("stack_back")], [shot == 1; 2]);
+    }
+    // After the load the kiln goes on.
+    assert!(shot == 3 && done[2] > done[1], "{done:?}");
+}
+
 #[test]
 #[ignore = "wall and gate tools by their dock labels; requires a wgpu adapter"]
 fn live_wall_tools_say_no_before_the_click_and_build_what_they_show() {
@@ -2344,6 +2520,17 @@ fn live_layout_previews_and_applies_each_change_by_its_label() {
     for line in include_str!("../../../tests/traces/live-layout.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert!(f.view.editor_error.is_none(), "{line}");
+        if line.contains("\"home\"") {
+            // The town, though its street is bent by now.
+            let roads = f.view.roads.as_ref().unwrap();
+            let street = &roads.lines[crate::generate::PASS];
+            let at = glam::Vec2::from(f.view.regions.as_ref().unwrap().requested);
+            let near = crate::routes::closest(at.as_dvec2(), street).distance(at.as_dvec2());
+            assert!(
+                street.len() > 2 && near < 10.,
+                "{at} is {near} m off the street"
+            );
+        }
         if f.view.png_base64.is_none() {
             continue;
         }
@@ -2360,7 +2547,7 @@ fn live_layout_previews_and_applies_each_change_by_its_label() {
             1 => assert!(clear && roads.last_refit.is_none()),
             2 => {
                 let fit = roads.last_refit.as_ref().unwrap();
-                assert_eq!(fit.shell, crate::Archetype::Bakery);
+                assert_eq!(fit.shell, crate::kit::shape("bakery"));
             }
             3 => assert!(clear && roads.reaches["plot10"] > 0),
             4 => assert!(roads.reaches["plot10"] == 0 && f.view.selected == Some("plot10")),
@@ -2510,7 +2697,7 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
                 assert_eq!(fit.door, crate::Side::North);
                 assert_eq!(fit.size, [4., 4.]);
                 assert!(frame.view.playing && !fit.production_changed);
-                assert_eq!(fit.shell, crate::Archetype::Bakery);
+                assert_eq!(fit.shell, crate::kit::shape("bakery"));
                 assert_eq!(t.census().supply.unwrap().carried, 2);
             }
             5 => {
@@ -2607,7 +2794,7 @@ fn streamed_vacancy_becomes_a_working_store() {
             6 => {
                 let placed = edits.last_place.as_ref().unwrap();
                 assert_eq!(placed.center, center);
-                assert_eq!(placed.role, crate::Role::of(crate::Archetype::Store));
+                assert_eq!(placed.role, crate::Role::of(crate::kit::shape("store")));
                 assert!(frame.view.playing);
                 assert_eq!(t.census().supply.unwrap().carried, 2);
             }
@@ -3322,7 +3509,10 @@ fn streamed_valley_previews_commits_and_undoes_new_land() {
                 };
                 // On the dry pass there is no water to drive the mill.
                 let mill = s.live.cache.loaded_site("plot2").unwrap();
-                assert_eq!(mill.construction.unwrap().archetype, crate::Archetype::Mill);
+                assert_eq!(
+                    mill.construction.unwrap().archetype,
+                    crate::kit::shape("mill")
+                );
             }
         }
     }

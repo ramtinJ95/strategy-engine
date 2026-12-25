@@ -335,6 +335,238 @@ fn a_script_knows_strangers_from_when_a_scout_is_home() {
     assert!(away(0, 0).hypot(away(1, 2)) > 10.);
 }
 
+/// A siege day in the default valley by one script, from the scout's morning
+/// over the fight at the shut gate to the mended palisade at the next dawn. What
+/// was saved while that repair ran plays on to the same end in another process,
+/// by the rule it was saved with.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn one_script_runs_a_siege_day_from_the_report_to_the_repair() {
+    let cache = TempDir::new("siege-day");
+    let drive = |lines: &str| {
+        let viewer = Viewer::with(None, 4, |engine| {
+            engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
+        });
+        show(viewer, lines)
+    };
+    let trace = include_str!("traces/live-day.jsonl");
+    let frames = drive(trace);
+    for (line, f) in trace.lines().zip(&frames) {
+        let script = &f["script"];
+        let wrong = [&f["editor_error"], &script["order_refused"]];
+        assert!(wrong.iter().all(|w| w.is_null()), "{line}: {wrong:?}");
+        assert!(script["failed"].is_null() && script["refused"].is_null());
+    }
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    // The replies to `inspect`, one for each part of the day.
+    let parts: Vec<_> = frames.iter().filter(|f| f["people"].is_array()).collect();
+    let [morning, short, fed, dusk, broken, fight, dawn, mended] = parts[..] else {
+        panic!("{} parts", parts.len());
+    };
+
+    // Morning: what the scout saw is known only once it is told at home.
+    let news: Vec<_> = (frames.iter().map(|f| &f["sightings"]))
+        .filter(|s| s.is_object())
+        .collect();
+    let [seen, unknown, told] = news[..] else {
+        panic!("{news:?}");
+    };
+    assert!(seen["sightings"][0]["reported"].is_null());
+    assert!(list(&unknown["sightings"]).is_empty());
+    let placed = list(&morning["people"]).into_iter();
+    let placed: Vec<_> = placed.filter(|p| p["kind"] == "stranger").collect();
+    let told = list(&told["sightings"]);
+    assert!(
+        !placed.is_empty()
+            && placed
+                .iter()
+                .all(|p| told.iter().any(|s| s["who"] == p["id"]))
+    );
+    for one in told {
+        assert!(one["seen"]["tick"].as_u64() < one["reported"]["tick"].as_u64());
+    }
+
+    // Day: one house goes short, and its missing loaf leads to the mill that the
+    // miller was called from.
+    let lacks = list(&short["unmet"]["latest"]);
+    assert!(lacks.iter().all(|l| l["site"] == "plot4"), "{lacks:?}");
+    let lack = &lacks[0];
+    assert_eq!(
+        (&lack["cause"], &lack["cause_site"]),
+        (&json!("no_worker"), &json!("plot2"))
+    );
+    let made = |f: &Value, site: &str| {
+        let all = list(&f["traffic"]["supply"]["production"]);
+        let one = all.iter().find(|p| p["site"] == site).unwrap();
+        one["finished"].as_u64().unwrap()
+    };
+    assert!(made(short, "plot2") == 0 && made(fed, "plot2") > 0 && made(fed, "plot3") > 0);
+
+    // Dusk: one order of the script holds them by the gate all night, and the
+    // list says what each left and what waits.
+    let levy = |f: &Value| {
+        let mut people = list(&f["groups"][0]["people"]);
+        people.retain(|p| p["holds"] == true && p["site"].is_string());
+        Vec::from_iter(people.iter().map(|p| p["resident"].clone()))
+    };
+    let called = levy(dusk);
+    assert!(called.len() > 1 && !levy(morning).contains(&called[0]));
+    // Also whom the player took off the job by day and put back.
+    assert!(called.contains(&json!("plot4.1")));
+    assert!(
+        list(&dusk["groups"][0]["people"])
+            .iter()
+            .any(|p| p["waits"][0]["process"]["site"] == "plot3")
+    );
+    assert_eq!(levy(broken), called);
+
+    // Night: the script's raiders come after dark, pass where the wall was and
+    // reach the levy. Who has not fallen still holds.
+    let minute = |f: &Value| f["minute"].as_u64().unwrap();
+    assert!(minute(broken) >= 1320 || minute(broken) < 360);
+    let given: Vec<_> = (frames.iter().flat_map(|f| list(&f["script"]["orders"])))
+        .filter(|o| o["by"]["script"].is_string())
+        .collect();
+    let by = |on: &str, what: &Value| {
+        (given.iter()).any(|o| !o["by"]["on"][on].is_null() && &o["order"]["order"] == what)
+    };
+    assert!(by("tick", &json!("stand_down")));
+    // They were told to strike whom they see, and nobody by name.
+    let aims = || given.iter().map(|o| &o["order"]["target"]);
+    assert!(aims().any(|t| t["kinds"] == json!(["villager"])));
+    assert!(aims().all(|t| t["person"].is_null()));
+    let fell = |id: &Value| {
+        let people = list(&fight["groups"][0]["people"]);
+        people
+            .iter()
+            .any(|p| &p["resident"] == id && p["fallen"] == true)
+    };
+    let (fallen, left): (Vec<_>, Vec<_>) = called.iter().cloned().partition(fell);
+    assert!(!fallen.is_empty() && !left.is_empty());
+    assert_eq!(levy(fight), left);
+
+    // The script shuts the gate for the night, and orders the repair after it.
+    let shut = |f: &Value| f["roads"]["gates"]["watch-gate1"] == true;
+    assert!([dusk, broken, fight].into_iter().all(shut));
+    assert!(![morning, short, fed, dawn, mended].into_iter().any(shut));
+    let repairs = |o: &Value| o["order"]["work"]["kind"] == "repair";
+    assert!(given.iter().any(repairs));
+
+    // Dawn: the same people in the same homes and jobs, those who are left at
+    // work, and the part stands again.
+    let register = |f: &Value| {
+        let mut people = list(&f["people"]);
+        people.retain(|p| p["home"].is_string());
+        Vec::from_iter(
+            people
+                .iter()
+                .map(|p| ["id", "name", "home", "work", "makes"].map(|key| p[key].clone())),
+        )
+    };
+    assert_eq!(register(morning), register(mended));
+    let off = |f: &Value| {
+        let agents = list(&f["traffic"]["agents"]);
+        let mut agents = agents.iter();
+        agents.any(|a| left.contains(&a["person"]) && a["off"] == true)
+    };
+    assert!(off(dusk) && !off(dawn));
+    for one in list(&mended["people"]) {
+        assert!(!left.contains(&one["id"]) || one["at"]["site"] == one["work"]);
+    }
+    let phase = |f: &Value| f["traffic"]["supply"]["works"][0]["phase"].clone();
+    assert_eq!(
+        (phase(dawn), phase(mended)),
+        (json!("runs"), json!("stands"))
+    );
+
+    // The save while it ran, here after another rule and in a new process.
+    let at = |what: &str| trace.lines().position(|line| line.contains(what)).unwrap();
+    let (save, load) = (at(r#""control":"save""#), at(r#""control":"load""#));
+    let another = at(r#""named":"muster""#);
+    let rest: Vec<_> = trace.lines().take(another).skip(save + 2).collect();
+    let again = drive(&format!(
+        "{}\n{{\"op\":\"settle\"}}\n{}",
+        trace.lines().nth(load).unwrap(),
+        rest.join("\n")
+    ));
+    let rule = |f: &Value| f["script"]["running"].clone();
+    let saved = &frames[save];
+    assert_eq!(rule(saved)["name"], "siege_day");
+    assert_eq!(rule(&frames[load - 1])["name"], "muster");
+    for f in [frames.last().unwrap(), &again[1]] {
+        assert_eq!((rule(f), &f["traffic"]), (rule(saved), &saved["traffic"]));
+    }
+    let end = again.iter().rfind(|f| f["people"].is_array()).unwrap();
+    for part in ["traffic", "people", "minute"] {
+        assert!(end[part] == mended[part], "{part} after the load");
+    }
+}
+
+/// A script orders a broken panel up again, and shuts a gate on a scout's news
+/// until that is old. Keep stocked adds nothing to a repair, orders that cannot
+/// be followed change nothing, and without a script nothing is ordered.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_script_orders_a_repair_and_keeps_a_gate() {
+    let trace = include_str!("traces/live-gatekeeper.jsonl");
+    let frames = play(trace);
+    for f in &frames {
+        assert!(f["editor_error"].is_null(), "{}", f["editor_error"]);
+        assert!(f["script"]["failed"].is_null() && f["script"]["refused"].is_null());
+    }
+    let loads: Vec<_> = (trace.lines().enumerate())
+        .filter(|(_, line)| line.contains("\"load\""))
+        .map(|(n, _)| n)
+        .collect();
+    let [stocked, refused, without] = loads[..] else {
+        panic!("{loads:?}");
+    };
+    let shut = |f: &Value| f["roads"]["gates"]["wall1-gate1"] == true;
+    let no = |f: &Value| f["script"]["order_refused"]["reason"].as_str().is_some();
+    let given = |frames: &[Value]| -> Vec<Value> {
+        let orders = frames.last().unwrap()["script"]["orders"].as_array();
+        orders.cloned().unwrap_or_default()
+    };
+
+    let kept = &frames[..stocked];
+    let on = |op: &str, news: &str| {
+        let orders = given(kept);
+        let on = |o: &&Value| o["order"]["op"] == op && !o["by"]["on"][news].is_null();
+        orders.iter().filter(on).count()
+    };
+    assert_eq!(on("order_work", "tick"), 1, "{:?}", given(kept));
+    assert!(on("gate_closure", "sighting") > 0 && on("gate_closure", "tick") > 0);
+    // What the player opens stays open on the same news, until they undo it.
+    // Then the script's word holds, and it opens the gate when that is old.
+    let line = |what: &str| trace.lines().position(|line| line.contains(what)).unwrap();
+    let (open, undo) = (line("\"action\":\"open\""), line("Ctrl+Z"));
+    assert!(kept[..open].iter().any(shut) && !kept[open + 1..undo].iter().any(shut));
+    assert!(kept[undo + 1..].iter().any(shut) && !shut(&kept[stocked - 1]));
+    assert!(!kept.iter().any(no));
+
+    // The answer to a load still shows what was before it.
+    let stocks = &frames[stocked + 1..refused];
+    let more = |o: &Value| o["order"]["op"] == "reorder";
+    assert!(!stocks.iter().any(no) && given(stocks).iter().all(more));
+    // Not even what was ordered beside them: the panel stands, and somebody is
+    // in the gateway.
+    let vain = &frames[refused + 1..without];
+    for about in ["watch2-b3", "wall1-gate1"] {
+        let refused = |f: &Value| {
+            let why = f["script"]["order_refused"]["reason"].as_str();
+            why.is_some_and(|why| why.contains(about))
+        };
+        assert!(vain.iter().any(refused), "{about}");
+    }
+    for frames in [vain, &frames[without + 1..]] {
+        assert!(given(frames).is_empty(), "{:?}", given(frames));
+        assert!(!frames.iter().any(shut));
+    }
+    assert!(!frames[without + 1..].iter().any(no));
+}
+
 /// At a window's pace a slow script holds the clock and nothing else. What
 /// the player orders meanwhile comes after what the script orders.
 #[cfg(feature = "viewer")]
@@ -354,16 +586,17 @@ fn a_script_that_thinks_holds_the_clock_and_not_the_view() {
         held[0]["camera"]["target"],
         frames[last]["camera"]["target"]
     );
-    let says = |f: &Value, what: &str| {
-        let labels = f["labels"].as_array().unwrap();
-        labels
-            .iter()
-            .position(|l| l[0].as_str().unwrap().contains(what))
-    };
     // Both on the tick that the clock stood at.
     let end = frames.last().unwrap();
-    let row = |by: &str| says(end, &format!("← {by}")).unwrap_or_else(|| panic!("{by}"));
-    assert!(row("edited") < row("player"));
+    let labels = end["labels"].as_array().unwrap();
+    let row = |order: &str, by: &str| {
+        let is = |l: &Value| {
+            l[0].as_str()
+                .is_some_and(|l| l.contains(order) && l.contains(by))
+        };
+        (labels.iter().position(is)).unwrap_or_else(|| panic!("{order} {by}"))
+    };
+    assert!(row("· reorder", "← edited") < row("· duty", "← player"));
     let orders = &end["script"]["orders"];
     assert_eq!(orders[0]["tick"], held[0]["traffic"]["tick"]);
     let off = |f: &Value| {
@@ -585,6 +818,62 @@ fn a_save_brings_back_its_rule_and_plays_on_to_the_same_stock() {
     let script = &again[4]["script"];
     assert_eq!(script["running"]["name"], "keep_stocked");
     assert!(script["unfit"].is_null());
+}
+
+/// A wall with a breach and a shut gate, and a house half built, stand after
+/// a load in another process as they stood at the save. Undo takes back the
+/// same edits there, and the delivery ends as the one that was never saved.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_town_stands_in_another_process_as_it_was_saved() {
+    let cache = TempDir::new("town-save");
+    let drive = |lines: &[&str]| {
+        let viewer = Viewer::with(None, 10, |engine| {
+            engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
+        });
+        show(viewer, &lines.join("\n"))
+    };
+    let trace: Vec<_> = include_str!("traces/live-town-save.jsonl")
+        .lines()
+        .collect();
+    let save = trace.iter().position(|line| line.contains(r#""save""#));
+    let (before, after) = trace.split_at(save.unwrap());
+    let here = drive(&trace);
+    let load = r#"{"op":"control","control":"load","slot":"slot1"}"#;
+    let anew = drive(&[&[trace[0], load], &after[1..]].concat());
+    let never = drive(&[before, &after[1..]].concat());
+
+    let here = &here[before.len() + 1..];
+    let town = |f: &Value| {
+        let roads = &f["roads"];
+        let of = ["lines", "gates", "reaches", "undo_depth", "undone"];
+        // What is drawn of it: a breach is in no list.
+        (
+            of.map(|key| roads[key].clone()),
+            f["stats"]["triangles"].clone(),
+        )
+    };
+    for (n, f) in here.iter().enumerate() {
+        for (run, other) in [("anew", &anew[2 + n]), ("never", &never[before.len() + n])] {
+            assert!(f["editor_error"].is_null(), "{}", f["editor_error"]);
+            assert_eq!(town(f), town(other), "{run}: {}", after[1 + n]);
+            assert!(f["traffic"] == other["traffic"], "{run}: {}", after[1 + n]);
+        }
+    }
+    let stills: Vec<_> = here
+        .iter()
+        .filter(|f| f["png_base64"].is_string())
+        .collect();
+    let [saved, open, whole, end] = stills[..] else {
+        panic!("{} stills", stills.len());
+    };
+    let shut = |f: &Value| f["roads"]["gates"]["wall1-gate1"].as_bool();
+    assert_eq!([saved, open].map(shut), [Some(true), Some(false)]);
+    assert_eq!(whole["roads"]["undone"], "wall1-b4");
+    assert_ne!(town(whole).1, town(open).1, "the breach is seen");
+    let house = |f: &Value| f["traffic"]["supply"]["works"][0]["phase"].clone();
+    assert_eq!([saved, end].map(house), ["runs", "stands"]);
 }
 
 /// A new game starts on the rule of its revision. One that has changed since

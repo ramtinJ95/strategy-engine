@@ -11,7 +11,7 @@ impl Navigation {
             id.into(),
             Entrance {
                 #[cfg(feature = "viewer")]
-                role: crate::Role::of(crate::Archetype::House),
+                role: crate::Role::of(crate::kit::shape("house")),
                 side: Side::West,
                 disconnected: false,
                 approach: None,
@@ -132,6 +132,7 @@ fn two_pinned_roads_keep_ids_order_and_f64_bits() {
         revision: 0,
         scene: Vec::new(),
         land: None,
+        digest: None,
         races: Default::default(),
     };
     let nav = read(&db, &header).unwrap().unwrap();

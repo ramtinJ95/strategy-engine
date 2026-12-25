@@ -166,6 +166,10 @@ pub(crate) struct Roads {
     pub selected: Option<String>,
     pub hovered: Option<String>,
     pub gates: BTreeMap<String, bool>,
+    /// Every wall piece that somebody can pass where it broke, and where it
+    /// is. Asked when the layout changes.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub breached: BTreeMap<String, DVec2>,
     pub tool: Option<SiteTool>,
     /// Preview geometry is synchronous; access is unknown until checked.
     pub checking: bool,
@@ -241,7 +245,7 @@ pub(crate) struct Live {
     /// What the player ordered while a rule heard the news of a tick. It
     /// comes after what the rule orders.
     after_hearing: std::collections::VecDeque<Action>,
-    publish_road: bool,
+    pub(super) publish_road: bool,
     displayed_layout: u64,
     pub roads: Roads,
     pub entrances_changed: bool,
@@ -292,7 +296,11 @@ fn edit_name(edit: &Action) -> &'static str {
 
 impl super::saves::Retake for Live {
     fn over(cache: Cache) -> Self {
-        Self::new(cache)
+        let mut live = Self::new(cache);
+        live.roads.undo_depth = live.cache.worker.undos;
+        // What the package has may be another town than the saved one.
+        live.publish_road = true;
+        live
     }
     fn take(&mut self, action: Action) -> Result<(), String> {
         self.execute(action)?;
@@ -491,6 +499,13 @@ impl Live {
         let nav = self.cache.worker.navigation.as_deref();
         nav.into_iter()
             .flat_map(|nav| nav.gates().map(|(id, gate)| (id.as_str(), gate.center)))
+    }
+
+    /// Where a building or a piece of a wall stands, loaded or not.
+    pub fn stands_at(&self, id: &str) -> Option<DVec2> {
+        let nav = self.cache.worker.navigation.as_deref()?;
+        let piece = nav.passages.get(id).map(|site| site.center);
+        piece.or_else(|| Some(nav.paths.get(id)?.center))
     }
 
     pub fn snap(&self, at: DVec2) -> DVec2 {
@@ -1106,6 +1121,8 @@ impl Live {
                 .gates()
                 .map(|(id, gate)| (id.clone(), gate.gate_closed()))
                 .collect();
+            let breaches = nav.breaches().map(|(id, at)| (id.clone(), at));
+            self.roads.breached = breaches.collect();
         }
     }
 
@@ -1333,6 +1350,7 @@ impl Live {
             | Action::OrderWork { .. }
             | Action::CancelWork { .. }
             | Action::Strike { .. }
+            | Action::TakeLoad { .. }
             | Action::Group { .. }
             | Action::PutPerson { .. } => {
                 let undone = (matches!(action, Action::UndoLayout {}))
@@ -1358,7 +1376,7 @@ impl Live {
                 if self.cache.layout != layout {
                     self.refresh_layout();
                     self.publish_road = true;
-                    self.roads.undo_depth = self.cache.edits.len().min(super::LAYOUT_HISTORY);
+                    self.roads.undo_depth = self.cache.worker.undos;
                 }
             }
             Action::Restock { .. }
@@ -1716,7 +1734,7 @@ impl Live {
                 .as_ref()
                 .is_none_or(|edit| edit.stranded.is_empty())
         {
-            self.roads.undo_depth = self.cache.edits.len().min(super::LAYOUT_HISTORY);
+            self.roads.undo_depth = self.cache.worker.undos;
         }
     }
 }
@@ -1985,6 +2003,7 @@ impl Cache {
                         .get(&super::owner(self.side, p.xz()))
                         .map(|_| self)
                 },
+                |who| self.people.get(who).is_some_and(|p| p.hurt > 0),
                 frame,
                 camera,
                 self.window.bounds[0],

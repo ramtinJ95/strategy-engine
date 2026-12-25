@@ -94,7 +94,7 @@ pub enum Phase {
 }
 
 impl Phase {
-    #[cfg(feature = "viewer")]
+    #[cfg(any(feature = "viewer", feature = "luau-dispatch"))]
     pub fn name(&self) -> &'static str {
         match self {
             Self::Gathers => "gathers",
@@ -154,6 +154,15 @@ state!(Build {
 impl Build {
     pub fn open(&self) -> bool {
         !matches!(self.phase, Phase::Stands { .. } | Phase::Cancelled { .. })
+    }
+
+    /// The site it is about, which may not stand yet.
+    #[cfg(any(feature = "viewer", feature = "luau-dispatch"))]
+    pub fn on_site(&self) -> &str {
+        match &self.work {
+            Job::Repair { id, .. } | Job::Wall { id, .. } | Job::Building { id, .. } => id,
+            Job::FitOpening { wall, .. } => wall,
+        }
     }
 
     /// Whether its goods are in the work.
@@ -237,7 +246,7 @@ impl Traffic {
     pub(crate) fn came_for(&self, order: &str) -> bool {
         self.supply.as_ref().is_some_and(|board| {
             let b = board.works.iter().find(|b| b.id == order);
-            b.is_some_and(|b| b.requests.iter().any(|&r| board.requests[r].delivered > 0))
+            b.is_some_and(|b| board.came_for(b) > 0)
         })
     }
 
@@ -482,7 +491,7 @@ impl Traffic {
             if !self.agents[seat].off {
                 return Err("Take them off the job first".into());
             }
-            if let Some(why) = self.changes_job(seat) {
+            if let Some(why) = self.changes_job(seat).or_else(|| self.hands_full(seat)) {
                 return Err(why);
             }
             (self.head_for(seat, Some(place), spot, ways)).map_err(Denied::in_full)?;
@@ -647,6 +656,7 @@ impl Traffic {
         let on_it = |r: usize| b.requests.contains(&r);
         if (self.lanes.iter())
             .any(|l| !l.returning && l.delivery.as_ref().is_some_and(|d| on_it(d.request)))
+            || self.hauled_to(order)
         {
             return Err("Goods are on the way there · Cancel once they have come".into());
         }

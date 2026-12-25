@@ -12,8 +12,8 @@ use crate::{
     Session,
     regions::{Asker, Valley, Voice},
     scenario::read_regular,
-    script::{LIBRARY, MAX_SOURCE, News, Orders},
-    traffic::{Dispatcher, Job, Reason, group},
+    script::{Answered, LIBRARY, MAX_SOURCE, News, Orders},
+    traffic::{Denied, Dispatcher, Job, Reason, group},
 };
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
@@ -378,7 +378,8 @@ impl Draft {
     /// Tell the handler for this news, if there is one, and after it that of
     /// each voice whose news it is. The orders of each are tried
     /// in turn on a copy of the delivery and none is taken here. A group order
-    /// that somebody cannot follow is given to nobody and the script goes on;
+    /// that somebody cannot follow is given to nobody, work that no longer fits
+    /// in the tick is left for a later one, and the script goes on;
     /// any other refusal drops all that this voice ordered. An error is
     /// the script's own: it stopped, or ran over its budget. The `first` news
     /// of a tick starts that tick's budget, whether or not it wants to hear it.
@@ -388,18 +389,18 @@ impl Draft {
         valley: &Valley<'_>,
         news: &News,
         first: bool,
-    ) -> Result<Vec<Orders>, String> {
+    ) -> Result<Answered, String> {
         if first {
             self.news = full();
             self.speakers.iter_mut().for_each(|s| s.spent = 0);
         }
         if !self.hears(news) {
-            return Ok(Vec::new());
+            return Ok(Answered::default());
         }
         let handler = api::handler(news);
         let questions: Vec<_> = api::QUESTIONS.iter().map(|h| h.name).collect();
         let orders: Vec<_> = api::ORDERS.iter().map(|h| h.name).collect();
-        let mut all: Vec<Orders> = Vec::new();
+        let mut all = Answered::default();
         for voice in 0..self.speakers.len() {
             let speaker = &self.speakers[voice];
             let asker = Asker::new(valley, &speaker.voice);
@@ -413,8 +414,6 @@ impl Draft {
                 questions: &questions,
                 orders: &orders,
             };
-            let before = all.iter().rev().find_map(|o| o.after.as_ref());
-            let before = before.unwrap_or(&valley.traffic);
             let mut refusals = Vec::new();
             let mut copy = None;
             let mut given = Ok(Vec::new());
@@ -426,19 +425,38 @@ impl Draft {
                     return (question.run)(&asker, args);
                 };
                 let order = &api::ORDERS[order];
-                api::charge(left, (order.steps)(args))?;
+                let steps = (order.steps)(args);
+                if api::work_later(order, steps, *left) {
+                    if given.is_ok() && !refusals.iter().any(|why| why == api::WORK_LATER) {
+                        refusals.push(api::WORK_LATER.into());
+                    }
+                    return Ok(vm::Answer::Nil);
+                }
+                api::charge(left, steps)?;
                 let mut refused = Vec::new();
                 if let Ok(orders) = &mut given {
-                    let copy = copy.get_or_insert_with(|| before.clone());
+                    let copy = copy.get_or_insert_with(|| {
+                        (all.after.clone()).unwrap_or_else(|| valley.copy())
+                    });
                     let taken = (order.run)(args)
-                        .and_then(|order| asker.take(copy, &order).map(|no| (order, no)));
+                        .map_err(Denied::from)
+                        .and_then(|mut order| asker.take(copy, &mut order).map(|no| (order, no)));
                     match taken {
                         Ok((order, no)) if no.is_empty() => orders.push(order),
                         Ok((_, no)) => {
-                            refusals.push(group::refusal(&no));
-                            refused = no;
+                            let each = |say: &dyn Fn(Denied) -> String| -> Vec<_> {
+                                let no = no.iter().cloned();
+                                no.map(|(resident, why)| group::Refused {
+                                    resident,
+                                    why: say(why),
+                                })
+                                .collect()
+                            };
+                            refusals.push(group::refusal(&each(&Denied::in_full)));
+                            refused = each(&|why| asker.told(why));
                         }
-                        Err(why) => given = Err(why),
+                        // No script hears why, only the player.
+                        Err(why) => given = Err(why.in_full()),
                     }
                 }
                 Ok(if order.name == api::GROUP {
@@ -458,17 +476,19 @@ impl Draft {
                     _ => format!("{}: {why}{before}", speaker.name()),
                 });
             }
-            let (taken, after) = match given {
-                Ok(orders) => (orders, copy),
+            let taken = match given {
+                Ok(orders) => {
+                    all.after = copy.or(all.after);
+                    orders
+                }
                 Err(why) => {
                     refusals.push(why);
-                    (Vec::new(), None)
+                    Vec::new()
                 }
             };
-            all.push(Orders {
+            all.orders.push(Orders {
                 voice: speaker.voice.others().to_vec(),
                 taken,
-                after,
                 refused: refusals,
             });
             self.speakers[voice].spent += had - self.news.steps;

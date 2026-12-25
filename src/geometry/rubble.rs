@@ -867,6 +867,21 @@ impl Site {
         whole
     }
 
+    /// Whether it is the same building or piece, however broken it is: a gate
+    /// may be open or shut, and a building turned, moved or without a road.
+    pub(crate) fn built_as(&self, other: &Self) -> bool {
+        let bare = |site: &Self| {
+            let mut site = site.mended();
+            site.set_gate_closed(false);
+            site.disconnected = false;
+            if !site.defence() {
+                (site.center, site.turn) = (glam::DVec2::ZERO, 0.);
+            }
+            site
+        };
+        bare(self) == bare(other)
+    }
+
     /// Every part this site has when whole, and whether it still stands, but
     /// for those that would leave nothing: they are no part to a player.
     pub(crate) fn parts(&self) -> Vec<(Part, &'static str, bool)> {
@@ -1053,13 +1068,21 @@ impl Site {
         Some(Model::build("", self, 0., 0.).ground_blocks(|_| 0.))
     }
 
+    /// The first of these parts that its kit does not name.
+    pub(crate) fn unknown_part<'a>(&self, parts: &'a [String]) -> Option<&'a String> {
+        if parts.is_empty() {
+            return None;
+        }
+        let known = self.mended().standing_parts();
+        parts.iter().find(|n| !known.contains(&n.as_str()))
+    }
+
     /// Check the damage of a plan against the parts its kit names.
     pub(crate) fn validate_damage(&self) -> Result<(), String> {
         if self.broken.is_empty() {
             return Ok(());
         }
-        let parts = self.mended().standing_parts();
-        if let Some(name) = self.broken.iter().find(|n| !parts.contains(&n.as_str())) {
+        if let Some(name) = self.unknown_part(&self.broken) {
             return Err(format!("no part {name} to break"));
         }
         if !self.broken.is_sorted_by(|a, b| a < b) {
@@ -1087,6 +1110,12 @@ fn every_kit_drops_what_it_carried_and_leaves_the_way_its_rubble_says() {
                 let dropped = hit.break_part(part).unwrap();
                 hit.validate_damage().unwrap();
                 let lies = rubble(&Model::build("", &hit, 0., 0.));
+                #[cfg(feature = "viewer")]
+                assert_eq!(
+                    hit.breached(),
+                    !bars(&hit) && !hit.can_close(),
+                    "{id} {part}"
+                );
                 assert!(!lies.is_empty(), "{kit} {id}: {part} vanishes");
                 match (site.piece().unwrap(), part) {
                     // The arch needs both of its sides; the far side stands.
@@ -1119,8 +1148,7 @@ fn every_kit_drops_what_it_carried_and_leaves_the_way_its_rubble_says() {
 fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
     let kit = crate::kit::kit().unwrap();
     let known = super::building_parts();
-    let bodies = (crate::Archetype::ALL.into_iter())
-        .flat_map(|a| kit.variants(a, crate::Side::East).unwrap());
+    let bodies = crate::Archetype::all().flat_map(|a| kit.variants(a, crate::Side::East).unwrap());
     for (variant, site) in bodies {
         let name = variant.name;
         let up = site.standing_parts();
@@ -1341,8 +1369,7 @@ fn touches(pieces: &[Drawn]) -> Vec<Vec<(usize, u32)>> {
 #[test]
 fn nothing_of_a_building_hangs_in_the_air_once_a_part_broke() {
     let kit = crate::kit::kit().unwrap();
-    let bodies = (crate::Archetype::ALL.into_iter())
-        .flat_map(|a| kit.variants(a, crate::Side::East).unwrap());
+    let bodies = crate::Archetype::all().flat_map(|a| kit.variants(a, crate::Side::East).unwrap());
     let mut hanging = std::collections::BTreeSet::new();
     for (variant, site) in bodies {
         let whole = Model::build("", &site, 0., 0.);

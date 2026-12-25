@@ -29,14 +29,16 @@ mod build;
 mod crews;
 mod plots;
 pub(super) mod strike;
+mod town;
 mod undo;
 mod valley;
 mod ways;
 pub(in crate::regions) use build::stand;
 use plots::Plots;
+pub(in crate::regions) use town::{Stood, Town};
 pub(in crate::regions) use undo::Undo;
 pub(in crate::regions) use valley::Heard;
-pub(crate) use valley::{Asker, Doing, Known, Valley, Voice, Whereabouts};
+pub(crate) use valley::{Asker, Doing, Known, Tried, Valley, Voice, Whereabouts};
 
 const MAX_PARCEL: f64 = 6.;
 const ROAD_PAD: f64 = crate::MAX_BAKED_PARCEL * 0.5
@@ -84,6 +86,7 @@ pub(in crate::regions) enum Update {
     Held(Prepared),
     /// The delivery with one of them ordered to strike, or to stop.
     Strike(Prepared, crate::traffic::strike::Order),
+    TakeLoad(Prepared, crate::traffic::haul::Taking),
     /// The delivery with whoever had to go somewhere for what goes on in it.
     Moved(Prepared),
     /// The delivery with one order given to several people.
@@ -114,6 +117,7 @@ pub(in crate::regions) enum Update {
         prepared: Option<Prepared>,
         dirty: Vec<crate::regions::Key>,
         removed: Vec<String>,
+        rebuilt: Vec<String>,
         remaining: usize,
     },
     Site {
@@ -121,6 +125,8 @@ pub(in crate::regions) enum Update {
         prepared: Option<Prepared>,
         id: String,
         change: SiteChange,
+        /// Itself, if it no longer stands or was built anew.
+        rebuilt: Vec<String>,
         plot_reach: f32,
         /// Why the site's wheel runs without the race its kit cuts, if so.
         dry: Option<String>,
@@ -173,11 +179,6 @@ impl Update {
 }
 
 impl Map<'_> {
-    /// Look again for a script, with nothing left of an order that broke off.
-    fn afresh(&mut self) {
-        (self.cost, self.within, self.tried) = Default::default();
-    }
-
     /// The ground under the package now with its road beds dug: the same
     /// final ground the resident world judges edits against.
     fn dug(&mut self, header: &Header) -> Result<Option<Arc<crate::terrain::Field>>, String> {
@@ -343,20 +344,7 @@ impl Map<'_> {
             self.on_dug(header, &what, Footing::path(path))?;
         }
         let approach = foundation
-            .map(|base| match &path {
-                Some(path) => self.approach(base, path).map(Arc::new),
-                // The steps stand without a path at their foot.
-                None => {
-                    let (door, outside) = line;
-                    let walk = base.walk(door, (outside - door).normalize());
-                    Ok(Arc::new(crate::regions::navigation::Approach {
-                        landing: walk.len() - 1,
-                        walk: walk.into(),
-                        paint: Box::new([]),
-                        base,
-                    }))
-                }
-            })
+            .map(|base| self.approach(base, line, path.as_deref()).map(Arc::new))
             .transpose()?;
         let mut entry = crate::regions::navigation::Entrance::fitted(plan, path, key);
         entry.approach = approach;
@@ -802,6 +790,7 @@ pub(in crate::regions) fn prepare(
             | Action::PutPerson { .. }
             | Action::CancelWork { .. }
             | Action::Strike { .. }
+            | Action::TakeLoad { .. }
             | Action::Follow { .. }
             | Action::StandClear { .. }
     ) {
@@ -842,6 +831,7 @@ pub(in crate::regions) fn prepare(
             Given::Put(at) => Update::Put(prepared, at),
             Given::Cancelled => Update::Cancelled(prepared),
             Given::Strike(order) => Update::Strike(prepared, order),
+            Given::TakeLoad(taking) => Update::TakeLoad(prepared, taking),
             Given::Moved => Update::Moved(prepared),
         });
     }
@@ -862,21 +852,24 @@ pub(in crate::regions) fn prepare(
         if sim.revision != revision {
             return Err("stale physical read".into());
         }
-        let prepared = prepared.ok_or("Nobody carries goods now · Start work first")?;
+        let mut prepared = prepared.ok_or("Nobody carries goods now · Start work first")?;
+        let people = (prepared.hired.take()).expect("everyone here comes with an order");
         let asked = build::Asked {
             work,
             worker,
             takes,
             from,
         };
-        return build::order(&stage, asked, prepared, sim, store);
+        return build::order(&stage, asked, &people, prepared, sim, store)
+            .map(|(prepared, taken)| Update::Ordered(prepared, taken));
     }
     if let Action::PreviewRoadWidth { id, width } = action {
         let edit = Action::RoadWidth {
             id: id.clone(),
             width,
         };
-        let refusal = prepare_layout(&mut stage, edit, prepared, sim, store).err();
+        let refusal = prepare_layout(&mut stage, edit, prepared, sim, store);
+        let refusal = refusal.err().map(Denied::in_full);
         return Ok(Update::WidthPreview { id, width, refusal });
     }
     if let Action::PreviewRoad {
@@ -905,20 +898,22 @@ pub(in crate::regions) fn prepare(
                 width,
                 deck: deck.clone(),
             };
-            prepare_layout(&mut stage, stroke, prepared, sim, store).and_then(|result| {
-                let Update::Edit {
-                    report, navigation, ..
-                } = result
-                else {
-                    unreachable!()
-                };
-                crossing = navigation.carried(&id);
-                report
-                    .stranded
-                    .into_iter()
-                    .next()
-                    .map_or(Ok(()), |no| Err(no.error))
-            })
+            prepare_layout(&mut stage, stroke, prepared, sim, store)
+                .and_then(|result| {
+                    let Update::Edit {
+                        report, navigation, ..
+                    } = result
+                    else {
+                        unreachable!()
+                    };
+                    crossing = navigation.carried(&id);
+                    report
+                        .stranded
+                        .into_iter()
+                        .next()
+                        .map_or(Ok(()), |no| Err(no.error))
+                })
+                .map_err(Denied::in_full)
         };
         return Ok(Update::RoadPreview {
             points,
@@ -975,9 +970,9 @@ pub(in crate::regions) fn prepare(
     } else {
         action
     };
-    let result = prepare_layout(&mut stage, action, prepared, sim, store);
+    let mut result = prepare_layout(&mut stage, action, prepared, sim, store);
     if let Some(mut preview) = stage.preview {
-        preview.refusal = result.err();
+        preview.refusal = result.err().map(Denied::in_full);
         if preview.refusal.is_some() {
             preview.wings_removed.clear();
         }
@@ -990,9 +985,80 @@ pub(in crate::regions) fn prepare(
             _ => false,
         }
     {
+        if let Ok(Update::Site { rebuilt, .. }) = &mut result {
+            *rebuilt = store.rebuilt(&undo.plots)?;
+        }
         undo.record(store);
     }
-    result
+    result.map_err(Denied::in_full)
+}
+
+/// A road or a gate that a rule closed or opened on a copy of the delivery.
+/// Nothing of it is in the store until the session takes it.
+#[derive(Clone)]
+pub(in crate::regions) struct Closure {
+    pub navigation: Arc<Navigation>,
+    pub report: RoadClosure,
+    /// Regions that draw it differently now.
+    pub dirty: Vec<crate::regions::Key>,
+    /// What stands after it, and the edit's inverse.
+    plots: Plots,
+    undo: Undo,
+}
+
+impl Closure {
+    /// Put it in the store, as the player's own edit is.
+    pub(in crate::regions) fn publish(self, sim: &mut Simulation, store: &mut Store) {
+        self.lay(sim, store);
+        self.undo.record(store);
+    }
+
+    fn lay(&self, sim: &mut Simulation, store: &mut Store) {
+        store.swap_plots(&self.plots);
+        sim.pages.retain(|p| !self.dirty.contains(&p.key));
+    }
+}
+
+/// Why nothing comes of an edit that somebody is in the way of.
+fn cannot_edit(id: &str, no: &crate::closure::Stranded) -> Denied {
+    (no.error.clone()).within(|why| format!("cannot edit {id}: {why}"))
+}
+
+/// Close or open a road or a gate as the player would, and leave the store
+/// with what it had: whoever calls puts that back.
+fn closure(
+    stage: &mut Stage<'_>,
+    nav: &Arc<Navigation>,
+    action: &Action,
+    prepared: Prepared,
+    sim: &mut Simulation,
+    store: &mut Store,
+) -> Result<(Prepared, Closure), Denied> {
+    stage.mind_orders(Some(&prepared), sim, store);
+    let undo = Undo::capture(action, nav, store, stage.revision).expect("a closure has an inverse");
+    let update = prepare_layout(stage, action.clone(), Some(prepared), sim, store)?;
+    let Update::Edit {
+        navigation,
+        prepared: Some(prepared),
+        report,
+        dirty,
+        ..
+    } = update
+    else {
+        unreachable!("a closure under a delivery")
+    };
+    if let Some(no) = report.stranded.first() {
+        return Err(cannot_edit(&report.id, no));
+    }
+    let plots = vec![(report.id.clone(), store.plots.get(&report.id).cloned())];
+    let closure = Closure {
+        navigation,
+        report,
+        dirty,
+        plots,
+        undo,
+    };
+    Ok((prepared, closure))
 }
 
 /// Why an order to several people without any is refused.
@@ -1071,6 +1137,7 @@ enum Given {
     /// An order for work is over.
     Cancelled,
     Strike(crate::traffic::strike::Order),
+    TakeLoad(crate::traffic::haul::Taking),
     /// Whoever had to, by themselves.
     Moved,
 }
@@ -1086,7 +1153,7 @@ fn carrier_order(
         if t.agents[seat].fallen.is_some() {
             return Err(format!("{id} has fallen"));
         }
-        if let Some(why) = t.changes_job(seat) {
+        if let Some(why) = t.changes_job(seat).or_else(|| t.hands_full(seat)) {
             return Err(why);
         }
         Ok(seat)
@@ -1132,7 +1199,13 @@ fn carrier_order(
         {
             return Err("Take them off the job first".into());
         }
-        Action::Hire(hire) => Given::Employed(t.employ(hire, map)?),
+        Action::Hire(hire) => {
+            let full = t.seat(&hire.who.id).and_then(|seat| t.hands_full(seat));
+            if let Some(why) = full {
+                return Err(why.into());
+            }
+            Given::Employed(t.employ(hire, map)?)
+        }
         Action::Send { resident, to } => {
             let seat = seat(t, resident)?;
             let sent = t.send(seat, to.clone(), map)?;
@@ -1147,6 +1220,19 @@ fn carrier_order(
             t.leave_group(seat);
             t.stay_out(resident);
             Given::Strike(order)
+        }
+        Action::TakeLoad { resident, load } => {
+            let seat = seat(t, resident)?;
+            let taking = t.take_load(seat, load, map)?;
+            t.hold(seat);
+            t.leave_group(seat);
+            t.stay_out(resident);
+            Given::TakeLoad(taking)
+        }
+        Action::Follow { seat } if !t.agents[*seat].strikes() => {
+            t.lift(*seat, map);
+            map.cost.visits = 0;
+            Given::Moved
         }
         Action::Follow { seat } => {
             if !t.gives_up(*seat, map) {
@@ -1174,15 +1260,10 @@ fn carrier_order(
 pub(in crate::regions) fn hear(
     hearing: Hearing,
     sim: &mut Simulation,
-    store: &Store,
+    store: &mut Store,
     header: &Header,
 ) -> Result<Heard, String> {
-    let layout = hearing.asked.layout.clone();
-    let (nav, revision) = (&*layout, hearing.asked.revision);
-    super::Closed::keep(&mut sim.closed, &layout, revision);
-    let stage = Stage::new(nav, header, revision);
-    let map = stage.map(sim, store);
-    valley::hear(hearing, &stage, map)
+    valley::hear(hearing, sim, store, header)
 }
 
 /// How many buildings a streamed town has room for.
@@ -1255,7 +1336,7 @@ fn prepare_layout(
     prepared: Option<Prepared>,
     sim: &mut Simulation,
     store: &mut Store,
-) -> Result<Update, String> {
+) -> Result<Update, Denied> {
     let Stage {
         nav,
         header,
@@ -1274,7 +1355,7 @@ fn prepare_layout(
     let (id, previous, plot) = match &action {
         Action::GateClosure { id, action } => {
             let mut plan = (**(nav.passages.get(id).filter(|site| site.gate()))
-                .ok_or("unknown gate")?)
+                .ok_or_else(|| format!("unknown gate {id}"))?)
             .clone();
             let key = owner(sim.side, plan.center);
             plan.set_gate_closed(matches!(action, crate::ClosureAction::Close));
@@ -1295,7 +1376,7 @@ fn prepare_layout(
             if store.has_site(id).map_err(|e| e.to_string())?
                 || nav.roads().any(|(name, _)| name == id)
             {
-                return Err(format!("{id} is already in use"));
+                return Err(format!("{id} is already in use").into());
             }
             if nav.paths.len() >= MOST_BUILDINGS {
                 return Err("at most 16 streamed buildings".into());
@@ -1339,7 +1420,7 @@ fn prepare_layout(
                 if !plan.broken.is_empty()
                     && matches!(action, Action::MoveSite { .. } | Action::RefitSite(_))
                 {
-                    return Err(crate::regions::built_anew(id));
+                    return Err(crate::regions::built_anew(id).into());
                 }
                 if let Action::MoveSite {
                     center, door, turn, ..
@@ -1356,7 +1437,7 @@ fn prepare_layout(
                         } else {
                             "disconnected"
                         };
-                        return Err(format!("{id} is already {state}"));
+                        return Err(format!("{id} is already {state}").into());
                     }
                     plan.disconnected = !connected;
                 }
@@ -1389,7 +1470,7 @@ fn prepare_layout(
             p.wings_removed = wings_removed.clone();
         }
         if matches!(trial, Some(Trial::Traffic(t)) if t.site_in_use(&id)) {
-            return Err(format!("{id} is occupied by a delivery or production job"));
+            return Err(format!("{id} is occupied by a delivery or production job").into());
         }
         for p in [cover.min, cover.max] {
             check_point(sim.side, p)?;
@@ -1413,7 +1494,7 @@ fn prepare_layout(
     // wheel that runs on a race with no water to turn it, as built.
     if matches!(result, Ok(Update::Site { .. })) {
         match sim.stands_still(store, key, revision, &id) {
-            Err(e) => result = Err(e.to_string()),
+            Err(e) => result = Err(e.to_string().into()),
             Ok(still) => {
                 if let Ok(Update::Site { dry, change, .. }) = &mut result {
                     if let SiteChange::Refit {
@@ -1438,9 +1519,8 @@ fn prepare_layout(
         && report.stranded.is_empty()
     {
         dirty.push(key);
-        let plot = &store.plots[&id];
-        let whole = plot.site().is_some_and(|site| site.broken.is_empty());
-        if !report.closed && whole && plot.baked().is_some() {
+        let plan = store.plots[&id].site().expect("a gate");
+        if (store.as_baked(&id)).map_err(|e| e.to_string())?.as_ref() == Some(plan) {
             store.plots.remove(&id);
         }
     } else if stage.preview.is_some() || !matches!(result, Ok(Update::Site { .. })) {
@@ -1537,7 +1617,8 @@ impl RefitSite {
             site.size = size.into();
         }
         if let Some(role) = self.role {
-            fit_shell(site, role, seed)?;
+            // Before any footprint or loaded-path check.
+            crate::kit::kit()?.fit(site, role, site.asset_seed.unwrap_or(seed));
         }
         crate::validate_site(site)?;
         let resized = self.size.is_some() || self.role.is_some();
@@ -1551,23 +1632,6 @@ impl RefitSite {
         }
         Ok(removed)
     }
-}
-
-// Fit the river kit before any footprint or loaded-path check. The lantern
-// belongs to the loading store, not to the underlying plot.
-fn fit_shell(site: &mut crate::Site, role: crate::Role, seed: u32) -> Result<(), String> {
-    let kit = crate::kit::kit()?;
-    let seed = site.asset_seed.unwrap_or(seed);
-    let shape = role.entry().shape;
-    if shape == crate::Archetype::Store {
-        site.landmark = Some(crate::Landmark::Lantern);
-        kit.loading_store(site, seed);
-    } else {
-        site.landmark = None;
-        kit.roll(site, shape, seed);
-    }
-    site.role = Some(role).filter(|&role| role != crate::Role::of(shape));
-    Ok(())
 }
 
 impl Navigation {
@@ -1648,10 +1712,12 @@ impl Navigation {
         // A door named alone faces its side of the grid.
         let turn = turn.unwrap_or(if facing.is_none() { street } else { 0. });
         let door = facing.unwrap_or_else(|| front(turn, to));
-        let mut site = crate::Site::new(at.to_array(), [5., 5.], Some(door));
+        let kit = crate::kit::kit()?;
+        let size = kit.plot(role.entry().shape, door);
+        let mut site = crate::Site::new(at.to_array(), size, Some(door));
         site.turn = turn;
         site.door_angle = Some(90.);
-        fit_shell(&mut site, role, seed)?;
+        kit.fit(&mut site, role, seed);
         crate::validate_site(&site)?;
         Ok(site)
     }
@@ -1736,7 +1802,7 @@ fn migrate(
     prepared: &mut Option<Prepared>,
     report: &mut RoadClosure,
     nav: &Navigation,
-) -> Result<(), String> {
+) -> Result<(), Denied> {
     let navigation = map.nav;
     if let Some(Prepared {
         trial: Trial::Traffic(t),
@@ -1785,7 +1851,7 @@ fn prepare_edit(
     mut prepared: Option<Prepared>,
     sim: &mut Simulation,
     store: &Store,
-) -> Result<Update, String> {
+) -> Result<Update, Denied> {
     let Stage {
         nav,
         header,
@@ -1939,14 +2005,14 @@ fn prepare_edit(
             p.loaded = Some(loaded);
         }
         if let Some(error) = blocked {
-            return Err(error);
+            return Err(error.into());
         }
     }
     stage.keeps_orders(&mut map)?;
     migrate(&mut map, &mut prepared, &mut report, nav)?;
     if let Some(change) = site_change {
         if let Some(no) = report.stranded.first() {
-            return Err(format!("cannot edit {}: {}", report.id, no.error));
+            return Err(cannot_edit(&report.id, no));
         }
         let plot_reach = match &store.plots[&report.id] {
             Plot::Building { site, cover, .. } => {
@@ -1971,13 +2037,14 @@ fn prepare_edit(
             prepared,
             id: report.id,
             change,
+            rebuilt: Vec::new(),
             dry: None,
         });
     }
     if matches!(change, RoadChange::Width(_) | RoadChange::Pinned(_))
         && let Some(no) = report.stranded.first()
     {
-        return Err(format!("cannot edit {}: {}", report.id, no.error));
+        return Err(cannot_edit(&report.id, no));
     }
     let mut dirty = Vec::new();
     if matches!(change, RoadChange::Added | RoadChange::Width(_)) && report.stranded.is_empty() {

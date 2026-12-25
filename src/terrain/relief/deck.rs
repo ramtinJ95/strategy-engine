@@ -554,8 +554,24 @@ pub(crate) struct Deck {
     heights: Vec<f64>,
     /// The arches under a masonry deck, in order from `a`.
     pub arches: Vec<Opening>,
-    pub kit: usize,
+    pub kit: DeckKit,
 }
+
+/// A crossing kit by its place in the data. A save has it by name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DeckKit(usize);
+
+impl crate::state::Saved for DeckKit {
+    fn write(&self) -> Result<serde_json::Value, String> {
+        kits()[self.0].0.write()
+    }
+    fn read(from: serde_json::Value) -> Result<Self, String> {
+        kit(&String::read(from)?).map(Self)
+    }
+}
+
+crate::state::state!(Deck { kept: a, b, half, step, heights, arches, kit; });
+crate::state::state!(Opening { kept: from, width, spring, rise; });
 
 /// A bent standing under a deck over water: its station along the deck
 /// and, for each of its two posts, the post's footing on the plan and the
@@ -767,7 +783,7 @@ impl Deck {
     }
 
     pub(crate) fn kit(&self) -> &'static Kit {
-        &kits()[self.kit].1
+        &kits()[self.kit.0].1
     }
 
     /// Where lamps stand on the kerbs, `inset` along the deck from its ends:
@@ -1685,7 +1701,7 @@ fn span(
             step,
             heights,
             arches,
-            kit: index,
+            kit: DeckKit(index),
         });
         i = hi + 1;
     }
@@ -1769,7 +1785,7 @@ fn climb(
             step: run / n as f64,
             heights,
             arches: Vec::new(),
-            kit: index,
+            kit: DeckKit(index),
         });
         i = j.max((foot / STEP).ceil() as usize);
     }

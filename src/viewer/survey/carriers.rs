@@ -434,7 +434,7 @@ impl Survey {
     }
 
     /// What somebody strikes is called.
-    fn struck_name(&self, site: &str) -> String {
+    pub(super) fn struck_name(&self, site: &str) -> String {
         if self.is_barrier(site) {
             self.barrier_name(site)
         } else {
@@ -529,6 +529,29 @@ impl Survey {
         }
     }
 
+    /// Whom or what somebody strikes, and how far they are with it.
+    pub(super) fn strike_now(&self, seat: usize) -> Option<(&Target, String)> {
+        let t = self.live.cache.delivery()?;
+        let strike = t.agents.get(seat)?.strike.as_deref()?;
+        // Who looks out for somebody has only the kinds they were given.
+        let struck = strike.now().unwrap_or(&strike.target);
+        let target = self.target_name(struck);
+        let now = match t.closing(seat) {
+            Closing::Looks => format!("Looks out to strike {target}"),
+            Closing::Strikes => format!("Strikes {target}"),
+            Closing::Goes if !self.playback.playing() => {
+                format!("Goes to strike {target} · Press Play")
+            }
+            Closing::Goes => format!("Goes to strike {target}"),
+            Closing::Indoors => format!("Waits to strike {target} · They are indoors"),
+            Closing::Waits(Wait::Room) => format!("Waits for room to strike {target}"),
+            Closing::Waits(Wait::Way) => {
+                format!("Finds no way to strike {target} · Tries again")
+            }
+        };
+        Some((struck, now))
+    }
+
     /// What they are doing now.
     fn errand(&self, id: usize) -> Option<Vec<(&'static str, String)>> {
         let name = |id| self.carrier_name(id);
@@ -537,24 +560,23 @@ impl Survey {
         if let Some(fallen) = &r.agent.fallen {
             let mut facts = vec![("Now", "Fallen · Lies where they fell".into())];
             let load = fallen.load.as_ref();
-            facts.extend(load.map(|good| ("Load", format!("1 {good} lies beside them"))));
+            facts.extend(load.map(|good| {
+                let comes = t
+                    .awaited_by(id)
+                    .map(|who| format!(" · {} comes for it", self.person_name(who)));
+                let lies = match fallen.apart() {
+                    None => "lies beside them",
+                    Some(_) => "was set down on the way",
+                };
+                (
+                    "Load",
+                    format!("1 {good} {lies}{}", comes.unwrap_or_default()),
+                )
+            }));
             return Some(facts);
         }
         if let Some(strike) = r.agent.strike.as_deref() {
-            let target = self.target_name(strike.now().unwrap_or(&strike.target));
-            let now = match t.closing(id) {
-                Closing::Looks => format!("Looks out to strike {target}"),
-                Closing::Strikes => format!("Strikes {target}"),
-                Closing::Goes if !self.playback.playing() => {
-                    format!("Goes to strike {target} · Press Play")
-                }
-                Closing::Goes => format!("Goes to strike {target}"),
-                Closing::Indoors => format!("Waits to strike {target} · They are indoors"),
-                Closing::Waits(Wait::Room) => format!("Waits for room to strike {target}"),
-                Closing::Waits(Wait::Way) => {
-                    format!("Finds no way to strike {target} · Tries again")
-                }
-            };
+            let (_, now) = self.strike_now(id)?;
             let until = match strike.target {
                 Target::Person(_) => "Until they fall",
                 Target::Part { .. } => "Until it comes down",
@@ -562,6 +584,30 @@ impl Survey {
             };
             return Some(vec![("Now", now), ("Then", until.into())]);
         }
+        let for_whom = |to: &str| {
+            let work = t.builds().iter().find(|b| b.id == to);
+            work.map_or_else(|| self.site_name(to), |b| self.job_name(&b.work))
+        };
+        let still = (r.agent.walk.as_deref()).is_some_and(|w| w.phase == walk::Phase::Stands);
+        let hauls = t.hauls(id).map(|loss| {
+            let good = &loss.good;
+            match loss.goes_to() {
+                Some(to) => (
+                    format!("1 {good}"),
+                    format!("Brings it to {}", for_whom(to)),
+                ),
+                None if still => (
+                    "Nothing yet".into(),
+                    format!("Takes up 1 {good} once it can be brought somewhere"),
+                ),
+                None => ("Nothing yet".into(), format!("Goes to take up 1 {good}")),
+            }
+        });
+        let hauls = hauls.or_else(|| {
+            let good = &t.has_set_down(id)?.good;
+            let why = format!("Set 1 {good} down here · There is no way on with it");
+            Some(("Nothing".into(), why))
+        });
         let site = |id: &str| self.site_name(id);
         // Whoever is on no crew comes from nowhere in particular.
         let end = |id: Option<&str>| id.map_or("nowhere".into(), site);
@@ -588,7 +634,6 @@ impl Survey {
                 (None, Some(home)) => home.clone(),
                 (None, None) => end(r.from),
             };
-            let still = walk.phase == walk::Phase::Stands;
             let now = match walk.waits_for {
                 _ if walk.barred && still => format!("Stopped · No way to {to}"),
                 _ if walk.barred => format!("Steps aside · No way to {to}"),
@@ -602,6 +647,11 @@ impl Survey {
                 None => format!("Walks to {to}"),
             };
             let then = match (off, walk.waits_for) {
+                _ if !walk.barred
+                    && let Some((_, does)) = &hauls =>
+                {
+                    does.clone()
+                }
                 _ if walk.barred => "Goes on once a way opens".into(),
                 (_, Some(_)) => format!("Walks to {to}"),
                 _ if home.is_some() => "Stays at home, without work".into(),
@@ -614,7 +664,9 @@ impl Survey {
                 ("Then", then),
                 (
                     "Carries",
-                    if r.agent.kind.carries() {
+                    if let Some((load, _)) = hauls {
+                        load
+                    } else if r.agent.kind.carries() {
                         "Nothing".into()
                     } else {
                         "Nothing · Cannot carry".into()
@@ -753,6 +805,9 @@ impl Survey {
         let (off, crew) = builds.map_or((off, crew), |b| (b.resting, true));
         let agent = (self.live.cache.delivery()).and_then(|t| t.agents.get(id));
         let fallen = agent.is_some_and(|a| a.fallen.is_some());
+        // Whoever has a load to bring follows no order until it is there.
+        let full = (self.live.cache.delivery()).is_some_and(|t| t.hands_full(id).is_some());
+        let free = !fallen && !full;
         let strikes = agent.is_some_and(|a| a.strike.is_some());
         let can_strike = agent.is_some_and(|a| a.kind.strike().is_some());
         ui.horizontal(|ui| {
@@ -776,7 +831,7 @@ impl Survey {
                     "They bring back what they carry, and their work waits",
                 )
             };
-            if crew && !fallen && ui.button(label).on_hover_text(hint).clicked() {
+            if crew && free && ui.button(label).on_hover_text(hint).clicked() {
                 self.control(Control::Duty {
                     carrier: person.clone(),
                     on: off,
@@ -784,7 +839,7 @@ impl Survey {
             }
             let sending = self.sending() == Some(id) && !self.striking;
             if off
-                && !fallen
+                && free
                 && ui
                     .add(egui::Button::new("Send").selected(sending))
                     .on_hover_text("Then click a building or the ground · They wait there")
@@ -795,7 +850,7 @@ impl Survey {
             }
             let striking = self.sending() == Some(id) && self.striking;
             if off
-                && !fallen
+                && free
                 && can_strike
                 && ui
                     .add(egui::Button::new("Strike").selected(striking))
@@ -817,8 +872,26 @@ impl Survey {
                     target: None,
                 });
             }
+            let load = (self.live.cache.delivery())
+                .filter(|_| off && !fallen)
+                .and_then(|t| t.nearest_load(id));
+            if let Some((load, good, far)) = load
+                && ui
+                    .button(format!("Take up {good}"))
+                    .on_hover_text(format!(
+                        "It fell from {}, {far:.0} m from here · They bring it where it belongs",
+                        self.person_name(&load)
+                    ))
+                    .clicked()
+            {
+                self.stop_sending();
+                self.control(Control::TakeLoad {
+                    carrier: person.clone(),
+                    load,
+                });
+            }
             let listed = self.live.cache.person(&person);
-            if !fallen
+            if free
                 && let Ok(who) = &listed
                 && let Some(work) = self.work_menu(ui, who)
             {
@@ -827,6 +900,7 @@ impl Survey {
             }
             let lives = |p: Listed| p.home.is_some() || p.work.is_some();
             if !crew
+                && !full
                 && !listed.is_ok_and(lives)
                 && (ui.button("Remove"))
                     .on_hover_text("Take them off the ground again")

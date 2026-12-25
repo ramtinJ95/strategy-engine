@@ -7,7 +7,7 @@ use super::{
     Agent, Denied, Traffic,
     walk::{Claims, PAST, Phase, Place, Ways, holds},
 };
-use crate::{motion::End, people::PersonId, regions::Doing};
+use crate::{Kind, motion::End, people::PersonId, regions::Doing};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -126,6 +126,7 @@ pub enum Waits {
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Mustered {
     pub resident: PersonId,
+    pub kind: Kind,
     pub doing: Doing,
     /// Whether they are where they hold.
     pub holds: bool,
@@ -177,6 +178,9 @@ impl Traffic {
                 Some(seat) if self.agents[seat].fallen.is_some() => "They have fallen",
                 Some(seat) if self.agents[seat].moves.is_some() => {
                     "They finish a trip first, and then have other work"
+                }
+                Some(seat) if self.hands_full(seat).is_some() => {
+                    "They bring a load where it belongs first"
                 }
                 Some(seat) => {
                     seats.push(seat);
@@ -423,6 +427,7 @@ impl Traffic {
         }
         Some(Mustered {
             resident: a.person.clone()?,
+            kind: a.kind,
             doing: self.doing(seat).ok()?,
             holds: self.holds_there(seat),
             stopped: self.no_way_there(seat),

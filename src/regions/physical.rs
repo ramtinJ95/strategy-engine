@@ -25,9 +25,9 @@ pub use crossing::{CrossingStream, import_crossing};
 mod forecast;
 mod ground;
 pub use forecast::Forecast;
-pub(crate) use forecast::live::{Asker, Doing, Known, Valley, Voice, Whereabouts};
+pub(crate) use forecast::live::{Asker, Doing, Known, Tried, Valley, Voice, Whereabouts};
 pub(super) use forecast::live::{
-    Broken, Heard, RoadChange, SiteChange, Undo, Update, hear, prepare, stand,
+    Broken, Closure, Heard, RoadChange, SiteChange, Stood, Town, Undo, Update, hear, prepare, stand,
 };
 pub(super) use forecast::{Folk, Request, Walks, probe_props};
 #[cfg(test)]
@@ -382,8 +382,8 @@ impl Simulation {
             let ground = header.ground()?.map(Arc::new);
             sim.laid = Arc::new(Laid {
                 ground: ground.clone(),
-                legs: Vec::new(),
                 roads: header.roads.clone(),
+                ..Laid::default()
             });
             sim.ground = Some(ground);
         }

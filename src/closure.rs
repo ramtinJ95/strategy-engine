@@ -1,5 +1,9 @@
 //! A closure changes admission, not pavement, access paths or saved geometry.
-use crate::{Session, Snapshot, Trial, traffic::custody::Ticket, validate_id};
+use crate::{
+    Session, Snapshot, Trial,
+    traffic::{Denied, custody::Ticket},
+    validate_id,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +15,7 @@ pub enum ClosureAction {
 }
 
 /// One active leg; resident IDs retain their input order.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Carriers {
     pub lane: usize,
     pub returning: bool,
@@ -19,17 +23,19 @@ pub struct Carriers {
 }
 
 /// A failed preflight. There may be no resident yet on a future request.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Stranded {
     pub lane: Option<usize>,
     pub request: Option<usize>,
     pub returning: bool,
-    pub error: String,
+    #[serde(serialize_with = "Denied::reply")]
+    #[schemars(with = "String")]
+    pub(crate) error: Denied,
     pub tickets: Vec<Ticket>,
 }
 
 /// A nonempty stranded list means nothing was committed, including closed.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 #[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"type":"string","enum":["road","road_closure","gate_closure"]}}}]))]
 pub struct RoadClosure {
     pub id: String,
@@ -88,7 +94,7 @@ impl Session {
             .sites
             .get(&id)
             .filter(|s| s.gate())
-            .ok_or("unknown gate")?;
+            .ok_or_else(|| format!("unknown gate {id}"))?;
         let mut reply = RoadClosure::gate(self.trial.as_ref(), id, action, gate)?;
         let mut world = self.world.clone();
         let mut plan = gate.plan.clone();

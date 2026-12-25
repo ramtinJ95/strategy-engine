@@ -14,6 +14,7 @@ pub use distance::{CellDistance, SurfaceDistance};
 pub(crate) mod employ;
 mod fingerprint;
 pub mod group;
+pub mod haul;
 pub mod impact;
 mod loose;
 mod migration;
@@ -30,8 +31,8 @@ pub mod walk;
 pub(crate) use denied::Denied;
 pub(crate) use supply::needs;
 pub use supply::{
-    Amount, Batch, Crew, Demand, Need, Process, Schedule, Station, Stock, Supply, SupplyPlan,
-    SupplyTotals, Use,
+    Amount, Batch, Crew, Demand, Need, Process, Schedule, Serves, Station, Stock, Supply,
+    SupplyPlan, SupplyTotals, Use,
 };
 pub(crate) use supply::{Bound, Dispatcher, Job, MAX_BINS, Reason, Refusal, SupplyMap, Tryout};
 mod work;
@@ -1252,7 +1253,7 @@ impl Traffic {
                 held: false,
                 yield_to: None,
                 yield_walker: None,
-                carrying: false,
+                carrying: self.in_hand(agent).is_some(),
                 from: None,
                 to: None,
                 agent,
@@ -1285,7 +1286,7 @@ impl Traffic {
             held: !idle && lane.held,
             yield_to: if idle { None } else { lane.yield_to },
             yield_walker: if idle { None } else { lane.yield_walker },
-            carrying: lane.carrying(agent),
+            carrying: self.in_hand(agent).is_some(),
             agent,
             order: agent.task.as_ref().map(|t| &flow.orders[t.order]),
         })
@@ -1417,17 +1418,19 @@ impl Traffic {
     }
 
     pub(crate) fn site_in_use(&self, id: &str) -> bool {
-        self.lanes.iter().any(|lane| {
-            (lane.flow.from == id || lane.flow.to == id)
-                && (lane.active > lane.arrived
-                    || lane.delivery.is_some()
-                    || lane.needs_turn() && lane.active != 0)
-        }) || self.supply.as_ref().is_some_and(|board| {
-            board
-                .production
-                .iter()
-                .any(|job| job.process.site == id && job.batch.is_some())
-        })
+        self.hauled_to(id)
+            || self.lanes.iter().any(|lane| {
+                (lane.flow.from == id || lane.flow.to == id)
+                    && (lane.active > lane.arrived
+                        || lane.delivery.is_some()
+                        || lane.needs_turn() && lane.active != 0)
+            })
+            || self.supply.as_ref().is_some_and(|board| {
+                board
+                    .production
+                    .iter()
+                    .any(|job| job.process.site == id && job.batch.is_some())
+            })
     }
 
     pub(super) fn destination_occupied(&self, id: &str) -> bool {
@@ -1585,6 +1588,7 @@ impl Traffic {
                     TrafficStatus::Stalled
                 };
             }
+            self.haul();
             self.build();
             self.custody
                 .as_mut()
@@ -1708,12 +1712,13 @@ impl Traffic {
         camera: crate::Camera,
         floor: f32,
     ) {
-        self.poses_on(|_| Some(world), output, camera, floor);
+        self.poses_on(|_| Some(world), |_| false, output, camera, floor);
     }
 
     pub(crate) fn poses_on<'a, G: crate::motion::Footing + 'a>(
         &self,
         footing: impl Fn(DVec3) -> Option<&'a G>,
+        hurt: impl Fn(&PersonId) -> bool,
         output: &mut Frame,
         camera: crate::Camera,
         floor: f32,
@@ -1721,13 +1726,14 @@ impl Traffic {
         let visible = camera.reaching_view(floor, output.shadow_direction());
         for (id, i, a) in self.members() {
             if let Some(fallen) = &a.fallen {
+                let under = |at: DVec3| at - DVec3::Y * (HEIGHT * 0.5);
                 if visible(fallen.at, 0.) {
-                    let under = fallen.at - DVec3::Y * (HEIGHT * 0.5);
-                    output.push_fallen(a.kind, fallen.look, under, fallen.facing);
-                    if let Some(good) = &fallen.load {
-                        let side = DVec3::new(-fallen.facing.z, 0., fallen.facing.x) * DROPPED;
-                        output.push_dropped(under + side, fallen.facing, Load::for_good(good));
-                    }
+                    output.push_fallen(a.kind, fallen.look, under(fallen.at), fallen.facing);
+                }
+                let by = fallen.apart().unwrap_or(fallen.at);
+                if let Some(good) = fallen.load.as_ref().filter(|_| visible(by, 0.)) {
+                    let side = DVec3::new(-fallen.facing.z, 0., fallen.facing.x) * DROPPED;
+                    output.push_dropped(under(by) + side, fallen.facing, Load::for_good(good));
                 }
                 continue;
             }
@@ -1735,14 +1741,9 @@ impl Traffic {
             let Some(stand) = self.stands(a, i) else {
                 continue;
             };
-            let lane = a.lane.map(|lane| &self.lanes[lane]);
-            let load = match lane.filter(|lane| lane.carrying(a)) {
-                None => Load::EMPTY,
-                Some(lane) => lane.delivery.as_ref().map_or(Load::UNKNOWN, |delivery| {
-                    let board = self.supply.as_ref().expect("delivery without supply");
-                    Load::for_good(&board.requests[delivery.request].demand.good)
-                }),
-            };
+            let load = self.in_hand(a).map_or(Load::EMPTY, |load| {
+                load.good().map_or(Load::UNKNOWN, Load::for_good)
+            });
             let p = stand.at;
             let mut held = load;
             if let Some(cart) = &stand.cart {
@@ -1769,11 +1770,12 @@ impl Traffic {
             let Some(ground) = footing(p) else { continue };
             let (leg, next) = match a.alone() {
                 Some(walk) => (&*walk.way.leg, walk.next),
-                None => (lane.expect("a crew").leg_for(a), a.next),
+                None => (self.lanes[a.lane.expect("a crew")].leg_for(a), a.next),
             };
             let pose = stand.pose(leg, ground, next);
             let body = Walker::pose(a.kind, a.look(id), p, BODY, stand.facing, pose);
-            output.push(body, a.kind, held);
+            let hurt = a.person.as_ref().is_some_and(&hurt);
+            output.push(if hurt { body.hurt() } else { body }, a.kind, held);
         }
     }
 }

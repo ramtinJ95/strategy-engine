@@ -427,6 +427,11 @@ fn pack_foot(forward: f64, lateral: f64, y: f64) -> u32 {
 }
 
 impl Walker {
+    pub(crate) fn hurt(mut self) -> Self {
+        self.outfit = crate::kit::villagers::bandaged(self.outfit);
+        self
+    }
+
     pub(crate) fn pose(
         kind: Kind,
         id: usize,
@@ -2659,7 +2664,7 @@ mod tests {
         // A workshop's solids are instanced, so only its flues count here.
         let mut bakery = World::default();
         let kit = crate::kit::kit().unwrap();
-        let kinds = kit.variants(crate::Archetype::Bakery, crate::Side::East);
+        let kinds = kit.variants(crate::kit::shape("bakery"), crate::Side::East);
         let (_, site) = kinds.unwrap().swap_remove(0);
         bakery.place("bakery".into(), site).unwrap();
         let mut sites: Vec<_> = (bakery.sites.iter())

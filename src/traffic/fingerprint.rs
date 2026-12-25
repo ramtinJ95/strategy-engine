@@ -142,6 +142,7 @@ impl Canonical for &Strike {
         target.feed(out);
         // Only of those who strike at sight.
         prey.who.iter().for_each(|who| who.feed(out));
+        prey.last.into_iter().flatten().for_each(|n| n.feed(out));
         prey.chase
             .then_some(true)
             .iter()
@@ -428,10 +429,18 @@ impl Traffic {
         let mut deliveries = Section::new("custody");
         custody.feed(&mut deliveries);
         for loss in self.losses() {
-            "lost.v1".feed(&mut deliveries);
+            "lost.v2".feed(&mut deliveries);
             loss.tick.feed(&mut deliveries);
             loss.ticket.feed(&mut deliveries);
+            loss.good.feed(&mut deliveries);
+            loss.by.feed(&mut deliveries);
+            let bound = loss.bound.as_ref();
+            (bound.map(|b| [b.from.clone(), b.to.clone()])).feed(&mut deliveries);
             loss.at.feed(&mut deliveries);
+            loss.now.feed(&mut deliveries);
+            if loss.look != 0 {
+                loss.look.feed(&mut deliveries);
+            }
         }
         // Only where the walkers are somebody.
         let staffed = agents.iter().any(|a| a.person.is_some());

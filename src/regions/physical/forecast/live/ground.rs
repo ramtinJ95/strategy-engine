@@ -10,6 +10,8 @@ use crate::{
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
 
+const PATH_WIDTH: f64 = 2. * routes::PATH_RADIUS;
+
 impl Navigation {
     /// Preserve a clear aim at full precision. Only nudge out of an
     /// obstruction, in half-metre steps within the pointer's footprint.
@@ -169,22 +171,50 @@ impl Map<'_> {
         Err("door needs too many steps".into())
     }
 
+    /// The way from a door on a foundation, `line` through it, by its steps
+    /// and its path if that can be laid here.
     pub(super) fn approach(
         &mut self,
         base: Foundation,
-        path: &[DVec2],
+        line: (DVec2, DVec2),
+        path: Option<&[DVec2]>,
     ) -> Result<Approach, String> {
-        let width = 2. * routes::PATH_RADIUS;
-        for pair in path.windows(2) {
-            if (&mut *self).wet(pair[0], pair[1], DVec2::splat(width))? {
+        for pair in path.unwrap_or_default().windows(2) {
+            if (&mut *self).wet(pair[0], pair[1], DVec2::splat(PATH_WIDTH))? {
                 return Err("path would cross water".into());
             }
         }
+        let made = self.steps(base, line, path)?;
+        if (made.walk[made.landing..].windows(2))
+            .any(|p| (p[1].y - p[0].y).abs() > MAX_GRADE * p[0].xz().distance(p[1].xz()) + 1e-8)
+        {
+            return Err("path to the road is too steep".into());
+        }
+        Ok(made)
+    }
+
+    /// The same way where it is laid already.
+    pub(super) fn steps(
+        &mut self,
+        base: Foundation,
+        (door, outside): (DVec2, DVec2),
+        path: Option<&[DVec2]>,
+    ) -> Result<Approach, String> {
+        // The steps stand without a path at their foot.
+        let Some(path) = path else {
+            let walk = base.walk(door, (outside - door).normalize());
+            return Ok(Approach {
+                landing: walk.len() - 1,
+                walk: walk.into(),
+                paint: Box::new([]),
+                base,
+            });
+        };
         let mut paint = Vec::new();
         let mut missing = None;
         let result = crate::terrain::paint_ribbon(
             path,
-            width,
+            PATH_WIDTH,
             None, // A door approach is routed around every deck.
             |nw| {
                 let mut points = [DVec3::ZERO; 4];
@@ -220,12 +250,6 @@ impl Map<'_> {
                 .skip_while(|p| p.distance(toe) <= crate::network::EPS),
         );
         let ground = self.surface_line(&ground)?;
-        if ground
-            .windows(2)
-            .any(|p| (p[1].y - p[0].y).abs() > MAX_GRADE * p[0].xz().distance(p[1].xz()) + 1e-8)
-        {
-            return Err("path to the road is too steep".into());
-        }
         walk.extend_from_slice(&ground[1..]);
         Ok(Approach {
             base,

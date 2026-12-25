@@ -3,7 +3,9 @@
 //! every so many ticks while they do. What a blow does to the condition of
 //! its target is for the valley to say, which has the land and the register.
 use super::{
-    Agent, SPEED, State, Traffic, TrafficStatus, custody, priority,
+    Agent, SPEED, State, Traffic, TrafficStatus,
+    haul::{Bound, Known, Loss, Now},
+    priority,
     stand::Stand,
     walk::{Phase, Ways},
 };
@@ -45,6 +47,10 @@ pub struct Prey {
     /// The walk they are on is after one of them. It ends when they lose
     /// them, as one that they were sent on before does not.
     pub(super) chase: bool,
+    /// Where they last saw them. Whoever loses them goes on to there, and one
+    /// that is lost and has no such place is to stop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) last: Option<[f64; 2]>,
 }
 
 impl Prey {
@@ -56,6 +62,11 @@ impl Prey {
     fn lost(&self) -> bool {
         self.who.is_none() && self.chase
     }
+
+    /// Nor is there a place to look for them.
+    fn stops(&self) -> bool {
+        self.lost() && self.last.is_none()
+    }
 }
 
 /// An order to strike, for as long as it stands.
@@ -65,7 +76,7 @@ pub struct Strike {
     pub target: Target,
     /// Whom they go for of the kinds they strike.
     #[serde(skip_serializing_if = "Prey::none")]
-    pub(super) prey: Prey,
+    pub(crate) prey: Prey,
     /// None for a person, who is where they are.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) hit: Option<Hit>,
@@ -79,7 +90,9 @@ pub struct Strike {
 }
 
 /// Why somebody who strikes has no place in reach of their target.
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, JsonSchema, Ord, PartialEq, PartialOrd, Serialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Wait {
     /// Others stand or walk wherever there is one.
@@ -88,8 +101,9 @@ pub enum Wait {
     Way,
 }
 
-/// How far along somebody is who strikes.
+/// How far along somebody is who strikes, the furthest first.
 #[cfg(feature = "viewer")]
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Closing {
     Strikes,
     /// They see nobody of the kinds they are to strike.
@@ -109,22 +123,12 @@ pub struct Fallen {
     pub(super) facing: DVec3,
     /// What their clothes are picked by.
     pub(super) look: usize,
-    /// The good they carried, which lies beside them. Nobody can take it up
-    /// yet.
+    /// The good they carried, which lies beside them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load: Option<String>,
-}
-
-/// A load on its way that ended where its carrier fell.
-#[cfg_attr(test, derive(PartialEq))]
-#[derive(Clone, Debug, JsonSchema, Serialize)]
-pub struct Loss {
-    pub tick: u64,
-    pub ticket: custody::Ticket,
-    pub good: String,
-    #[schemars(with = "[f64; 3]")]
-    pub at: DVec3,
-    pub by: Option<PersonId>,
+    /// What the next delivery has to know of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) known: Option<Known>,
 }
 
 /// A blow on its way to its target, by the seat of whoever strikes.
@@ -148,9 +152,8 @@ pub(super) struct Strikes {
 
 state!(plain Wait, Fallen);
 state!(Hit { kept: at, takes; });
-state!(Prey { kept: who, chase; });
+state!(Prey { kept: who, chase, last = None; });
 state!(Strike { kept: target, prey = Prey::default(), hit, look, lost, waits; });
-state!(Loss { kept: tick, ticket, good, at, by; });
 state!(Strikes { kept: sought; passing: swings, seeks; });
 
 /// Whether somebody never struck.
@@ -181,6 +184,11 @@ impl Agent {
     pub(crate) fn strikes(&self) -> bool {
         self.strike.is_some()
     }
+
+    #[cfg(feature = "viewer")]
+    pub(crate) fn strikes_at(&self) -> Option<&Target> {
+        self.strike.as_ref()?.now()
+    }
 }
 
 impl Fallen {
@@ -205,30 +213,49 @@ impl Traffic {
         }
     }
 
-    /// Somebody who strikes at sight looked, and saw these. They keep to
-    /// whom they go for while they see them, and else take the nearest.
+    /// Somebody who strikes at sight looked, and saw these, also whoever lies
+    /// there. They keep to whom they go for while they see them on their feet,
+    /// and else take the nearest.
     pub(crate) fn sees(&mut self, by: &PersonId, seen: &[(PersonId, [f64; 2])]) {
         let Some((id, from)) = (self.seat(by)).and_then(|id| Some((id, self.agents[id].at()?)))
         else {
             return;
         };
-        let kinds = self.agents[id].seeks();
-        let there = |who: &PersonId| {
-            let a = &self.agents[self.seat(who)?];
-            (a.at().is_some() && kinds.contains(&a.kind)).then_some(())
+        let Some(strike) = &self.agents[id].strike else {
+            return;
         };
-        let seen = seen.iter().filter(|(who, _)| there(who).is_some());
+        let kinds = self.agents[id].seeks();
+        let stands = |who: &PersonId| {
+            (self.seat(who).map(|seat| &self.agents[seat]))
+                .is_some_and(|a| a.at().is_some() && kinds.contains(&a.kind))
+        };
+        let up = || seen.iter().filter(|(who, _)| stands(who));
+        let is = |who: &PersonId| matches!(&strike.prey.who, Some(Target::Person(p)) if p == who);
         let far = |at: &[f64; 2]| from.xz().distance_squared(DVec2::from(*at));
-        let nearest = seen.clone().min_by(|a, b| far(&a.1).total_cmp(&far(&b.1)));
-        let nearest = nearest.map(|(who, _)| Target::Person(who.clone()));
-        let mut seen = seen.map(|(who, _)| Target::Person(who.clone()));
+        let kept = up().find(|(who, _)| is(who));
+        let nearest = || up().min_by(|a, b| far(&a.1).total_cmp(&far(&b.1)));
+        let (who, at) = kept.or_else(nearest).cloned().unzip();
+        // Nobody walks on after one whom they see lie there.
+        let lies = kept.is_none() && seen.iter().any(|(who, _)| is(who));
+        let last = at.or(strike.prey.last.filter(|_| strike.prey.chase && !lies));
+        let turns = kept.is_none() && (who.is_some() || strike.prey.who.is_some());
         let tick = self.tick;
-        let keeps = (self.agents[id].strike.as_ref())
-            .and_then(|s| s.prey.who.as_ref())
-            .is_some_and(|prey| seen.any(|who| who == *prey));
-        if let Some(strike) = self.agents[id].strike.as_mut().filter(|_| !keeps) {
-            (strike.prey.who, strike.look) = (nearest, tick);
+        let strike = self.agents[id].strike.as_mut().expect("some");
+        strike.prey.last = last;
+        if turns {
+            (strike.prey.who, strike.look) = (who.map(Target::Person), tick);
             (strike.lost, strike.waits) = (0, None);
+        }
+    }
+
+    /// Whom somebody went for is no longer in the valley, so nothing names
+    /// them. They go on to where they saw them, as after any other.
+    pub(super) fn vanish(&mut self, who: &PersonId) {
+        let is = |prey: &mut Target| matches!(prey, Target::Person(p) if p == who);
+        for strike in self.agents.iter_mut().filter_map(|a| a.strike.as_mut()) {
+            if strike.prey.who.take_if(is).is_some() {
+                strike.look = self.tick;
+            }
         }
     }
 
@@ -268,6 +295,14 @@ impl Traffic {
         !a.under_way() && a.at().is_some_and(|p| p.distance(at) <= reach)
     }
 
+    /// Whether nobody and nothing keeps them busy: no work, no load to bring
+    /// and no order to strike.
+    pub(crate) fn at_ease(&self, seat: usize) -> bool {
+        let a = &self.agents[seat];
+        let load = self.in_hand(a).is_some() || self.hauls(seat).is_some();
+        a.off && !a.strikes() && !self.builds_now(a) && !load
+    }
+
     /// From now on they strike this.
     pub(crate) fn strike(&mut self, id: usize, target: Target, hit: Option<Hit>) {
         self.agents[id].strike = Some(Box::new(Strike {
@@ -286,13 +321,11 @@ impl Traffic {
         self.agents[id].strike.take().is_some()
     }
 
-    /// Nobody strikes such a target any more.
+    /// Nobody strikes such a target any more. That a person fell whom they go
+    /// for at sight they know only once they see it.
     pub(crate) fn hold_all(&mut self, gone: impl Fn(&Target) -> bool) {
         for a in &mut self.agents {
             a.strike.take_if(|s| gone(&s.target));
-            if let Some(strike) = &mut a.strike {
-                strike.prey.who.take_if(|prey| gone(prey));
-            }
         }
     }
 
@@ -390,7 +423,20 @@ impl Traffic {
                 continue;
             };
             if strike.prey.lost() {
-                stops = stops.or(Some(id));
+                let due = self.tick >= strike.look;
+                if let Some(last) = strike.prey.last {
+                    let goal = (a.walk.as_ref()).filter(|w| a.under_way() && !w.barred);
+                    let stop = goal.and_then(|w| w.last_goal().spot());
+                    if stop.is_some_and(|p| p.distance(last.into()) <= kind.reach) {
+                        self.sought(id, true, None);
+                    } else if due {
+                        seeks = seeks
+                            .min(Some((strike.look, id)))
+                            .or(Some((strike.look, id)));
+                    }
+                } else if due {
+                    stops = stops.or(Some(id));
+                }
                 continue;
             }
             // Whoever is indoors is out of reach until they come out.
@@ -428,6 +474,11 @@ impl Traffic {
         self.strikes = found;
     }
 
+    /// Somebody else needs a way before whoever strikes.
+    pub(super) fn asks_for_way(&mut self, seat: Option<usize>) {
+        self.strikes.seeks = seat;
+    }
+
     /// Whether the valley has to look at this tick before the next one.
     pub(super) fn struck(&self) -> bool {
         !self.strikes.swings.is_empty() || self.strikes.seeks.is_some()
@@ -442,23 +493,24 @@ impl Traffic {
     pub(crate) fn seeks(&mut self) -> Option<usize> {
         let who = self.strikes.seeks.take()?;
         let strike = self.agents[who].strike.as_ref();
-        if strike.is_none_or(|s| !s.prey.lost()) {
+        if strike.is_none_or(|s| !s.prey.stops()) {
             self.strikes.sought = self.tick;
         }
         Some(who)
     }
 
-    /// Whoever lost whom they walked after stops where they are. Whether that
-    /// was all they had to do.
+    /// Whoever lost whom they walked after and has nowhere to look for them
+    /// stops where they are, or at the first place on from there with room to
+    /// stand. Whether that was all they had to do.
     pub(crate) fn gives_up(&mut self, id: usize, ways: &mut impl Ways) -> bool {
-        let strike = self.agents[id].strike.as_mut();
-        let Some(strike) = strike.filter(|s| s.prey.lost()) else {
+        let strike = self.agents[id].strike.as_ref();
+        if strike.is_none_or(|s| !s.prey.stops()) {
             return false;
-        };
-        strike.prey.chase = false;
-        if self.agents[id].under_way() {
-            self.stop_here(id, ways);
         }
+        let stops = !self.agents[id].under_way() || self.stop_here(id, ways);
+        let strike = self.agents[id].strike.as_mut().expect("some");
+        strike.prey.chase = !stops;
+        strike.look = self.tick + PAUSE;
         true
     }
 
@@ -467,6 +519,11 @@ impl Traffic {
     pub(crate) fn sought(&mut self, id: usize, goes: bool, waits: Option<Wait>) {
         let tick = self.tick;
         if let Some(strike) = &mut self.agents[id].strike {
+            // Who goes to where they saw them last has done with them.
+            if strike.prey.lost() {
+                (strike.prey.last, strike.prey.chase, strike.look) = (None, !goes, tick);
+                return;
+            }
             strike.prey.chase |= goes && matches!(strike.target, Target::Kinds(_));
             (strike.waits, strike.lost) = match waits {
                 Some(Wait::Way) => (waits, strike.lost + 1),
@@ -478,6 +535,26 @@ impl Traffic {
                     0 => RETRY[0],
                     n => (RETRY[0] << (n - 1).min(8)).min(RETRY[1]),
                 };
+        }
+    }
+
+    /// The land changed for somebody who found no way to their target. If it
+    /// let them go on `again` into reach they have one, else they look for
+    /// one now, unless they are still stopped.
+    pub(super) fn opened(&mut self, id: usize, again: bool) {
+        let a = &self.agents[id];
+        let Some(strike) = (a.strike.as_deref()).filter(|s| s.waits == Some(Wait::Way)) else {
+            return;
+        };
+        if a.walk.as_ref().is_some_and(|w| w.barred) {
+            return;
+        }
+        let at = self.aim(strike).filter(|_| again);
+        if at.is_some_and(|at| self.closes_in(id, strike, at)) {
+            self.sought(id, true, None);
+        } else {
+            let look = self.tick;
+            self.agents[id].strike.as_mut().expect("some").look = look;
         }
     }
 
@@ -493,12 +570,14 @@ impl Traffic {
             let crew = |a: &Agent| a.lane == Some(lane);
             self.agents.iter().position(crew).expect("their crew")
         });
+        let (load, known) = self.let_fall(id, at).unzip();
         let a = &mut self.agents[id];
         a.fallen = Some(Box::new(Fallen {
             at,
             facing,
             look: a.look(id),
-            load: None,
+            load,
+            known: known.flatten(),
         }));
         (a.off, a.strike, a.walk, a.moves) = (true, None, None, None);
         if let Some(person) = a.person.clone() {
@@ -524,16 +603,30 @@ impl Traffic {
             let mut rerouted = false;
             if laden {
                 let request = lane.delivery.as_ref().expect("a load").request;
-                let good = board.requests[request].demand.good.clone();
+                let demand = &board.requests[request].demand;
+                let good = demand.good.clone();
+                let bound = Some(Bound {
+                    from: demand.from.clone(),
+                    to: demand.to.clone(),
+                });
                 let ticket = (self.custody.as_mut().expect("supply trial")).lose(self.tick, id);
-                board.lose(request);
-                a.fallen.as_mut().expect("they fell").load = Some(good.clone());
+                board.lose(Some(request));
+                let fallen = a.fallen.as_mut().expect("they fell");
+                fallen.load = Some(good.clone());
+                fallen.known = a.person.clone().map(|load| Known {
+                    load,
+                    bound: bound.clone(),
+                    at: None,
+                });
                 board.lost.push(Loss {
                     tick: self.tick,
-                    ticket,
+                    ticket: Some(ticket),
                     good,
                     at,
                     by: a.person.clone(),
+                    bound,
+                    now: Now::Lies,
+                    look: 0,
                 });
                 lane.manifest.as_mut().expect("a load").carried -= 1;
                 if lane.active == 0 {
@@ -572,12 +665,22 @@ impl Traffic {
         a.person = Some(id);
         a.called = called.map(Box::new);
         self.agents.push(a);
+        self.recall_load(self.agents.len() - 1);
         self.recount();
     }
 
-    /// The loads that lie on the ground.
+    /// The loads that fell, wherever they are by now.
     pub(crate) fn losses(&self) -> &[Loss] {
         self.supply.as_ref().map_or(&[], |board| &board.lost)
+    }
+
+    /// Where the blows on a part of this land, if somebody strikes it.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn struck_at(&self, id: &str) -> Option<DVec3> {
+        let strikes = self.agents.iter().filter_map(|a| a.strike.as_ref());
+        let mut on =
+            strikes.filter(|s| matches!(&s.target, Target::Part { site, .. } if site == id));
+        on.find_map(|s| self.aim(s))
     }
 
     /// How far along with it somebody who strikes is.

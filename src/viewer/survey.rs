@@ -84,6 +84,15 @@ impl Stage for Survey {
     fn site(&self, id: &str) -> Option<&crate::Site> {
         self.live.cache.loaded_site(id)
     }
+    fn stands_at(&self, id: &str) -> Option<glam::DVec2> {
+        let site = self.site(id).map(|site| site.center);
+        // What is no building and no wall, as a tree, is known by its blows.
+        let struck = || {
+            let at = self.live.cache.delivery()?.struck_at(id)?;
+            Some(glam::dvec2(at.x, at.z))
+        };
+        site.or_else(|| self.live.stands_at(id)).or_else(struck)
+    }
     // The streamed camera rests its target on the loaded terrain each frame.
     fn elevation(&self, _id: &str) -> f32 {
         0.
@@ -195,6 +204,7 @@ impl Stage for Survey {
                 deck: Some(self.live.roads.crossing.clone()),
             },
             LayoutEdit::Width { id, width } => Action::RoadWidth { id, width },
+            LayoutEdit::Closure { id, action } => Action::RoadClosure { id, action },
             LayoutEdit::Pin { id, pinned } => Action::PinRoad { id, pinned },
             LayoutEdit::Connect { id, connected } => Action::ConnectSite { id, connected },
             LayoutEdit::Role { id, role } => Action::RefitSite(crate::regions::RefitSite {
@@ -275,6 +285,10 @@ impl Stage for Survey {
     fn start_work(&mut self) -> Result<(), String> {
         self.live.execute(Action::StartWork {})
     }
+    fn supply(&mut self, plan: Option<SupplyPlan>) -> Result<(), String> {
+        let plan = plan.map(|plan| Action::Supply { plan });
+        self.live.execute(plan.unwrap_or(Action::ClearMotion {}))
+    }
     fn duty(&mut self, resident: PersonId, on: bool) -> Result<(), String> {
         if on && self.sending.as_ref() == Some(&resident) {
             self.stop_sending();
@@ -315,6 +329,9 @@ impl Stage for Survey {
     fn reorder(&mut self, request: usize, units: u32) -> Result<(), String> {
         self.live.execute(Action::Reorder { request, units })
     }
+    fn restock(&mut self, stock: Stock) -> Result<(), String> {
+        self.live.execute(Action::Restock { stock })
+    }
     fn send(&mut self, resident: PersonId, to: crate::traffic::walk::Place) -> Result<(), String> {
         self.live.after_preview(Action::Send { resident, to })?;
         self.ordered = true;
@@ -338,6 +355,9 @@ impl Stage for Survey {
             .after_preview(Action::Strike { resident, target })?;
         self.ordered = true;
         Ok(())
+    }
+    fn take_load(&mut self, resident: PersonId, load: PersonId) -> Result<(), String> {
+        (self.live).after_preview(Action::TakeLoad { resident, load })
     }
     fn aim_send(
         &mut self,
@@ -972,7 +992,7 @@ impl Survey {
                 "Discards stock, needs, counts and ordered work",
                 "End delivery",
             ) {
-                self.live.clear();
+                self.control(controls::Control::EndDelivery {});
             }
         } else if !self.live.preparing() && !self.live.editing_site() {
             let mut site = |name: &str, selected: &mut usize| {
@@ -1015,8 +1035,7 @@ impl Survey {
                     needs: vec![],
                     kept: Vec::new(),
                 };
-                self.live.error = self.live.execute(Action::Supply { plan }).err();
-                ui.ctx().request_repaint();
+                self.control(controls::Control::Supply { plan });
             }
             if ui
                 .button("Start work")
@@ -1190,6 +1209,7 @@ impl Survey {
             }
             self.hud.panels.push(card);
         }
+        self.look_at_breaches();
         self.outcome_toast(ui, rect);
         self.group_notice(ui, rect);
         self.pins(ui, rect, subject);

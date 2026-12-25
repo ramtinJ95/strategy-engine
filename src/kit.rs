@@ -1,7 +1,7 @@
 //! The embedded kit describes choices, not a save format. A placed building
 //! needs only its Site and the shared part definitions, never a random stream.
 use crate::{
-    Side, Site,
+    Landmark, Role, Side, Site,
     generate::{Few, Stream},
 };
 use glam::DVec2;
@@ -51,37 +51,82 @@ pub enum Finish {
     Ember,
 }
 
-/// The shape of a building: how it is built, never what it does (see
-/// [`crate::Role`]). Selects future rolls, independently of the current
-/// landmark.
-#[derive(
-    Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, Ord, PartialEq, PartialOrd, Serialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum Archetype {
-    #[default]
-    House,
-    Mill,
-    Watermill,
-    Store,
-    Bakery,
-}
+const JSON: &str = include_str!("../assets/buildings.json");
+
+/// The ids of the shapes, in the order of the kit. Read on their own: the kit
+/// names goods and roles, and the book of those names shapes.
+static IDS: LazyLock<Vec<String>> = LazyLock::new(|| {
+    #[derive(Deserialize)]
+    struct Kit {
+        shapes: Vec<Shape>,
+    }
+    #[derive(Deserialize)]
+    struct Shape {
+        id: String,
+    }
+    let kit: Kit =
+        serde_json::from_str(JSON).unwrap_or_else(|e| panic!("assets/buildings.json: {e}"));
+    kit.shapes.into_iter().map(|shape| shape.id).collect()
+});
+
+/// The shape of a building, by its place in the kit: how it is built, never
+/// what it does (see [`crate::Role`]). Written as its id. Selects future
+/// rolls, independently of the current landmark. The first of them is what a
+/// plain shell is.
+#[derive(Clone, Copy, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(into = "String", try_from = "String")]
+pub struct Archetype(u8);
 
 impl Archetype {
-    pub(crate) const ALL: [Self; 5] = [
-        Self::House,
-        Self::Mill,
-        Self::Watermill,
-        Self::Store,
-        Self::Bakery,
-    ];
+    pub(crate) fn all() -> impl ExactSizeIterator<Item = Self> + Clone {
+        (0..IDS.len() as u8).map(Self)
+    }
 
     /// Its name in the kit and in plans.
-    pub(crate) fn id(self) -> String {
-        match serde_json::to_value(self) {
-            Ok(serde_json::Value::String(id)) => id,
-            _ => unreachable!("a plain name"),
-        }
+    pub(crate) fn id(self) -> &'static str {
+        &IDS[usize::from(self.0)]
+    }
+}
+
+/// A shape by the id it has in the kit.
+#[cfg(test)]
+pub(crate) fn shape(id: &str) -> Archetype {
+    Archetype::try_from(id.to_owned()).unwrap()
+}
+
+impl std::fmt::Debug for Archetype {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(self.id())
+    }
+}
+
+impl From<Archetype> for String {
+    fn from(shape: Archetype) -> Self {
+        shape.id().into()
+    }
+}
+
+impl TryFrom<String> for Archetype {
+    type Error = String;
+
+    fn try_from(id: String) -> Result<Self, String> {
+        Self::all()
+            .find(|shape| shape.id() == id)
+            .ok_or_else(|| format!("there is no shape {id}"))
+    }
+}
+
+impl JsonSchema for Archetype {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Archetype".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "A shape from assets/buildings.json",
+            "type": "string",
+            "enum": *IDS,
+        })
     }
 }
 
@@ -100,7 +145,8 @@ pub enum CrownClearance {
 pub struct Construction {
     #[serde(default)]
     pub archetype: Archetype,
-    /// Open is a saved plain house only, without a rise, eave lip or landmark.
+    /// Open only on a building that carries nothing, without a rise, eave lip
+    /// or landmark.
     pub roof: Roof,
     /// Total projection from the wall in metres, including the plate.
     /// Without an override, use the chosen roof's standard overhang.
@@ -373,11 +419,80 @@ pub(crate) struct Hip {
     pub ridge_fraction: f32,
 }
 
-/// Inclusive height intervals in centimetres. Each list entry has one
-/// ticket in the draw; repeat an entry to increase its weight.
+/// A part a shape carries besides its walls, roof and door. What it needs of
+/// the building that bears it holds whichever shape names it.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(tag = "part", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Fixture {
+    /// A wheel from `rotors` on the end wall, with its landing. Generated
+    /// where no water turns it, the building takes the shape `dry` instead.
+    Wheel {
+        rotor: String,
+        #[serde(default)]
+        dry: Option<Archetype>,
+    },
+    /// A gilt ear of wheat on the shutter over the door.
+    Wheat,
+    /// A coped ridge, and a vent under a hood in each braced gable.
+    Gables,
+    /// A stone flue up from the hearth, in place of the chimney.
+    Flue,
+    /// A hoist loft out over the door.
+    Loft,
+    /// A brick stack in place of the chimney. `at` is its middle, to the
+    /// right and towards the door from the middle of the roof, seen from
+    /// before the door. It ends a metre over the ridge, or so much `taller`.
+    Stack {
+        at: [f32; 2],
+        #[serde(default)]
+        taller: f32,
+    },
+}
+
+impl Fixture {
+    /// The lowest wall and the least rise it is built on, and whether only a
+    /// gabled roof bears it.
+    fn needs(&self) -> (f32, f32, bool) {
+        match self {
+            Self::Wheel { .. } => (4., 0., false),
+            Self::Loft => (0., 1.5, true),
+            Self::Gables | Self::Flue => (0., 0., true),
+            Self::Wheat | Self::Stack { .. } => (0., 0., false),
+        }
+    }
+
+    /// Whether the hearth's smoke leaves by it.
+    pub(crate) fn vents(&self) -> bool {
+        matches!(self, Self::Flue | Self::Stack { .. })
+    }
+}
+
+/// The lowest wall that takes a loading bay under its lintel.
+const LOADING_WALL: f32 = 3.75;
+
+/// The entrance a shape gets when it is fitted for a role: another bay, and a
+/// wall that much higher over it.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct Building {
+struct Entrance {
+    bay: Bay,
+    lift_cm: u16,
+}
+
+/// One shape a building can have. Inclusive height intervals in centimetres.
+/// Each list entry has one ticket in the draw; repeat an entry to increase
+/// its weight.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Building {
+    id: String,
+    /// Its number in the digests of plans from before shapes were data. A
+    /// shape without one is digested by its id.
+    #[serde(default)]
+    pub digest: Option<u8>,
+    /// Width along the front and depth of a new one, in metres.
+    #[serde(default = "plot")]
+    size: [f64; 2],
     wall_cm: [u16; 2],
     rise_cm: [u16; 2],
     /// Generated buildings always have a roof: gable or hip only.
@@ -386,13 +501,157 @@ struct Building {
     side_bays: Vec<Bay>,
     plaster: Vec<Finish>,
     tiles: Vec<Finish>,
-    /// A rotor from `rotors` that every building of this kind carries.
     #[serde(default)]
-    rotor: Option<String>,
+    entrance: Option<Entrance>,
+    /// What its roof bears when it is fitted for a role.
+    #[serde(default)]
+    pub landmark: Option<Landmark>,
+    /// The parts every building of this kind carries, in the order they are
+    /// built.
+    #[serde(default)]
+    pub carries: Vec<Fixture>,
     /// The joined wings a generated building of this kind may grow; none
     /// when absent.
     #[serde(default)]
     wings: Vec<WingSize>,
+    /// Props of assets/props.json set out round it. Each group stands side by
+    /// side along one wall; groups take different walls, in order, while
+    /// there is room.
+    #[serde(default)]
+    pub yard: Vec<Vec<String>>,
+}
+
+fn plot() -> [f64; 2] {
+    [5.; 2]
+}
+
+impl Building {
+    fn check(&self, kit: &BuildingKit) -> Result<(), String> {
+        for (field, [min, max], lo, hi) in [
+            ("wall_cm", self.wall_cm, 260, 600),
+            ("rise_cm", self.rise_cm, 50, 400),
+        ] {
+            if min < lo || max > hi || min > max {
+                return Err(format!("{field} needs an ordered range in {lo}..{hi}"));
+            }
+        }
+        for (field, count) in [
+            ("roofs", self.roofs.len()),
+            ("front_bays", self.front_bays.len()),
+            ("side_bays", self.side_bays.len()),
+            ("plaster", self.plaster.len()),
+            ("tiles", self.tiles.len()),
+        ] {
+            if count == 0 {
+                return Err(format!("{field} needs at least one choice"));
+            }
+        }
+        if !self.size.iter().all(|m| (4.0..=6.).contains(m)) {
+            return Err("size needs 4..6 m each way".into());
+        }
+        if (self.wings.iter()).any(|w| w.width < 2.5 || w.depth < 2. || w.depth > 3.) {
+            return Err("wings need 2.5 m of width and 2..3 m of depth".into());
+        }
+        let metres = |cm: u16| f32::from(cm) / 100.;
+        let (wall, rise) = (metres(self.wall_cm[0]), metres(self.rise_cm[0]));
+        // Keep the original clearance envelope on the steepest 4 m
+        // plot, even though the tile bed now lifts the soffit.
+        for &form in &self.roofs {
+            if form == Roof::Open {
+                return Err("roofs cannot generate an open hall".into());
+            }
+            let lip = kit.lip(form).max(kit.town_eave_lip);
+            if !kit.clears_door(lip, 4., wall, metres(self.rise_cm[1])) {
+                return Err(format!(
+                    "{form:?} eaves obstruct the doorway; reduce rise or overhang"
+                ));
+            }
+            for &front in &self.front_bays {
+                self.bears(form, [front, Bay::Solid], wall, rise, self.landmark)?;
+            }
+            for &side in &self.side_bays {
+                self.bears(form, [Bay::Solid, side], wall, rise, self.landmark)?;
+            }
+            if let Some(Entrance { bay, lift_cm }) = self.entrance {
+                let lifted = metres(self.wall_cm[0].saturating_add(lift_cm));
+                self.bears(form, [bay, Bay::Solid], lifted, rise, self.landmark)?;
+                if self.wall_cm[1].saturating_add(lift_cm) > 600 {
+                    return Err("its entrance lifts the wall over 6 m".into());
+                }
+            }
+        }
+        for part in &self.carries {
+            match part {
+                Fixture::Wheel { rotor, .. } if !kit.rotors.contains_key(rotor) => {
+                    return Err(format!("it carries an unknown rotor {rotor}"));
+                }
+                // Its foot stays inside the smallest body.
+                Fixture::Stack { at, taller }
+                    if at.iter().any(|m| m.abs() > 1.4) || !(-0.5..=2.).contains(taller) =>
+                {
+                    return Err("a stack needs `at` within 1.4 m and `taller` -0.5..2".into());
+                }
+                _ => {}
+            }
+        }
+        let shutter = self.wheel().is_some()
+            || (self.front_bays.iter()).all(|&bay| bay == Bay::Loading)
+            || (self.entrance.as_ref()).is_some_and(|e| e.bay == Bay::Loading);
+        if !shutter && self.carries.iter().any(|p| matches!(p, Fixture::Wheat)) {
+            return Err("wheat hangs on the shutter over a wheel's or a loading door".into());
+        }
+        let props = &dressing::DRESSING.props;
+        match (self.yard.iter().flatten()).find(|name| !props.contains_key(*name)) {
+            Some(name) => Err(format!("its yard lists an unknown prop {name}")),
+            None if self.yard.iter().any(Vec::is_empty) => {
+                Err("its yard has an empty group".into())
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Whether a body with such a roof, front and side bay, wall and rise
+    /// bears what this shape carries.
+    fn bears(
+        &self,
+        roof: Roof,
+        [front, side]: [Bay; 2],
+        wall: f32,
+        rise: f32,
+        landmark: Option<Landmark>,
+    ) -> Result<(), String> {
+        let loading = front == Bay::Loading;
+        if side == Bay::Loading || (loading && wall < LOADING_WALL) {
+            return Err("a loading bay needs the entrance and a 3.75 m wall".into());
+        }
+        if loading && self.wheel().is_some() {
+            return Err("a wheel's landing leaves no room for a loading bay".into());
+        }
+        if roof == Roof::Open && (loading || landmark.is_some() || !self.carries.is_empty()) {
+            return Err("an open roof bears nothing, and stands over no loading bay".into());
+        }
+        if landmark.is_some() && !self.carries.is_empty() {
+            return Err("what the building carries leaves no room for a roof landmark".into());
+        }
+        for part in &self.carries {
+            let (walls, rises, gable) = part.needs();
+            if wall < walls || rise < rises || (gable && roof != Roof::Gable) {
+                let on = if gable { "gable" } else { "roof" };
+                return Err(format!(
+                    "{part:?} needs a wall of {walls} m and a {on} that rises {rises} m"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// The name of the wheel it carries, and its shape where none turns.
+    fn wheel(&self) -> Option<(&str, Option<Archetype>)> {
+        self.carries.iter().find_map(|part| match part {
+            Fixture::Wheel { rotor, dry } => Some((rotor.as_str(), *dry)),
+            _ => None,
+        })
+    }
 }
 
 /// A wing's plan, its width along the body's wall and depth away from
@@ -430,8 +689,8 @@ pub(crate) struct BuildingKit {
     pub glass: Finish,
     /// Shared part in assets/parts.json for the chimney over the hearth.
     pub chimney: String,
-    /// The pot on a mill's flue, those on a bakery's oven stacks, and the
-    /// trim along the fascia of a loading canopy. Without one, nothing.
+    /// The pot on a flue, those on a stack, and the trim along the fascia of a
+    /// loading canopy. Without one, nothing.
     #[serde(default)]
     pub flue_pot: Option<Carried>,
     #[serde(default)]
@@ -450,15 +709,15 @@ pub(crate) struct BuildingKit {
     pub parts: crate::support::Parts,
     pub rubble: std::collections::BTreeMap<String, crate::barrier::Rubble>,
     rotors: std::collections::BTreeMap<String, Rotor>,
-    house: Building,
-    mill: Building,
-    watermill: Building,
-    bakery: Building,
-    store: Building,
+    shapes: Vec<Building>,
+    /// The roles along the street of a generated river valley, plot by plot,
+    /// and the shapes in a ward of a generated town. The last of each stands
+    /// on every plot after it.
+    valley: Vec<Role>,
+    ward: Vec<Archetype>,
 }
 
-static KIT: LazyLock<Result<BuildingKit, String>> =
-    LazyLock::new(|| BuildingKit::load(include_str!("../assets/buildings.json")));
+static KIT: LazyLock<Result<BuildingKit, String>> = LazyLock::new(|| BuildingKit::load(JSON));
 
 pub(crate) fn kit() -> Result<&'static BuildingKit, String> {
     KIT.as_ref()
@@ -591,83 +850,48 @@ impl BuildingKit {
                 ));
             }
         }
-        for archetype in Archetype::ALL {
-            if let Some(name) = &kit.building(archetype).rotor
-                && !kit.rotors.contains_key(name)
-            {
-                return Err(format!("{archetype:?} names an unknown rotor {name}"));
-            }
-        }
         if !(0.2..=0.8).contains(&kit.hip.ridge_fraction) {
             return Err("hip ridge_fraction must be 0.2..0.8".into());
         }
-        for (name, b) in [
-            ("house", &kit.house),
-            ("mill", &kit.mill),
-            ("watermill", &kit.watermill),
-            ("bakery", &kit.bakery),
-            ("store", &kit.store),
-        ] {
-            for (field, [min, max], lo, hi) in [
-                ("wall_cm", b.wall_cm, 260, 600),
-                ("rise_cm", b.rise_cm, 50, 400),
-            ] {
-                if min < lo || max > hi || min > max {
-                    return Err(format!(
-                        "{name}.{field} needs an ordered range in {lo}..{hi}"
-                    ));
-                }
-            }
-            for (field, count) in [
-                ("roofs", b.roofs.len()),
-                ("front_bays", b.front_bays.len()),
-                ("side_bays", b.side_bays.len()),
-                ("plaster", b.plaster.len()),
-                ("tiles", b.tiles.len()),
-            ] {
-                if count == 0 {
-                    return Err(format!("{name}.{field} needs at least one choice"));
-                }
-            }
-            if (b.wings.iter()).any(|w| w.width < 2.5 || w.depth < 2. || w.depth > 3.) {
-                return Err(format!(
-                    "{name}.wings need 2.5 m of width and 2..3 m of depth"
-                ));
-            }
-            // Keep the original clearance envelope on the steepest 4 m
-            // plot, even though the tile bed now lifts the soffit.
-            for &form in &b.roofs {
-                if form == Roof::Open {
-                    return Err(format!("{name}.roofs cannot generate an open hall"));
-                }
-                if !kit.clears_door(
-                    kit.lip(form).max(kit.town_eave_lip),
-                    4.,
-                    f32::from(b.wall_cm[0]) / 100.,
-                    f32::from(b.rise_cm[1]) / 100.,
-                ) {
-                    return Err(format!(
-                        "{name} {form:?} eaves obstruct the doorway; reduce rise or overhang"
-                    ));
-                }
-            }
+        if kit.shapes.is_empty() || kit.shapes.len() > usize::from(u8::MAX) {
+            return Err("it needs 1..255 shapes".into());
         }
-        if kit.watermill.wall_cm[0] < 400
-            || kit.watermill.rise_cm[0] < 150
-            || kit.watermill.roofs.iter().any(|r| *r != Roof::Gable)
-        {
-            return Err("watermill needs a 4 m wall and a 1.5 m gable".into());
+        for (i, shape) in kit.shapes.iter().enumerate() {
+            let id = &shape.id;
+            crate::validate_id(id)?;
+            let twice =
+                |s: &Building| s.id == *id || s.digest.is_some_and(|n| Some(n) == shape.digest);
+            if kit.shapes[..i].iter().any(twice) {
+                return Err(format!("shape {id} or its digest is there twice"));
+            }
+            shape.check(&kit).map_err(|e| format!("shape {id}: {e}"))?;
+        }
+        if kit.valley.is_empty() || kit.ward.is_empty() {
+            return Err("a valley and a ward need at least one building".into());
         }
         Ok(kit)
     }
 
-    fn building(&self, archetype: Archetype) -> &Building {
-        match archetype {
-            Archetype::House => &self.house,
-            Archetype::Mill => &self.mill,
-            Archetype::Watermill => &self.watermill,
-            Archetype::Bakery => &self.bakery,
-            Archetype::Store => &self.store,
+    pub(crate) fn building(&self, archetype: Archetype) -> &Building {
+        &self.shapes[usize::from(archetype.0)]
+    }
+
+    /// The role of the building on plot `i` of a generated river valley.
+    pub(crate) fn valley(&self, i: usize) -> Role {
+        self.valley[i.min(self.valley.len() - 1)]
+    }
+
+    /// The shape of the building on plot `i` of a generated town's ward.
+    pub(crate) fn ward(&self, i: usize) -> Archetype {
+        self.ward[i.min(self.ward.len() - 1)]
+    }
+
+    /// Width (X) and depth (Z) of a new building of this shape behind `door`.
+    pub(crate) fn plot(&self, archetype: Archetype, door: Side) -> [f64; 2] {
+        let [width, depth] = self.building(archetype).size;
+        match door {
+            Side::North | Side::South => [width, depth],
+            Side::East | Side::West => [depth, width],
         }
     }
 
@@ -717,7 +941,8 @@ impl BuildingKit {
         door: Side,
     ) -> Result<Vec<(crate::showcase::Variant, Site)>, String> {
         let b = self.building(archetype);
-        let kind = format!("{archetype:?}");
+        let kind = archetype.id().replace('_', " ");
+        let kind = kind[..1].to_uppercase() + &kind[1..];
         let metres = |[low, high]: [u16; 2]| {
             let [low, high] = [low, high].map(|cm| f32::from(cm) / 100.);
             format!("{low:.2}–{high:.2} m")
@@ -747,7 +972,7 @@ impl BuildingKit {
                 };
                 let site = (0..256)
                     .filter_map(|seed| {
-                        let mut site = Site::new([0.; 2], [5.; 2], Some(door));
+                        let mut site = Site::new([0.; 2], self.plot(archetype, door), Some(door));
                         self.roll(&mut site, archetype, seed);
                         site.door_angle = Some(90.);
                         site.disconnected = true;
@@ -781,8 +1006,13 @@ impl BuildingKit {
 
     /// The rotor every building of this kind carries, if any.
     pub(crate) fn rotor(&self, archetype: Archetype) -> Option<&Rotor> {
-        let name = self.building(archetype).rotor.as_ref()?;
+        let (name, _) = self.building(archetype).wheel()?;
         Some(&self.rotors[name])
+    }
+
+    /// What such a building is built as where no water turns its wheel.
+    pub(crate) fn dry(&self, archetype: Archetype) -> Option<Archetype> {
+        self.building(archetype).wheel()?.1
     }
 
     pub(crate) fn roll(&self, site: &mut Site, archetype: Archetype, seed: u32) {
@@ -812,12 +1042,24 @@ impl BuildingKit {
         });
     }
 
-    // The covered entrance needs a taller lintel course. Old street and
-    // town stores keep their original bays, eaves and ground footprint.
-    pub(crate) fn loading_store(&self, site: &mut Site, seed: u32) {
-        self.roll(site, Archetype::Store, seed);
-        site.construction.as_mut().unwrap().front_bay = Bay::Loading;
-        site.wall_height = site.wall_height.map(|h| h + 0.9);
+    /// Roll a building with the entrance its shape is fitted with. A covered
+    /// one needs a taller lintel course. Old streets and towns only roll:
+    /// their buildings keep their original bays, eaves and ground footprint.
+    pub(crate) fn roll_fitted(&self, site: &mut Site, archetype: Archetype, seed: u32) {
+        self.roll(site, archetype, seed);
+        if let Some(Entrance { bay, lift_cm }) = self.building(archetype).entrance {
+            site.construction.as_mut().unwrap().front_bay = bay;
+            site.wall_height = (site.wall_height).map(|h| h + f32::from(lift_cm) / 100.);
+        }
+    }
+
+    /// Build `site` anew for a role, in that role's shape.
+    pub(crate) fn fit(&self, site: &mut Site, role: Role, seed: u32) {
+        let shape = role.entry().shape;
+        self.roll_fitted(site, shape, seed);
+        site.landmark = self.building(shape).landmark;
+        // A plan names only a role that its shape's id does not tell.
+        site.role = Some(role).filter(|role| role.id() != shape.id());
     }
 
     pub(crate) fn validate(&self, site: &Site, door: Side, c: Construction) -> Result<(), String> {
@@ -846,11 +1088,9 @@ impl BuildingKit {
         }
         // Saved plans name parts, not entries in a generation distribution.
         let wall = site.wall_height.ok_or("kit requires wall_height")?;
-        if c.side_bay == Bay::Loading
-            || (c.front_bay == Bay::Loading && (c.archetype != Archetype::Store || wall < 3.75))
-        {
-            return Err("a loading bay needs a store entrance and a 3.75 m wall".into());
-        }
+        let rise = site.roof_rise.unwrap_or_default();
+        let bays = [c.front_bay, c.side_bay];
+        (self.building(c.archetype)).bears(c.roof, bays, wall, rise, site.landmark)?;
         let depth = match door {
             Side::North | Side::South => site.size.y,
             Side::East | Side::West => site.size.x,
@@ -859,9 +1099,6 @@ impl BuildingKit {
             Roof::Gable => depth,
             Roof::Hip => site.size.min_element(),
             Roof::Open => {
-                if c.archetype != Archetype::House || site.landmark.is_some() {
-                    return Err("open roof requires a plain house without a landmark".into());
-                }
                 if site.roof_rise.is_some() || c.eave_lip.is_some() {
                     return Err("open roof cannot have roof_rise or eave_lip".into());
                 }
@@ -869,16 +1106,6 @@ impl BuildingKit {
             }
         };
         let rise = site.roof_rise.ok_or("kit requires roof_rise")?;
-        if c.archetype == Archetype::Bakery && site.landmark.is_some() {
-            return Err("bakery stacks already occupy the roof".into());
-        }
-        if c.archetype == Archetype::Watermill
-            && (wall < 4. || rise < 1.5 || c.roof != Roof::Gable || site.landmark.is_some())
-        {
-            return Err(
-                "watermill needs a 4 m wall and a 1.5 m gable without a roof landmark".into(),
-            );
-        }
         if !self.clears_door(self.eaves(c), span as f32, wall, rise) {
             return Err("eaves obstruct the doorway; raise wall_height or lower roof_rise".into());
         }

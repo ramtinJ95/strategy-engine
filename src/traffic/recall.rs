@@ -576,8 +576,8 @@ impl Traffic {
                 let board = self.supply.as_mut().expect("supply trial");
                 let request = &mut board.requests[lane.delivery.as_ref().expect("load").request];
                 request.unclaimed += 1;
-                board.stock[request.source].units += 1;
-                board.wake = true;
+                let bin = request.source;
+                board.put_back(bin);
                 lane.manifest.as_mut().expect("load").carried -= 1;
                 lane.active -= 1;
                 if lane.active == 0 {

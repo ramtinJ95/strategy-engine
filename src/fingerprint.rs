@@ -574,7 +574,18 @@ impl Canonical for Prop {
         }
     }
 }
-tags!(Archetype { House = 0, Mill = 1, Store = 2, Watermill = 3, Bakery = 4 });
+impl Canonical for Archetype {
+    fn feed(&self, out: &mut Section) {
+        let kit = crate::kit::kit().expect("building kit validated at placement");
+        match kit.building(*self).digest {
+            Some(number) => number.feed(out),
+            None => {
+                u8::MAX.feed(out);
+                self.id().feed(out);
+            }
+        }
+    }
+}
 tags!(Roof { Gable = 0, Hip = 1, Open = 2 });
 tags!(CrownClearance { Setback = 0, Model = 1 });
 tags!(Bay { Window = 0, Slit = 1, Solid = 2, Loading = 3 });

@@ -1,4 +1,5 @@
 use super::*;
+use crate::traffic::haul::Now;
 
 fn supply() -> Value {
     serde_json::from_str(
@@ -272,7 +273,7 @@ fn a_refit_reserves_the_new_wheel_before_publishing_the_door() {
     let Reply::SiteRefitted(fit) = s.execute(action(compact)).unwrap() else {
         unreachable!()
     };
-    assert_eq!(fit.shell, crate::Archetype::Watermill);
+    assert_eq!(fit.shell, crate::kit::shape("watermill"));
     plan.size = glam::DVec2::splat(4.);
     plan.door = Some(crate::Side::East);
     assert_eq!(
@@ -1456,19 +1457,198 @@ fn whole(s: &mut Stream) -> [String; 4] {
     t.replace_range(grid, "");
     let people = format!("{:?}", s.cache.people);
     let nav = s.navigation().unwrap();
-    let doors: Vec<_> = nav.paths.iter().map(|(id, p)| (id, p.center)).collect();
+    let doors: Vec<_> = (nav.paths.iter())
+        .map(|(id, p)| {
+            let steps = p.approach.as_ref();
+            let steps = steps.map(|a| (&a.walk, a.landing, &a.paint));
+            (id, p.center, steps, nav.reaches(id))
+        })
+        .collect();
+    let decks = nav.laid.ground.as_ref().map(|ground| &ground.decks);
     [
         state,
         people,
-        format!("{:?} {:?} {doors:?}", nav.closed, nav.layout()),
+        format!("{:?} {:?} {decks:?} {doors:?}", nav.closed, nav.layout()),
         t,
     ]
 }
 
-/// The one test of what a save holds. Whoever adds something that lasts adds
-/// an order for it here, and no test of its own.
+/// Undo every edit there is to undo: each reply, and all there is after it.
+fn undo_all(s: &mut Stream) -> Vec<String> {
+    s.execute(Action::ClearMotion {}).unwrap();
+    // Nothing is put up again where somebody stands.
+    for who in ["stranger#1", "stranger#2", "stranger#4", "stranger#5"] {
+        let leave = action(json!({"op":"remove_person","resident":who}));
+        s.execute(leave).unwrap();
+    }
+    let mut seen = Vec::new();
+    loop {
+        let reply = s.execute(Action::UndoLayout {});
+        let done = reply.map(|reply| serde_json::to_string(&reply).unwrap());
+        seen.push(format!("{done:?}"));
+        if done.is_err() {
+            return seen;
+        }
+        let nav = s.navigation().unwrap();
+        let doors: Vec<_> = nav.paths.iter().map(|(id, p)| (id, p.center)).collect();
+        seen.push(format!("{:?} {doors:?} {:?}", nav.layout(), nav.closed));
+        seen.push(serde_json::to_string(&s.cache.write_state().unwrap()).unwrap());
+    }
+}
+
+/// The same package as another engine might have baked it: one house stands
+/// a little further on, with its door path from there.
+fn baked_otherwise(package: &std::path::Path, to: &std::path::Path, id: &str) {
+    std::fs::copy(package, to).unwrap();
+    let db = rusqlite::Connection::open(to).unwrap();
+    let text = |sql: &str| {
+        db.query_one(sql, [], |row| row.get::<_, String>(0))
+            .unwrap()
+    };
+    let mut plan: Value =
+        serde_json::from_str(&text(&format!("SELECT plan FROM sites WHERE id='{id}'"))).unwrap();
+    let was: crate::Site = serde_json::from_value(plan.clone()).unwrap();
+    plan["center"][1] = json!(was.center.y + 0.125);
+    let now: crate::Site = serde_json::from_value(plan).unwrap();
+    let [from, door] = [&was, &now].map(|site| site.entrance().unwrap().0);
+    let mut paths: Vec<Vec<glam::DVec2>> =
+        serde_json::from_str(&text("SELECT paths FROM routes")).unwrap();
+    let path = paths.iter_mut().find(|path| path[0] == from).unwrap();
+    path[0] = door;
+    let points: Vec<u8> = (path.iter().flat_map(|p| p.to_array()))
+        .flat_map(f64::to_le_bytes)
+        .collect();
+    let (plan, paths) = (
+        serde_json::to_string(&now).unwrap(),
+        serde_json::to_string(&paths).unwrap(),
+    );
+    db.execute("UPDATE sites SET plan=? WHERE id=?", (plan, id))
+        .unwrap();
+    db.execute("UPDATE nav_lines SET points=? WHERE id=?", (points, id))
+        .unwrap();
+    db.execute("UPDATE routes SET paths=?", [paths]).unwrap();
+}
+
+/// The test of what a save holds, at the one moment when most is under way.
+/// Whoever adds something that lasts adds an order for it here, before the
+/// save, and no test of its own.
 #[cfg(feature = "luau-dispatch")]
 #[test]
+fn a_busy_valley_plays_on_from_one_save() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let open = || {
+        let mut s = pkg.stream();
+        s.cache.saves = Some(slots.0.clone());
+        s
+    };
+    let play = |s: &mut Stream, part: Vec<Value>| {
+        for line in part {
+            let done = s.execute(action(line.clone())).map(drop);
+            done.unwrap_or_else(|e| panic!("{line}: {e}"));
+        }
+    };
+    let step = |ticks: u32| json!({"op":"step","ticks":ticks});
+    let put = |at: [f64; 2]| json!({"op":"put_person","kind":"stranger","at":at});
+    let strike = |by: &str, target: Value| json!({"op":"strike","resident":by,"target":target});
+    let part = |site: &str, part: &str| json!({"part":{"site":site,"part":part}});
+    let mut s = open();
+    play(
+        &mut s,
+        vec![
+            json!({"op":"wall","id":"w1","kit":"palisade",
+                "points":[[107,-80],[107,-74],[107,-58]],"openings":[[107,-70]]}),
+            json!({"op":"road","id":"span","points":[[136,-45],[136,-66],[127,-72]],
+                "deck":{"kit":"timber"}}),
+            json!({"op":"place_site","id":"hut","role":"house","center":[156,-34]}),
+            json!({"op":"break","id":"watch2-b7","part":"stakes"}),
+            put([112., 0.]),
+            put([112., 4.]),
+            put([131., -14.]),
+            put([110., 30.]),
+            put([156., -29.]),
+        ],
+    );
+    s.execute(bread(1)).unwrap();
+    let rule = |tick: &str| {
+        crate::dispatch::Draft::fixture(&format!(
+            "return {{ version = 2, every = 60, tick = function(event, ask, order) {tick} end }}"
+        ))
+    };
+    s.cache.apply_rule(rule("order.reorder(0, 1)"));
+    play(
+        &mut s,
+        vec![json!({"op":"order_work","takes":{"goods":[],"ticks":3000},
+                "work":{"kind":"repair","id":"watch2-b7","part":"stakes"}})],
+    );
+    use crate::traffic::build::Phase;
+    let runs = |phase: &Phase| matches!(phase, Phase::Runs { .. });
+    step_until(&mut s, |t| runs(&t.builds()[0].phase));
+    let since = s.cache.traffic().unwrap().tick;
+    let [struck, carrier, scout, one, two, miller] =
+        [0, 1, 3, 4, 5, 6].map(|seat| who(&mut s, seat));
+    // It gives an order, and fails at the next look.
+    s.cache.apply_rule(rule(&format!(
+        "if event.tick > {since} + 60 then order.nobody() end
+        order.set_need('plot4', 'bread', 1, 400)"
+    )));
+    play(
+        &mut s,
+        vec![
+            json!({"op":"group","people":[one,two],"order":{"go":{"ground":[98,-68]}}}),
+            json!({"op":"gate_closure","id":"w1-gate1","action":"close"}),
+            json!({"op":"duty","resident":scout,"on":false}),
+            json!({"op":"send","resident":scout,"to":{"ground":[108,-34]}}),
+            strike("stranger#2", part("watch2-b4", "stakes")),
+            strike("stranger#3", json!({"person":struck})),
+            strike("stranger#5", part("hut", "wall_front")),
+            json!({"op":"order_work","takes":{"goods":[{"good":"grain","units":1}],"ticks":60},
+                "work":{"kind":"building","id":"yard1","role":"house","center":[112,-42]}}),
+            step(191),
+            // A house goes under the blows of whoever strikes it, and one of
+            // the crew is given other work while they are out.
+            json!({"op":"vacate_site","id":"hut"}),
+            json!({"op":"duty","resident":miller,"on":false}),
+            json!({"op":"employ","resident":carrier,"site":"plot2","makes":"flour","instead_of":miller}),
+            step(1),
+        ],
+    );
+    let held = whole(&mut s);
+    play(&mut s, vec![json!({"op":"save_slot","slot":"one"})]);
+    assert!(whole(&mut s) == held, "a save changed something");
+    // There was something to lose.
+    let t = s.cache.traffic().unwrap();
+    let works: Vec<_> = t.builds().iter().map(|b| b.phase.clone()).collect();
+    assert!(t.agents[1].moves.is_some(), "a change of work under way");
+    assert!(
+        matches!(works[..], [Phase::Runs { .. }, Phase::Gathers]),
+        "{works:?}"
+    );
+    assert!(s.cache.slot.failed().is_some() && !s.cache.groups().is_empty());
+    assert!(
+        held[0].contains("[\"hut\",\"wall_front\"]"),
+        "a blow to undo"
+    );
+    play(&mut s, vec![step(300)]);
+    let end = whole(&mut s);
+    let undo = undo_all(&mut s);
+    assert!(undo.len() >= 3 * 6, "{} {:?}", undo.len(), undo.last());
+    drop(s);
+    let mut s = open();
+    play(&mut s, vec![json!({"op":"load_slot","slot":"one"})]);
+    // How many threads moved them last is nothing a save holds.
+    same_whole("one", &whole(&mut s)[..3], &held[..3]);
+    play(&mut s, vec![step(300)]);
+    same_whole("end", &whole(&mut s), &end);
+    same_whole("undo", &undo_all(&mut s), &undo);
+}
+
+/// The long form of the test above, with a save at every stage. Only the gate
+/// runs it, by its name. Something that lasts is added here as well only if it
+/// has another moment that is worth a stage.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+#[ignore = "every stage of a busy valley: 3 minutes in a debug build, 11 on a slow machine; the gate names it"]
 fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let slots = crate::regions::storage::Temporary::new().unwrap();
@@ -1486,19 +1666,27 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             "work":{"kind":"repair","id":site,"part":"stakes"}})
     };
     let mut s = open();
+    s.execute(action(json!({"op":"save_slot","slot":"fresh"})))
+        .unwrap();
     for line in [
         json!({"op":"refit_site","id":"plot3","turn":15}),
         json!({"op":"wall","id":"w1","kit":"palisade",
             "points":[[107,-80],[107,-74],[107,-58]],"openings":[[107,-70]]}),
+        json!({"op":"road","id":"span","points":[[136,-45],[136,-66],[127,-72]],
+            "deck":{"kit":"timber"}}),
+        json!({"op":"place_site","id":"hill1","role":"house","center":[147.5,3]}),
         json!({"op":"set_time","minute":1100}),
         json!({"op":"break","id":"watch2-b7","part":"stakes"}),
         json!({"op":"break","id":"watch2-b8","part":"stakes"}),
+        json!({"op":"break","id":"watch2-b9","part":"stakes"}),
         put([112., 0.]),
         put([112., 4.]),
         put([131., -14.]),
     ] {
         s.execute(action(line)).unwrap();
     }
+    let nav = s.navigation().unwrap();
+    assert!(nav.paths["hill1"].approach.is_some(), "it stands level");
     s.execute(bread(1)).unwrap();
     // A rule that orders more once, and is there when the next one fails.
     let first = "return { version = 2, every = 60, tick = function(event, ask, order)
@@ -1530,6 +1718,21 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
                 if at == 180 then order.duty('{hand}', false) end
                 if at == 240 then order.duty('{hand}', true) end
                 if at == 300 then order.send('{one}', 112, 20) end
+                if at == 360 then order.repair('watch2-b9', 'stakes') end
+                for _, shut in ask.shut() do
+                    if (at == 420 or at == 480) and shut.told_by == 'player' then
+                        if shut.id == 'stairs' then
+                            order.road(shut.id, true)
+                        else
+                            order.gate(shut.id, true)
+                        end
+                    end
+                end
+                if at == 1200 then order.gate('w1-gate1', false) end
+                if at == 1920 then order.road('stairs', false) end
+                for _, work in ask.works() do
+                    if at == 1980 and work.told_by ~= 'player' then order.call_off(work.id) end
+                end
                 if at == 600 then order.strike('{one}', 'watch2-b5', 'stakes') end
                 if at == 1800 then order.group({{'{one}'}}, 'hold') end
                 if at == 1860 then order.reorder(99, 1) end
@@ -1553,23 +1756,34 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             strike("stranger#2", panel("watch2-b4")),
             strike("stranger#3", json!({"person":struck})),
             build("watch2-b7", json!({"goods":[],"ticks":3000})),
-            step(1903),
+            step(374),
+            // The script opened the stairs, and has to find that it was the
+            // player who closed them to open them once more.
+            json!({"op":"undo_layout"}),
+            step(1529),
         ],
         vec![
-            json!({"op":"road_closure","id":"stairs","action":"open"}),
+            // The script closed them before the save.
+            json!({"op":"undo_layout"}),
             json!({"op":"gate_closure","id":"w1-gate1","action":"open"}),
             json!({"op":"break","id":"watch2-b6","part":"stakes"}),
             put([110., 30.]),
             json!({"op":"send","resident":"stranger#4","to":{"site":"plot2"}}),
             strike("stranger#2", panel("watch2-b3")),
-            build(
-                "watch2-b8",
-                json!({"goods":[{"good":"grain","units":1}],"ticks":60}),
+            json!({"op":"order_work","takes":{"goods":[{"good":"grain","units":1}],"ticks":60},
+                "work":{"kind":"building","id":"yard1","role":"house","center":[112,-42]}}),
+            json!({"op":"place_site","id":"hut","role":"house","center":[156,-34]}),
+            put([156., -29.]),
+            strike(
+                "stranger#5",
+                json!({"part":{"site":"hut","part":"wall_front"}}),
             ),
             step(191),
         ],
-        // One of the first crew is given other work while they are out.
+        // One of the first crew is given other work while they are out, and
+        // a house goes under the blows of whoever strikes it.
         vec![
+            json!({"op":"vacate_site","id":"hut"}),
             json!({"op":"duty","resident":miller,"on":false}),
             json!({"op":"employ","resident":carrier,"site":"plot2","makes":"flour","instead_of":miller}),
             step(1),
@@ -1578,6 +1792,8 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         vec![
             json!({"op":"group","people":two,"order":"stand_down"}),
             json!({"op":"send","resident":scout,"to":{"site":"plot1"}}),
+            // A panel that broke meanwhile, and the house that went.
+            json!({"op":"undo_layout"}),
             json!({"op":"undo_layout"}),
             step(2400),
         ],
@@ -1589,6 +1805,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         }
     };
     let package = std::fs::read(&pkg.0).unwrap();
+    let hut = |s: &Stream| s.cache.harm().parts.keys().any(|(site, _)| site == "hut");
     let mut hit = 0;
     let saved: Vec<_> = (["one", "two", "three", "four", "five"]
         .into_iter()
@@ -1613,18 +1830,43 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             _ => assert!(rule == first && failed.as_ref() == Some(&second), "{slot}"),
         }
         assert_eq!(s.cache.slot.refused().is_some(), slot == "two");
+        assert_eq!(hut(&s), slot == "three", "{slot}: what was hit of the hut");
         hit = hit.max(s.cache.harm().parts.len());
         (slot, held)
     })
     .collect();
     let moves = |s: &mut Stream| s.cache.traffic().unwrap().agents[1].moves;
     assert_eq!(moves(&mut s), Some(6));
+    let opened = s.cache.orders().filter(|o| {
+        o.by.is_some()
+            && matches!(
+                o.order,
+                Action::RoadClosure {
+                    action: crate::ClosureAction::Open,
+                    ..
+                }
+            )
+    });
+    assert_eq!(opened.count(), 2, "an Undo gives the word back");
     // There was something to lose.
     let given: std::collections::BTreeSet<_> = (s.cache.orders())
         .filter(|o| o.by.is_some())
         .map(|o| serde_json::to_value(o.order).unwrap()["op"].to_string())
         .collect();
-    assert_eq!(given.len(), 6, "{given:?}");
+    for op in [
+        "reorder",
+        "set_need",
+        "duty",
+        "send",
+        "strike",
+        "group",
+        "order_work",
+        "cancel_work",
+        "gate_closure",
+        "road_closure",
+    ] {
+        assert!(given.contains(&format!("{op:?}")), "{op}: {given:?}");
+    }
     assert!(saved.iter().any(|(_, held)| held[3].contains("Tail {")));
     // A crew was out on a way that an edit had led round over open ground.
     assert!(
@@ -1648,11 +1890,15 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     use crate::traffic::build::Phase;
     let half = phases(&mut s);
     assert!(
-        matches!(half[..], [Phase::Runs { .. }, Phase::Gathers]),
+        matches!(
+            half[..],
+            [Phase::Runs { .. }, Phase::Cancelled { .. }, Phase::Gathers]
+        ),
         "{half:?}"
     );
     play(&mut s, &parts[5]);
     assert_eq!(moves(&mut s), None);
+    assert!(hut(&s), "an undo brings the house back as it was hit");
     let first = phases(&mut s).swap_remove(0);
     assert!(matches!(first, Phase::Stands { .. }), "{first:?}");
     let end = ("end", whole(&mut s));
@@ -1673,10 +1919,64 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     assert!(lies(&mut s) < with, "the house had nothing in it");
     let undone = whole(&mut s);
     play(&mut s, &[json!({"op":"save_slot","slot":"undone"})]);
+    let undo = undo_all(&mut s);
+    assert!(undo.len() >= 3 * 9, "{} {:?}", undo.len(), undo.last());
     drop(s);
     let mut s = open();
     play(&mut s, &[json!({"op":"load_slot","slot":"undone"})]);
     same_whole("undone", &whole(&mut s)[..3], &undone[..3]);
+    same_whole("undo after a load", &undo_all(&mut s), &undo);
+    // Data that has another name for a broken part has no breach to show.
+    let dir = slots.0.join("saves");
+    let (_, head, state) = crate::scenario::fetch(&dir, "undone").unwrap();
+    let mut state: Value = serde_json::from_slice(&state).unwrap();
+    let town = state["town"].to_string().replace("\"stakes\"", "\"poles\"");
+    state["town"] = serde_json::from_str(&town).unwrap();
+    let state = serde_json::to_vec(&state).unwrap();
+    crate::scenario::store(&dir, "renamed", &head, &state).unwrap();
+    s.execute(action(json!({"op":"load_slot","slot":"renamed"})))
+        .unwrap_err();
+    // Once, a house that went left behind what was hit of it.
+    let (_, head, state) = crate::scenario::fetch(&dir, "three").unwrap();
+    let mut state: Value = serde_json::from_slice(&state).unwrap();
+    let harm = state["harm"].to_string().replace("\"hut\"", "\"gone\"");
+    assert!(harm.contains("gone"), "{harm}");
+    state["harm"] = serde_json::from_str(&harm).unwrap();
+    let state = serde_json::to_vec(&state).unwrap();
+    crate::scenario::store(&dir, "stale", &head, &state).unwrap();
+    play(&mut s, &[json!({"op":"load_slot","slot":"stale"})]);
+    let mut left = s.cache.harm().parts.keys();
+    assert!(left.all(|(site, _)| site != "gone"));
+    drop(s);
+    // Where the package and the save differ, the saved town stands, also once
+    // every edit is undone.
+    let other = slots.0.join("other.sqlite");
+    baked_otherwise(&pkg.0, &other, "plot5");
+    let mut s = Stream::open_with_navigation(&other).unwrap();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let place = |s: &Stream| s.navigation().unwrap().paths["plot5"].center;
+    let baked = place(&s);
+    // What the view draws of a town that nobody has changed: the loaded
+    // page of the house, and the ground's paths, laid out anew.
+    let load = (s.cache).load_slot::<crate::regions::view::Live>("fresh", false);
+    let (live, _) = load.unwrap()().unwrap();
+    let nav = live.cache.worker.navigation().unwrap();
+    let (key, center) = (nav.paths["plot5"].owner, nav.paths["plot5"].center);
+    let page = (live.cache.worker).run(move |_, store, _| store.load(key).unwrap());
+    assert!(center != baked && page.sites["plot5"].plan.center == center);
+    assert!(live.publish_road, "the package's own paths are drawn");
+    play(&mut s, &[json!({"op":"load_slot","slot":"undone"})]);
+    assert_ne!(place(&s), baked);
+    same_whole("other", &whole(&mut s)[1..3], &undone[1..3]);
+    undo_all(&mut s);
+    let nav = s.navigation().unwrap();
+    let (key, center) = (nav.paths["plot5"].owner, place(&s));
+    assert_ne!(center, baked);
+    let stands = s.cache.worker.run(move |_, store, _| {
+        let sites = store.load(key).unwrap().sites;
+        sites["plot5"].plan.center
+    });
+    assert_eq!(stands, center);
     drop(s);
     // From each save on to the moment of the next one.
     let then = saved.iter().skip(1).chain([&end]);
@@ -1828,6 +2128,11 @@ fn a_breach_comes_back_from_a_save_with_its_rubble_and_the_roads_it_cut() {
     for id in ["plot8", "plot9", "plot10", "plot11", "plot12"] {
         run(&mut s, vec![json!({"op":"vacate_site","id":id})]);
     }
+    // As near to plot1 as a house can be.
+    let near = (0..80).map(|n| json!([131, 15. - 0.1 * f64::from(n)]));
+    let near = near.map(|at| json!({"op":"place_site","id":"near","role":"house","center":at}));
+    let mut near = near.map(|line| s.execute(action(line)).is_ok());
+    assert!(near.any(|stands| stands));
     run(
         &mut s,
         vec![
@@ -1885,10 +2190,42 @@ fn a_breach_comes_back_from_a_save_with_its_rubble_and_the_roads_it_cut() {
     run(&mut s, rest());
     let end = told(&mut s);
     assert_eq!(s.cache.traffic().unwrap().status, TrafficStatus::Complete);
-    run(&mut s, vec![json!({"op":"load_slot","slot":"breach"})]);
-    assert_eq!((told(&mut s), ruins(&mut s)), (saved, lies));
+    let load = |s: &mut Stream, slot| {
+        s.execute(action(json!({"op":"load_slot","slot":slot})))
+            .map(drop)
+    };
+    load(&mut s, "breach").unwrap();
+    assert!((told(&mut s), ruins(&mut s)) == (saved.clone(), lies.clone()));
     run(&mut s, rest());
     assert_eq!(told(&mut s), end);
+
+    // As an engine wrote it that kept the town as its edits, and one from
+    // before the data lost a kit.
+    let dir = slots.0.join("saves");
+    let (_, head, state) = crate::scenario::fetch(&dir, "breach").unwrap();
+    let mut old: Value = serde_json::from_slice(&state).unwrap();
+    drop(old.as_object_mut().unwrap().remove("town").unwrap());
+    crate::scenario::store(&dir, "edits", &head, &serde_json::to_vec(&old).unwrap()).unwrap();
+    let lost = String::from_utf8(state)
+        .unwrap()
+        .replace("palisade", "wattle");
+    crate::scenario::store(&dir, "lost", &head, lost.as_bytes()).unwrap();
+    load(&mut s, "edits").unwrap();
+    assert!((told(&mut s), ruins(&mut s)) == (saved.clone(), lies.clone()));
+    // An engine that wants a little more room between things has none for
+    // these edits. The town is there all the same.
+    crate::routes::WIDER.set(0.06);
+    run(&mut s, vec![step(60)]);
+    let before = told(&mut s);
+    load(&mut s, "edits").unwrap_err();
+    let lost = load(&mut s, "lost").unwrap_err();
+    assert!(lost.contains("wattle"), "{lost}");
+    assert!(told(&mut s) == before);
+    load(&mut s, "breach").unwrap();
+    assert!((told(&mut s), ruins(&mut s)) == (saved, lies));
+    run(&mut s, vec![step(3600), step(3600)]);
+    assert_eq!(s.cache.traffic().unwrap().status, TrafficStatus::Complete);
+    crate::routes::WIDER.set(0.);
 }
 
 #[test]
@@ -1927,6 +2264,7 @@ fn a_refused_load_leaves_the_running_valley_as_it_is() {
     store("log", &|head, _| {
         drop(head.as_object_mut().unwrap().remove("format"))
     });
+    store("land", &|head, _| head["land"] = json!("other trees"));
     // The same recipe on another seed.
     let other = Package::with(RIVER, |recipe| {
         recipe.homes = 4;
@@ -1938,7 +2276,7 @@ fn a_refused_load_leaves_the_running_valley_as_it_is() {
         .unwrap();
 
     let before = told(&mut s);
-    for slot in ["more", "turned", "unknown", "log", "other", "never"] {
+    for slot in ["more", "turned", "unknown", "log", "land", "other", "never"] {
         let load = action(json!({"op":"load_slot","slot":slot}));
         assert!(s.execute(load).is_err(), "{slot}");
         assert_eq!(told(&mut s), before, "{slot}");
@@ -2196,10 +2534,11 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     assert_eq!(s.cache.rule().name, "edited");
     drop(s);
     // Six looks fit in a tick: these are refused as orders. Six searches do
-    // not, and the script is out.
+    // not, and the script is out. Of work the rest is left for a later tick.
     for (six, fits) in [
         ("order.duty('plot1.1', false)", true),
         ("order.duty('plot1.1', true)", false),
+        ("order.repair('plot1', 'stakes')", true),
     ] {
         let mut s = play(Some(&format!("for _ = 1, 6 do {six} end")));
         assert_eq!(delivered(&mut s), alone);
@@ -2479,9 +2818,8 @@ fn a_script_cannot_tell_who_was_not_told_of_from_nobody() {
             order.reorder(0, 100 * n + #one.why)
         end",
         "order.duty('{own}', false) order.send('{own}', 'stranger#1')",
-        "order.reorder(0, #ask.way('{own}', 'stranger#1').why)",
+        "order.reorder(0, #ask.way('{own}', 'stranger#1').refusal)",
         "order.set_need('stranger#1', 'bread', 0, 0)",
-        "order.strike('{own}', 'stranger#1', 'stakes')",
     ];
     let answers = |stands: bool| {
         let mut s = pkg.stream();
@@ -2490,13 +2828,8 @@ fn a_script_cannot_tell_who_was_not_told_of_from_nobody() {
         if stands {
             striker(&mut s, [112., 0.]);
         }
-        probes.map(|probe| {
-            let probe = probe.replace("{own}", &own);
-            s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
-                "return {{ version = 2, every = 60, tick = function(event, ask, order)
-                    {probe}
-                end }}"
-            )));
+        let answer = |s: &mut Stream, script: String| {
+            s.cache.apply_rule(crate::dispatch::Draft::fixture(&script));
             let before = s.cache.orders().count();
             s.execute(Action::Step { ticks: 60 }).unwrap();
             let orders = s.cache.orders().skip(before);
@@ -2506,12 +2839,39 @@ fn a_script_cannot_tell_who_was_not_told_of_from_nobody() {
             let refused = slot.refused().map(|r| r.reason.clone());
             assert!(!orders.is_empty() || failed.is_some() || refused.is_some());
             (orders, failed, refused)
-        })
+        };
+        let all = probes.map(|probe| {
+            let tick = format!(
+                "tick = function(event, ask, order) {} end",
+                probe.replace("{own}", &own)
+            );
+            answer(
+                &mut s,
+                format!("return {{ version = 2, every = 60, {tick} }}"),
+            )
+        });
+        // The same id where somebody who can strike looks for a site.
+        striker(&mut s, [100., 4.]);
+        if stands {
+            let (kind, at) = ("villager".parse().unwrap(), [112., 6.]);
+            s.execute(Action::PutPerson { kind, at }).unwrap();
+        }
+        let site = "return { version = 2, every = 60, voices = { { kinds = { 'stranger' },
+            tick = function(event, ask, order)
+                order.strike(ask.people()[1].id, 'villager#1', 'stakes')
+            end } } }";
+        let site = answer(&mut s, site.into());
+        assert!(
+            site.2.as_ref().unwrap().contains("there is no villager#1"),
+            "{site:?}"
+        );
+        (all, site)
     };
     let (there, never) = (answers(true), answers(false));
     for (n, probe) in probes.iter().enumerate() {
-        assert_eq!(there[n], never[n], "{probe}");
+        assert_eq!(there.0[n], never.0[n], "{probe}");
     }
+    assert_eq!(there.1, never.1);
 }
 
 /// A guard who fell keeps no other from being put back, and what they saw is
@@ -2888,8 +3248,8 @@ fn what_is_remembered_of_a_way_that_someone_closes_changes_no_answer() {
     });
     assert_eq!(floods[1..], [floods[0]; 2]);
 
-    // The player reads who is in the way of their own order, and not of one
-    // that a script gave.
+    // The script does not hear why an order was refused. The player reads it
+    // in full, with who is in the way.
     let own = who(&mut s, 4);
     let give = |s: &mut Stream, order: &str| {
         s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
@@ -2906,7 +3266,7 @@ fn what_is_remembered_of_a_way_that_someone_closes_changes_no_answer() {
         format!("order.group({{'{own}'}}, 'go', 98, -68)"),
     ] {
         let why = give(&mut s, &order).expect("no way there");
-        assert!(!why.contains("stranger"), "{order}: {why}");
+        assert!(why.contains(&name), "{order}: {why}");
     }
 }
 
@@ -3533,7 +3893,7 @@ fn an_order_for_later_changes_nothing_about_who_carries_a_load_home() {
     while sent.agents[0].position.is_some() {
         let [a, b] = [&alone, &sent].map(|t| {
             let mut frame = crate::render::Frame::default();
-            t.poses_on(|_| Some(&Flat), &mut frame, camera, 0.);
+            t.poses_on(|_| Some(&Flat), |_| false, &mut frame, camera, 0.);
             frame
         });
         assert!(a.len() > 0 && a == b, "drawn another way at {}", sent.tick);
@@ -3814,16 +4174,15 @@ fn someone_whose_way_is_cut_stops_and_goes_on_once_it_opens() {
 }
 
 #[test]
-fn a_load_after_an_undo_can_still_undo_every_home() {
+fn a_load_undoes_as_many_edits_as_before_the_save() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
-    let first = s.cache.people.clone();
     run(&mut s, json!({"op":"vacate_site","id":"plot12"}));
     // One edit more than the layout keeps undos for. After one undo there
-    // are fewer undos than edits, and a load takes every edit again.
+    // are fewer undos than edits.
     for n in 0..16 {
         let turn = ["close", "open"][n % 2];
         run(
@@ -3833,12 +4192,20 @@ fn a_load_after_an_undo_can_still_undo_every_home() {
     }
     run(&mut s, json!({"op":"undo_layout"}));
     run(&mut s, json!({"op":"save_slot","slot":"home"}));
+    let undo = |s: &mut Stream| {
+        let offered = s.cache.worker.undos;
+        let done = std::iter::from_fn(|| s.execute(Action::UndoLayout {}).ok().map(drop)).count();
+        (offered, done, s.cache.worker.undos, s.cache.people.clone())
+    };
+    let before = undo(&mut s);
+    assert_eq!((before.0, before.1, before.2), (15, 15, 0));
     run(&mut s, json!({"op":"load_slot","slot":"home"}));
-    for _ in 0..16 {
-        run(&mut s, json!({"op":"undo_layout"}));
-    }
-    assert!(s.execute(Action::UndoLayout {}).is_err());
-    assert_eq!(s.cache.people, first);
+    assert!(undo(&mut s) == before);
+    // With none left and an edit still in it, the view offers none.
+    run(&mut s, json!({"op":"save_slot","slot":"spent"}));
+    let load = (s.cache).load_slot::<crate::regions::view::Live>("spent", false);
+    let (live, _) = load.unwrap()().unwrap();
+    assert_eq!((live.cache.edits.len(), live.roads.undo_depth), (1, 0));
 }
 
 #[test]
@@ -4166,6 +4533,136 @@ fn a_carrier_struck_down_lies_beside_their_load_through_a_save_and_the_next_deli
     let t = s.cache.traffic().unwrap();
     assert_eq!(lies(t), Some(fell));
     assert_eq!(t.agents[t.seat(&carrier).unwrap()].lane, None);
+    // Whoever cannot carry changes nothing. Somebody who can brings it, by the
+    // same name, and a save on the way ends the same.
+    let take = |s: &mut Stream, who: &crate::PersonId| {
+        let (resident, load) = (who.clone(), carrier.clone());
+        s.execute(Action::TakeLoad { resident, load }).map(drop)
+    };
+    let before = told(&mut s);
+    assert!(take(&mut s, &one).is_err());
+    assert_eq!(told(&mut s), before);
+    let now = |t: &crate::traffic::Traffic| t.losses()[0].now.clone();
+    // Whoever comes for it and is taken away leaves it to others.
+    let placed = json!({"op":"put_person","kind":"villager","at":[131., -14.]});
+    let Reply::PersonPut { resident, .. } = s.execute(action(placed)).unwrap() else {
+        panic!("somebody was put")
+    };
+    take(&mut s, &resident).unwrap();
+    // They come for it in the next delivery as well.
+    run(&mut s, json!({"op":"clear_motion"}));
+    s.execute(bread(1)).unwrap();
+    assert!(matches!(
+        now(s.cache.traffic().unwrap()),
+        Now::Awaits { .. }
+    ));
+    s.execute(Action::RemovePerson { resident }).unwrap();
+    assert_eq!(now(s.cache.traffic().unwrap()), Now::Lies);
+    let other = who(&mut s, 0);
+    run(&mut s, json!({"op":"duty","resident":other,"on":false}));
+    take(&mut s, &other).unwrap();
+    step_until(&mut s, |t| matches!(now(t), Now::Carried { .. }));
+    // No delivery ends or starts over it.
+    let held = told(&mut s);
+    assert!(s.execute(action(json!({"op":"clear_motion"}))).is_err());
+    assert!(s.execute(bread(1)).is_err());
+    assert_eq!(told(&mut s), held);
+    assert_eq!(lies(s.cache.traffic().unwrap()).unwrap().load, None);
+    run(&mut s, json!({"op":"save_slot","slot":"taken"}));
+    let brought = |s: &mut Stream| {
+        step_until(s, |t| matches!(now(t), Now::Brought { .. }));
+        s.cache.traffic().unwrap().sound().unwrap();
+        told(s)
+    };
+    let ends = brought(&mut s);
+    run(&mut s, json!({"op":"load_slot","slot":"taken"}));
+    assert_eq!(brought(&mut s), ends);
+    // Whoever is stopped with it goes on if there is a way.
+    run(&mut s, json!({"op":"load_slot","slot":"taken"}));
+    s.execute(Action::Step { ticks: 120 }).unwrap();
+    let t = s.cache.traffic().unwrap();
+    let seat = t.seat(&other).unwrap();
+    t.agents[seat].walk.as_mut().unwrap().cut();
+    s.execute(Action::Step { ticks: 60 }).unwrap();
+    let t = s.cache.traffic().unwrap();
+    let on = matches!(now(t), Now::Carried { .. }) && !stands(t, seat);
+    assert!(on, "{:?} {:?}", now(t), t.agents[seat].walk);
+    // With none it lies where they stand, also in the next delivery, and
+    // somebody else can bring it.
+    let at = t.agents[seat].at();
+    t.lift(seat, &mut crate::traffic::walk::Nowhere);
+    let left = |t: &crate::traffic::Traffic| (now(t), Some(t.losses()[0].at));
+    assert_eq!(left(t), (Now::Lies, at));
+    run(&mut s, json!({"op":"clear_motion"}));
+    s.execute(bread(1)).unwrap();
+    assert_eq!(left(s.cache.traffic().unwrap()), (Now::Lies, at));
+    let placed = json!({"op":"put_person","kind":"villager","at":[131., -14.]});
+    let Reply::PersonPut { resident, .. } = s.execute(action(placed)).unwrap() else {
+        panic!("somebody was put")
+    };
+    take(&mut s, &resident).unwrap();
+    brought(&mut s);
+}
+
+/// Work gets another load for the one that fell. That one goes back to the
+/// store then, and no unit is lost or made.
+#[test]
+fn a_load_whose_order_got_another_goes_back_to_where_it_came_from() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    run(&mut s, json!({"op":"start_work"}));
+    run(
+        &mut s,
+        json!({"op":"break","id":"watch2-b3","part":"stakes"}),
+    );
+    run(
+        &mut s,
+        json!({"op":"order_work","work":{"kind":"repair","id":"watch2-b3","part":"stakes"},
+            "takes":{"goods":[{"good":"planks","units":1}],"ticks":60}}),
+    );
+    run(
+        &mut s,
+        json!({"op":"restock","stock":{"site":"plot1","good":"planks","units":2}}),
+    );
+    let laden = |t: &crate::traffic::Traffic| {
+        let theirs = Some(t.builds()[0].requests[0]);
+        let mut crews = (0..t.agents.len()).filter_map(|seat| t.resident(seat).ok());
+        let r = crews.find(|r| r.carrying && r.request == theirs)?;
+        r.agent.person.clone()
+    };
+    step_by(&mut s, |t| laden(t).is_some());
+    let carrier = laden(s.cache.traffic().unwrap()).unwrap();
+    // Beside the way out of the store.
+    let foe = striker(&mut s, [134., 12.5]);
+    strike(&mut s, &foe, crate::harm::Target::Person(carrier.clone())).unwrap();
+    step_until(&mut s, |t| !t.losses().is_empty());
+    assert_eq!(s.cache.traffic().unwrap().losses()[0].good, "planks");
+    let stands = |t: &crate::traffic::Traffic| {
+        matches!(
+            t.builds()[0].phase,
+            crate::traffic::build::Phase::Stands { .. }
+        )
+    };
+    step_until(&mut s, stands);
+    let planks = |s: &mut Stream| {
+        let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+        let bins = board.stock.iter().filter(|b| b.good == "planks");
+        bins.map(|b| b.units).sum::<u32>()
+    };
+    let left = planks(&mut s);
+    let mut crews = s.cache.traffic().unwrap().agents.iter();
+    let other = crews.find(|a| a.lane.is_some() && a.person.as_ref() != Some(&carrier));
+    let resident = other.unwrap().person.clone().unwrap();
+    run(&mut s, json!({"op":"duty","resident":resident,"on":false}));
+    let load = carrier;
+    s.execute(Action::TakeLoad { resident, load }).unwrap();
+    step_until(
+        &mut s,
+        |t| matches!(&t.losses()[0].now, Now::Brought { to, .. } if to == "plot1"),
+    );
+    assert_eq!((left, planks(&mut s)), (0, 1));
+    s.cache.traffic().unwrap().sound().unwrap();
 }
 
 #[test]
@@ -4256,7 +4753,10 @@ fn as_many_as_fit_strike_and_the_idle_make_room() {
 #[cfg(all(feature = "luau-dispatch", feature = "viewer"))]
 #[test]
 fn a_voice_has_its_own_strike_at_sight_and_learns_nothing_of_whom() {
-    use crate::harm::{Outcome, Target};
+    use crate::{
+        harm::{Outcome, Target},
+        traffic::walk::Place,
+    };
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let mut s = pkg.stream();
     bread_without(&mut s, 0..6);
@@ -4289,7 +4789,7 @@ fn a_voice_has_its_own_strike_at_sight_and_learns_nothing_of_whom() {
     let blows = s.cache.harm().blows().iter();
     let fell = blows.filter(|b| b.outcome == Outcome::Falls);
     let fell: Vec<_> = fell.map(|b| b.target.clone()).collect();
-    assert_eq!(fell, [near, next].map(Target::Person));
+    assert_eq!(fell, [near, next.clone()].map(Target::Person));
     // Nobody is left: they stand, and the order does too.
     let t = s.cache.traffic().unwrap();
     let seat = t.seat(&foe).unwrap();
@@ -4297,19 +4797,60 @@ fn a_voice_has_its_own_strike_at_sight_and_learns_nothing_of_whom() {
     assert!(s.cache.told(None, None).unwrap().sightings.is_empty());
     assert!(s.cache.untold(&foe).unwrap().is_none());
 
-    // Whoever they walk after is gone: they do not walk on to where they were
-    // to meet.
-    let gone = put(&mut s, [92., 14.]);
+    // Whom they walk after is gone, which they cannot know: they go on to where
+    // they saw them last, and not to where they were to meet.
+    let gone = put(&mut s, [100., 20.]);
+    let (resident, to) = (gone.clone(), Place::Ground([108., -34.]));
+    s.execute(Action::Send { resident, to }).unwrap();
     step_until(&mut s, |t| !stands(t, seat));
     s.execute(Action::Step { ticks: 60 }).unwrap();
+    let t = s.cache.traffic().unwrap();
+    let last = t.body(t.seat(&gone).unwrap()).unwrap();
     s.execute(Action::RemovePerson { resident: gone }).unwrap();
-    let at = |s: &mut Stream| s.cache.traffic().unwrap().body(seat).unwrap();
-    let lost = at(&mut s);
-    s.execute(Action::Step { ticks: 120 }).unwrap();
-    let far = at(&mut s).distance(lost);
+    step_until(&mut s, |t| stands(t, seat));
+    let far = s
+        .cache
+        .traffic()
+        .unwrap()
+        .body(seat)
+        .unwrap()
+        .distance(last);
+    assert!(far < 5., "{far}");
+
+    let foes = std::cell::RefCell::new(vec![foe]);
+    // One who stands behind the gate is out of sight on the way through it.
+    // They go on to where they saw them.
+    let hunts = |s: &mut Stream, prey| {
+        let resident = foes.borrow_mut().pop().unwrap();
+        s.execute(Action::RemovePerson { resident }).unwrap();
+        let (foe, prey) = (striker(s, [138., -13.]), put(s, prey));
+        let kinds = Target::Kinds(vec!["villager".parse().unwrap()]);
+        strike(s, &foe, kinds).unwrap();
+        foes.borrow_mut().push(foe.clone());
+        (foe, prey)
+    };
+    let (_, behind) = hunts(&mut s, [134.8, -36.]);
+    step_until(&mut s, |t| lies(t, &behind));
+    // Whoever sees them fall where nobody may stand stops just beyond.
+    let gate = s.navigation().unwrap().passages["watch-gate1"].center;
+    let (foe, prey) = hunts(&mut s, [134.8, -31.]);
+    let far = |t: &crate::traffic::Traffic| {
+        let at = t.body(t.seat(&foe).unwrap()).unwrap();
+        at.xz().distance(gate)
+    };
+    let sees = |t: &crate::traffic::Traffic| {
+        let strike = t.agents[t.seat(&foe).unwrap()].strike.as_ref();
+        strike.unwrap().now().is_some()
+    };
+    step_by(&mut s, |t| far(t) < 1. && sees(t));
+    let t = s.cache.traffic().unwrap();
+    t.fall(t.seat(&prey).unwrap());
+    s.execute(Action::Step { ticks: 300 }).unwrap();
+    let t = s.cache.traffic().unwrap();
     assert!(
-        stands(s.cache.traffic().unwrap(), seat) && far < 3.,
-        "{far}"
+        stands(t, t.seat(&foe).unwrap()) && far(t) < 5.,
+        "{}",
+        far(t)
     );
 
     // When the steps of a tick run out, the reason names whose handler it was
@@ -5768,6 +6309,17 @@ fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() 
     // when it is done.
     let timber = s.cache.traffic().unwrap().builds()[2].requests[0];
     assert!(run(&mut s, json!({"op":"reorder","request":timber,"units":1})).is_err());
+    let there = |s: &mut Stream| {
+        let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+        let to = &board.requests[timber].demand;
+        let mut bins = board.stock.iter();
+        let bin = bins.find(|bin| bin.site == to.to && bin.good == to.good);
+        bin.expect("where its timber goes").clone()
+    };
+    let bin = there(&mut s);
+    let put = json!({"op":"restock","stock":{"site":bin.site,"good":bin.good,"units":1}});
+    assert!(run(&mut s, put).is_err());
+    assert_eq!(there(&mut s).units, bin.units);
     let by = striker(&mut s, [148., -30.]);
     run(&mut s, json!({"op":"save_slot","slot":"ordered"})).unwrap();
     let saved = told(&mut s);

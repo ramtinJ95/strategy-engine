@@ -180,12 +180,24 @@ impl Map<'_> {
         let kind = a.kind;
         let strike = a.strike.as_deref().ok_or("They strike nothing")?;
         let from = a.at().ok_or("They are indoors")?;
-        let target = strike.now().ok_or("They see nobody to strike")?.clone();
+        let last = strike.prey.last;
+        // Who is not seen any more was last seen there.
+        let target = (strike.now().or(last.map(|_| &strike.target)))
+            .ok_or("They see nobody to strike")?
+            .clone();
         let reach = kind.strike().expect("whoever can").reach;
         // What they walk to, and whether it is not there for long.
         let (to, passes);
         let (bulk, off) = match &target {
-            Target::Kinds(_) => unreachable!("somebody of them"),
+            Target::Kinds(_) => {
+                to = last.expect("a place").into();
+                let at = self.ground(to)?;
+                if t.in_reach(seat, at) {
+                    return Ok((None, None));
+                }
+                passes = true;
+                (Bulk::points(vec![at]), None)
+            }
             Target::Person(who) => {
                 let at = (t.seat(who)).and_then(|id| t.agents[id].at());
                 let at = at.ok_or("They are indoors")?;

@@ -31,9 +31,12 @@
 {"op":"settle"}
 {"op":"inspect"}
 {"op":"control","control":"speed","rate":1}
-{"op":"wait_for","until":{"state":"broken","id":"watch2-b3","part":"stakes"},"max_frames":300}
+{"op":"wait_for","until":{"state":"hauling_on","agent":"plot12.2","road":"pass"},"max_frames":300}
+{"op":"control","control":"speed","rate":0}
 {"op":"control","control":"strike","carrier":"stranger#3","target":{"person":"plot12.2"}}
 {"op":"settle"}
+{"op":"control","control":"speed","rate":1}
+{"op":"wait_for","until":{"state":"broken","id":"watch2-b3","part":"stakes"},"max_frames":300}
 {"op":"control","control":"send","carrier":"stranger#2","to":{"ground":[125,0]}}
 {"op":"settle"}
 {"op":"wait_for","until":{"state":"standing","agent":"stranger#2"},"max_frames":300}

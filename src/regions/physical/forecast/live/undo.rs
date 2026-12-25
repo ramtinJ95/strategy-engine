@@ -4,20 +4,24 @@ use super::{
     Action, Map, Navigation, Owners, Plot, Plots, Prepared, RefitSite, RoadClosure, Simulation,
     Stage, Store, Trial, Update, let_go, migrate, owner, plots::keeps_clear,
 };
-use crate::regions::Key;
+use crate::{regions::Key, state::state, traffic::Denied};
 use std::sync::Arc;
 
+#[derive(Clone)]
 pub(in crate::regions) struct Undo {
     id: String,
-    navigation: Arc<Navigation>,
+    pub(super) navigation: Arc<Navigation>,
     /// Every plot the edit replaced, as it was.
-    plots: Plots,
+    pub(super) plots: Plots,
     /// Regions the edit changed beyond the id's own building or gate.
     dirty: Vec<Key>,
     /// The edit only broke a part, so its undo puts up nothing elsewhere.
     pub(super) damage: bool,
-    revision: i64,
+    pub(super) revision: i64,
 }
+
+// Every edit in a save is of the package as it is open there.
+state!(Undo { kept: id, navigation, plots, dirty, damage; made: revision = 0; });
 
 impl Undo {
     pub(super) fn capture(
@@ -156,16 +160,17 @@ impl Undo {
             let mut map = Map::new(sim, store, &target, revision, owners);
             stage.keeps_orders(&mut map)?;
             migrate(&mut map, &mut prepared, &mut report, current)
-                .map_err(|e| format!("cannot undo: {e}"))?;
-            if let Some(no) = report.stranded.first() {
-                return Err(format!("cannot undo: {}", no.error));
+                .map_err(|e| format!("cannot undo: {}", e.in_full()))?;
+            if let Some(no) = report.stranded.into_iter().next() {
+                return Err(format!("cannot undo: {}", no.error.in_full()));
             }
             if let Some(Prepared {
                 trial: Trial::Traffic(t),
                 ..
             }) = &prepared
             {
-                t.check_decks(target.laid.changed(&current.laid))?;
+                t.check_decks(target.laid.changed(&current.laid))
+                    .map_err(Denied::in_full)?;
             }
             // Whatever comes back answers to the rule for putting it up.
             if let Some(Prepared {
@@ -191,7 +196,9 @@ impl Undo {
                         && !damage
                     {
                         for pad in base.footprints(site.entrance().expect("building")) {
-                            t.check_retained_paths(pad).map_err(blocked)?;
+                            t.check_retained_paths(pad)
+                                .map_err(Denied::in_full)
+                                .map_err(blocked)?;
                         }
                     }
                 }
@@ -205,6 +212,7 @@ impl Undo {
         }
         store.undo.pop_back();
         store.edits = before;
+        let rebuilt = store.rebuilt(&previous)?;
         let mut removed = Vec::new();
         for (piece, _) in restored {
             if store
@@ -221,6 +229,7 @@ impl Undo {
             prepared,
             dirty,
             removed,
+            rebuilt,
             remaining: store.undo.len(),
         })
     }

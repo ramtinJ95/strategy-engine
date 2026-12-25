@@ -138,6 +138,8 @@ pub(in crate::regions) struct Folk {
     /// The valley's, for the names of those who come from outside.
     pub seed: u32,
     pub walks: Option<Walks>,
+    /// Who comes for whose load.
+    pub comers: Vec<[crate::PersonId; 2]>,
 }
 
 /// Walks that go on from the trial before.
@@ -208,6 +210,7 @@ impl Request {
                 mut people,
                 seed,
                 walks,
+                comers,
             } = folk;
             // Everyone out on the ground has their place before anybody looks
             // for a way.
@@ -228,6 +231,7 @@ impl Request {
                     t.resume(person, to.clone(), map);
                 }
             }
+            t.come_on(comers);
             hired = Some(Box::new(people));
             Ok(())
         });
@@ -495,7 +499,7 @@ impl<'a> Map<'a> {
     /// Refuse a layout that sets a prop, or what fell of one, on ground a
     /// carrier still needs from the old one. The same sweep once found that
     /// ground free, so only what the edit put there can be in it.
-    fn check_yards(&mut self, t: &Traffic) -> Result<(), String> {
+    fn check_yards(&mut self, t: &Traffic) -> Result<(), crate::traffic::Denied> {
         for (id, kept) in t.kept_ways() {
             let free = match kept {
                 Kept::Aside { road, side } => self.roadside(road, side.xz()).is_some(),

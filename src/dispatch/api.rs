@@ -3,6 +3,7 @@
 //! these rows, so the two cannot differ.
 use super::vm::{Answer, Value};
 use crate::{
+    ClosureAction,
     harm::{Outcome, Target},
     people::{At, PersonId},
     regions::{Action, Asker, Doing, Known, Whereabouts as Where},
@@ -10,7 +11,7 @@ use crate::{
     sight::Look,
     sightings::Sighting,
     traffic::{
-        Job, Schedule,
+        Job, Schedule, Serves, build,
         group::{GroupOrder, Refused},
         walk::Place,
     },
@@ -35,6 +36,20 @@ mod price {
     pub const WAY: u64 = 6_144;
     /// Of each one more in a group, beside the first: twenty fit in a tick.
     pub const NEXT: u64 = 1_024;
+    /// Work looks for a road to bring the goods by, a place to stand and
+    /// somebody to do it: two orders fit in a tick.
+    pub const WORK: u64 = 2 * WAY;
+}
+
+/// Said of an order for work that no longer fits in a tick. It is left out,
+/// and the script goes on: each piece of work stands by itself, so the others
+/// are ordered, and this one can be on a later tick.
+pub(super) const WORK_LATER: &str =
+    "two orders for work fit in a tick, and the rest can follow on a later one";
+
+/// Whether an order is one for work that this many steps are too few for.
+pub(super) fn work_later(order: &Host<Order>, steps: u64, left: u64) -> bool {
+    order.name == "repair" && steps > left
 }
 
 /// Take what a host function costs out of the steps that are left.
@@ -42,7 +57,7 @@ pub(super) fn charge(left: &mut u64, steps: u64) -> Result<(), String> {
     *left = left.checked_sub(steps).ok_or(if steps > price::WAY {
         "too many people ordered in one tick: a group takes one search and 1,024 steps more for each further person, so 26 at most"
     } else if steps == price::WAY {
-        "too many ways in one tick: five searches fit, and send, strike, group and back to work take one each"
+        "too many ways in one tick: five searches fit, and send, strike, group, back to work, a call-off, a gate and a road take one each"
     } else {
         "too many questions and orders in one tick"
     })?;
@@ -141,6 +156,10 @@ const ANSWERS: &[(&str, &[(&str, &str)])] = &[
     ("Look", Point::FIELDS),
     ("Part", Part::FIELDS),
     ("Cannot", Cannot::FIELDS),
+    ("Broken", Broken::FIELDS),
+    ("Work", Work::FIELDS),
+    ("Shut", Shut::FIELDS),
+    ("Passage", Passage::FIELDS),
 ];
 
 /// Someone who lives or works here, or is out on the ground. Of somebody a
@@ -252,6 +271,55 @@ struct Strike {
 struct Part {
     left: u32,
     takes: u32,
+}
+
+/// A part that can go up again.
+struct Broken {
+    site: String,
+    part: String,
+    /// The work that is ordered for it already.
+    order: Option<String>,
+}
+
+/// An order for work, also one that is over.
+struct Work {
+    id: String,
+    kind: WorkKind,
+    /// The site it is about: the one repaired, the wall that a gate goes in,
+    /// or the new one.
+    site: String,
+    part: Option<String>,
+    phase: Phase,
+    /// How many units it takes, and how many of them came.
+    takes: u32,
+    came: u32,
+    worker: Option<String>,
+    /// The tick it was ordered on, and the one it stood or was called off.
+    ordered: u64,
+    over: Option<u64>,
+    /// `player`, or a script by its name.
+    told_by: Option<String>,
+}
+
+/// These two are named as the player's commands have them.
+struct WorkKind(&'static str);
+struct Phase(&'static str);
+
+/// A gate that is shut or a road that is closed.
+struct Shut {
+    id: String,
+    /// Who last shut it. None where the plan has it so.
+    told_by: Option<String>,
+}
+
+/// A gate or a road, shut or open.
+struct Passage {
+    open: bool,
+    /// Who last shut or opened it: `player`, or a script by its name. What an
+    /// Undo took back does not count.
+    told_by: Option<String>,
+    /// The valley's time when it last changed, also by an Undo.
+    since: Option<f64>,
 }
 
 /// Somebody who cannot follow a group order.
@@ -454,6 +522,97 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             })
         },
     },
+    // By site and part, so a script that takes the first always takes the
+    // same.
+    Host {
+        name: "broken",
+        signature: "() -> {Broken}",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [] = *args else {
+                return Err("broken takes nothing".into());
+            };
+            let broken = valley.broken().into_iter().map(|b| Broken {
+                site: b.site,
+                part: b.part,
+                order: b.order,
+            });
+            Ok(Answer::List(broken.map(|b| b.facts()).collect()))
+        },
+    },
+    // The oldest first.
+    Host {
+        name: "works",
+        signature: "() -> {Work}",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [] = *args else {
+                return Err("works takes nothing".into());
+            };
+            let board = valley.traffic.supply.as_ref();
+            let works = valley.works().map(|(b, worker, by)| {
+                let (kind, part) = match &b.work {
+                    build::Job::Repair { part, .. } => ("repair", Some(part.clone())),
+                    build::Job::Wall { .. } => ("wall", None),
+                    build::Job::FitOpening { .. } => ("fit_opening", None),
+                    build::Job::Building { .. } => ("building", None),
+                };
+                let work = Work {
+                    id: b.id.clone(),
+                    kind: WorkKind(kind),
+                    site: b.on_site().into(),
+                    part,
+                    phase: Phase(b.phase.name()),
+                    takes: b.takes.goods.iter().map(|a| a.units).sum(),
+                    came: board.map_or(0, |board| board.came_for(b)),
+                    worker: worker.map(ToString::to_string),
+                    ordered: b.ordered,
+                    over: match b.phase {
+                        build::Phase::Stands { tick } | build::Phase::Cancelled { tick } => {
+                            Some(tick)
+                        }
+                        _ => None,
+                    },
+                    told_by: by.cloned(),
+                };
+                work.facts()
+            });
+            Ok(Answer::List(works.collect()))
+        },
+    },
+    Host {
+        name: "shut",
+        signature: "() -> {Shut}",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [] = *args else {
+                return Err("shut takes nothing".into());
+            };
+            let shut = valley.shut().map(|(id, by)| Shut {
+                id: id.clone(),
+                told_by: by,
+            });
+            Ok(Answer::List(shut.map(|s| s.facts()).collect()))
+        },
+    },
+    // One that is open says who opened it and when, so a script can tell that
+    // from an order of its own that was refused.
+    Host {
+        name: "passage",
+        signature: "(gate_or_road: string) -> Passage?",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [Value::Text(id)] = *args else {
+                return Err("passage takes a gate or a road".into());
+            };
+            let passage = valley.passage(id).map(|(open, turned)| Passage {
+                open,
+                told_by: turned.told_by,
+                since: turned.since,
+            });
+            Ok(passage.map_or(Answer::Nil, |p| p.facts()))
+        },
+    },
 ];
 
 pub(super) const ORDERS: &[Host<Order>] = &[
@@ -573,6 +732,61 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             })
         },
     },
+    // Put a broken part up again as work, by the nearest who is free.
+    Host {
+        name: "repair",
+        signature: "(site: string, part: string) -> ()",
+        steps: |_| price::WORK,
+        run: |args| {
+            let [Value::Text(site), Value::Text(part)] = *args else {
+                return Err("repair takes a site and the name of a part".into());
+            };
+            Ok(work(build::Job::Repair {
+                id: site.into(),
+                part: part.into(),
+            }))
+        },
+    },
+    // What came for it is lost.
+    Host {
+        name: "call_off",
+        signature: "(work: string) -> ()",
+        steps: |_| price::WAY,
+        run: |args| {
+            let [Value::Text(order)] = *args else {
+                return Err("call_off takes the id of an order for work".into());
+            };
+            Ok(Action::CancelWork {
+                order: order.into(),
+            })
+        },
+    },
+    // Of a gate that stands. A new one in a wall is `fit_opening`.
+    Host {
+        name: "gate",
+        signature: "(gate: string, open: boolean) -> ()",
+        steps: |_| price::WAY,
+        run: |args| {
+            let [Value::Text(id), Value::Flag(open)] = *args else {
+                return Err("gate takes a gate, and true to open it".into());
+            };
+            let (id, action) = (id.into(), closure(open));
+            Ok(Action::GateClosure { id, action })
+        },
+    },
+    // With whatever crossing carries it.
+    Host {
+        name: "road",
+        signature: "(road: string, open: boolean) -> ()",
+        steps: |_| price::WAY,
+        run: |args| {
+            let [Value::Text(id), Value::Flag(open)] = *args else {
+                return Err("road takes a road, and true to open it".into());
+            };
+            let (id, action) = (id.into(), closure(open));
+            Ok(Action::RoadClosure { id, action })
+        },
+    },
     // One order for all of them or, if somebody cannot follow it, for nobody.
     // Those are the answer, and with none it is taken. Unlike any other
     // refused order it leaves the rest that is ordered on the same news.
@@ -611,6 +825,24 @@ pub(super) const ORDERS: &[Host<Order>] = &[
         },
     },
 ];
+
+/// The player's order for work, with all else left to the engine.
+fn work(work: build::Job) -> Action {
+    Action::OrderWork {
+        work,
+        worker: None,
+        takes: None,
+        from: None,
+    }
+}
+
+fn closure(open: bool) -> ClosureAction {
+    if open {
+        ClosureAction::Open
+    } else {
+        ClosureAction::Close
+    }
+}
 
 /// Those who cannot follow a group order, as the script is told.
 pub(super) fn cannot(refused: &[Refused]) -> Answer {
@@ -777,6 +1009,16 @@ fact! {
             Look::Far => "far",
             Look::Unknown => "unknown",
         });
+    Serves: "\"work\" | \"need\" | \"batch\" | \"stock\"",
+        |serves| Value::Text(match serves {
+            Serves::Work => "work",
+            Serves::Need => "need",
+            Serves::Batch => "batch",
+            Serves::Stock => "stock",
+        });
+    WorkKind: "\"repair\" | \"wall\" | \"fit_opening\" | \"building\"", |kind| Value::Text(kind.0);
+    Phase: "\"gathers\" | \"waits\" | \"runs\" | \"held\" | \"stands\" | \"cancelled\"",
+        |phase| Value::Text(phase.0);
     Outcome: "\"holds\" | \"breaks\" | \"gives\" | \"falls\"",
         |outcome| Value::Text(match outcome {
             Outcome::Holds => "holds",
@@ -831,6 +1073,7 @@ facts!(Arrival {
     site: String,
     good: String,
     units: u32,
+    serves: Serves,
 });
 facts!(UnmetNeed {
     tick: u64,
@@ -899,6 +1142,33 @@ facts!(Part {
 facts!(Cannot {
     person: String,
     why: String,
+});
+facts!(Broken {
+    site: String,
+    part: String,
+    order: Option<String>,
+});
+facts!(Work {
+    id: String,
+    kind: WorkKind,
+    site: String,
+    part: Option<String>,
+    phase: Phase,
+    takes: u32,
+    came: u32,
+    worker: Option<String>,
+    ordered: u64,
+    over: Option<u64>,
+    told_by: Option<String>,
+});
+facts!(Shut {
+    id: String,
+    told_by: Option<String>,
+});
+facts!(Passage {
+    open: bool,
+    told_by: Option<String>,
+    since: Option<f64>,
 });
 facts!(Told {
     who: String,

@@ -35,7 +35,7 @@ use crate::{
 };
 use glam::DVec2;
 pub use navigation::Navigation;
-pub(crate) use physical::{Asker, Doing, Known, Valley, Voice, Whereabouts};
+pub(crate) use physical::{Asker, Doing, Known, Tried, Valley, Voice, Whereabouts};
 pub use physical::{CrossingStream, Forecast, Impact, Probe, Reading, import_crossing};
 #[cfg(feature = "viewer")]
 pub(crate) use saves::Retake;
@@ -702,8 +702,16 @@ pub enum Action {
         resident: PersonId,
         target: Option<crate::harm::Target>,
     },
+    /// Order somebody who is off the job to take up a load that lies where its
+    /// carrier fell. `load` is whom it fell from first, as the custody trace
+    /// has it. They bring it to its order if that still wants one, else back
+    /// to where it came from.
+    TakeLoad {
+        resident: PersonId,
+        load: PersonId,
+    },
     /// What the session does by itself for whoever is out of reach of what
-    /// they strike. It is no command.
+    /// they strike, or has come to a load. It is no command.
     #[serde(skip)]
     #[schemars(skip)]
     Follow {
@@ -855,15 +863,40 @@ fn route_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
 }
 
 impl Action {
+    /// All that was worked out of an order for work goes on record, whatever
+    /// the kits say by then.
+    pub(crate) fn settle(&mut self, taken: &traffic::build::Taken) {
+        if let Self::OrderWork {
+            work,
+            worker,
+            takes,
+            from,
+        } = self
+        {
+            work.clone_from(&taken.work);
+            worker.clone_from(&taken.worker);
+            (*takes, *from) = (Some(taken.takes.clone()), Some(taken.from.clone()));
+        }
+    }
+
     /// Whom an order is about: one person, a group, or nobody.
     pub(crate) fn told(&self) -> &[PersonId] {
         match self {
             Self::Duty { resident, .. }
             | Self::Employ { resident, .. }
             | Self::Send { resident, .. }
-            | Self::Strike { resident, .. } => std::slice::from_ref(resident),
+            | Self::Strike { resident, .. }
+            | Self::TakeLoad { resident, .. } => std::slice::from_ref(resident),
             Self::Group { people, .. } => people,
             _ => &[],
+        }
+    }
+
+    /// The gate or the road that it closes or opens.
+    pub(crate) fn closes(&self) -> Option<&String> {
+        match self {
+            Self::GateClosure { id, .. } | Self::RoadClosure { id, .. } => Some(id),
+            _ => None,
         }
     }
 
@@ -1045,6 +1078,12 @@ pub enum Reply<'a> {
         name: String,
         #[serde(flatten)]
         order: traffic::strike::Order,
+    },
+    TakeLoad {
+        resident: PersonId,
+        name: String,
+        #[serde(flatten)]
+        taking: traffic::haul::Taking,
     },
     Group(traffic::group::Grouped),
     GroupPreview(Box<traffic::group::GroupOutlook>),
@@ -1310,9 +1349,13 @@ pub(crate) struct Cache {
     source: (Recipe, Vec<crate::Command>),
     /// The relief and river under the package, when it has a river.
     pub(crate) land: Option<(crate::Relief, crate::Hydrology)>,
+    /// That land with its trees and rocks, by what it is.
+    digest: Option<String>,
     /// Committed session edits in order, taken again by new land, each with
     /// what it changed in the register.
     edits: Vec<(Action, Moved)>,
+    /// Every gate and road that an edit closed or opened, by id.
+    turned: BTreeMap<String, Turned>,
     /// What a live request will commit if the worker accepts it.
     requested: Option<Action>,
     /// Overrides saved in the opened package file. New land takes them
@@ -1322,16 +1365,27 @@ pub(crate) struct Cache {
     scratch: Option<storage::Temporary>,
 }
 
-// The root of a save. What is made is the land under the package, the layout
-// as its edits were taken again, and the view.
+/// What a gate or a road has been through.
+#[derive(Clone, Debug, Default)]
+struct Turned {
+    /// The valley's time when it last closed or opened, also by an Undo.
+    since: f64,
+    /// Who gave each order for it that no Undo took back, the oldest first.
+    by: Vec<Option<crate::script::Giver>>,
+}
+
+state!(Turned { kept: since, by; });
+
+// The root of a save. What is made is the package, open, and the view.
 state!(over Cache {
     kept: prepared, people, harm, played, parted, environment, sightings, edits,
-        slot = Default::default();
-    made: worker, baked, navigation_enabled, patience, saves, stood,
+        slot = Default::default(), turned = Default::default();
+    held: town by worker;
+    made: baked, navigation_enabled, patience, saves, stood,
         #[cfg(feature = "viewer")] overview, #[cfg(feature = "viewer")] reserved_ids,
         #[cfg(feature = "viewer")] spillway, window, side, revision, focus, pins, wanted,
         published, evicted, discarded, layout, #[cfg(feature = "viewer")] id, source, land,
-        persisted, scratch;
+        digest, persisted, scratch;
     passing: derives, awaited, following, untold, giver, requested;
 });
 
@@ -1453,7 +1507,9 @@ impl Cache {
             },
             source: (header.recipe, header.scene.clone()),
             land: header.land,
+            digest: header.digest.clone(),
             edits: Vec::new(),
+            turned: BTreeMap::new(),
             requested: None,
             persisted: store.saved().map_err(|e| e.to_string())?,
             scratch: None,
@@ -1527,12 +1583,26 @@ impl Cache {
                 Some(now) => people.note(id, now),
                 None => people.went_home(id),
             }
+            // Somebody may have taken up the load beside them.
+            if let Some(seat) = t.seat(id) {
+                people.lie_as(id, t.agents[seat].fallen.as_deref());
+            }
         }
         people
     }
 
+    /// Refuse to end a delivery while somebody has a load in hand that lay on
+    /// the ground. It is in no stock, and who is on a crew leaves the ground
+    /// with the delivery: the load would be gone.
+    pub(crate) fn hands_free(&self) -> Result<(), String> {
+        let full =
+            (self.walked()).and_then(|t| (0..t.agents.len()).find_map(|seat| t.hands_full(seat)));
+        full.map_or(Ok(()), Err)
+    }
+
     /// Who the next trial starts with.
-    fn folk(&self) -> physical::Folk {
+    fn folk(&self) -> Result<physical::Folk, String> {
+        self.hands_free()?;
         let walks = self.prepared.as_ref().and_then(|p| match &p.trial {
             Trial::Traffic(t) => Some(physical::Walks {
                 walkers: t.going_on()?,
@@ -1540,11 +1610,12 @@ impl Cache {
             }),
             Trial::Solo(_) => None,
         });
-        physical::Folk {
+        Ok(physical::Folk {
             people: self.everyone(),
             seed: self.source.0.seed,
             walks,
-        }
+            comers: (self.walked()).map_or_else(Vec::new, traffic::Traffic::comers),
+        })
     }
 
     /// What goes on when a delivery ends: a trial with no crews, for as long
@@ -1893,7 +1964,7 @@ impl Cache {
             }
             Action::Supply { plan } => {
                 let request =
-                    physical::Request::Supply(plan, Box::new(self.slot.again()?), self.folk());
+                    physical::Request::Supply(plan, Box::new(self.slot.again()?), self.folk()?);
                 self.worker.start(self.revision, request)
             }
             edit => (self.worker).live(self.revision, edit, self.prepared.as_ref()),
@@ -1975,19 +2046,7 @@ impl Cache {
             }
             physical::Update::Ordered(p, taken) => {
                 self.prepared = Some(p);
-                // All that was worked out goes on record, whatever the kits
-                // say by then.
-                if let Action::OrderWork {
-                    work,
-                    worker,
-                    takes,
-                    from,
-                } = &mut action
-                {
-                    work.clone_from(&taken.work);
-                    worker.clone_from(&taken.worker);
-                    (*takes, *from) = (Some(taken.takes.clone()), Some(taken.from.clone()));
-                }
+                action.settle(&taken);
                 self.ordered(&action);
                 Reply::WorkOrdered(taken)
             }
@@ -2013,6 +2072,18 @@ impl Cache {
                     name: self.name(&resident).expect("somebody here").into(),
                     resident,
                     order,
+                }
+            }
+            physical::Update::TakeLoad(p, taking) => {
+                self.prepared = Some(p);
+                self.ordered(&action);
+                let Action::TakeLoad { resident, .. } = action else {
+                    unreachable!("the answer to an order to take up a load")
+                };
+                Reply::TakeLoad {
+                    name: self.name(&resident).expect("somebody here").into(),
+                    resident,
+                    taking,
                 }
             }
             physical::Update::Group(p, given) => {
@@ -2081,10 +2152,10 @@ impl Cache {
                 prepared,
                 dirty,
                 removed,
+                rebuilt,
                 remaining,
             } => {
-                self.commit(navigation, prepared, action);
-                self.mend(|site, _| removed.iter().any(|id| id == site));
+                self.commit(navigation, prepared, action, &rebuilt);
                 self.retain(|key| !dirty.contains(key));
                 self.layout += 1;
                 Reply::LayoutUndone {
@@ -2098,6 +2169,7 @@ impl Cache {
                 prepared,
                 id,
                 change,
+                rebuilt,
                 plot_reach,
                 dry,
             } => {
@@ -2182,7 +2254,7 @@ impl Cache {
                         }),
                     ),
                 };
-                self.commit(navigation, prepared, action);
+                self.commit(navigation, prepared, action, &rebuilt);
                 self.retain(|k| *k != key && Some(*k) != previous);
                 // Region reach already pads for eaves; keep it conservative
                 // for attachments projecting beyond a session building.
@@ -2199,7 +2271,7 @@ impl Cache {
             } => {
                 let gate = navigation.passages.contains_key(&report.id);
                 if report.stranded.is_empty() {
-                    self.commit(navigation, prepared, action);
+                    self.commit(navigation, prepared, action, &[]);
                     if !dirty.is_empty() {
                         self.retain(|k| !dirty.contains(k));
                         self.layout += 1;
@@ -2225,13 +2297,17 @@ impl Cache {
                 dirty,
                 plot_reach,
             } => {
-                self.commit(navigation, prepared, action);
+                // A break or a repair leaves the rest of it as it was.
+                let rebuilt: Vec<_> = (added.iter().chain(&removed))
+                    .filter(|_| broken.is_none())
+                    .cloned()
+                    .collect();
+                self.commit(navigation, prepared, action, &rebuilt);
                 self.retain(|key| !dirty.contains(key));
                 self.window.plot = self.window.plot.max(2. * plot_reach);
                 self.layout += 1;
-                match &broken {
-                    Some(broken) => self.mend_broken(&report.id, broken),
-                    None => self.mend(|site, _| added.iter().chain(&removed).any(|id| id == site)),
+                if let Some(broken) = &broken {
+                    self.mend_broken(&report.id, broken);
                 }
                 match broken {
                     Some(b) if b.mended => Reply::Repaired(Repaired {
@@ -2253,14 +2329,17 @@ impl Cache {
     }
 
     /// Publish a layout edit, or the undo of the last one, with what it
-    /// made of the delivery.
+    /// made of the delivery. `rebuilt` names every building and piece that no
+    /// longer stands or stands anew.
     fn commit(
         &mut self,
         navigation: std::sync::Arc<Navigation>,
         prepared: Option<physical::Prepared>,
         action: Action,
+        rebuilt: &[String],
     ) {
         let seed = self.source.0.seed;
+        let undo = matches!(action, Action::UndoLayout {});
         let housing = Self::housing(&navigation, seed);
         let before = self.worker.navigation.as_deref();
         let refitted: Vec<_> = (navigation.paths.iter())
@@ -2272,8 +2351,15 @@ impl Cache {
             .collect();
         self.prepared = prepared;
         self.ordered(&action);
-        if let Action::UndoLayout {} = action {
-            let (_, moved) = self.edits.pop().expect("undo of a published layout");
+        let now = self.now().minutes();
+        if undo {
+            let (undone, moved) = self.edits.pop().expect("undo of a published layout");
+            self.worker.undos -= 1;
+            if let Some(id) = undone.closes() {
+                let turned = self.turned.entry(id.clone()).or_default();
+                turned.by.pop();
+                turned.since = now;
+            }
             let trial = self.prepared.as_ref().map(|p| &p.trial);
             let outside = match trial {
                 Some(Trial::Traffic(t)) => t.hired_outside(),
@@ -2281,8 +2367,14 @@ impl Cache {
             };
             (self.people).undo(moved, &housing, &refitted, &outside, seed);
         } else {
+            if let Some(id) = action.closes() {
+                let turned = self.turned.entry(id.clone()).or_default();
+                turned.by.push(self.giver.clone());
+                turned.since = now;
+            }
             let moved = self.people.edit(&housing, &refitted, seed);
             self.edits.push((action, moved));
+            self.worker.undos = (self.worker.undos + 1).min(LAYOUT_HISTORY);
         }
         if let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) {
             let left = t.rehouse(|id| self.people.get(id)?.home.clone());
@@ -2290,6 +2382,7 @@ impl Cache {
                 .for_each(|(id, at)| self.people.note(&id, at));
         }
         self.worker.navigation = Some(navigation);
+        self.rebuilt(rebuilt, self.edits.len() + usize::from(undo), undo);
         self.strike();
     }
 
@@ -2510,12 +2603,14 @@ impl Cache {
 
     /// This session on baked land: its view and clock kept, its trial
     /// ended, and its edits taken again in order, the way the session
-    /// finishes any edit. Fails if any edit no longer fits.
+    /// finishes any edit. Fails if any edit no longer fits, or while somebody
+    /// has a load in hand, which would end with the trial.
     pub(crate) fn on_land<S: saves::Retake>(
         &self,
         land: Land,
         renderer: Option<&Renderer>,
     ) -> Result<S, String> {
+        self.hands_free()?;
         let mut next = Self::open(&land.0.0.join("regions.sqlite"), renderer)?;
         next.navigation_enabled = true;
         if let Some(at) = self.focus {
@@ -2542,6 +2637,7 @@ impl Cache {
         let cache = next.as_mut();
         if cache.source.0.seed == self.source.0.seed {
             cache.populate(self.everyone(), self.edits.clone())?;
+            cache.turned = self.turned.clone();
             if let Some(rest) = cache.after_delivery() {
                 next.take(rest)?;
             }
@@ -2630,6 +2726,7 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("travel requires --regions --navigation".into());
                 }
+                self.hands_free()?;
                 let prepared = self
                     .worker
                     .prepare(self.revision, physical::Request::Solo(request))?;
@@ -2663,6 +2760,7 @@ impl Cache {
             | Action::Employ { .. }
             | Action::Send { .. }
             | Action::Strike { .. }
+            | Action::TakeLoad { .. }
             | Action::Group { .. }
             | Action::PreviewGroup { .. }
             | Action::PutPerson { .. }
@@ -2682,6 +2780,7 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("traffic requires --regions --navigation".into());
                 }
+                self.hands_free()?;
                 return self.start_trial(physical::Request::Traffic(flows));
             }
             Action::StartWork {} => {
@@ -2696,13 +2795,16 @@ impl Cache {
                     return Err("supply requires --regions --navigation".into());
                 }
                 let slot = self.slot.again()?;
-                let request = physical::Request::Supply(plan, Box::new(slot), self.folk());
+                let request = physical::Request::Supply(plan, Box::new(slot), self.folk()?);
                 return self.start_trial(request);
             }
             Action::RemovePerson { resident } => {
                 self.people.can_leave(&resident)?;
                 let t = self.traffic()?;
                 let seat = (t.seat(&resident)).ok_or("start a supply trial first")?;
+                if let Some(why) = t.keeps_load(seat) {
+                    return Err(why);
+                }
                 t.take_away(seat);
                 t.hold_all(
                     |target| matches!(target, crate::harm::Target::Person(p) if *p == resident),
@@ -2868,6 +2970,7 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("clear_motion requires --regions --navigation".into());
                 }
+                self.hands_free()?;
                 if let Some(rest) = self.after_delivery() {
                     return self.execute(rest, renderer).map(|_| Reply::Applied);
                 }

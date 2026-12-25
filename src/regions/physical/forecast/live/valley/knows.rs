@@ -3,7 +3,7 @@
 //! anybody else it knows what it was told, and of whom it was told nothing it
 //! knows no more than of somebody who never was. `Asker::knows` alone decides
 //! that: every question and every order of a script goes through here.
-use super::{Found, Valley};
+use super::{Found, Tried, Valley};
 use crate::{
     Kind, PersonId,
     harm::Target,
@@ -12,7 +12,7 @@ use crate::{
     regions::{Action, Viewer},
     script::{News, Struck},
     sightings::{Account, Around, Sighted, Sighting},
-    traffic::{Agent, Denied, Traffic, group::Refused, walk::Place},
+    traffic::{Agent, Denied, Traffic, build::Build, walk::Place},
 };
 use glam::DVec2;
 use std::borrow::Cow;
@@ -212,6 +212,13 @@ impl<'v, 'a> Asker<'v, 'a> {
         Ok((self.valley.way(&self.own_traffic(), start, to)).map_err(|why| self.told(why)))
     }
 
+    /// Every order for work, with whoever of its own people is at it and who
+    /// gave it.
+    pub fn works(&self) -> impl Iterator<Item = (&Build, Option<&PersonId>, Option<&String>)> {
+        let own = |b: &'_ &PersonId| self.own(b);
+        (self.valley.works()).map(move |(b, by)| (b, b.worker.as_ref().filter(own), by))
+    }
+
     /// The delivery with nobody out in it but its own people.
     fn own_traffic(&self) -> Cow<'_, Traffic> {
         let traffic = &self.valley.traffic;
@@ -227,9 +234,14 @@ impl<'v, 'a> Asker<'v, 'a> {
 
     /// Take an order on a copy of the delivery. Only its own people follow
     /// it, and they strike nobody it was only told of: they would go where
-    /// that person is, and not where they were seen. A refusal names nobody
-    /// else, but it can still come of somebody unknown who is in the way.
-    pub fn take(&self, copy: &mut Traffic, order: &Action) -> Result<Vec<Refused>, String> {
+    /// that person is, and not where they were seen. A refusal can still come
+    /// of somebody unknown who is in the way: the player may read who, and the
+    /// script reads it by [`Self::told`].
+    pub fn take(
+        &self,
+        copy: &mut Tried,
+        order: &mut Action,
+    ) -> Result<Vec<(PersonId, Denied)>, Denied> {
         let not_own = |id: &PersonId| match self.knows(id) {
             Some(Known::Own(_)) => None,
             Some(Known::Told(..)) => Some(format!("{id} does not follow this rule")),
@@ -242,7 +254,7 @@ impl<'v, 'a> Asker<'v, 'a> {
             [] => self.of_the_valley("what is its to order")?,
             people => {
                 if let Some(why) = people.iter().find_map(not_own) {
-                    return Err(why);
+                    return Err(why.into());
                 }
             }
         }
@@ -254,30 +266,24 @@ impl<'v, 'a> Asker<'v, 'a> {
         {
             return Err(format!(
                 "{who} is only known from what was told, and nobody is sent to strike on that"
-            ));
+            )
+            .into());
         }
-        match self.valley.take(copy, order) {
-            Ok(_) => Ok(Vec::new()),
-            Err(why) => Err(self.told(why)),
-        }
+        self.valley.take(copy, order)
     }
 
     fn take_group(
         &self,
-        copy: &mut Traffic,
+        copy: &mut Tried,
         people: &[PersonId],
         order: &crate::traffic::group::GroupOrder,
         not_own: impl Fn(&PersonId) -> Option<String>,
-    ) -> Result<Vec<Refused>, String> {
-        let others = people.iter().filter_map(|id| {
-            Some(Refused {
-                resident: id.clone(),
-                why: not_own(id)?,
-            })
-        });
+    ) -> Result<Vec<(PersonId, Denied)>, Denied> {
+        let others = people.iter();
+        let others = others.filter_map(|id| Some((id.clone(), not_own(id)?.into())));
         let mut cannot: Vec<_> = others.collect();
         let own: Vec<_> = people.iter().filter(|id| self.own(id)).cloned().collect();
-        let order = Action::Group {
+        let mut order = Action::Group {
             people: own.clone(),
             order: order.clone(),
         };
@@ -285,20 +291,16 @@ impl<'v, 'a> Asker<'v, 'a> {
         let stays = !cannot.is_empty();
         if !stays || !own.is_empty() {
             let mut tried = stays.then(|| copy.clone());
-            let refused = (self.valley.take(tried.as_mut().unwrap_or(copy), &order))
-                .map_err(|why| self.told(why))?;
-            cannot.extend(refused.into_iter().map(|(resident, why)| Refused {
-                resident,
-                why: self.told(why),
-            }));
+            let tried = tried.as_mut().unwrap_or(copy);
+            cannot.extend(self.valley.take(tried, &mut order)?);
         }
-        cannot.sort_by(|a, b| a.resident.cmp(&b.resident));
-        cannot.dedup_by(|a, b| a.resident == b.resident);
+        cannot.sort_by(|a, b| a.0.cmp(&b.0));
+        cannot.dedup_by(|a, b| a.0 == b.0);
         Ok(cannot)
     }
 
     /// Why it cannot be, without anybody in it who is not its own.
-    fn told(&self, why: Denied) -> String {
+    pub fn told(&self, why: Denied) -> String {
         why.told(|who| self.own(who))
     }
 

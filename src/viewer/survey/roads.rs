@@ -156,6 +156,9 @@ impl Survey {
                 });
             }
         }
+        if let Some(by) = self.closed_by(id) {
+            ui.colored_label(MUTED, format!("Told by {by}"));
+        }
         let closed = self.live.roads.closed_road.as_deref();
         let reopen = closed == Some(id);
         // The ground of a closed road can still be walked on, water cannot.
@@ -170,18 +173,14 @@ impl Survey {
             .on_disabled_hover_text("Reopen the closed road first")
             .clicked()
         {
-            self.live.error = self
-                .live
-                .execute(Action::RoadClosure {
-                    id: id.into(),
-                    action: if reopen {
-                        ClosureAction::Open
-                    } else {
-                        ClosureAction::Close
-                    },
-                })
-                .err();
-            ui.ctx().request_repaint();
+            self.control(super::controls::Control::CloseRoad {
+                id: id.into(),
+                action: if reopen {
+                    ClosureAction::Open
+                } else {
+                    ClosureAction::Close
+                },
+            });
         }
     }
 
@@ -430,7 +429,10 @@ impl Survey {
             let name = self.road_name(&reply.id);
             if let Some(no) = reply.stranded.first() {
                 offer_undo = false;
-                format!("{name} unchanged · {}", self.blocker(&no.error))
+                format!(
+                    "{name} unchanged · {}",
+                    self.blocker(&no.error.clone().in_full())
+                )
             } else {
                 let moved: usize = reply.rerouted.iter().map(|g| g.ids.len()).sum();
                 let carried = roads.lines.get(&reply.id).and_then(crossing_label);
@@ -471,45 +473,31 @@ impl Survey {
             return self.delivery_notice(ui, rect);
         }
         let mut undo = false;
-        let id = egui::Id::unique("layout outcome");
-        let area = super::hud::notice(ui, id, rect, &self.hud.panels);
-        let shown = area.show(ui.ctx(), |ui| {
-            hud::style(ui);
+        let pressing = self.pressing();
+        self.notice_panel(ui, "layout outcome", rect, pressing, |s, ui| {
             ui.set_opacity((left * 3.).min(1.) as f32);
-            egui::Frame::NONE
-                .fill(INK)
-                .corner_radius(6)
-                .inner_margin(10)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.set_max_width(if offer_undo { 254. } else { 360. });
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(note).color(egui::Color32::WHITE))
-                                .wrap(),
-                        );
-                        if offer_undo {
-                            let button = ui
-                                .add_enabled(
-                                    !self.busy() && !self.live.committing(),
-                                    egui::Button::new("Undo")
-                                        .shortcut_text(UNDO.name())
-                                        .min_size(egui::vec2(98., 32.)),
-                                )
-                                .on_hover_text(UNDO.label("Undo the last layout change"));
-                            // Keep the action name stable across platform-specific shortcut legends.
-                            button.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::Role::Button,
-                                    button.enabled(),
-                                    "Undo",
-                                )
-                            });
-                            undo = button.clicked();
-                        }
+            ui.horizontal(|ui| {
+                ui.set_max_width(if offer_undo { 254. } else { 360. });
+                ui.add(
+                    egui::Label::new(egui::RichText::new(note).color(egui::Color32::WHITE)).wrap(),
+                );
+                if offer_undo {
+                    let button = ui
+                        .add_enabled(
+                            !s.busy() && !s.live.committing(),
+                            egui::Button::new("Undo")
+                                .shortcut_text(UNDO.name())
+                                .min_size(egui::vec2(98., 32.)),
+                        )
+                        .on_hover_text(UNDO.label("Undo the last layout change"));
+                    // Keep the action name stable across platform-specific shortcut legends.
+                    button.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, button.enabled(), "Undo")
                     });
-                });
+                    undo = button.clicked();
+                }
+            });
         });
-        self.hud.panels.push(shown.response.rect);
         if undo {
             self.undo_action();
         }
@@ -528,7 +516,13 @@ impl Survey {
         let reason = reason.as_str();
         let named = (reason.strip_prefix("road ")).and_then(|r| r.split_once(": "));
         let reason = named.map_or(reason, |(_, why)| why);
-        if let Some(words) = super::barriers::refusal(reason, &|id| self.site_name(id)) {
+        let name = |id: &str| match id {
+            // Walls, gates and people have their names by now.
+            _ if id.contains(' ') => id.into(),
+            _ if self.live.roads.lines.contains_key(id) => self.road_name(id),
+            _ => self.site_name(id),
+        };
+        if let Some(words) = super::barriers::refusal(reason, &name) {
             return words;
         }
         if let Some(id) = reason.strip_prefix("road would cross site ") {
@@ -1072,7 +1066,7 @@ impl Survey {
                 let role = site.role().entry();
                 let projection = if site.loading_bay() {
                     "  ·  Canopy reserved"
-                } else if site.watermill() {
+                } else if site.rotor().is_some() {
                     "  ·  Wheel reserved"
                 } else {
                     ""
