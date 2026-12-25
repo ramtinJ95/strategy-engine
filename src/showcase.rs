@@ -3,7 +3,7 @@
 //! one kit from another, so an entry added to its asset file stands here.
 use crate::{
     Bench, Command, DeckPlan, Hydrology, Incline, Masonry, Recipe, Relief, Session, Side, Site,
-    Step, barrier, kit, terrain::CART_GRADE,
+    Step, barrier, kit, spatial::Bounds, terrain::CART_GRADE,
 };
 use glam::{DVec2, IVec2};
 
@@ -82,6 +82,8 @@ struct Standing {
     group: String,
     variant: Variant,
     size: DVec2,
+    /// The ground it takes about its centre, with what stands out of its walls.
+    takes: Bounds,
     /// Its centre lies on this grid.
     snap: f64,
     lay: Box<dyn Fn(String, DVec2) -> Command>,
@@ -140,23 +142,35 @@ fn standing(items: Vec<Standing>) -> Result<Showcase, String> {
         },
     }];
     let mut exhibits: Vec<Exhibit> = Vec::new();
+    let mut taken: Vec<Bounds> = Vec::new();
     for (line, (side, edge)) in lines.iter().zip(LINES) {
         // The view opens from the east, where left on screen is south.
         let mut z = (0.5 * width(line)).round();
         for item in line {
             let half = item.size * 0.5;
+            // How far it reaches towards the road and away from it.
+            let Bounds { min, max } = item.takes;
+            let (near, far) = if side > 0. {
+                (-min.x, max.x)
+            } else {
+                (max.x, -min.x)
+            };
             let x = match edge {
-                0 => ((STRIP[0] + half.x) / item.snap).ceil() * item.snap,
-                _ => ((STRIP[1] - half.x) / item.snap).floor() * item.snap,
+                0 => ((STRIP[0] + near) / item.snap).ceil() * item.snap,
+                _ => ((STRIP[1] - far) / item.snap).floor() * item.snap,
             };
             let mut at = DVec2::new(side * x, (z - half.y - 0.5 * GAP).round());
             // Let a deep one on the next line along pass first.
-            let meets = |at: DVec2, e: &Exhibit| {
-                ((at - e.at).abs() - (item.size + e.size) * 0.5).max_element() < CLEAR
+            let meets = |at: DVec2, t: &Bounds| {
+                (at + min - t.max).max(t.min - at - max).max_element() < CLEAR
             };
-            while exhibits.iter().any(|e| meets(at, e)) {
+            while taken.iter().any(|t| meets(at, t)) {
                 at.y -= 1.;
             }
+            taken.push(Bounds {
+                min: at + min,
+                max: at + max,
+            });
             z = at.y - half.y - 0.5 * GAP;
             let id = format!("kit{}", exhibits.len() + 1);
             layers.push((item.lay)(id.clone(), at));
@@ -176,16 +190,25 @@ fn standing(items: Vec<Standing>) -> Result<Showcase, String> {
     })
 }
 
+/// Ground given about `centre` instead of the origin.
+fn about(Bounds { min, max }: Bounds, centre: DVec2) -> Bounds {
+    Bounds {
+        min: min - centre,
+        max: max - centre,
+    }
+}
+
 fn buildings() -> Result<Vec<Standing>, String> {
     let kit = kit::kit()?;
     let mut items = Vec::new();
-    for archetype in crate::Archetype::ALL {
+    for archetype in crate::Archetype::all() {
         for (variant, site) in kit.variants(archetype, Side::East)? {
             let roof = site.construction.map(|c| c.roof);
             items.push(Standing {
                 group: format!("{archetype:?} {roof:?}"),
                 variant,
                 size: site.size,
+                takes: about(site.padded(0.).local, site.center),
                 snap: 0.5,
                 lay: Box::new(move |id, center| Command::Site {
                     id,
@@ -206,10 +229,15 @@ fn barriers() -> Result<Vec<Standing>, String> {
         .map(|(kit, top, variant)| {
             let sample = kit.sample();
             let long = sample.arms[0] + sample.arms[1];
+            let size = DVec2::new(sample.across, long.into());
             Standing {
                 group: kit.name().into(),
                 variant,
-                size: DVec2::new(sample.across, long.into()),
+                size,
+                takes: Bounds {
+                    min: size * -0.5,
+                    max: size * 0.5,
+                },
                 snap: 1.,
                 lay: Box::new(move |id, at| {
                     let at = at.as_ivec2();
@@ -511,7 +539,7 @@ mod tests {
             }
         };
         std::thread::scope(|s| {
-            s.spawn(|| check(Registry::Buildings, crate::Archetype::ALL.len()));
+            s.spawn(|| check(Registry::Buildings, crate::Archetype::all().len()));
             s.spawn(|| check(Registry::Barriers, barrier::kit_names().count()));
             s.spawn(|| check(Registry::Crossings, DeckPlan::variants().count()));
         });

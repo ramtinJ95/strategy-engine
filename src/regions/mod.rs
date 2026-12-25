@@ -911,16 +911,21 @@ impl Action {
         }
     }
 
-    /// Whom an order is about: one person, a group, or nobody.
-    pub(crate) fn told(&self) -> &[PersonId] {
+    /// Everyone an order is about: one person, a group, whoever gets a job and
+    /// whoever loses it to them, or nobody.
+    pub(crate) fn told(&self) -> Vec<&PersonId> {
         match self {
+            Self::Employ {
+                resident,
+                instead_of,
+                ..
+            } => std::iter::once(resident).chain(instead_of).collect(),
             Self::Duty { resident, .. }
-            | Self::Employ { resident, .. }
             | Self::Send { resident, .. }
             | Self::Strike { resident, .. }
-            | Self::TakeLoad { resident, .. } => std::slice::from_ref(resident),
-            Self::Group { people, .. } => people,
-            _ => &[],
+            | Self::TakeLoad { resident, .. } => vec![resident],
+            Self::Group { people, .. } => people.iter().collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -1970,11 +1975,8 @@ impl Cache {
                 makes,
                 instead_of,
             } => {
-                let hire = traffic::employ::Hire {
-                    who: self.known(resident)?,
-                    job: crate::people::Job { site, makes },
-                    instead_of: instead_of.map(|id| self.known(id)).transpose()?,
-                };
+                let job = crate::people::Job { site, makes };
+                let hire = (self.people).job_order(&resident, job, instead_of.as_ref())?;
                 let hire = Action::Hire(Box::new(hire));
                 (self.worker).live(self.revision, hire, self.prepared.as_ref())
             }
@@ -1996,14 +1998,25 @@ impl Cache {
         Ok(pending)
     }
 
-    /// What an order about somebody's work has to know of them.
-    fn known(&self, id: PersonId) -> Result<traffic::employ::Known, String> {
-        let person = (self.people.get(&id)).ok_or_else(|| format!("nobody here is {id}"))?;
-        Ok(traffic::employ::Known {
-            kind: person.kind,
-            home: person.home.clone(),
-            id,
-        })
+    /// The delivery gave somebody a job, by an order of the player or a rule.
+    fn job_given(&mut self, order: &Action) -> Result<(), String> {
+        let Action::Employ {
+            resident,
+            site,
+            makes,
+            instead_of,
+        } = order
+        else {
+            return Ok(());
+        };
+        let (site, makes) = (site.clone(), makes.clone());
+        let job = crate::people::Job { site, makes };
+        let hire = self.people.job_order(resident, job, instead_of.as_ref())?;
+        if let Some(Trial::Traffic(t)) = self.prepared.as_ref().map(|p| &p.trial) {
+            self.people.job_given(&hire, t);
+        }
+        self.edits.iter_mut().for_each(|(_, m)| m.forget_work());
+        Ok(())
     }
 
     /// Both the CLI barrier and viewer poll publish a complete snapshot. None
@@ -2042,25 +2055,10 @@ impl Cache {
             physical::Update::Employed(p, employed) => {
                 self.prepared = Some(p);
                 self.ordered(&action);
-                let Action::Employ {
-                    resident,
-                    site,
-                    makes,
-                    ..
-                } = action
-                else {
+                self.job_given(&action)?;
+                let Action::Employ { resident, .. } = action else {
                     unreachable!("the answer to an order about work")
                 };
-                // Whoever fell keeps the name of the work they had.
-                let loses = (employed.instead_of.as_ref())
-                    .filter(|id| self.people.get(id).is_some_and(|p| !p.fallen()));
-                if let Some(id) = loses {
-                    let out = self.walked().and_then(|t| t.out(id));
-                    self.people.let_go(id, out);
-                }
-                let job = crate::people::Job { site, makes };
-                self.people.employ(&resident, job);
-                self.edits.iter_mut().for_each(|(_, m)| m.forget_work());
                 Reply::Employed {
                     name: self.name(&resident).expect("somebody here").into(),
                     resident,

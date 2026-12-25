@@ -302,12 +302,18 @@ impl Survey {
         self.live.works().map(place).collect()
     }
 
-    /// Everyone at an open order, whoever works there or stands in the way,
-    /// and whether a group's mark is over them.
-    pub(super) fn by_works(&self) -> impl Iterator<Item = (glam::DVec3, bool)> {
-        let agents = self.live.cache.delivery().map_or(&[][..], |t| &t.agents);
-        let at = (agents.iter()).filter_map(|a| Some((a.at()?, a.called.is_some())));
-        at.filter(|(at, _)| (self.live.works()).any(|b| b.spot.distance(at.xz()) < BY))
+    /// Everyone who has a mark over them or is at an open order, whoever works
+    /// there or stands in the way, and whether it is a mark.
+    pub(in crate::viewer) fn kept_clear(&self) -> impl Iterator<Item = (glam::DVec3, bool)> {
+        let seats = (self.live.cache.delivery().into_iter())
+            .flat_map(|t| (0..t.agents.len()).map(move |seat| (t, seat)));
+        let at = seats.filter_map(|(t, seat)| {
+            let marked = super::groups::Mark::of(t, seat).is_some();
+            Some((t.agents[seat].at()?, marked))
+        });
+        at.filter(|(at, marked)| {
+            *marked || (self.live.works()).any(|b| b.spot.distance(at.xz()) < BY)
+        })
     }
 
     /// Draw every open order: the outline of what will stand, filled from the

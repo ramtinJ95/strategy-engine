@@ -1,7 +1,7 @@
 //! The Map panel: the land with its river and roads, and the places a
 //! player can go by name. Places are read off the live layout, so an edit
 //! or another valley lists what stands there now.
-use super::{INK, Rect, Survey, Ui, controls::Stage, egui};
+use super::{INK, Rect, Survey, Ui, controls::Stage, egui, groups::Pressing};
 use crate::{
     traffic::{State, TrafficStatus},
     viewer::{hud::SMALL, navigation::Over},
@@ -42,6 +42,8 @@ pub(super) enum Thing {
 /// Why nothing passes or gets done at a place, as the engine reports it.
 pub(super) enum Sign {
     Closed,
+    /// It broke, and lets through who could not pass before.
+    Breached,
     /// Work waits here for this good.
     Short(String),
     /// Work waits here for this person.
@@ -100,7 +102,24 @@ impl Place {
     /// One of several buildings of its kind, as House 3. These give way
     /// where there is no room for all. A crossing never does.
     pub fn minor(&self) -> bool {
-        matches!(self.thing, Thing::Site(_)) && self.name.ends_with(|c: char| c.is_ascii_digit())
+        !self.breached()
+            && matches!(self.thing, Thing::Site(_))
+            && self.name.ends_with(|c: char| c.is_ascii_digit())
+    }
+
+    pub fn breached(&self) -> bool {
+        matches!(self.sign, Some(Sign::Breached))
+    }
+
+    /// Who gets room for a name first, from 0: a breach, then what else is
+    /// wrong now, then what was seen some time ago, then plain names.
+    pub fn rank(&self) -> u8 {
+        match &self.sign {
+            Some(Sign::Breached) => 0,
+            Some(Sign::Seen { .. }) => 2,
+            Some(_) => 1,
+            None => 3,
+        }
     }
 
     /// The name and what is wrong there.
@@ -108,6 +127,7 @@ impl Place {
         match &self.sign {
             None => self.name.clone(),
             Some(Sign::Closed) => format!("{} · closed", self.name),
+            Some(Sign::Breached) => format!("{} · broken open", self.name),
             Some(Sign::Blocked(why)) => format!("{} · {why}", self.name),
             Some(Sign::Waits(why)) => format!("{} · {why}", self.name),
             Some(Sign::Goes(now)) => format!("{} · {now}", self.name),
@@ -145,8 +165,64 @@ impl Survey {
             })
             .collect();
         places.extend(self.crossings());
+        places.extend(self.breaches());
         places.sort_by_key(Place::minor);
         places
+    }
+
+    /// Every breach that is no place of its own, as a gate is. Several in one
+    /// line are numbered.
+    fn breaches(&self) -> Vec<Place> {
+        let roads = &self.live.roads;
+        let mut places: Vec<Place> = Vec::new();
+        for (id, at) in &roads.breached {
+            if roads.gates.contains_key(id) {
+                continue;
+            }
+            let name = self.barrier_name(id);
+            let named = |n: usize| match n {
+                1 => name.clone(),
+                n => format!("{name} ({n})"),
+            };
+            let free = |name: &String| places.iter().all(|p| p.name != *name);
+            let name = (1..).map(named).find(free).expect("a free number");
+            places.push(Place {
+                name,
+                at: at.as_vec2(),
+                span: 40.,
+                thing: Thing::Site(id.clone()),
+                sign: self.sign(id),
+            });
+        }
+        places
+    }
+
+    /// The breaches the player has not looked at yet, a line for each.
+    pub(super) fn unseen_breaches(&self) -> Vec<Pressing> {
+        let looked = &self.hud.looked;
+        if self
+            .live
+            .roads
+            .breached
+            .keys()
+            .all(|id| looked.contains(id))
+        {
+            return Vec::new();
+        }
+        let places = self.places().into_iter().filter(Place::breached);
+        let line = |place: Place| {
+            let Thing::Site(id) = &place.thing else {
+                return None;
+            };
+            let unseen = !looked.contains(id);
+            unseen.then(|| Pressing {
+                marks: Vec::new(),
+                text: "Broken open · Anyone can pass".into(),
+                go: self.show_site(id),
+                place: place.name,
+            })
+        };
+        places.filter_map(line).collect()
     }
 
     /// Every bridge and stair. It stands for the road it carries.
@@ -181,6 +257,9 @@ impl Survey {
 
     /// What the engine reports stopped at a building or gate.
     fn sign(&self, id: &str) -> Option<Sign> {
+        if self.live.roads.breached.contains_key(id) {
+            return Some(Sign::Breached);
+        }
         if self.live.roads.gates.get(id) == Some(&true) {
             return Some(Sign::Closed);
         }

@@ -11,7 +11,7 @@ use crate::{
     Session,
     regions::Valley,
     scenario::read_regular,
-    script::{LIBRARY, MAX_SOURCE, News, Orders},
+    script::{LIBRARY, MAX_SOURCE, News, Orders, Untaken},
     traffic::{Dispatcher, Job, Reason, group},
 };
 use std::ffi::CStr;
@@ -329,8 +329,10 @@ impl Draft {
             let order = &api::ORDERS[order];
             let steps = (order.steps)(args);
             if api::work_later(order, steps, *left) {
-                if given.is_ok() && !left_out.iter().any(|why| why == api::WORK_LATER) {
-                    left_out.push(api::WORK_LATER.into());
+                let said = |no: &Untaken| no.reason == api::WORK_LATER;
+                if given.is_ok() && !left_out.iter().any(said) {
+                    let (order, reason) = ((order.run)(args).ok(), api::WORK_LATER.into());
+                    left_out.push(Untaken { order, reason });
                 }
                 return Ok(vm::Answer::Nil);
             }
@@ -338,15 +340,17 @@ impl Draft {
             let mut refused = Vec::new();
             if let Ok(orders) = &mut given {
                 let copy = copy.get_or_insert_with(|| valley.copy());
-                let taken = (order.run)(args)
-                    .and_then(|mut order| valley.take(copy, &mut order).map(|no| (order, no)));
-                match taken {
-                    Ok((order, no)) if no.is_empty() => orders.push(order),
-                    Ok((_, no)) => {
-                        left_out.push(group::refusal(&no));
-                        refused = no;
-                    }
-                    Err(why) => given = Err(why),
+                let no = |order, reason| Untaken { order, reason };
+                match (order.run)(args) {
+                    Ok(mut order) => match valley.take(copy, &mut order) {
+                        Ok(cannot) if cannot.is_empty() => orders.push(order),
+                        Ok(cannot) => {
+                            left_out.push(no(Some(order), group::refusal(&cannot)));
+                            refused = cannot;
+                        }
+                        Err(why) => given = Err(no(Some(order), why)),
+                    },
+                    Err(why) => given = Err(no(None, why)),
                 }
             }
             Ok(if order.name == api::GROUP {
@@ -358,8 +362,8 @@ impl Draft {
         self.decided = true;
         let (taken, after) = match given {
             Ok(orders) => (orders, copy),
-            Err(why) => {
-                left_out.push(why);
+            Err(no) => {
+                left_out.push(no);
                 (Vec::new(), None)
             }
         };
