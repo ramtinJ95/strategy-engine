@@ -263,12 +263,15 @@ impl Supply {
     }
 
     /// Take up needs again at this tick as they were `since` then: each goes
-    /// on with the wait it had left.
+    /// on with the wait it had left, and what was used up meanwhile stays
+    /// counted.
     pub(super) fn resume_needs(&mut self, needs: Vec<(usize, Use)>, since: u64, tick: u64) {
         let away = tick - since;
         for (id, mut need) in needs {
             need.due = (need.due + away).max(tick + 1);
             need.since += away;
+            let now = &self.needs[id];
+            (need.met, need.missed, need.used) = (now.met, now.missed, now.used);
             self.needs[id] = need;
         }
         self.plan_needs();

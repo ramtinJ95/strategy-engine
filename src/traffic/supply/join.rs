@@ -347,8 +347,7 @@ impl Traffic {
         if let Some(why) = self.occupied(id) {
             return Err(why);
         }
-        let mut lies = board.stock.iter().filter(|bin| bin.site == id);
-        if let Some(bin) = lies.find(|bin| !stands && bin.units != 0) {
+        if let Some(bin) = self.lies_at(id).first().filter(|_| !stands) {
             return Err(format!("{id} holds {} {}", bin.units, bin.good));
         }
         let about = |r: &&Request| !r.closed && (r.demand.from == id || r.demand.to == id);

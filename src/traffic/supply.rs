@@ -973,14 +973,29 @@ impl Traffic {
         Ok(true)
     }
 
+    /// What lies in a building.
+    pub(crate) fn lies_at(&self, id: &str) -> Vec<Stock> {
+        let bins = self.supply.iter().flat_map(|board| &board.stock);
+        let there = bins.filter(|bin| bin.site == id && bin.units != 0);
+        there.cloned().collect()
+    }
+
+    /// Whether a good is brought to a building, used up or worked there.
+    pub(crate) fn wants(&self, id: &str, good: &str) -> bool {
+        self.supply.as_ref().is_some_and(|board| {
+            (board.bin(id, good)).is_some_and(|bin| board.works(bin) || board.used_up(bin))
+        })
+    }
+
     /// Whether the undo of this edit gives back something that it took out.
     pub(crate) fn gives_back(&self, edit: usize) -> bool {
         let last = self.supply.as_ref().and_then(|board| board.released.last());
         last.is_some_and(|was| was.edit == edit)
     }
 
-    /// Give back what this edit took out, if it did, less what was brought
-    /// since. A need goes on with the wait it had left.
+    /// Give back what this edit took out, if it did, on top of what is there
+    /// now, and less what was brought since. A need goes on with the wait it
+    /// had left.
     pub(crate) fn rejoin(&mut self, edit: usize) -> Result<(), String> {
         let Some(board) = &mut self.supply else {
             return Ok(());

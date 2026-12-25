@@ -1903,9 +1903,10 @@ is refused, and a restock and the miller's return each start the work again.
 - **On the card:** the schedule, with **Less**, **More**, **How often** and
   **Stop**, and **Use up…** for another good of the delivery. A short site
   says what it waits for. **Order +1** asks for one more unit from where the
-  good lies to spare, also where no request brings any: a new one comes from the
-  nearest place by road that has the good or makes it. It is refused, and says
-  why, if the good is missing or lies only where nobody carries it out.
+  good lies to spare. With none to spare it is taken and waits, but refused if
+  some lies where nobody carries it out: it says where. Where no request brings
+  the good, a new one comes from the nearest place by road that has or makes it,
+  or the refusal says what is missing.
 - **In the custody list:** each lack with its tick, site and good, the request
   that should have brought it, the request where the goods stood still, and why.
   A delivery keeps the latest 256 and says how many came before them. A site

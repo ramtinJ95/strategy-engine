@@ -97,6 +97,8 @@ impl Undo {
         let site = !damage && (current.paths.contains_key(&id) || target.paths.contains_key(&id));
         let (now, then) = (join::part(current, &id), join::part(&target, &id));
         let changes = site && now.is_some() && now != then;
+        let role = |part: Option<(crate::Role, bool)>| part.map(|(role, _)| role);
+        let goes = changes && role(now) != role(then);
         let mut leaves = false;
         if let Some(p) = &prepared {
             let Trial::Traffic(t) = &p.trial else {
@@ -108,8 +110,6 @@ impl Undo {
             // What joined goes again as long as nothing was done for it or by
             // it. One that only gets goods could be let go later as well, and
             // what was brought there would go with it.
-            let role = |part: Option<(crate::Role, bool)>| part.map(|(role, _)| role);
-            let goes = changes && role(now) != role(then);
             leaves = goes && t.has_work() || changes && t.keeps(&id).is_err();
             if leaves {
                 let stands = target.paths.contains_key(&id);
@@ -183,6 +183,17 @@ impl Undo {
             {
                 t.check_decks(target.laid.changed(&current.laid))
                     .map_err(Denied::in_full)?;
+                // What lies there stays, if there is a place for it.
+                let place = |good: &String| {
+                    let had = then.is_some_and(|(role, _)| role.entry().holds(good));
+                    had || t.wants(&id, good)
+                };
+                if goes && let Some(bin) = t.lies_at(&id).iter().find(|bin| !place(&bin.good)) {
+                    return Err(format!(
+                        "cannot undo: {} {} lies at {id}, which had no place for it",
+                        bin.units, bin.good
+                    ));
+                }
             }
             // Whatever comes back answers to the rule for putting it up.
             if let Some(Prepared {

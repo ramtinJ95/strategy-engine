@@ -177,6 +177,17 @@ impl Entry {
 }
 
 impl Entry {
+    /// Whether there is a place for a good: it is kept, used up, worked or made.
+    pub fn holds(&self, good: &str) -> bool {
+        let makes = self.makes.as_ref();
+        let worked = makes.is_some_and(|m| {
+            m.output.good == good || m.inputs.iter().any(|input| input.good == good)
+        });
+        worked
+            || self.keeps.iter().any(|keeps| keeps == good)
+            || self.uses.iter().any(|uses| uses.good == good)
+    }
+
     /// How much of a good lies there when work starts.
     fn starts(&self, good: &str) -> u32 {
         let stock = self.stock.iter().filter(|a| a.good == good);
