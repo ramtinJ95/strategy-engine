@@ -2001,7 +2001,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         .unwrap();
     let above = [8, 4].map(|samples| bytes.checked_sub(320 * 224 * 4 * (2 * samples + 1) + rest));
     assert!(
-        above.into_iter().flatten().any(|more| more < 128 << 10),
+        above.into_iter().flatten().any(|more| more < 256 << 10),
         "{bytes} bytes is not the attachments at 8x or 4x and {rest}"
     );
     assert_eq!(

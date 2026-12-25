@@ -288,7 +288,7 @@ fn the_bed_shows_through_as_much_as_the_water_depth_lets_it() {
     .unwrap();
     let mut dry_world = world.clone();
     let fountain = dry_world.sites.get_mut("fountain").unwrap();
-    for (shape, paint) in &mut std::sync::Arc::get_mut(&mut fountain.model).unwrap().pieces {
+    for (shape, paint) in &mut std::sync::Arc::make_mut(&mut fountain.model).pieces {
         if paint[3] == crate::geometry::finish::WATER {
             *shape = crate::geometry::Shape::Block {
                 center: Vec3::ZERO,
