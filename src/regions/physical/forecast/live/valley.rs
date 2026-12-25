@@ -24,12 +24,14 @@ use crate::{
     traffic::{
         Traffic,
         build::{Build, Job},
+        employ::Opening,
         group::Refused,
         walk::{Place, Ways},
     },
 };
 use glam::{DVec2, Vec3Swizzles};
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::BTreeMap,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
@@ -44,7 +46,8 @@ use std::{
 /// method that borrows `land` for as long as it takes.
 pub(crate) struct Valley<'a> {
     pub traffic: Traffic,
-    pub people: &'a People,
+    /// Who is here, with the work that was given to them up to here.
+    pub people: Cow<'a, People>,
     nav: Arc<Navigation>,
     /// Metres across.
     side: i32,
@@ -114,6 +117,9 @@ impl Land<'_> {
 /// news, until the engine takes all of it or none.
 pub(crate) struct Tried {
     traffic: Traffic,
+    /// Who works where after it, once an order changed that. The next order on
+    /// the same news goes by this.
+    people: Option<People>,
     nav: Arc<Navigation>,
     closures: Vec<Closure>,
 }
@@ -202,7 +208,7 @@ impl<'a> Valley<'a> {
     ) -> Self {
         Self {
             traffic,
-            people,
+            people: Cow::Borrowed(people),
             nav: nav.clone(),
             side,
             now: Moment::default(),
@@ -261,7 +267,7 @@ impl<'a> Valley<'a> {
         let (Some(land), Some(asked)) = (&self.land, &self.asked) else {
             return Ok(Seen::default());
         };
-        let census = Cache::census(self.people, Some(&self.traffic))?;
+        let census = Cache::census(&self.people, Some(&self.traffic))?;
         let mut everyone = census.clone();
         let at = at.map(|at| (at, None));
         let question = Question::new(viewer, census, at, self.side, asked.clone())?;
@@ -303,6 +309,11 @@ impl<'a> Valley<'a> {
             },
             fallen: person.fallen(),
         })
+    }
+
+    /// Every place at a job, with who has it and who comes to it.
+    pub fn places(&self) -> Vec<Opening> {
+        self.traffic.openings()
     }
 
     /// What is left of a part of a site. None if it does not stand.
@@ -451,6 +462,7 @@ impl<'a> Valley<'a> {
     pub fn copy(&self) -> Tried {
         Tried {
             traffic: self.traffic.clone(),
+            people: None,
             nav: self.nav.clone(),
             closures: Vec::new(),
         }
@@ -459,6 +471,9 @@ impl<'a> Valley<'a> {
     /// Go on from what the engine took. The next news finds it so.
     pub fn accept(&mut self, taken: Tried) {
         self.traffic = taken.traffic;
+        if let Some(people) = taken.people {
+            self.people = Cow::Owned(people);
+        }
         let Some(land) = self.land.as_mut().filter(|_| !taken.closures.is_empty()) else {
             return;
         };
@@ -521,6 +536,27 @@ impl<'a> Valley<'a> {
                 land.owners = map.owners;
                 return Ok(Vec::new());
             }
+            Action::Employ {
+                resident,
+                site,
+                makes,
+                instead_of,
+            } => {
+                let job = crate::people::Job {
+                    site: site.clone(),
+                    makes: makes.clone(),
+                };
+                let people = copy
+                    .people
+                    .get_or_insert_with(|| self.people.clone().into_owned());
+                let hire = people.job_order(resident, job, instead_of.as_ref())?;
+                let mut map = land.map(&nav);
+                let order = Action::Hire(Box::new(hire.clone()));
+                let _: Given = carrier_order(&mut copy.traffic, &mut map, &order)?;
+                land.owners = map.owners;
+                people.job_given(&hire, &copy.traffic);
+                return Ok(Vec::new());
+            }
             Action::Group { people, order } => {
                 if people.is_empty() {
                     return Err(NOBODY.into());
@@ -552,14 +588,11 @@ impl<'a> Valley<'a> {
                     takes: takes.clone(),
                     from: from.clone(),
                 };
+                let people = copy.people.as_ref().unwrap_or(&self.people);
                 let before = prepared(copy, land);
                 stage.mind_orders(Some(&before), land.sim, land.store);
                 let (after, taken) =
-                    build::order(&stage, asked, self.people, before, land.sim, land.store)
-                        .map_err(|why| match &*work {
-                            Job::Repair { id, .. } => format!("{id}: {why}"),
-                            _ => why,
-                        })?;
+                    build::order(&stage, asked, people, before, land.sim, land.store)?;
                 order.settle(&taken);
                 after
             }
@@ -612,7 +645,7 @@ pub(super) fn hear(
     let before = store.plots.clone();
     let mut valley = Valley {
         traffic,
-        people: &people,
+        people: Cow::Owned(people),
         nav: asked.layout.clone(),
         side: sim.side,
         now,
