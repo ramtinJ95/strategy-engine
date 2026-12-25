@@ -322,8 +322,14 @@ pub enum Action {
     Advance { frames: u32 },
     /// Let a frame wait for a script no longer than a window's does: the clock
     /// then stands until the script is through, and the view goes on. At first
-    /// each frame waits, so that a trace plays the same on any machine.
-    WindowPace { on: bool },
+    /// each frame waits, so that a trace plays the same on any machine. With
+    /// `frames` it does with a hold in it too: the clock stands for that many
+    /// frames, up to 1200, however fast the script is.
+    WindowPace {
+        on: bool,
+        #[serde(default)]
+        frames: u32,
+    },
     /// Wait for a resident valley solve or the survey camera and region queue.
     Settle {},
     /// Read back the entire composited UI as a base64 PNG.
@@ -838,11 +844,15 @@ impl Driver {
                 self.input(vec![])?;
             }
             Action::Observe {} | Action::Inspect {} => {}
-            Action::WindowPace { on } => {
+            Action::WindowPace { on, frames } => {
+                if frames > if on { 1200 } else { 0 } {
+                    return Err("window_pace requires 0..1200 frames, and none when off".into());
+                }
                 let Mode::Survey(s) = &mut self.viewer.mode else {
                     return Err("window_pace requires the live valley".into());
                 };
                 s.patience = on.then_some(super::scenes::FRAME_WAIT);
+                s.held_frames = frames;
             }
             Action::Sight { viewer, at, height } => {
                 let Mode::Survey(s) = &mut self.viewer.mode else {
