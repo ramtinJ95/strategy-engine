@@ -174,9 +174,10 @@ impl Survey {
     /// Whoever has a breach selected has looked at it.
     pub(super) fn look_at_breaches(&mut self) {
         let breached = &self.live.roads.breached;
+        let looks = (self.selected_site()).filter(|id| breached.contains_key(*id));
+        let looks = looks.cloned();
         self.hud.looked.retain(|id| breached.contains_key(id));
-        let looks = self.selected.iter().filter(|id| breached.contains_key(*id));
-        self.hud.looked.extend(looks.cloned());
+        self.hud.looked.extend(looks);
     }
 
     /// What brings a piece of a wall into view, with its card if its land is

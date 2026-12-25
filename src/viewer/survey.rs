@@ -148,7 +148,7 @@ impl Stage for Survey {
         }
     }
     fn selected(&self) -> Option<&str> {
-        self.selected.as_deref()
+        self.selected_site().map(String::as_str)
     }
     fn open_order(&self, id: &str) -> bool {
         self.live.works().any(|b| b.id == id)
@@ -170,19 +170,20 @@ impl Stage for Survey {
         Ok(())
     }
     fn set_selected(&mut self, id: Option<String>) {
-        self.carrier = None;
-        self.group.chosen.clear();
         self.stop_sending();
         self.navigation.release();
         self.live.roads.selected = None;
-        self.refitting = false;
-        if self.selected != id {
+        let other = Stage::selected(self) != id.as_deref();
+        if other {
             self.hud.asking = None;
         }
-        if self.selected != id && self.live.roads.tool.is_none() && self.live.editing_site() {
+        if other && self.live.roads.tool.is_none() && self.live.editing_site() {
             self.live.clear_feedback();
         }
-        self.selected = id;
+        self.selection = id.map_or(Selection::Nothing, |id| Selection::Site {
+            id,
+            refitting: false,
+        });
     }
     fn set_cutaway(&mut self, id: Option<String>) {
         self.scene_dirty |= self.cutaway != id;
@@ -243,6 +244,43 @@ impl PlaybackTarget for Live {
     }
 }
 
+/// Whom or what the player picked. One at a time: a pick replaces any other.
+enum Selection {
+    Nothing,
+    /// A site or an open order, and whether its refit tools are out.
+    Site {
+        id: String,
+        refitting: bool,
+    },
+    /// Somebody who carries in the delivery, with their own card.
+    Carrier(PersonId),
+    /// Several people chosen for one order to all of them. Never empty.
+    Group(Vec<PersonId>),
+}
+
+/// What the next click on the ground does. One tool at a time.
+#[derive(PartialEq)]
+enum Tool {
+    Pointer,
+    /// Send the picked person there, or have them strike what is hit.
+    Send {
+        who: PersonId,
+        strike: bool,
+    },
+    /// Send the chosen people there.
+    SendGroup,
+    /// Put somebody new of a kind on the ground.
+    Put(crate::Kind),
+}
+
+/// What is under the pointer and would answer a click.
+enum Hover {
+    Nothing,
+    Site(String),
+    /// Somebody in the delivery, by seat.
+    Carrier(usize),
+}
+
 pub(super) struct Survey {
     pub live: Live,
     valley: Option<land::Valley>,
@@ -263,22 +301,13 @@ pub(super) struct Survey {
     to: usize,
     frame: Frame,
     last_frame: Frame,
-    selected: Option<String>,
-    /// Who the player picked. Never beside a selected site or road. Read it
-    /// through `carrier()`.
-    carrier: Option<PersonId>,
-    /// Whom the next click on the map sends somewhere, while still picked.
-    sending: Option<PersonId>,
-    /// Whether they go there to strike what the click hits.
-    striking: bool,
+    /// Never beside a selected road.
+    selection: Selection,
+    tool: Tool,
     group: groups::Choice,
-    /// The kind the next click puts on the ground.
-    putting: Option<crate::Kind>,
     /// Their order is on its way. A refusal leaves the tool in hand.
     ordered: bool,
-    refitting: bool,
-    pub(super) hovered: Option<String>,
-    hovered_carrier: Option<usize>,
+    hover: Hover,
     /// The parts that the menu entry under the pointer would drop, each by
     /// its site.
     pub(super) falling: Vec<(String, String)>,
@@ -381,16 +410,11 @@ impl Survey {
             to: 1,
             frame: Frame::default(),
             last_frame: Frame::default(),
-            selected: None,
-            carrier: None,
-            sending: None,
-            striking: false,
+            selection: Selection::Nothing,
+            tool: Tool::Pointer,
             group: Default::default(),
-            putting: None,
             ordered: false,
-            refitting: false,
-            hovered: None,
-            hovered_carrier: None,
+            hover: Hover::Nothing,
             falling: Vec::new(),
             cutaway: None,
             effects: Default::default(),
@@ -410,6 +434,80 @@ impl Survey {
             held_frames: 0,
             relief: None,
             moving: false,
+        }
+    }
+
+    fn selected_site(&self) -> Option<&String> {
+        match &self.selection {
+            Selection::Site { id, .. } => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Whether the selected building shows its refit tools.
+    fn refitting(&self) -> bool {
+        matches!(
+            self.selection,
+            Selection::Site {
+                refitting: true,
+                ..
+            }
+        )
+    }
+
+    fn set_refitting(&mut self, on: bool) {
+        if let Selection::Site { refitting, .. } = &mut self.selection {
+            *refitting = on;
+        }
+    }
+
+    /// The site under the pointer.
+    pub fn hovered(&self) -> Option<&String> {
+        match &self.hover {
+            Hover::Site(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Who the player picked, while still picked.
+    fn picked_id(&self) -> Option<&PersonId> {
+        match &self.selection {
+            Selection::Carrier(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The people chosen for one order.
+    pub fn chosen(&self) -> &[PersonId] {
+        match &self.selection {
+            Selection::Group(people) => people,
+            _ => &[],
+        }
+    }
+
+    /// Whether the next click sends the picked person to strike.
+    fn striking(&self) -> bool {
+        self.striker().is_some()
+    }
+
+    /// Who the next click sends to strike.
+    fn striker(&self) -> Option<&PersonId> {
+        match &self.tool {
+            Tool::Send { who, strike: true } => Some(who),
+            _ => None,
+        }
+    }
+
+    /// Whether the next click sends the chosen people.
+    fn sending_group(&self) -> bool {
+        self.tool == Tool::SendGroup
+    }
+
+    /// The kind the next click puts on the ground.
+    fn putting(&self) -> Option<crate::Kind> {
+        match self.tool {
+            Tool::Put(kind) => Some(kind),
+            _ => None,
         }
     }
 
@@ -482,8 +580,8 @@ impl Survey {
         }
         // What is gone keeps no selection or lifted roof.
         for id in std::mem::take(&mut self.live.removed) {
-            if self.selected.as_ref() == Some(&id) {
-                self.selected = None;
+            if self.selected_site() == Some(&id) {
+                self.selection = Selection::Nothing;
             }
             if self.cutaway.as_ref() == Some(&id) {
                 self.set_cutaway(None);
@@ -491,9 +589,9 @@ impl Survey {
         }
         // Nor does an order that is no longer open.
         let order =
-            (self.selected.as_ref()).filter(|id| id.starts_with(crate::traffic::build::ORDER));
+            (self.selected_site()).filter(|id| id.starts_with(crate::traffic::build::ORDER));
         if order.is_some_and(|id| !self.live.works().any(|b| b.id == *id)) {
-            self.selected = None;
+            self.selection = Selection::Nothing;
         }
         if std::mem::take(&mut self.live.entrances_changed) {
             let next = self.live.entrances();

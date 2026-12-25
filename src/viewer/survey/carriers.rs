@@ -45,7 +45,7 @@ pub(in crate::viewer) struct Household {
 impl Survey {
     /// The seat of whom the player picked, while they carry in a delivery.
     pub(super) fn carrier(&self) -> Option<usize> {
-        self.live.cache.delivery()?.seat(self.carrier.as_ref()?)
+        self.live.cache.delivery()?.seat(self.picked_id()?)
     }
 
     /// Who has a seat in the delivery.
@@ -138,21 +138,23 @@ impl Survey {
         ui.horizontal(|ui| {
             ui.colored_label(MUTED, "Put on the ground");
             for kind in Kind::all() {
-                let on = self.putting == Some(kind);
+                let on = self.putting() == Some(kind);
                 let button = egui::Button::new(capital(kind.name())).selected(on);
                 if (ui.add(button))
                     .on_hover_text("Then click the ground")
                     .clicked()
                 {
                     self.stop_sending();
-                    self.putting = (!on).then_some(kind);
+                    if !on {
+                        self.tool = super::Tool::Put(kind);
+                    }
                 }
             }
         });
     }
 
     pub fn household(&self) -> Option<Household> {
-        let id = self.selected.as_deref()?;
+        let id = self.selected_site().map(String::as_str)?;
         self.live.role(id)?;
         let people = self.live.cache.listing().ok()?;
         let of = |place: fn(&Listed) -> &Option<String>| {
@@ -251,13 +253,19 @@ impl Survey {
                 },
             );
         }
-        let site = self.selected.as_deref().expect("whose household it is");
+        let site = self
+            .selected_site()
+            .map(String::as_str)
+            .expect("whose household it is");
         self.vacancy_lines(ui, site).or(control)
     }
 
     /// Whom the next click on the map sends somewhere.
     pub(super) fn sending(&self) -> Option<usize> {
-        (self.sending == self.carrier).then(|| self.carrier())?
+        match &self.tool {
+            super::Tool::Send { who, .. } if self.picked_id() == Some(who) => self.carrier(),
+            _ => None,
+        }
     }
 
     /// Put the Send tool down, and with it the way it shows. Whether it was
@@ -266,10 +274,8 @@ impl Survey {
         self.live.roads.send_preview = None;
         self.live.roads.put_preview = None;
         self.live.roads.group_preview = None;
-        let putting = self.putting.take().is_some();
-        self.striking = false;
-        let group = self.group.drop_tool();
-        self.sending.take().is_some() || putting || group
+        self.group.drop_refused();
+        std::mem::replace(&mut self.tool, super::Tool::Pointer) != super::Tool::Pointer
     }
 
     /// The place a click there names: a building, or a point of the ground.
@@ -329,9 +335,9 @@ impl Survey {
         self.live.cache.seat_all()?;
         let t = self.live.cache.delivery().ok_or("no delivery is running")?;
         let seat = (t.seat(&id)).ok_or_else(|| format!("{id} has no work in this delivery"))?;
-        if self.carrier.as_ref() != Some(&id) {
+        if self.picked_id() != Some(&id) {
             super::controls::Stage::set_selected(self, None);
-            self.carrier = Some(id);
+            self.selection = super::Selection::Carrier(id);
         }
         Ok(seat)
     }
@@ -392,7 +398,7 @@ impl Survey {
 
     /// Nobody stays picked once their delivery is gone.
     pub(super) fn check_carrier(&mut self) {
-        if self.carrier.is_some() && self.carrier().is_none() {
+        if self.picked_id().is_some() && self.carrier().is_none() {
             super::controls::Stage::set_selected(self, None);
         }
         self.check_group();
@@ -856,7 +862,7 @@ impl Survey {
                     on: off,
                 });
             }
-            let sending = self.sending() == Some(id) && !self.striking;
+            let sending = self.sending() == Some(id) && !self.striking();
             if off
                 && free
                 && ui
@@ -865,9 +871,12 @@ impl Survey {
                     .clicked()
             {
                 self.stop_sending();
-                self.sending = (!sending).then(|| person.clone());
+                if !sending {
+                    let who = person.clone();
+                    self.tool = super::Tool::Send { who, strike: false };
+                }
             }
-            let striking = self.sending() == Some(id) && self.striking;
+            let striking = self.sending() == Some(id) && self.striking();
             if off
                 && free
                 && can_strike
@@ -877,8 +886,10 @@ impl Survey {
                     .clicked()
             {
                 self.stop_sending();
-                self.sending = (!striking).then(|| person.clone());
-                self.striking = !striking;
+                if !striking {
+                    let who = person.clone();
+                    self.tool = super::Tool::Send { who, strike: true };
+                }
             }
             if strikes
                 && (ui.button("Stop"))

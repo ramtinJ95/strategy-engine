@@ -34,10 +34,6 @@ const NAMED: usize = 3;
 /// of them with an order.
 #[derive(Default)]
 pub(super) struct Choice {
-    /// Never beside a picked person, site or road.
-    pub chosen: Vec<PersonId>,
-    /// Whether the next click on the map sends them there.
-    pub sending: bool,
     dragged: Option<Dragged>,
     /// Who could not follow the order that was aimed or given last. It stays
     /// while people are taken out of the choice, until the next order.
@@ -69,9 +65,8 @@ impl Choice {
         self.dragged.take().is_some()
     }
 
-    pub fn drop_tool(&mut self) -> bool {
+    pub fn drop_refused(&mut self) {
         self.refused.clear();
-        std::mem::take(&mut self.sending)
     }
 }
 
@@ -345,10 +340,6 @@ impl Survey {
         seat.map_or(Follows::Nothing, |(t, seat)| Follows::of(t, seat))
     }
 
-    pub fn chosen(&self) -> &[PersonId] {
-        &self.group.chosen
-    }
-
     /// Who the list says cannot follow the last order, and why.
     pub fn refused_last(&self) -> &[Refused] {
         &self.group.refused
@@ -392,10 +383,12 @@ impl Survey {
             }
         }
         // Fewer of the same: the reasons still say whom to take out.
-        let fewer = chosen.iter().all(|id| self.group.chosen.contains(id));
+        let fewer = chosen.iter().all(|id| self.chosen().contains(id));
         let refused = std::mem::take(&mut self.group.refused);
         self.set_selected(None);
-        self.group.chosen = chosen;
+        if !chosen.is_empty() {
+            self.selection = super::Selection::Group(chosen);
+        }
         if fewer {
             self.group.refused = refused;
         }
@@ -404,11 +397,11 @@ impl Survey {
 
     /// Who another one is added to.
     pub(super) fn chosen_so_far(&self) -> Vec<PersonId> {
-        if self.group.chosen.is_empty() {
+        if self.chosen().is_empty() {
             let picked = self.carrier().and_then(|seat| self.person(seat));
             return picked.cloned().into_iter().collect();
         }
-        self.group.chosen.clone()
+        self.chosen().to_vec()
     }
 
     /// What a click on somebody asks for: their card, or with Shift that they
@@ -429,8 +422,13 @@ impl Survey {
     pub(super) fn check_group(&mut self) {
         let t = self.live.cache.delivery();
         let here = |id: &PersonId| t.is_some_and(|t| t.seat(id).is_some());
-        self.group.chosen.retain(here);
-        if self.group.chosen.is_empty() && self.group.sending {
+        if let super::Selection::Group(people) = &mut self.selection {
+            people.retain(here);
+            if people.is_empty() {
+                self.selection = super::Selection::Nothing;
+            }
+        }
+        if self.chosen().is_empty() && self.sending_group() {
             self.stop_sending();
         }
     }
@@ -523,10 +521,10 @@ impl Survey {
             return;
         };
         match &to {
-            Place::Site(id) => self.hovered = Some(id.clone()),
+            Place::Site(id) => self.hover = super::Hover::Site(id.clone()),
             Place::Ground(at) => self.live.roads.hovered = self.road_under((*at).into()),
         }
-        let (people, order) = (self.group.chosen.clone(), GroupOrder::Go(to));
+        let (people, order) = (self.chosen().to_vec(), GroupOrder::Go(to));
         if clicked {
             self.control(Control::Group { people, order });
             response.ctx.request_repaint();
@@ -537,7 +535,7 @@ impl Survey {
 
     /// The chosen as a line has them.
     pub(super) fn chosen_called(&self) -> String {
-        match self.group.chosen.as_slice() {
+        match self.chosen() {
             [one] => self.carrier_called(one),
             many => people(many.len()),
         }
@@ -609,7 +607,7 @@ impl Survey {
         for (seat, at, out) in self.whereabouts() {
             let agent = &t.agents[seat];
             let Some(id) = &agent.person else { continue };
-            let chosen = self.group.chosen.contains(id);
+            let chosen = self.chosen().contains(id);
             let mark = Mark::of(t, seat);
             if !chosen && mark.is_none() {
                 continue;
@@ -738,7 +736,9 @@ impl Survey {
         let Some(t) = self.live.cache.delivery() else {
             return;
         };
-        let rows: Vec<(Mustered, Option<u16>, bool, usize)> = (self.group.chosen.iter())
+        let rows: Vec<(Mustered, Option<u16>, bool, usize)> = self
+            .chosen()
+            .iter()
             .filter_map(|id| {
                 let seat = t.seat(id)?;
                 let a = &t.agents[seat];
@@ -834,15 +834,17 @@ impl Survey {
             }
         }
         ui.horizontal(|ui| {
-            let send = egui::Button::new("Send").selected(self.group.sending);
+            let send = egui::Button::new("Send").selected(self.sending_group());
             if ui
                 .add(send)
                 .on_hover_text("Then click a building or the ground · They hold there")
                 .clicked()
             {
-                let sending = self.group.sending;
+                let sending = self.sending_group();
                 self.stop_sending();
-                self.group.sending = !sending;
+                if !sending {
+                    self.tool = super::Tool::SendGroup;
+                }
             }
             if ui
                 .button("Hold")
@@ -855,8 +857,8 @@ impl Survey {
             if button.clicked() {
                 order = Some(back.clone());
             } else if button.hovered() && any_off {
-                if !self.group.sending && !self.ordered && !aims_back(self) {
-                    let people = self.group.chosen.clone();
+                if !self.sending_group() && !self.ordered && !aims_back(self) {
+                    let people = self.chosen().to_vec();
                     let order = back.clone();
                     self.control(Control::AimGroup { people, order });
                 }
@@ -866,7 +868,7 @@ impl Survey {
             button.on_hover_text(hint);
         });
         if let Some(order) = order {
-            let people = self.group.chosen.clone();
+            let people = self.chosen().to_vec();
             self.control(Control::Group { people, order });
         }
     }
@@ -879,7 +881,7 @@ impl Survey {
         }
         let groups = self.live.cache.groups();
         let news = self.parted_unread();
-        let chosen = &self.group.chosen;
+        let chosen = self.chosen();
         // The card of the chosen says it all of them, and nobody orders a
         // group of whom all have fallen.
         let shown = |g: &&crate::traffic::group::Group| {

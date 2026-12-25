@@ -134,7 +134,7 @@ fn role_menu(
 
 impl Survey {
     pub(super) fn cancel_site(&mut self) {
-        self.refitting = false;
+        self.set_refitting(false);
         self.live.roads.tool = None;
         self.live.clear_feedback();
     }
@@ -265,10 +265,10 @@ impl Survey {
     pub(super) fn selection(&mut self, ui: &Ui, rect: egui::Rect) -> egui::Rect {
         let tool = self.live.roads.tool.is_some() || self.live.roads.draft.is_some();
         if !tool
-            && self.selected.is_none()
+            && self.selected_site().is_none()
             && self.live.roads.selected.is_none()
             && self.carrier().is_none()
-            && self.group.chosen.is_empty()
+            && self.chosen().is_empty()
             && self.cutaway.is_none()
         {
             return egui::Rect::NOTHING;
@@ -304,19 +304,19 @@ impl Survey {
                                     !self.busy()
                                         && (!self.live.preparing() || self.live.roads.checking),
                                     |ui| {
-                                        let shown = self.selected.as_ref();
+                                        let shown = self.selected_site();
                                         let shown = shown.or(self.live.roads.selected.as_ref());
                                         if let Some(id) = shown.cloned()
                                             && self.exhibit(&id).is_some()
                                         {
                                             self.kit_card(ui, &id);
-                                        } else if let Some(id) = self.selected.clone() {
+                                        } else if let Some(id) = self.selected_site().cloned() {
                                             self.building_controls(ui, &id);
                                         } else if let Some(id) = self.live.roads.selected.clone() {
                                             self.road_card(ui, &id);
                                         } else if let Some(id) = self.carrier() {
                                             self.carrier_card(ui, id);
-                                        } else if !self.group.chosen.is_empty() {
+                                        } else if !self.chosen().is_empty() {
                                             self.group_card(ui);
                                         }
                                         if let Some(command) = controls::lower_other_roof(ui, self)
@@ -446,7 +446,7 @@ impl Survey {
                         .on_hover_text(CANCEL.label("Discard changes"))
                         .clicked();
                 });
-            } else if staged.is_none() && !self.refitting {
+            } else if staged.is_none() && !self.refitting() {
                 control = self.household_lines(ui);
                 let reason = self.vacate_block(id);
                 let assigned = self.assigned(id);
@@ -467,8 +467,9 @@ impl Survey {
                             ROTATE.name()
                         ))
                         .clicked()
+                        && let super::Selection::Site { refitting, .. } = &mut self.selection
                     {
-                        self.refitting = true;
+                        *refitting = true;
                     }
                     action = role_menu(ui, id, role, None, assigned);
                     if ui
@@ -581,7 +582,7 @@ impl Survey {
                 }
             }
         }
-        if !self.refitting && staged.is_none() && !linking {
+        if !self.refitting() && staged.is_none() && !linking {
             let (open, yes) = ("Start again…", "Start work again");
             if self.work_card(ui, id)
                 && (self.hud).ask(ui, super::hud::Ask::Start, open, super::AGAIN, yes)
@@ -610,7 +611,7 @@ impl Survey {
             self.begin_move(id.into(), glam::DVec2::ZERO);
         } else if let Some(action) = action {
             self.live.error = self.live.execute(action).err();
-            self.refitting = false;
+            self.set_refitting(false);
             ui.ctx().request_repaint();
         } else if let Some(control) = control {
             self.control(control);
@@ -634,8 +635,7 @@ impl Survey {
                 i.pointer.press_origin(),
             )
         });
-        self.hovered = None;
-        self.hovered_carrier = None;
+        self.hover = super::Hover::Nothing;
         self.live.roads.hovered = None;
         if self.hud.hidden {
             // An edit nobody can see must not start or land.
@@ -647,7 +647,7 @@ impl Survey {
             return;
         }
         // The panel is where the player sees this tool in hand.
-        if self.putting.is_some() && self.hud.drawer != Some(controls::Drawer::Scenario) {
+        if self.putting().is_some() && self.hud.drawer != Some(controls::Drawer::Scenario) {
             self.stop_sending();
         }
         if (cancel || response.secondary_clicked())
@@ -659,14 +659,16 @@ impl Survey {
         if cancel || response.secondary_clicked() {
             if self.hud.drawer.is_some() {
                 self.control(Control::Drawer { panel: None });
-            } else if self.refitting || self.live.editing_site() || self.live.roads.draft.is_some()
+            } else if self.refitting()
+                || self.live.editing_site()
+                || self.live.roads.draft.is_some()
             {
                 self.live.roads.draft = None;
                 self.cancel_site();
-            } else if self.selected.is_some()
+            } else if self.selected_site().is_some()
                 || self.live.roads.selected.is_some()
                 || self.carrier().is_some()
-                || !self.group.chosen.is_empty()
+                || !self.chosen().is_empty()
             {
                 self.control(super::controls::Control::Select { id: None });
             }
@@ -765,11 +767,11 @@ impl Survey {
                 }
                 return;
             }
-            if self.refitting {
+            if self.refitting() {
                 return;
             }
             if vacate
-                && let Some(id) = self.selected.clone()
+                && let Some(id) = self.selected_site().cloned()
                 && self.is_barrier(&id)
             {
                 if !self.live.roads.gates.get(&id).is_some_and(|closed| *closed) {
@@ -779,14 +781,14 @@ impl Survey {
                 return;
             }
             if vacate
-                && let Some(id) = self.selected.clone()
+                && let Some(id) = self.selected_site().cloned()
                 && self.vacate_block(&id).is_none()
             {
                 self.live.error = self.live.execute(Action::VacateSite { id }).err();
                 response.ctx.request_repaint();
                 return;
             }
-            if moving && let Some(id) = self.selected.clone() {
+            if moving && let Some(id) = self.selected_site().cloned() {
                 self.begin_move(id, glam::DVec2::ZERO);
                 response.ctx.request_repaint();
                 return;
@@ -808,7 +810,7 @@ impl Survey {
                 return;
             }
             let at = pixel(pos);
-            if let Some(kind) = self.putting {
+            if let Some(kind) = self.putting() {
                 response.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                 match self.ground_at(camera, at.as_dvec2()) {
                     Some(at) if clicked => {
@@ -826,7 +828,7 @@ impl Survey {
                 if self.ordered {
                     return;
                 }
-                if self.striking {
+                if self.striking() {
                     match self.target_at(camera, at.as_dvec2()) {
                         Some(target) if clicked => {
                             let target = Some(target);
@@ -835,9 +837,11 @@ impl Survey {
                         }
                         Some(Target::Person(who)) => {
                             let t = self.live.cache.delivery();
-                            self.hovered_carrier = t.and_then(|t| t.seat(&who));
+                            if let Some(seat) = t.and_then(|t| t.seat(&who)) {
+                                self.hover = super::Hover::Carrier(seat);
+                            }
                         }
-                        Some(Target::Part { site, .. }) => self.hovered = Some(site),
+                        Some(Target::Part { site, .. }) => self.hover = super::Hover::Site(site),
                         None if clicked => {
                             self.live.error = Some("There is nothing to strike here".into());
                         }
@@ -847,7 +851,7 @@ impl Survey {
                 }
                 let to = self.place_at(camera, at.as_dvec2());
                 match &to {
-                    Some(Place::Site(id)) => self.hovered = Some(id.clone()),
+                    Some(Place::Site(id)) => self.hover = super::Hover::Site(id.clone()),
                     Some(Place::Ground(at)) => {
                         self.live.roads.hovered = self.road_under((*at).into());
                     }
@@ -863,7 +867,7 @@ impl Survey {
                 }
                 return;
             }
-            if self.group.sending {
+            if self.sending_group() {
                 self.group_input(response, camera, at.as_dvec2(), clicked);
                 return;
             }
@@ -888,7 +892,7 @@ impl Survey {
                         self.control(self.pick_or_add(&response.ctx, id));
                         response.ctx.request_repaint();
                     } else {
-                        self.hovered_carrier = Some(id);
+                        self.hover = super::Hover::Carrier(id);
                     }
                     response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                     return;
@@ -921,17 +925,18 @@ impl Survey {
                 return;
             }
             if !clicked && !dragging {
-                self.hovered = id.filter(|id| {
+                let id = id.filter(|id| {
                     self.entrances.contains(id)
                         || self.is_barrier(id)
                         || self.is_prop(id)
                         || self.exhibit(id).is_some()
                 });
-                if (self.hovered.as_ref()).is_some_and(|id| {
+                self.hover = id.map_or(super::Hover::Nothing, super::Hover::Site);
+                if (self.hovered()).is_some_and(|id| {
                     self.is_barrier(id) || self.is_prop(id) || self.exhibit(id).is_some()
                 }) {
                     response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                } else if (self.hovered.as_ref())
+                } else if (self.hovered())
                     .is_some_and(|id| self.can_move(id) && self.whole(id))
                 {
                     response.ctx.set_cursor_icon(egui::CursorIcon::Grab);
@@ -1079,7 +1084,7 @@ impl Survey {
 
     fn rotate_selection(&mut self, rotate: Rotate) {
         let movable = |id: &&String| self.can_move(id) && self.whole(id);
-        let Some(id) = self.selected.as_ref().filter(movable) else {
+        let Some(id) = self.selected_site().filter(movable) else {
             return;
         };
         let staged = self
@@ -1109,7 +1114,7 @@ impl Survey {
             None,
             None,
         );
-        self.refitting = false;
+        self.set_refitting(false);
         self.live.error = self.live.execute(edit).err();
     }
 }

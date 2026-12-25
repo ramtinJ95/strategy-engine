@@ -373,7 +373,7 @@ impl Survey {
         if self.point_back() {
             return;
         }
-        self.refitting = false;
+        self.set_refitting(false);
         self.live.roads.tool = None;
         self.live.error = self.live.after_preview(Action::UndoLayout {}).err();
     }
@@ -523,9 +523,9 @@ impl Survey {
         let mut anchor = None;
         let mut subject = Rect::NOTHING;
         let send = (self.sending().map(|id| self.carrier_name(id)))
-            .or_else(|| (self.group.sending).then(|| self.chosen_called()))
+            .or_else(|| (self.sending_group()).then(|| self.chosen_called()))
             .map(|who| {
-                if self.striking {
+                if self.striking() {
                     format!("Click what {who} is to strike")
                 } else {
                     format!("Click to send {who} here")
@@ -548,10 +548,8 @@ impl Survey {
             } else if self.barrier_tool() {
                 return (self.barrier_overlay(p, rect, card, camera), None);
             } else if roads.draft.is_none() && roads.tool.is_none() {
-                if let Some(id) = self
-                    .selected
-                    .as_ref()
-                    .filter(|id| Some(*id) != self.hovered.as_ref())
+                if let Some(id) =
+                    (self.selected_site()).filter(|id| Some(*id) != self.hovered())
                     && let Some(model) = self.live.cache.visible_model(id)
                 {
                     subject = super::preview::outline(
@@ -571,7 +569,7 @@ impl Survey {
                         }
                     }
                 }
-                if let Some(id) = &self.hovered
+                if let Some(id) = self.hovered()
                     && let Some(model) = self.live.cache.visible_model(id)
                 {
                     let bounds = super::preview::outline(
@@ -580,9 +578,9 @@ impl Survey {
                         camera,
                         model,
                         self.cutaway.as_ref() == Some(id),
-                        self.selected.as_ref() == Some(id),
+                        self.selected_site() == Some(id),
                     );
-                    if self.selected.as_ref() == Some(id) {
+                    if self.selected_site() == Some(id) {
                         subject = bounds;
                     }
                     let name = self.site_name(id);
@@ -664,7 +662,7 @@ impl Survey {
                     };
                     hint = Some((at, text, egui::Color32::WHITE));
                 }
-                if let Some(id) = self.hovered_carrier
+                if let super::Hover::Carrier(id) = self.hover
                     && let Some(pos) = p.ctx().pointer_hover_pos()
                 {
                     let at = Rect::from_center_size(pos, egui::Vec2::ZERO);

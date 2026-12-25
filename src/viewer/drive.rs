@@ -1269,7 +1269,7 @@ impl Driver {
                 },
                 selected: v.mode.shown().selected(),
                 hovered: match &v.mode {
-                    Mode::Survey(s) => s.hovered.as_deref(),
+                    Mode::Survey(s) => s.hovered().map(String::as_str),
                     _ => None,
                 },
                 cutaway: v.mode.shown().cutaway(),

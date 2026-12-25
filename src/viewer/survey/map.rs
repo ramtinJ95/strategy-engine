@@ -306,7 +306,7 @@ impl Survey {
             let id = id.filter(|id| !told(id));
             spots.extend(id.and_then(|id| road(id, sign)));
         }
-        if let Some(id) = &self.selected
+        if let Some(id) = self.selected_site()
             && !(places.iter()).any(|p| matches!(&p.thing, Thing::Site(s) if s == id))
             && let Some(site) = self.live.cache.loaded_site(id)
         {

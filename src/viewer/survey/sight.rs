@@ -109,7 +109,7 @@ impl Survey {
             site.tower().then(|| Viewer::Tower(id.clone()))
         };
         let person = || Some(Viewer::Person(self.person(self.carrier()?)?.clone()));
-        let picked = self.selected.as_ref().and_then(tower).or_else(person);
+        let picked = self.selected_site().and_then(tower).or_else(person);
         let Some(viewer) = picked.or_else(|| self.sighted().cloned()) else {
             let row = egui::Button::selectable(false, "Sight");
             ui.add_enabled(false, row)

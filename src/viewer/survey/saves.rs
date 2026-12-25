@@ -162,7 +162,7 @@ impl Survey {
                 let rule = self.loaded_rule(&before);
                 self.playback.pause();
                 self.autoplay = false;
-                self.hovered = None;
+                self.hover = super::Hover::Nothing;
                 self.cutaway = None;
                 self.hud.asking = None;
                 self.note(format!("Loaded {} · Paused{rule}", label(&report.slot)));

@@ -105,7 +105,7 @@ impl Survey {
             Control::Supply { plan } => Action::Supply { plan },
             Control::EndDelivery {} => Action::ClearMotion {},
             Control::Duty { carrier, on } => {
-                if on && self.sending.as_ref() == Some(&carrier) {
+                if on && self.sends(&carrier) {
                     self.stop_sending();
                 }
                 Action::Duty {
@@ -147,7 +147,7 @@ impl Survey {
                 makes,
                 instead_of,
             } => {
-                if self.sending.as_ref() == Some(&carrier) {
+                if self.sends(&carrier) {
                     self.stop_sending();
                 }
                 let action = Action::Employ {
@@ -192,6 +192,11 @@ impl Survey {
         self.live.after_preview(action)?;
         self.ordered |= ordered;
         Ok(())
+    }
+
+    /// Whether the Send tool is in hand for them.
+    fn sends(&self, carrier: &crate::PersonId) -> bool {
+        matches!(&self.tool, super::Tool::Send { who, .. } if who == carrier)
     }
 
     /// Back to the settlement, or round the kits of a comparison.

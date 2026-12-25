@@ -100,8 +100,8 @@ impl Survey {
                 id: Some(id.clone()),
             },
             Thing::Road(id) => Control::SelectRoad { id: id.clone() },
-            Thing::Carrier(id) if self.striking => Control::Strike {
-                carrier: self.sending.clone().expect("whoever is to strike"),
+            Thing::Carrier(id) if self.striking() => Control::Strike {
+                carrier: self.striker().expect("whoever is to strike").clone(),
                 target: Some(Target::Person(id.clone())),
             },
             Thing::Carrier(id) => Control::SelectCarrier { id: id.clone() },
@@ -171,9 +171,9 @@ impl Survey {
         let mut spots: Vec<_> = (self.spots().into_iter())
             .map(|place| {
                 let selected = match &place.thing {
-                    Thing::Site(id) => self.selected.as_ref() == Some(id),
+                    Thing::Site(id) => self.selected_site() == Some(id),
                     Thing::Road(id) => roads.selected.as_ref() == Some(id),
-                    Thing::Carrier(id) => self.carrier.as_ref() == Some(id),
+                    Thing::Carrier(id) => self.picked_id() == Some(id),
                     Thing::Ground => false,
                 };
                 (point(&place), selected, place)
@@ -293,7 +293,7 @@ impl Survey {
         // The name of whoever the next click sends is not in its way.
         let sent = self.sending().and_then(|seat| self.person(seat)).cloned();
         let takes = |place: &Place| match &place.thing {
-            Thing::Carrier(id) => !self.group.sending && sent.as_ref() != Some(id),
+            Thing::Carrier(id) => !self.sending_group() && sent.as_ref() != Some(id),
             _ => true,
         };
         for (roof, plate) in roofs {
