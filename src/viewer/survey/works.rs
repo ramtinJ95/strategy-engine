@@ -297,37 +297,41 @@ impl Survey {
         control
     }
 
+    /// What an open order waits for, the builder and every good, or who is
+    /// at it.
+    pub(super) fn work_sign(&self, b: &Build) -> Sign {
+        if let Phase::Held { why, .. } = &b.phase {
+            // Who or what is in the way. What to do about it is with the order.
+            let why = self.blocker(why);
+            let mut parts = why.split(" · ").filter(|p| !p.ends_with(" unchanged"));
+            return Sign::Blocked(parts.next().unwrap_or("cannot stand yet").into());
+        }
+        let lack = lack_sign(self.lacks(b));
+        let who = b.worker.as_ref().map(|id| self.person_name(id));
+        let absent: &str = match &who {
+            None => "a builder",
+            Some(who) if b.resting || self.barred(b) => who,
+            Some(who) => {
+                return lack.unwrap_or_else(|| match b.phase {
+                    Phase::Runs { .. } => Sign::Goes(format!("{who} at work")),
+                    _ => Sign::Goes(format!("{who} on the way")),
+                });
+            }
+        };
+        let goods = lack.map_or(String::new(), |sign| format!(" · {}", sign.says()));
+        Sign::Waits(format!("waits for {absent}{goods}"))
+    }
+
     /// Where open orders are, for a pin over the scene.
     pub(super) fn work_places(&self) -> Vec<Place> {
         let place = |b: &Build| {
-            let who = b.worker.as_ref().map(|id| self.person_name(id));
-            let sign = match (&b.phase, who) {
-                (Phase::Held { why, .. }, _) => {
-                    // Who or what is in the way. What to do about it is with
-                    // the order.
-                    let why = self.blocker(why);
-                    let mut parts = why.split(" · ").filter(|p| !p.ends_with(" unchanged"));
-                    Sign::Blocked(parts.next().unwrap_or("cannot stand yet").into())
-                }
-                (_, None) => Sign::Waits("waits for a builder".into()),
-                (_, Some(who)) if b.resting || self.barred(b) => {
-                    Sign::Waits(format!("waits for {who}"))
-                }
-                (_, Some(who)) => match lack_sign(self.lacks(b)) {
-                    Some(sign) => sign,
-                    None if matches!(b.phase, Phase::Runs { .. }) => {
-                        Sign::Goes(format!("{who} at work"))
-                    }
-                    None => Sign::Goes(format!("{who} on the way")),
-                },
-            };
             let at = b.at(self.live.cache.loaded_site(b.on_site()));
             Place {
                 name: self.job_name(&b.work),
                 at: at.as_vec2(),
                 span: 32.,
                 thing: Thing::Site(b.card().into()),
-                sign: Some(sign),
+                sign: Some(self.work_sign(b)),
             }
         };
         self.live.works().map(place).collect()

@@ -1307,12 +1307,13 @@ What a part costs is `costs` of the material it falls as, in the kit's own
 file: the goods by their id in `assets/roles.json`, and the ticks of work. Every
 material has to say it, with no goods if it takes only the work. The materials
 trace orders a palisade and a stone wall side by side: each sign names every
-good it still lacks. Both are called off before anything left the Store, and a
+good it still lacks, also while its builder is off the job. Both are called off
+before anything left the Store, and a
 piece of the curtain and one of the palisade are repaired beside each other.
 
 ```sh
 STRATEGY_DRIVE_HZ=8 "$bin" --drive < tests/traces/live-materials.jsonl > target/materials.jsonl
-jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | length == 4)' target/materials.jsonl
+jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | length == 5)' target/materials.jsonl
 ```
 
 The ruin trace lifts the roof of a house, then breaks its back wall from the

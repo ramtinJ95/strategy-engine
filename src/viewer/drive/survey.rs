@@ -1497,29 +1497,40 @@ fn live_walls_wait_for_what_they_are_made_of_and_say_so() {
             let mut labels = f.view.labels.iter().map(|l| &l.0);
             labels.find(|l| l.contains(of)).expect("its sign").clone()
         };
-        let names =
-            |of: &str| ["stone", "timber"].map(|good| sign(of).contains(&format!("· {good}")));
+        // What the work is called may name a good too.
+        let names = |of: &str| {
+            let says = sign(of)
+                .split_once(" · ")
+                .expect("what it waits for")
+                .1
+                .to_owned();
+            ["stone", "timber"].map(|good| says.contains(good))
+        };
         let spare = ["stone", "timber"].map(|good| t.spares("plot1", good));
         match shot {
             // Masonry with a roof on its tower takes both, and says both.
             1 => {
                 assert_eq!(names("New palisade wall"), [false, true]);
-                let both = sign("New stone wall");
-                assert!(both.contains("stone") && both.contains("timber"), "{both}");
+                assert_eq!(names("New stone wall"), [true, true]);
                 before = spare;
             }
+            // Its builder is off the job, and it still says both.
+            2 => {
+                assert!(sign("New stone wall").contains("· waits for "));
+                assert_eq!(names("New stone wall"), [true, true]);
+            }
             // Those are called off, and two repairs ordered.
-            2 | 3 => {
+            3 | 4 => {
                 assert_eq!([phase(0), phase(1)], ["cancelled"; 2]);
                 assert_eq!([phase(2), phase(3)], ["gathers"; 2]);
                 assert!((0..2).all(|i| spare[i] > before[i]));
                 assert_eq!(names("Repair of Watch"), [true, false]);
             }
-            4 => assert_eq!([phase(2), phase(3)], ["stands"; 2]),
+            5 => assert_eq!([phase(2), phase(3)], ["stands"; 2]),
             _ => unreachable!(),
         }
     }
-    assert_eq!(shot, 4);
+    assert_eq!(shot, 5);
 }
 
 #[test]

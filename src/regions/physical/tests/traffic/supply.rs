@@ -2038,6 +2038,12 @@ fn a_save_kept_from_the_first_engine_that_saved_state_still_loads() {
         let there = supply.available + supply.carried + supply.reserved;
         assert!((1..=12).contains(&there), "{there}");
     }
+    // The store has kept stone only since, and takes some before any is asked for.
+    let stone = json!({"site":"plot1","good":"stone","units":3});
+    s.execute(action(json!({"op":"restock","stock":stone})))
+        .unwrap();
+    assert_eq!(s.cache.traffic().unwrap().spares("plot1", "stone"), Some(3));
+    s.cache.sound().unwrap();
 }
 
 #[test]
