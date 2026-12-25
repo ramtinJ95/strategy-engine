@@ -17,6 +17,11 @@ fn who(s: &mut Stream, seat: usize) -> crate::PersonId {
     t.agents[seat].person.clone().expect("a crew of people")
 }
 
+/// The seats of a delivery, which come before whoever is on no crew.
+fn crews(t: &crate::traffic::Traffic) -> usize {
+    t.agents.iter().filter(|a| a.lane.is_some()).count()
+}
+
 fn step(s: &mut Stream, r: &mut Session, ticks: u32) {
     same(s, r, json!({"op":"step","ticks":ticks})).unwrap();
 }
@@ -161,6 +166,9 @@ fn live_pass_edits_match_resident_admission_and_custody() {
     // Dispatch with the long way already in force. Reopening must
     // replan empty returns, not just trips present at the previous edit.
     same(&mut s, &mut r, json!({"op":"clear_motion"})).unwrap();
+    // Those of the stream walk home first, or they would come from there.
+    s.execute(action(json!({"op":"step","ticks":3600})))
+        .unwrap();
     same(&mut s, &mut r, closure("pass", "close")).unwrap();
     same(&mut s, &mut r, supply()).unwrap();
     step(&mut s, &mut r, 340);
@@ -683,6 +691,11 @@ fn supply_sections_and_custody_match_at_one_and_four_workers() {
                 let c = t.census();
                 assert_eq!((c.districts, c.worker_limit), (2, limit.parse().unwrap()));
             }
+            // Nobody but the crews, who live nowhere.
+            let mut t = t.clone();
+            let status = t.status;
+            t.settle_in(Default::default(), None, None, |_| None);
+            t.status = status;
             let mut bare = t.clone();
             bare.agents.iter_mut().for_each(|a| a.person = None);
             let fp = bare.fingerprint(&plan);
@@ -913,7 +926,6 @@ fn refused_plans_leave_claims_and_custody_intact() {
     same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap();
     step(&mut s, &mut r, 2000);
     same(&mut s, &mut r, json!({"op":"clear_motion"})).unwrap();
-    same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap_err();
 }
 
 #[test]
@@ -1614,6 +1626,7 @@ fn a_busy_valley_plays_on_from_one_save() {
             strike("stranger#5", part("hut", "wall_front")),
             json!({"op":"order_work","takes":{"goods":[{"good":"grain","units":1},{"good":"stone","units":2}],"ticks":60},
                 "work":{"kind":"building","id":"yard1","role":"house","center":[112,-42]}}),
+            json!({"op":"vacate_site","id":"plot9"}),
             step(191),
             // A house goes under the blows of whoever strikes it, and one of
             // the crew is given other work while they are out.
@@ -1638,6 +1651,8 @@ fn a_busy_valley_plays_on_from_one_save() {
         ),
         "{works:?} {refused:?}"
     );
+    let adrift = |a: &crate::traffic::Agent| a.free && a.home.is_none() && a.at().is_some();
+    assert!(t.agents.iter().any(adrift), "people without a house");
     assert!(refused.iter().any(|r| r.tried[0].order.is_some()));
     assert_eq!(who(&mut s, 7), next, "the script gave work");
     assert!(s.cache.slot.failed().is_some() && !s.cache.groups().is_empty());
@@ -2038,6 +2053,10 @@ fn a_save_kept_from_the_first_engine_that_saved_state_still_loads() {
     crate::scenario::store(&slots.0, "kept", &kept["header"].to_string(), &state).unwrap();
     s.execute(action(json!({"op":"load_slot","slot":"kept"})))
         .unwrap();
+    // Nobody without work had a seat in it, and they come out at home.
+    let t = s.cache.walked().unwrap();
+    assert!(t.agents.iter().filter(|a| a.rests_indoors()).count() > 5);
+    assert!((s.cache.people.iter()).all(|(id, _)| t.seat(id).is_some()));
     // From before a save held a rule.
     assert_eq!(s.cache.rule().name, "built_in");
     for ticks in [0, 600] {
@@ -2124,7 +2143,8 @@ fn news_is_known_on_arrival_and_a_save_keeps_it_with_whoever_carries_it() {
             "stock":[{"site":"plot2","good":"grain","units":1}],
             "requests":[{"from":"plot2","to":"plot3","good":"grain","units":1}]}}),
     );
-    assert!(s.cache.person(&scout).is_err());
+    let now = s.cache.person(&scout).unwrap();
+    assert!(now.home.is_none() && now.work.is_none());
     let kept = told(&s, None);
     let by = (&kept.1[0].by, &kept.1[0].by_name);
     assert_eq!(by, (&Some(scout.clone()), &known.1[0].by_name));
@@ -2378,6 +2398,11 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
     kept(&mut s);
     drop(s);
     let built_in = play(&mut begin());
+    // Begun again while it goes on, the crew first comes back from the road.
+    let mut s = begin();
+    s.execute(action(start())).unwrap();
+    let restarted = play(&mut s);
+    drop(s);
 
     let mut s = begin();
     assert_eq!(ruled(&mut s, "full_loads"), Some(120));
@@ -2440,7 +2465,7 @@ fn a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing() {
     // Failing at the first load, it decided nothing, and the delivery saves.
     drop(s);
     let mut s = begin();
-    assert_eq!(failing(&mut s, "return 99"), built_in);
+    assert_eq!(failing(&mut s, "return 99"), restarted);
     assert_eq!(failures(&mut s), [(0, too_many)]);
     kept(&mut s);
 }
@@ -3532,7 +3557,7 @@ fn someone_sent_anywhere_at_any_time_is_in_nobodys_way() {
         if !at_work(t) {
             break;
         }
-        let (tick, count) = (t.tick, t.agents.len());
+        let (tick, count) = (t.tick, crews(t));
         for resident in 0..count {
             // Two go at once, to one place.
             let to = &places[(resident + sent.len()) % places.len()];
@@ -3553,7 +3578,7 @@ fn someone_sent_anywhere_at_any_time_is_in_nobodys_way() {
     assert!(!sent.is_empty());
     let bad: Vec<_> = (sent.into_par_iter())
         .filter_map(|(tick, id, mut t)| {
-            let pair = [id, (id + 3) % t.agents.len()];
+            let pair = [id, (id + 3) % crews(&t)];
             let there = |t: &crate::traffic::Traffic, id: usize| {
                 (t.agents[id].walk.as_ref()).is_some_and(|w| w.phase == Phase::Stands)
             };
@@ -3588,7 +3613,7 @@ fn everyone_sent_at_once_gets_there_about_as_fast_as_alone() {
         .replace("\"mill\"", "\"plot2\"")
         .replace("\"bakery\"", "\"plot3\"");
     s.execute(serde_json::from_str(&bread).unwrap()).unwrap();
-    let count = s.cache.traffic().unwrap().agents.len();
+    let count = crews(s.cache.traffic().unwrap());
     for seat in 0..count {
         let (resident, on) = (who(&mut s, seat), false);
         s.execute(Action::Duty { resident, on }).unwrap();
@@ -3666,6 +3691,7 @@ fn bread_without(s: &mut Stream, off: impl IntoIterator<Item = usize>) {
 }
 
 /// Step until this holds, within a few minutes of the valley's clock.
+#[track_caller]
 fn step_until(s: &mut Stream, done: impl Fn(&crate::traffic::Traffic) -> bool) {
     for _ in 0..400 {
         if done(s.cache.traffic().unwrap()) {
@@ -4234,7 +4260,7 @@ fn a_person_is_the_same_one_when_their_house_is_rebuilt_and_after_a_load() {
     let before = s.cache.listing().unwrap();
     assert_eq!(ids(&before), ids(&settled));
     let carriers = before.iter().filter(|p| p.work.is_some()).count();
-    assert_eq!(carriers, s.cache.traffic().unwrap().agents.len());
+    assert_eq!(carriers, crews(s.cache.traffic().unwrap()));
     let seat = 0;
     let id = who(&mut s, seat);
     let person = s.cache.person(&id).unwrap();
@@ -4307,7 +4333,7 @@ fn someone_of_a_kind_that_carries_nothing_stays_out_whatever_is_delivered() {
     assert!((first.z - 30.).abs() > 3., "{first}");
     // A delivery finds them there, and leaves them there. They walk on.
     bread_without(&mut s, []);
-    let crews = s.cache.traffic().unwrap().agents.len() - 1;
+    assert!(crews(s.cache.traffic().unwrap()) > 0);
     let second = at(&mut s);
     assert!(second.z <= first.z + 0.1, "{first} {second}");
     let before = told(&mut s);
@@ -4317,12 +4343,12 @@ fn someone_of_a_kind_that_carries_nothing_stays_out_whatever_is_delivered() {
     }
     assert_eq!(told(&mut s), before);
     run(&mut s, json!({"op":"clear_motion"}));
-    assert_eq!(s.cache.traffic().unwrap().agents.len(), 1);
+    assert_eq!(crews(s.cache.traffic().unwrap()), 0);
     assert!(at(&mut s).distance(second) < 0.1);
     run(&mut s, json!({"op":"save_slot","slot":"out"}));
     let saved = (at(&mut s), s.cache.people.clone());
     let arrive = |s: &mut Stream| {
-        step_until(s, |t| stands(t, 0));
+        step_until(s, |t| stands(t, t.seat(&id).unwrap()));
         at(s)
     };
     let end = arrive(&mut s);
@@ -4330,16 +4356,16 @@ fn someone_of_a_kind_that_carries_nothing_stays_out_whatever_is_delivered() {
     run(&mut s, json!({"op":"load_slot","slot":"out"}));
     assert_eq!((at(&mut s), s.cache.people.clone()), saved);
     assert_eq!(arrive(&mut s), end);
-    // Whoever lives here stays, and the last one out takes the trial along.
+    // Whoever lives here stays.
     let settler = settled.iter().next().unwrap().0.clone();
     let remove = |id: &crate::PersonId| json!({"op":"remove_person","resident":id});
     assert!(s.execute(action(remove(&settler))).is_err());
     run(&mut s, remove(&id));
-    assert!(s.cache.people.get(&id).is_none() && s.cache.traffic().is_err());
+    assert!(s.cache.people.get(&id).is_none());
+    assert!(s.cache.walked().is_none_or(|t| t.seat(&id).is_none()));
     // A save from before they came knows nothing of them.
     run(&mut s, json!({"op":"load_slot","slot":"before"}));
     assert_eq!(s.cache.people, settled);
-    assert!(crews > 0);
 }
 
 /// Somebody new who can strike, put on the ground here.
@@ -4555,6 +4581,9 @@ fn a_carrier_struck_down_lies_beside_their_load_through_a_save_and_the_next_deli
     };
     take(&mut s, &resident).unwrap();
     brought(&mut s);
+    // Whoever was under an order before still is.
+    let t = s.cache.traffic().unwrap();
+    assert!(!t.agents[t.seat(&resident).unwrap()].free);
 }
 
 /// Work gets another load for the one that fell. That one goes back to the
@@ -4604,18 +4633,25 @@ fn a_load_whose_order_got_another_goes_back_to_where_it_came_from() {
         bins.map(|b| b.units).sum::<u32>()
     };
     let left = planks(&mut s);
-    let mut crews = s.cache.traffic().unwrap().agents.iter();
-    let other = crews.find(|a| a.lane.is_some() && a.person.as_ref() != Some(&carrier));
+    // Somebody without work comes for it from home.
+    let mut others = s.cache.traffic().unwrap().agents.iter();
+    let other = others.find(|a| a.rests_indoors() && a.home.is_some() && a.kind.carries());
     let resident = other.unwrap().person.clone().unwrap();
-    run(&mut s, json!({"op":"duty","resident":resident,"on":false}));
-    let load = carrier;
+    let (taker, load) = (resident.clone(), carrier);
     s.execute(Action::TakeLoad { resident, load }).unwrap();
+    // A save on the way knows that nothing else holds them.
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    s.cache.saves = Some(slots.0.clone());
+    run(&mut s, json!({"op":"save_slot","slot":"comes"}));
+    run(&mut s, json!({"op":"load_slot","slot":"comes"}));
     step_until(
         &mut s,
         |t| matches!(&t.losses()[0].now, Now::Brought { to, .. } if to == "plot1"),
     );
     assert_eq!((left, planks(&mut s)), (0, 1));
     s.cache.traffic().unwrap().sound().unwrap();
+    // Nothing holds them any more, and they go home by themselves.
+    step_until(&mut s, |t| t.at_home(&taker));
 }
 
 #[test]
@@ -5510,15 +5546,15 @@ fn one_order_calls_people_from_work_or_nobody_and_they_go_back_to_it() {
     let six = Vec::from_iter((0..4).chain(makers.clone()).map(|seat| who(&mut s, seat)));
     assert_eq!(six.len(), 6);
     let jobs = |s: &Stream| Vec::from_iter(six.iter().map(|id| s.cache.person(id).unwrap().work));
-    let (before, worked) = (told(&mut s), jobs(&s));
     // One who cannot go keeps all of them at work, and is named.
-    let idle = s
-        .cache
-        .listing()
-        .unwrap()
-        .into_iter()
-        .find(|p| p.work.is_none());
-    let idle = idle.unwrap().id;
+    let homes = Vec::from_iter(six.iter().map(|id| s.cache.person(id).unwrap().home));
+    let mut others = s.cache.listing().unwrap().into_iter();
+    let idle = others.find(|p| p.work.is_none() && !homes.contains(&p.home));
+    let idle = idle.unwrap();
+    let cut = json!({"op":"connect_site","id":idle.home,"connected":false});
+    run(&mut s, cut);
+    let idle = idle.id;
+    let (before, worked) = (told(&mut s), jobs(&s));
     let gate = json!({"go":{"ground":[136,2]}});
     let seven = [six.clone(), vec![idle.clone()]].concat();
     assert!(s.execute(group_order(&seven, gate.clone())).is_err());
@@ -5984,7 +6020,7 @@ fn whoever_is_out_for_work_stays_through_a_call_off_and_the_undo_of_their_house(
     run(&mut s, json!({"op":"step","ticks":1200}));
     assert_eq!(s.cache.groups()[0].people.len(), 2);
     s.execute(group_order(&group, json!("stand_down"))).unwrap();
-    step_until(&mut s, |t| t.seat(&who).is_none());
+    step_until(&mut s, |t| t.at_home(&who));
 
     run(&mut s, order);
     step_until(&mut s, runs);
@@ -5998,8 +6034,7 @@ fn whoever_is_out_for_work_stays_through_a_call_off_and_the_undo_of_their_house(
             step_until(&mut s, |t| t.agents[t.seat(&who).unwrap()].fallen.is_some());
         }
         run(&mut s, json!({"op":"undo_layout"}));
-        let person = s.cache.people.get(&who).expect("in the census");
-        assert!(person.home.is_none() && person.out.is_some());
+        assert_eq!(s.cache.person(&who).unwrap().home, None);
         step_until(&mut s, |t| {
             matches!(t.builds()[1].phase, Phase::Stands { .. })
         });
@@ -6075,20 +6110,22 @@ fn work_that_finds_nobody_free_gets_whoever_is_free_next() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
     let mut s = pkg.stream();
     let run = |s: &mut Stream, cmd: Value| s.execute(action(cmd)).map(drop).unwrap();
-    // Few enough are free.
-    for house in 8..12 {
-        run(
-            &mut s,
-            json!({"op":"vacate_site","id":format!("plot{house}")}),
-        );
-    }
     run(&mut s, json!({"op":"start_work"}));
+    // Few enough are free.
+    for p in s.cache.listing().unwrap() {
+        let near = matches!(p.home.as_deref(), Some("plot10" | "plot11"));
+        if p.work.is_none() && !near {
+            let to = crate::traffic::walk::Place::Ground([100., 10.]);
+            s.execute(Action::Send { resident: p.id, to }).unwrap();
+        }
+    }
     let mut workers = Vec::new();
     for n in 1..9 {
         let (id, part) = (format!("watch2-b{n}"), "stakes");
         run(&mut s, json!({"op":"break","id":id,"part":part}));
         let work = json!({"kind":"repair","id":id,"part":part});
-        let takes = json!({"goods":[],"ticks":600});
+        // Long enough for the last of them to come while the first works.
+        let takes = json!({"goods":[],"ticks":2400});
         let order = json!({"op":"order_work","work":work,"takes":takes});
         match s.execute(action(order)).unwrap() {
             Reply::WorkOrdered(taken) => workers.push(taken.worker),
@@ -6128,9 +6165,10 @@ fn work_that_finds_nobody_free_gets_whoever_is_free_next() {
     run(&mut s, road(true));
     step_until(&mut s, |t| {
         let workers = t.builds().iter().filter_map(|b| b.worker.as_ref());
-        { workers }.all(|who| t.seat(who).is_none() != out.contains(who))
+        { workers }.all(|who| t.at_home(who) != out.contains(who))
     });
-    assert!(s.cache.people.get(&lost).unwrap().out.is_some());
+    let t = s.cache.traffic().unwrap();
+    assert!(t.agents[t.seat(&lost).unwrap()].at().is_some());
 }
 
 /// What is ordered bars nobody and houses nobody until it stands, keeps its
@@ -6265,4 +6303,95 @@ fn an_ordered_house_keeps_its_exact_place_and_a_slot_in_the_town() {
     });
     let door = &s.navigation().unwrap().paths["site1"];
     assert_eq!(door.center, glam::DVec2::new(112., -42.));
+}
+
+/// Whoever is out when a delivery ends, or when an edit wants their ground,
+/// goes on from where they are: nobody is gone, jumps or refuses it.
+#[test]
+fn whoever_is_free_walks_from_where_they_are_and_holds_up_no_edit() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let out = |s: &mut Stream| {
+        let all = s.cache.listing().unwrap().into_iter();
+        all.filter_map(|p| match p.at {
+            crate::people::At::Ground(at) => Some((p.id, glam::DVec2::from(at))),
+            _ => None,
+        })
+        .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    run(&mut s, json!({"op":"start_work"}));
+    let sent = who(&mut s, 0);
+    run(&mut s, json!({"op":"duty","resident":sent,"on":false}));
+    run(
+        &mut s,
+        json!({"op":"send","resident":sent,"to":{"ground":[112.0,4.0]}}),
+    );
+    step_until(&mut s, |t| stands(t, t.seat(&sent).unwrap()));
+    let before = out(&mut s);
+    assert!(before.len() > 1, "{before:?}");
+    run(&mut s, json!({"op":"clear_motion"}));
+    let after = out(&mut s);
+    for (id, at) in &before {
+        assert!(after[id].distance(*at) < 0.1, "{id}: {at} {:?}", after[id]);
+    }
+    // Everybody but the one with an order of their own goes home.
+    let housed = |s: &mut Stream| {
+        let all = s.cache.listing().unwrap();
+        let ids = all.into_iter().filter(|p| p.home.is_some() && p.id != sent);
+        ids.map(|p| p.id).collect::<Vec<_>>()
+    };
+    let homes = housed(&mut s);
+    step_until(&mut s, |t| homes.iter().all(|who| t.at_home(who)));
+    assert!(out(&mut s)[&sent].distance(before[&sent]) < 0.1);
+    let back = || group_order(std::slice::from_ref(&sent), json!("stand_down"));
+    s.execute(back()).unwrap();
+    // Given again it changes nothing, and a script takes them over by it.
+    s.execute(back()).unwrap();
+    step_until(&mut s, |t| t.at_home(&sent));
+
+    // A house goes with nobody at work anywhere, and comes back on whoever
+    // stands at its door.
+    run(&mut s, json!({"op":"clear_motion"}));
+    run(&mut s, json!({"op":"vacate_site","id":"plot7"}));
+    let left = out(&mut s);
+    assert!(!left.is_empty());
+    run(&mut s, json!({"op":"undo_layout"}));
+    for (id, at) in out(&mut s) {
+        assert!(left[&id].distance(at) < 0.1, "{id}");
+    }
+    let mut last = whereabouts(s.cache.traffic().unwrap());
+    for _ in 0..40 {
+        run(&mut s, json!({"op":"step","ticks":30}));
+        let t = s.cache.traffic().unwrap();
+        assert_eq!(jumps(t, &last, 30), None);
+        last = whereabouts(t);
+    }
+    let homes = housed(&mut s);
+    step_until(&mut s, |t| homes.iter().all(|who| t.at_home(who)));
+
+    // It comes back over them once they are a few steps off: beside each
+    // other, on the grass, and where they have to turn twice.
+    for (house, ticks) in [("plot10", 72), ("plot11", 48), ("plot8", 264)] {
+        run(&mut s, json!({"op":"vacate_site","id":house}));
+        run(&mut s, json!({"op":"step","ticks":ticks}));
+        run(&mut s, json!({"op":"undo_layout"}));
+        step_until(&mut s, |t| homes.iter().all(|who| t.at_home(who)));
+    }
+
+    // Something else goes up right where they stand.
+    run(&mut s, json!({"op":"vacate_site","id":"plot7"}));
+    let (id, at) = out(&mut s).pop_first().unwrap();
+    assert!(
+        s.execute(action(json!({"op":"remove_person","resident":id})))
+            .is_err()
+    );
+    run(
+        &mut s,
+        json!({"op":"place_site","id":"new1","role":"store","center":at.to_array(),"turn":0.0}),
+    );
+    assert!(out(&mut s)[&id].distance(at) < 0.1);
+    run(&mut s, json!({"op":"step","ticks":1200}));
+    assert_eq!(amiss(s.cache.traffic().unwrap(), &[]), None);
+    assert!(out(&mut s).values().all(|p| p.distance(at) > 2.));
 }
