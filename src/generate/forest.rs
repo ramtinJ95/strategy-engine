@@ -1,5 +1,5 @@
 use super::*;
-use crate::geometry::Standing;
+use crate::world::Standing;
 use crate::{Motion, MotionStatus, Part, Route};
 use glam::{DVec2, DVec3};
 

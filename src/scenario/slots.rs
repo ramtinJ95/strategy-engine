@@ -5,7 +5,6 @@ use super::{Candidate, Manifest, Scenario};
 use crate::slot_store::probe::FAIL_WRITE;
 #[cfg(test)]
 use crate::slot_store::{OLD_GENERATION, OLD_JOURNAL};
-pub(crate) use crate::slot_store::{fetch, store};
 use crate::{
     Command, Plan, Reply, Session,
     fingerprint::Section,

@@ -2085,22 +2085,22 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     same_whole("undo after a load", &undo_all(&mut s), &undo);
     // Data that has another name for a broken part has no breach to show.
     let dir = slots.0.join("saves");
-    let (_, head, state) = crate::scenario::fetch(&dir, "undone").unwrap();
+    let (_, head, state) = crate::slot_store::fetch(&dir, "undone").unwrap();
     let mut state: Value = serde_json::from_slice(&state).unwrap();
     let town = state["town"].to_string().replace("\"stakes\"", "\"poles\"");
     state["town"] = serde_json::from_str(&town).unwrap();
     let state = serde_json::to_vec(&state).unwrap();
-    crate::scenario::store(&dir, "renamed", &head, &state).unwrap();
+    crate::slot_store::store(&dir, "renamed", &head, &state).unwrap();
     s.execute(action(json!({"op":"load_slot","slot":"renamed"})))
         .unwrap_err();
     // Once, a house that went left behind what was hit of it.
-    let (_, head, state) = crate::scenario::fetch(&dir, "three").unwrap();
+    let (_, head, state) = crate::slot_store::fetch(&dir, "three").unwrap();
     let mut state: Value = serde_json::from_slice(&state).unwrap();
     let harm = state["harm"].to_string().replace("\"hut\"", "\"gone\"");
     assert!(harm.contains("gone"), "{harm}");
     state["harm"] = serde_json::from_str(&harm).unwrap();
     let state = serde_json::to_vec(&state).unwrap();
-    crate::scenario::store(&dir, "stale", &head, &state).unwrap();
+    crate::slot_store::store(&dir, "stale", &head, &state).unwrap();
     play(&mut s, &[json!({"op":"load_slot","slot":"stale"})]);
     let mut left = s.cache.harm().parts.keys();
     assert!(left.all(|(site, _)| site != "gone"));
@@ -2172,11 +2172,11 @@ fn a_save_kept_from_the_first_engine_that_saved_state_still_loads() {
     // The land of a test may be baked anew. A player's may not.
     s.execute(action(json!({"op":"save_slot","slot":"now"})))
         .unwrap();
-    let (_, now, _) = crate::scenario::fetch(&slots.0, "now").unwrap();
+    let (_, now, _) = crate::slot_store::fetch(&slots.0, "now").unwrap();
     let now: Value = serde_json::from_str(&now).unwrap();
     kept["header"]["plan"] = now["plan"].clone();
     let state = serde_json::to_vec(&kept["state"]).unwrap();
-    crate::scenario::store(&slots.0, "kept", &kept["header"].to_string(), &state).unwrap();
+    crate::slot_store::store(&slots.0, "kept", &kept["header"].to_string(), &state).unwrap();
     s.execute(action(json!({"op":"load_slot","slot":"kept"})))
         .unwrap();
     // Nobody without work had a seat in it, and they come out at home.
@@ -2428,14 +2428,14 @@ fn a_breach_comes_back_from_a_save_with_its_rubble_and_the_roads_it_cut() {
     // As an engine wrote it that kept the town as its edits, and one from
     // before the data lost a kit.
     let dir = slots.0.join("saves");
-    let (_, head, state) = crate::scenario::fetch(&dir, "breach").unwrap();
+    let (_, head, state) = crate::slot_store::fetch(&dir, "breach").unwrap();
     let mut old: Value = serde_json::from_slice(&state).unwrap();
     drop(old.as_object_mut().unwrap().remove("town").unwrap());
-    crate::scenario::store(&dir, "edits", &head, &serde_json::to_vec(&old).unwrap()).unwrap();
+    crate::slot_store::store(&dir, "edits", &head, &serde_json::to_vec(&old).unwrap()).unwrap();
     let lost = String::from_utf8(state)
         .unwrap()
         .replace("palisade", "wattle");
-    crate::scenario::store(&dir, "lost", &head, lost.as_bytes()).unwrap();
+    crate::slot_store::store(&dir, "lost", &head, lost.as_bytes()).unwrap();
     load(&mut s, "edits").unwrap();
     assert!((told(&mut s), ruins(&mut s)) == (saved.clone(), lies.clone()));
     // An engine that wants a little more room between things has none for
@@ -2472,13 +2472,13 @@ fn a_refused_load_leaves_the_running_valley_as_it_is() {
     }
     // More on the way than was ordered, one good turned into another, a field
     // nobody knows, and a log of orders as saves once were.
-    let (_, manifest, payload) = crate::scenario::fetch(&dir, "ford").unwrap();
+    let (_, manifest, payload) = crate::slot_store::fetch(&dir, "ford").unwrap();
     let state: Value = serde_json::from_slice(&payload).unwrap();
     let store = |slot, change: &dyn Fn(&mut Value, &mut Value)| {
         let (mut head, mut state) = (serde_json::from_str(&manifest).unwrap(), state.clone());
         change(&mut head, &mut state);
         let state = serde_json::to_vec(&state).unwrap();
-        crate::scenario::store(&dir, slot, &head.to_string(), &state).unwrap();
+        crate::slot_store::store(&dir, slot, &head.to_string(), &state).unwrap();
     };
     store("more", &|_, s| {
         s["prepared"]["trial"]["supply"]["requests"][0]["unclaimed"] = json!(9)
@@ -2717,13 +2717,13 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     assert_eq!(s.cache.rule(), rule);
     // A save whose script this engine refuses loads on the built-in rule and
     // says why. One whose text is not what was saved is damaged.
-    let (_, header, state) = crate::scenario::fetch(&slots.0, "ford").unwrap();
+    let (_, header, state) = crate::slot_store::fetch(&slots.0, "ford").unwrap();
     let mut state: Value = serde_json::from_slice(&state).unwrap();
     let later = "return { version = 99 }";
     state["slot"]["rule"]["source"] = json!(later);
     let store = |state: &Value| {
         let state = serde_json::to_vec(state).unwrap();
-        crate::scenario::store(&slots.0, "ford", &header, &state).unwrap()
+        crate::slot_store::store(&slots.0, "ford", &header, &state).unwrap()
     };
     store(&state);
     assert!(s.execute(slot("load_slot")).is_err());
@@ -6747,7 +6747,7 @@ fn a_group_whose_way_is_walled_off_says_so_indoors_too_and_goes_on_once_it_opens
     // Those two have not set out, and never do. All six are told of the same,
     // at once and when the two are indoors.
     let indoors = |t: &crate::traffic::Traffic| {
-        let idle = |p: &&crate::traffic::group::Mustered| p.doing == Doing::Idle;
+        let idle = |p: &&crate::traffic::group::Mustered| p.doing == crate::traffic::Doing::Idle;
         t.groups()[0].people.iter().filter(idle).count()
     };
     let t = s.cache.traffic().unwrap();

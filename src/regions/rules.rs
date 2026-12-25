@@ -297,7 +297,11 @@ impl Cache {
         let named = |by: Option<&Giver>| by.map_or("player", |by| &by.script).to_owned();
         let mut tellers = Tellers::default();
         for o in self.orders() {
-            tellers.note(o.order, &named(o.by));
+            tellers.note(
+                o.order.told(),
+                matches!(o.order, Action::OrderWork { .. }),
+                &named(o.by),
+            );
         }
         let edited = self.edits.iter().filter_map(|(edit, _)| edit.closes());
         for id in edited.chain(self.turned.keys()) {

@@ -6,7 +6,7 @@ use super::{
     controls::{Control, Stage},
     egui,
 };
-use crate::{Listed, PersonId, people::Job, regions::Doing, traffic::employ::Opening};
+use crate::{Listed, PersonId, people::Job, traffic::Doing, traffic::employ::Opening};
 use serde::Serialize;
 
 /// Work at a building that can be given to somebody now.

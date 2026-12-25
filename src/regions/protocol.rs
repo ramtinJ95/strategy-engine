@@ -9,6 +9,56 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+crate::state::state!(plain Action);
+
+impl From<crate::script::ScriptOrder> for Action {
+    fn from(order: crate::script::ScriptOrder) -> Self {
+        use crate::script::ScriptOrder;
+        match order {
+            ScriptOrder::RoadClosure { id, action } => Self::RoadClosure { id, action },
+            ScriptOrder::GateClosure { id, action } => Self::GateClosure { id, action },
+            ScriptOrder::Reorder { request, units } => Self::Reorder { request, units },
+            ScriptOrder::OrderGood { site, good, units } => Self::OrderGood { site, good, units },
+            ScriptOrder::SetNeed {
+                site,
+                good,
+                schedule,
+            } => Self::SetNeed {
+                site,
+                good,
+                schedule,
+            },
+            ScriptOrder::Duty { resident, on } => Self::Duty { resident, on },
+            ScriptOrder::Employ {
+                resident,
+                site,
+                makes,
+                instead_of,
+            } => Self::Employ {
+                resident,
+                site,
+                makes,
+                instead_of,
+            },
+            ScriptOrder::Send { resident, to } => Self::Send { resident, to },
+            ScriptOrder::OrderWork {
+                work,
+                worker,
+                takes,
+                from,
+            } => Self::OrderWork {
+                work,
+                worker,
+                takes,
+                from,
+            },
+            ScriptOrder::CancelWork { order } => Self::CancelWork { order },
+            ScriptOrder::Strike { resident, target } => Self::Strike { resident, target },
+            ScriptOrder::Group { people, order } => Self::Group { people, order },
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {

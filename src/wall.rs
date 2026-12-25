@@ -972,33 +972,9 @@ fn fit_opening_relays_a_laid_line_and_keeps_its_gates() {
         assert_eq!(tower.barrier.as_ref().unwrap().top, Some(Top::Crenellated));
         assert_eq!(roofs(tower), 0);
         assert!(roofs(&terrace.world.sites["watch"]) > 0);
-        assert!(crate::check_roof_lift("w", Some(tower)).is_err());
-        assert!(crate::check_roof_lift("watch", Some(&terrace.world.sites["watch"])).is_ok());
+        assert!(crate::site::check_roof_lift("w", Some(tower)).is_err());
+        assert!(crate::site::check_roof_lift("watch", Some(&terrace.world.sites["watch"])).is_ok());
     }
-
-    // A plan saved before kits were data opens as the same stone line.
-    let mut old = serde_json::to_value(&terrace.world).unwrap();
-    for site in old["sites"].as_object_mut().unwrap().values_mut() {
-        let Some(barrier) = site.as_object_mut().unwrap().remove("barrier") else {
-            continue;
-        };
-        let prop = match barrier["piece"].as_str().unwrap() {
-            "panel" => "curtain",
-            "tower" => "watchtower",
-            _ => "gatehouse",
-        };
-        site["prop"] = prop.into();
-        if barrier["closed"] == true {
-            site["gate_closed"] = true.into();
-        }
-    }
-    let mut reopened = Session::default();
-    let plan = serde_json::from_value(old).unwrap();
-    reopened.execute(Command::Map { plan }).unwrap();
-    assert_eq!(
-        serde_json::to_value(&reopened.world).unwrap(),
-        serde_json::to_value(&terrace.world).unwrap()
-    );
 }
 
 #[test]

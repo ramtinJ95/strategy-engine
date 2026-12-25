@@ -6,12 +6,14 @@ use crate::{
     ClosureAction,
     harm::{Outcome, Target},
     people::{At, PersonId},
-    regions::{Action, Asker, Doing, Known, Whereabouts as Where},
-    script::{Arrival, News, Report, Struck, Tick, UnmetNeed},
+    script::{
+        Arrival, Ask, Known, News, Report, ScriptOrder, Struck, Tick, UnmetNeed,
+        Whereabouts as Where,
+    },
     sight::Look,
     sightings::Sighting,
     traffic::{
-        Job, Schedule, Serves, build,
+        Doing, Job, Schedule, Serves, build,
         group::{GroupOrder, Refused},
         walk::Place,
     },
@@ -90,11 +92,11 @@ pub(super) struct Host<F> {
 }
 
 /// Reads the valley as a voice knows it, and changes nothing.
-type Question = fn(&Asker<'_, '_>, &[Value<'_>]) -> Result<Answer, String>;
+type Question = fn(&dyn Ask, &[Value<'_>]) -> Result<Answer, String>;
 
 /// The player's command that these arguments give. Whether the engine takes
-/// it is not decided here: `Asker::take` tries it like the player's.
-type Order = fn(&[Value<'_>]) -> Result<Action, String>;
+/// it is not decided here: `Host::take` tries it like the player's.
+type Order = fn(&[Value<'_>]) -> Result<ScriptOrder, String>;
 
 pub(super) const LOAD: &CStr = c"load";
 pub(super) const TICK: &CStr = c"tick";
@@ -361,7 +363,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 return Err("stock takes a site and a good".into());
             };
             valley.of_the_valley("what is in store")?;
-            let board = valley.traffic.supply.as_ref();
+            let board = valley.traffic().supply.as_ref();
             let units = board.and_then(|board| board.held(site, good));
             let units = units.ok_or_else(|| format!("nothing keeps {good} at {site}"))?;
             Ok(Answer::Number(units.into()))
@@ -376,7 +378,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             let [] = *args else {
                 return Err("people takes nothing".into());
             };
-            let people = valley.everyone().map(|(id, known)| {
+            let people = valley.everyone().into_iter().map(|(id, known)| {
                 let id = named(id);
                 let person = match known {
                     Known::Own(p) => Person {
@@ -598,8 +600,8 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             let [] = *args else {
                 return Err("works takes nothing".into());
             };
-            let board = valley.traffic.supply.as_ref();
-            let works = valley.works().map(|(b, worker, by)| {
+            let board = valley.traffic().supply.as_ref();
+            let works = valley.works().into_iter().map(|(b, worker, by)| {
                 let (kind, part) = match &b.work {
                     build::Job::Repair { part, .. } => ("repair", Some(part.clone())),
                     build::Job::Wall { .. } => ("wall", None),
@@ -637,7 +639,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             let [] = *args else {
                 return Err("shut takes nothing".into());
             };
-            let shut = valley.shut().map(|(id, by)| Shut {
+            let shut = valley.shut().into_iter().map(|(id, by)| Shut {
                 id: id.clone(),
                 told_by: by,
             });
@@ -673,7 +675,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             let [Value::Number(request), Value::Number(units)] = *args else {
                 return Err("reorder takes a request and units".into());
             };
-            Ok(Action::Reorder {
+            Ok(ScriptOrder::Reorder {
                 request: whole(request)? as usize,
                 units: whole(units)?,
             })
@@ -689,7 +691,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             let [Value::Text(site), Value::Text(good), Value::Number(units)] = *args else {
                 return Err("good takes a site, a good and units".into());
             };
-            Ok(Action::OrderGood {
+            Ok(ScriptOrder::OrderGood {
                 site: site.into(),
                 good: good.into(),
                 units: whole(units)?,
@@ -715,7 +717,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             if units != 0 {
                 crate::roles::good(good)?;
             }
-            Ok(Action::SetNeed {
+            Ok(ScriptOrder::SetNeed {
                 site: site.into(),
                 good: good.into(),
                 schedule: (units != 0).then_some(Schedule { units, ticks }),
@@ -735,7 +737,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             let [Value::Text(person), Value::Flag(on)] = *args else {
                 return Err("duty takes a person, and true for back to work".into());
             };
-            Ok(Action::Duty {
+            Ok(ScriptOrder::Duty {
                 resident: person.parse()?,
                 on,
             })
@@ -762,7 +764,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
                 [makes, old] => (text(makes)?, text(old)?),
                 _ => return Err("employ takes a good, and who loses the place".into()),
             };
-            Ok(Action::Employ {
+            Ok(ScriptOrder::Employ {
                 resident: person.parse()?,
                 site: (*site).into(),
                 makes: makes.map(Into::into),
@@ -780,7 +782,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             else {
                 return Err("send takes a person, and a site or x and z".into());
             };
-            Ok(Action::Send {
+            Ok(ScriptOrder::Send {
                 resident: person.parse()?,
                 to,
             })
@@ -821,7 +823,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
                             .into(),
                     ),
                 };
-            Ok(Action::Strike {
+            Ok(ScriptOrder::Strike {
                 resident: person.parse()?,
                 target,
             })
@@ -937,7 +939,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             let [Value::Text(order)] = *args else {
                 return Err("call_off takes the id of an order for work".into());
             };
-            Ok(Action::CancelWork {
+            Ok(ScriptOrder::CancelWork {
                 order: order.into(),
             })
         },
@@ -952,7 +954,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
                 return Err("gate takes a gate, and true to open it".into());
             };
             let (id, action) = (id.into(), closure(open));
-            Ok(Action::GateClosure { id, action })
+            Ok(ScriptOrder::GateClosure { id, action })
         },
     },
     // With whatever crossing carries it.
@@ -965,7 +967,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
                 return Err("road takes a road, and true to open it".into());
             };
             let (id, action) = (id.into(), closure(open));
-            Ok(Action::RoadClosure { id, action })
+            Ok(ScriptOrder::RoadClosure { id, action })
         },
     },
     // One order for all of them or, if somebody cannot follow it, for nobody.
@@ -999,7 +1001,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
                 Value::Text(who) => who.parse(),
                 _ => Err("a group is a list of the ids of people".into()),
             });
-            Ok(Action::Group {
+            Ok(ScriptOrder::Group {
                 people: people.collect::<Result<_, String>>()?,
                 order,
             })
@@ -1008,8 +1010,8 @@ pub(super) const ORDERS: &[Host<Order>] = &[
 ];
 
 /// The player's order for work, with all else left to the engine.
-fn work(work: build::Job) -> Action {
-    Action::OrderWork {
+fn work(work: build::Job) -> ScriptOrder {
+    ScriptOrder::OrderWork {
         work,
         worker: None,
         takes: None,
@@ -1036,7 +1038,7 @@ pub(super) fn cannot(refused: &[Refused]) -> Answer {
 
 /// A blow as a voice is told of it: it names only its own people. That it was
 /// told of somebody once does not tell it where they are now.
-fn blow(news: &Struck, valley: &Asker<'_, '_>) -> Answer {
+fn blow(news: &Struck, valley: &dyn Ask) -> Answer {
     let blow = &news.blow;
     let own = |who: &PersonId| valley.own(who).then(|| who.to_string());
     let (person, site, part, shows) = match &blow.target {
@@ -1113,7 +1115,7 @@ pub(super) fn handler(news: &News) -> &'static CStr {
 }
 
 /// What a voice is told of it.
-pub(super) fn told(news: &News, valley: &Asker<'_, '_>) -> Answer {
+pub(super) fn told(news: &News, valley: &dyn Ask) -> Answer {
     match news {
         News::Arrival(arrival) => arrival.facts(),
         News::UnmetNeed(need) => need.facts(),

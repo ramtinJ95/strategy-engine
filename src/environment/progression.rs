@@ -120,7 +120,7 @@ fn progression_matches_whole_replies_across_batches() {
                 // One batch at the same implementation boundary: public
                 // step and step_census deliberately cap requests at 3600.
                 assert!(s.execute(Command::Step { ticks: 7200 }).is_err());
-                s.step(7200, false).unwrap();
+                s.step(7200, crate::session::StepReply::Trial).unwrap();
             } else {
                 assert_eq!(parts.iter().sum::<u32>(), 7200);
                 for (i, &ticks) in parts.iter().enumerate() {

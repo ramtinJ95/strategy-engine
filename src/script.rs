@@ -8,15 +8,217 @@
 //! that the engine refuses is no failure: it is reported, as a player's is.
 use crate::Kind;
 use crate::harm::{Blow, Condition, Outcome, Target};
-use crate::people::{People, PersonId};
-use crate::regions::{Action, Tried, Valley};
-use crate::sightings::{Book, Moment, Sighting};
+use crate::people::{At, People, Person, PersonId};
+use crate::sightings::{Around, Book, Moment, Sighted, Sighting};
 use crate::state::Saved;
-use crate::traffic::{Dispatcher, Reason, Serves, Traffic, Tryout, group::NEXT_REASON};
+use crate::traffic::{
+    Denied, Dispatcher, Doing, Reason, Schedule, Serves, Traffic, Tryout, build,
+    employ::Opening,
+    group::{GroupOrder, NEXT_REASON},
+    walk::Place,
+};
+use glam::DVec2;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
+
+/// The orders a script may issue. Each matches its counterpart in
+/// `regions::Action` on the wire so saved refusals keep the same JSON format.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ScriptOrder {
+    RoadClosure {
+        id: String,
+        action: crate::ClosureAction,
+    },
+    GateClosure {
+        id: String,
+        action: crate::ClosureAction,
+    },
+    Reorder {
+        request: usize,
+        units: u32,
+    },
+    OrderGood {
+        site: String,
+        good: String,
+        units: u32,
+    },
+    SetNeed {
+        site: String,
+        good: String,
+        schedule: Option<Schedule>,
+    },
+    Duty {
+        resident: PersonId,
+        on: bool,
+    },
+    Employ {
+        resident: PersonId,
+        site: String,
+        makes: Option<String>,
+        instead_of: Option<PersonId>,
+    },
+    Send {
+        resident: PersonId,
+        to: Place,
+    },
+    OrderWork {
+        work: build::Job,
+        worker: Option<PersonId>,
+        takes: Option<crate::barrier::Takes>,
+        from: Option<Vec<String>>,
+    },
+    CancelWork {
+        order: String,
+    },
+    Strike {
+        resident: PersonId,
+        target: Option<Target>,
+    },
+    Group {
+        people: Vec<PersonId>,
+        order: GroupOrder,
+    },
+}
+
+crate::state::state!(plain ScriptOrder);
+
+/// For whom a part of a rule speaks.
+#[derive(Clone)]
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) struct Voice {
+    kinds: Vec<Kind>,
+    /// Whether people hand in to it what they saw.
+    pub(crate) told: bool,
+}
+
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+impl Voice {
+    /// The valley's own: of every kind that tells it what they saw.
+    pub fn valley() -> Self {
+        Self {
+            kinds: Kind::all().filter(|kind| kind.tells()).collect(),
+            told: true,
+        }
+    }
+
+    /// One for kinds that do not tell the valley. Nobody brings it news yet.
+    pub fn of(names: &[&str]) -> Result<Self, String> {
+        let mut kinds = Vec::new();
+        for name in names {
+            let kind: Kind = name.parse()?;
+            if kind.tells() {
+                return Err(format!(
+                    "a {kind} tells the valley what they see, and the handlers outside of voices speak for them"
+                ));
+            }
+            kinds.push(kind);
+        }
+        if kinds.is_empty() {
+            return Err("a voice names the kinds it speaks for".into());
+        }
+        Ok(Self { kinds, told: false })
+    }
+
+    pub fn speaks_for(&self, kind: Kind) -> bool {
+        self.kinds.contains(&kind)
+    }
+
+    /// Whom it speaks for, unless it is the valley's.
+    pub fn others(&self) -> &[Kind] {
+        if self.told { &[] } else { &self.kinds }
+    }
+}
+
+/// Somebody a voice knows.
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) enum Known<'a> {
+    /// One of its own, as they are now.
+    Own(&'a Person),
+    /// Somebody it was told of, as they were seen.
+    Told(Kind, &'a Sighted),
+}
+
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) struct Found {
+    pub at: At,
+    /// Where that is on the map.
+    pub point: DVec2,
+    pub doing: Doing,
+    /// Whether they were taken off the job.
+    pub off: bool,
+    /// The building they were sent to.
+    pub to: Option<String>,
+    pub fallen: bool,
+    /// Who gave them their last order, if anyone did.
+    pub told_by: Option<String>,
+}
+
+/// Where somebody is, as far as a voice knows.
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) enum Whereabouts {
+    Now(Found),
+    Told {
+        at: [f64; 2],
+        /// Civil minutes since they were seen there, and since that place was
+        /// seen with nobody there.
+        age: u64,
+        gone: Option<u64>,
+    },
+}
+
+/// A part that is broken and can go up again now.
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) struct Broken {
+    pub site: String,
+    pub part: String,
+    /// The work that is ordered for it, if any is.
+    pub order: Option<String>,
+}
+
+/// Read-only view of the valley as one voice knows it.
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) trait Ask {
+    fn traffic(&self) -> &Traffic;
+    fn of_the_valley(&self, what: &str) -> Result<(), String>;
+    fn own(&self, id: &PersonId) -> bool;
+    fn everyone(&self) -> Vec<(&PersonId, Known<'_>)>;
+    fn whereabouts(&self, id: &PersonId) -> Result<Whereabouts, String>;
+    fn places(&self) -> Result<Vec<Opening>, String>;
+    fn way(&self, from: &str, to: &Place) -> Result<Result<f64, String>, String>;
+    fn sightings(&self) -> Result<Vec<Sighting>, String>;
+    fn around(&self, at: DVec2, metres: f64) -> Result<Around, String>;
+    fn sight(&self, viewer: &str, at: DVec2) -> Result<Option<crate::sight::Sighting>, String>;
+    fn part(&self, site: &str, part: &str) -> Result<Option<Condition>, String>;
+    fn broken(&self) -> Vec<Broken>;
+    fn works(&self) -> Vec<(&build::Build, Option<&PersonId>, Option<&String>)>;
+    fn shut(&self) -> Vec<(&String, Option<String>)>;
+    fn passage(&self, id: &str) -> Option<(bool, Turned)>;
+    fn hears(&self, news: &News) -> bool;
+    fn may_give(&self, order: &ScriptOrder) -> Result<(), String>;
+    fn told(&self, why: Denied) -> String;
+}
+
+/// The valley state against which a script hears news and tries orders.
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) trait Host {
+    type Tried: Clone;
+    type Ask<'v>: Ask + 'v
+    where
+        Self: 'v;
+    fn traffic_mut(&mut self) -> &mut Traffic;
+    fn ask<'v>(&'v self, voice: &'v Voice) -> Self::Ask<'v>;
+    fn copy(&self) -> Self::Tried;
+    fn take(
+        &self,
+        voice: &Voice,
+        copy: &mut Self::Tried,
+        order: &mut ScriptOrder,
+    ) -> Result<Vec<(PersonId, Denied)>, Denied>;
+    fn accept(&mut self, taken: Self::Tried);
+}
 
 /// The scripts that come with the game, by name: every file of
 /// `assets/scripts`, as build.rs finds them. `stand-to.luau` is `stand_to`.
@@ -264,23 +466,36 @@ pub(crate) struct Turned {
 
 impl Tellers {
     /// The next order, and who gave it.
-    pub fn note(&mut self, order: &Action, by: &str) {
-        for who in order.told() {
+    pub fn note<'a>(
+        &mut self,
+        told: impl IntoIterator<Item = &'a PersonId>,
+        is_work: bool,
+        by: &str,
+    ) {
+        for who in told {
             self.people.insert(who.clone(), by.into());
         }
-        if let Action::OrderWork { .. } = order {
+        if is_work {
             self.works.push(by.into());
         }
     }
 }
 
 /// What a script did on one piece of news.
-#[derive(Default)]
-pub(crate) struct Answered {
+pub(crate) struct Answered<T> {
     /// Of each voice that heard it, in turn.
     pub orders: Vec<Orders>,
     /// The delivery and the layout after all that the engine takes of them.
-    pub after: Option<Tried>,
+    pub after: Option<T>,
+}
+
+impl<T> Default for Answered<T> {
+    fn default() -> Self {
+        Self {
+            orders: Vec::new(),
+            after: None,
+        }
+    }
 }
 
 /// What one voice of a script did on one piece of news.
@@ -288,7 +503,7 @@ pub(crate) struct Orders {
     /// As in `Giver`.
     pub voice: Vec<Kind>,
     /// What the engine takes of it.
-    pub taken: Vec<Action>,
+    pub taken: Vec<ScriptOrder>,
     /// What it does not take.
     pub refused: Vec<Untaken>,
 }
@@ -298,7 +513,7 @@ pub(crate) struct Orders {
 pub struct Untaken {
     /// None if what the script asked for is no order at all.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub order: Option<Action>,
+    pub order: Option<ScriptOrder>,
     pub reason: String,
 }
 
@@ -623,12 +838,12 @@ impl Slot {
     /// Tell the rule what the last tick brought. The delivery takes the
     /// orders it gives on that as `Orders` says. Which it took, and who gave
     /// them. The `first` news of a tick starts a new budget.
-    pub fn hear(
+    pub fn hear<H: Host>(
         &mut self,
-        valley: &mut Valley<'_>,
+        valley: &mut H,
         news: &News,
         mut first: bool,
-    ) -> Result<Vec<(Action, Giver)>, String> {
+    ) -> Result<Vec<(ScriptOrder, Giver)>, String> {
         loop {
             match self.rule.hear(valley, news, first) {
                 Ok(Answered { orders, after }) => {
@@ -653,14 +868,14 @@ impl Slot {
                                 reason: reasons.join(NEXT_REASON),
                                 tried: orders.refused,
                             };
-                            self.refuse(&mut valley.traffic, refused);
+                            self.refuse(valley.traffic_mut(), refused);
                         }
                         given.extend(orders.taken.into_iter().map(|order| (order, by.clone())));
                     }
                     return Ok(given);
                 }
                 Err(why) => {
-                    let t = &mut valley.traffic;
+                    let t = valley.traffic_mut();
                     self.fall_back(t, t.tick, Task::News(news.clone()), why.into())?;
                     first = true;
                 }
@@ -814,7 +1029,12 @@ impl Dispatcher {
     }
 
     /// What it orders on this news. The built-in rule orders nothing.
-    fn hear(&mut self, valley: &Valley<'_>, news: &News, first: bool) -> Result<Answered, String> {
+    fn hear<H: Host>(
+        &mut self,
+        valley: &H,
+        news: &News,
+        first: bool,
+    ) -> Result<Answered<H::Tried>, String> {
         match self {
             Self::Native => {
                 let _ = (valley, news, first);

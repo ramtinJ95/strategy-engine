@@ -12,7 +12,7 @@ use super::{
     stand::Stand,
 };
 pub use crate::people::Place;
-use crate::{Kind, motion::End, people::PersonId, regions::Doing, state::state};
+use crate::{Kind, motion::End, people::PersonId, state::state};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -35,6 +35,25 @@ const ABREAST: f64 = 1.;
 const PATIENCE: u16 = 60;
 /// Neither they nor whoever stands before them can make way.
 pub(super) const LOST: u16 = u16::MAX;
+
+/// What someone is about, as their card says it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Doing {
+    /// They have no part in the delivery.
+    Home,
+    /// Indoors with nothing to carry or make.
+    Idle,
+    /// Out with the crew without a load, or making or building something.
+    Working,
+    Carrying,
+    /// Out alone, or about to be.
+    Walking,
+    /// Where they were sent.
+    Waiting,
+    /// No way led on to where they were sent.
+    Stopped,
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

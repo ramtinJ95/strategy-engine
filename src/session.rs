@@ -378,10 +378,10 @@ impl Trial {
     pub(crate) fn advance(
         &mut self,
         ticks: u32,
-        reply: impl Into<StepReply>,
+        reply: StepReply,
         dispatcher: &mut traffic::Dispatcher,
     ) -> Result<Option<traffic::Census>, String> {
-        match (self, reply.into()) {
+        match (self, reply) {
             (Self::Solo(_), StepReply::Census) => {
                 return Err("start a traffic trial first".into());
             }
@@ -611,13 +611,6 @@ pub(crate) enum StepReply {
     Census,
 }
 
-// Post-merge seam: regions and environment still pass `compact: bool`.
-impl From<bool> for StepReply {
-    fn from(census: bool) -> Self {
-        if census { Self::Census } else { Self::Trial }
-    }
-}
-
 /// What a committed edit tells: the id of a piece it named for itself, or
 /// what broke and what came down with it.
 enum Made {
@@ -655,11 +648,7 @@ impl Session {
         }
     }
 
-    pub(crate) fn step(
-        &mut self,
-        ticks: u32,
-        reply: impl Into<StepReply>,
-    ) -> Result<Reply<'_>, String> {
+    pub(crate) fn step(&mut self, ticks: u32, reply: StepReply) -> Result<Reply<'_>, String> {
         let trial = self
             .trial
             .as_mut()

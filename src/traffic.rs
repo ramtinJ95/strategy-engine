@@ -40,6 +40,7 @@ pub(crate) use supply::{Bound, Dispatcher, Job, MAX_BINS, Reason, Refusal, Suppl
 #[cfg(feature = "viewer")]
 pub(crate) use supply::{Does, needs::Uses};
 pub(crate) use supply::{join, needs};
+pub use walk::Doing;
 mod work;
 use crate::{
     Kind, Motion, MotionStatus, Route, TICK_HZ, World,
@@ -59,11 +60,7 @@ pub use work::{Assignment, Order, Phase, Resident, Work};
 pub const MAX_AGENTS: usize = 16_384;
 pub const MAX_FLOWS: usize = 256;
 pub(crate) const SPEED: f64 = 2.;
-pub(crate) const WIDTH: f64 = 0.6;
-pub(crate) const LOADED_WIDTH: f64 = 0.8;
-pub(crate) const HEIGHT: f64 = 1.8;
-/// The body every resident is drawn with; load recipes are authored on it.
-pub(crate) const BODY: DVec3 = DVec3::new(WIDTH, HEIGHT, WIDTH);
+pub(crate) use crate::basis::{BODY, HEIGHT, LOADED_WIDTH, WIDTH};
 /// The room someone who is on no crew takes: as much as one with a load.
 pub(crate) const ALONE: DVec3 = DVec3::new(LOADED_WIDTH, HEIGHT, LOADED_WIDTH);
 // Keep one tick of travel per body in reserve, including at a corner.
@@ -80,10 +77,7 @@ const TURN_ROOM: f64 = SPEED;
 /// admits. Admission probes every leg with each of them: whether a deck
 /// carries a footprint is not monotone in its width, so no one body
 /// stands in for the others.
-pub(crate) fn bodies(ribbon: crate::routes::Ribbon) -> impl Iterator<Item = f64> {
-    let vehicle = VEHICLES.on(ribbon).map(|(_, v)| 2. * v.half_width);
-    [WIDTH, LOADED_WIDTH].into_iter().chain(vehicle)
-}
+pub(crate) use crate::kit::vehicles::bodies;
 
 fn gap(size: DVec3) -> DVec3 {
     size + RESERVE

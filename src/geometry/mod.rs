@@ -30,7 +30,7 @@ pub(crate) use house::wall_facing;
 pub(crate) use house::{FLOOR, RoomWall};
 #[cfg(test)]
 pub(crate) use house::{bays, building_parts};
-pub(crate) use probe::{Cast, Standing, contact_order};
+pub(crate) use probe::{Cast, contact_order, point};
 pub use probe::{Doorway, Hit};
 pub(crate) use rubble::Bulk;
 #[cfg(test)]

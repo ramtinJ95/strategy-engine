@@ -9,6 +9,9 @@ pub(crate) struct Bounds {
     pub max: DVec2,
 }
 
+crate::state::state!(plain Bounds);
+crate::fingerprint::record!(Bounds: min, max);
+
 impl Bounds {
     pub fn segment(a: DVec2, b: DVec2) -> Self {
         Self {

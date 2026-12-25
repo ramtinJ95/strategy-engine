@@ -58,6 +58,8 @@ pub struct Environment {
     lean: [i16; 2],
 }
 
+crate::state::state!(plain Environment);
+
 /// Saved inputs of the weather.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -418,22 +420,6 @@ pub struct RainSample {
     pub raining: bool,
     pub cover: Option<crate::Hit>,
     pub wet: bool,
-}
-
-impl crate::World {
-    /// Whether the rain falling now reaches a point.
-    pub fn rain_sample(&self, at: [f64; 3]) -> Result<RainSample, String> {
-        let now = self.environment.sample();
-        let raining = now.sky.rain > 0.;
-        let drift = (now.wind.velocity / RAIN_FALL).as_dvec2();
-        let cover = self.shelter(at, drift.into())?;
-        Ok(RainSample {
-            at,
-            raining,
-            wet: raining && cover.is_none(),
-            cover,
-        })
-    }
 }
 
 impl Environment {

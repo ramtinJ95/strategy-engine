@@ -411,7 +411,10 @@ impl Survey {
                 true => self.with_names(&no.reason),
                 false => self.blocker(&no.reason),
             };
-            let order = no.order.as_ref().map(|order| self.command(order));
+            let order = no
+                .order
+                .as_ref()
+                .map(|order| self.command(&crate::regions::Action::from(order.clone())));
             format!("{} · refused: {why}", order.as_deref().unwrap_or("Order"))
         };
         let all: Vec<_> = refused.tried.iter().map(one).collect();

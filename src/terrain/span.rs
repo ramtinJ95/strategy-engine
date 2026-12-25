@@ -512,12 +512,12 @@ impl Span {
             return Err("east_west spans do not support north_bank or south_bank".into());
         }
         let b = self.bounds();
-        if !(16.0..=256.).contains(&self.size[0])
-            || !(6.0..=64.).contains(&self.size[1])
-            || !(2.5..=self.size[0] - 8.).contains(&self.opening_width)
-            || !(Self::MIN_HEIGHT..=8.).contains(&self.height)
-            || !(self.clear_height > crate::basis::BODY_CLEARANCE + crate::basis::MAX_BODY_HEIGHT
-                && self.clear_height <= self.top() - 0.25)
+        if !((16.0..=256.).contains(&self.size[0])
+            && (6.0..=64.).contains(&self.size[1])
+            && (2.5..=self.size[0] - 8.).contains(&self.opening_width)
+            && (Self::MIN_HEIGHT..=8.).contains(&self.height)
+            && self.clear_height > crate::basis::BODY_CLEARANCE + crate::basis::MAX_BODY_HEIGHT
+            && self.clear_height <= self.top() - 0.25)
         {
             return Err("span requires size [16..256,6..64], opening width >=2.5 with 4 m shoulders, height 3.5..8, clearance above a 3 m body and at least 0.25 m of cap".into());
         }

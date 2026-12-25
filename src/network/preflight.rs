@@ -130,10 +130,9 @@ impl<'a> Network<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::scene, *};
     use crate::{
         Road,
-        network::inputs::scene,
         test_alloc::{ALLOCATIONS, LIVE, PEAK, REQUESTED},
     };
     use glam::DVec2;

@@ -1,7 +1,12 @@
 //! Reference the original Snapshot traversal, not Inputs or Snapshot::roads.
 //! Both paths feed the same intersection builder and search.
-use super::*;
-use crate::{Command, Session};
+use super::Navigation;
+use crate::{
+    Command, Road, Session, Snapshot, World,
+    basis::GROUND,
+    network::{Inputs, Network, RoutePoint, Routing, Segment, scene},
+};
+use glam::DVec2;
 use serde_json::json;
 
 fn original<'a>(map: &Snapshot<'a>) -> Result<Network<'a>, String> {
@@ -31,19 +36,7 @@ fn original<'a>(map: &Snapshot<'a>) -> Result<Network<'a>, String> {
             pairs.push((stairs, [level, GROUND], false));
         }
     }
-    Network::from_pairs(pairs, 0).map_err(|e| e.to_string())
-}
-
-pub(super) fn scene(commands: &str) -> World {
-    let mut session = Session::default();
-    for line in commands.lines() {
-        let cmd = serde_json::from_str(line).unwrap();
-        if matches!(cmd, Command::Traffic { .. }) {
-            break;
-        }
-        session.execute(cmd).unwrap();
-    }
-    session.world
+    Network::from_pairs_for_test(pairs, 0)
 }
 
 type Itinerary<'a> = (u64, Vec<([u64; 2], &'a str)>);
@@ -64,11 +57,7 @@ fn compare(world: &World, avoid: Option<&str>) {
     compare_with(world, avoid, None);
 }
 
-pub(crate) fn compare_with(
-    world: &World,
-    avoid: Option<&str>,
-    mut package: Option<crate::regions::Navigation>,
-) {
+pub(super) fn compare_with(world: &World, avoid: Option<&str>, mut package: Option<Navigation>) {
     let mut reference = world.snapshot();
     let mut actual = world.snapshot();
     reference.avoid_road = avoid;
@@ -164,10 +153,10 @@ pub(crate) fn compare_with(
 
 #[test]
 fn detached_landings_still_connect_only_the_declared_owners() {
-    let ridge = include_str!("../../scenes/ridge.jsonl");
-    let grade = include_str!("../../scenes/grade.jsonl");
-    let turned = include_str!("../../scenes/turned-grade.jsonl");
-    let rim = include_str!("../../scenes/terrace-rim.jsonl");
+    let ridge = include_str!("../../../scenes/ridge.jsonl");
+    let grade = include_str!("../../../scenes/grade.jsonl");
+    let turned = include_str!("../../../scenes/turned-grade.jsonl");
+    let rim = include_str!("../../../scenes/terrace-rim.jsonl");
     for (scene_text, id, foot, top) in [
         (ridge, "ridge", [-7., 21.], [-7., 5.]),
         (grade, "pass", [-9., 0.], [-7., 0.]),
@@ -197,7 +186,7 @@ fn detached_landings_still_connect_only_the_declared_owners() {
 
 #[test]
 fn north_grade_precedes_south() {
-    let world = scene(include_str!("../../scenes/terrace-rim.jsonl"));
+    let world = scene(include_str!("../../../scenes/terrace-rim.jsonl"));
     let links = world.spans.links("pass");
     assert!(
         links
@@ -209,7 +198,7 @@ fn north_grade_precedes_south() {
 #[test]
 fn skew_road_joins_the_north_grade_only_at_its_end() {
     let mut s = Session {
-        world: scene(include_str!("../../scenes/terrace-rim.jsonl")),
+        world: scene(include_str!("../../../scenes/terrace-rim.jsonl")),
         ..Session::default()
     };
     let road = |z: f64| {
@@ -250,14 +239,17 @@ fn skew_road_joins_the_north_grade_only_at_its_end() {
 
 #[test]
 fn span_endpoints_and_landing_routes_match() {
-    compare(&scene(include_str!("../../scenes/grade.jsonl")), None);
+    compare(&scene(include_str!("../../../scenes/grade.jsonl")), None);
     compare(
-        &scene(include_str!("../../scenes/turned-grade.jsonl")),
+        &scene(include_str!("../../../scenes/turned-grade.jsonl")),
         None,
     );
-    compare(&scene(include_str!("../../scenes/terrace-rim.jsonl")), None);
     compare(
-        &scene(include_str!("../../scenes/turned-ridge.jsonl")),
+        &scene(include_str!("../../../scenes/terrace-rim.jsonl")),
+        None,
+    );
+    compare(
+        &scene(include_str!("../../../scenes/turned-ridge.jsonl")),
         None,
     );
     compare(&layered(), None);
@@ -266,18 +258,18 @@ fn span_endpoints_and_landing_routes_match() {
 fn layered() -> World {
     scene(&format!(
         "{}\n{}",
-        include_str!("../../scenes/ridge.jsonl")
+        include_str!("../../../scenes/ridge.jsonl")
             .lines()
             .next()
             .unwrap(),
-        include_str!("../../tests/terrain/layered-roads.jsonl")
+        include_str!("../../../tests/terrain/layered-roads.jsonl")
     ))
 }
 
 #[test]
 fn pinned_generated_terrace_then_span() {
     let mut plan: serde_json::Value =
-        serde_json::from_str(include_str!("../../scenes/hillside.json")).unwrap();
+        serde_json::from_str(include_str!("../../../scenes/hillside.json")).unwrap();
     plan["spans"] = json!({"chalk":{"center":[40,40],"size":[16,8],"height":4,"clear_height":3.4,"opening_width":3}});
     plan["roads"] = json!({"lane":[[32,20],[37,20]]});
     let world = scene(&json!({"op":"map","plan":plan}).to_string());
@@ -550,12 +542,12 @@ fn dense_input_still_rejects_a_million_and_one_overlaps() {
 fn measured_raw_nodes_and_directed_arcs() {
     for (world, counts) in [
         (
-            scene(include_str!("../../scenes/highlands.jsonl")),
+            scene(include_str!("../../../scenes/highlands.jsonl")),
             (10, 26),
         ),
-        (scene(include_str!("../../scenes/town.jsonl")), (26, 86)),
+        (scene(include_str!("../../../scenes/town.jsonl")), (26, 86)),
         (
-            scene(include_str!("../../scenes/avenues.jsonl")),
+            scene(include_str!("../../../scenes/avenues.jsonl")),
             (128, 128),
         ),
         (layered(), (24, 84)),

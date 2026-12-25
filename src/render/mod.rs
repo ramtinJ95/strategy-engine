@@ -42,7 +42,9 @@ pub use lamps::LampStats;
 #[cfg(feature = "viewer")]
 pub(crate) use mesh::BLOCK_FACES;
 use mesh::Mesh;
-pub(crate) use mesh::{Load, Rigid, Walker, measure_vehicle};
+#[cfg(test)]
+pub(crate) use mesh::measure_vehicle;
+pub(crate) use mesh::{Load, Rigid, Walker};
 pub use multisample::Multisample;
 pub use passes::{DrawStats, SkyDraws, StaticTriangles};
 pub use timestamps::ScenePass;

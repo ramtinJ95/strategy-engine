@@ -1,6 +1,5 @@
 use super::*;
-use crate::Side;
-use crate::{Session, Traffic};
+use crate::{Session, Side, Traffic, World};
 
 macro_rules! encode {
     ($($part:expr),+) => {{

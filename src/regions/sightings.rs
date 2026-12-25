@@ -219,7 +219,9 @@ impl Cache {
                         }
                         Trial::Solo(_) => {
                             let rule = &mut crate::traffic::Dispatcher::Native;
-                            trial.advance(ticks, false, rule).map(drop)
+                            trial
+                                .advance(ticks, crate::session::StepReply::Trial, rule)
+                                .map(drop)
                         }
                     };
                     (trial.passed(before, ticks, result.is_err()), result)

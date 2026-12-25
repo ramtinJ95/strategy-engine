@@ -10,9 +10,8 @@
 //! a save has the one in force (`script::Slot`); journals do not yet.
 use crate::{
     Session,
-    regions::{Asker, Valley, Voice},
     scenario::read_regular,
-    script::{Answered, LIBRARY, MAX_SOURCE, News, Orders, Untaken},
+    script::{Answered, Ask, Host, LIBRARY, MAX_SOURCE, News, Orders, Untaken, Voice},
     traffic::{Denied, Dispatcher, Job, Reason, group},
 };
 use std::ffi::CStr;
@@ -415,12 +414,12 @@ impl Draft {
     /// the script's own: it stopped, or ran over its budget. The `first` news
     /// of a tick starts that tick's budget, whether or not it wants to hear it.
     /// All voices spend that one.
-    pub(crate) fn hear(
+    pub(crate) fn hear<H: Host>(
         &mut self,
-        valley: &Valley<'_>,
+        valley: &H,
         news: &News,
         first: bool,
-    ) -> Result<Answered, String> {
+    ) -> Result<Answered<H::Tried>, String> {
         if first {
             self.news = full();
             self.speakers.iter_mut().for_each(|s| s.spent = 0);
@@ -434,7 +433,7 @@ impl Draft {
         let mut all = Answered::default();
         for voice in 0..self.speakers.len() {
             let speaker = &self.speakers[voice];
-            let asker = Asker::new(valley, &speaker.voice);
+            let asker = valley.ask(&speaker.voice);
             if !speaker.handlers.contains(&handler) || !asker.hears(news) {
                 continue;
             }
@@ -492,7 +491,7 @@ impl Draft {
                     let copy = copy.get_or_insert_with(|| {
                         (all.after.clone()).unwrap_or_else(|| valley.copy())
                     });
-                    match asker.take(copy, &mut order) {
+                    match valley.take(&speaker.voice, copy, &mut order) {
                         Ok(cannot) if cannot.is_empty() => orders.push(order),
                         Ok(cannot) => {
                             let each = |say: &dyn Fn(Denied) -> String| -> Vec<_> {
@@ -540,6 +539,7 @@ impl Draft {
                 taken,
                 refused: refusals,
             });
+            drop(asker);
             self.speakers[voice].spent += had - self.news.steps;
         }
         self.decided = true;

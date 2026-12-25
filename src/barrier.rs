@@ -60,30 +60,6 @@ impl Default for KitName {
     }
 }
 
-/// Rewrite a site saved before kits were data: the wall props `curtain`,
-/// `watchtower` and `gatehouse` and the `gate_closed` flag become a piece
-/// of the default kit.
-pub(crate) fn upgrade_site(site: &mut serde_json::Value) {
-    let Some(fields) = site.as_object_mut() else {
-        return;
-    };
-    let piece = match fields.get("prop").and_then(|p| p.as_str()) {
-        Some("curtain") => "panel",
-        Some("watchtower") => "tower",
-        Some("gatehouse") => "opening",
-        _ => return,
-    };
-    fields.remove("prop");
-    let closed = fields
-        .remove("gate_closed")
-        .is_some_and(|c| c == serde_json::Value::Bool(true));
-    let mut barrier = serde_json::json!({ "kit": DEFAULT_KIT, "piece": piece });
-    if closed {
-        barrier["closed"] = true.into();
-    }
-    fields.insert("barrier".into(), barrier);
-}
-
 /// One piece of a defensive line, built from a named kit.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -98,6 +74,27 @@ pub struct Barrier {
     /// Closed leaves cut only the crossing through this opening.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub closed: bool,
+}
+
+// Default-kit pieces keep the v2 prop tags; any other kit is named.
+impl crate::fingerprint::Canonical for Barrier {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        let tag: u8 = match self.piece {
+            Piece::Panel => 3,
+            Piece::Tower => 4,
+            Piece::Opening => 5,
+        };
+        if !is_default_kit(self.kit.name()) {
+            6u8.feed(out);
+            self.kit.name().feed(out);
+        }
+        // Only a tower that overrides its kit's top names it.
+        if let Some(top) = self.top {
+            7u8.feed(out);
+            (top as u8).feed(out);
+        }
+        tag.feed(out);
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]

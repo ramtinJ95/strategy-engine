@@ -8,7 +8,7 @@ use crate::{
 use glam::DVec2;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const SIDE: i32 = 48;
+pub(crate) const SIDE: i32 = crate::basis::REGION_SIDE;
 pub(super) const PREFETCH_LIMIT: f32 = (2 * SIDE - 1) as f32;
 pub(crate) const SURVEY_TILT: f32 = 60.;
 /// Views up to this span keep their tilt and fit the two retained rings.

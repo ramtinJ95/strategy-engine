@@ -12,9 +12,8 @@ use crate::{
     Kind, PersonId,
     harm::Target,
     kit::villagers::Shows,
-    regions::Doing,
     traffic::{
-        BODY, Traffic,
+        BODY, Doing, Traffic,
         group::{CANNOT, GroupOrder, Mustered, Parted, Refused, Waits},
         strike::{Closing, Wait},
         walk::Place,

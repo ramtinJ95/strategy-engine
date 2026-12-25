@@ -32,7 +32,8 @@ use crate::state::state;
 pub(crate) use bake::Land;
 pub use bake::{bake, bake_scene, bake_with_navigation};
 pub use navigation::Navigation;
-pub(crate) use physical::{Asker, Doing, Known, Tried, Valley, Voice, Whereabouts};
+#[cfg(feature = "luau-dispatch")]
+pub(crate) use physical::Valley;
 pub use physical::{CrossingStream, Forecast, Impact, Probe, Reading, import_crossing};
 pub use protocol::{
     Action, Broken, Carried, Change, Crossing, DoorPath, GoodsAhead, NavigationReply, RefitSite,

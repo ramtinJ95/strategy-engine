@@ -267,11 +267,6 @@ state!(plain [String; 2], [i32; 2], [f64; 2], [glam::DVec2; 2]);
 state!(plain std::collections::BTreeSet<String>, std::num::NonZeroU32);
 state!(plain glam::DVec2, glam::DVec3, std::time::Duration);
 
-// Domain types owned outside the simulation core. Each line moves beside its
-// type once the module that owns it takes it.
-state!(plain crate::Environment, crate::Kind, crate::regions::Action, crate::Hit);
-state!(plain crate::routes::Ribbon, crate::Road, crate::Bench, crate::spatial::Bounds);
-
 /// One value after the other, each by its place.
 fn list<'a, T: Saved + 'a>(all: impl IntoIterator<Item = &'a T>) -> Result<Value, String> {
     (all.into_iter().enumerate())

@@ -196,7 +196,7 @@ impl<'a> Reads<'a> for &'a World {
 }
 
 /// For a route off the streets, past whatever is set out beside them.
-impl<'a> Reads<'a> for &geometry::Standing<'a> {
+impl<'a> Reads<'a> for &crate::world::Standing<'a> {
     fn layers(&self) -> Option<&'a World> {
         Reads::layers(&self.world)
     }

@@ -63,7 +63,7 @@ fn read(json: &str) -> Result<Rules, String> {
     if !(1..=3600).contains(&rules.every) || every == 0 || !every.is_multiple_of(rules.every) {
         return Err("every is 1 to 3600 ticks, and ground.every a multiple of it".into());
     }
-    if square == 0 || !(crate::regions::SIDE as u16).is_multiple_of(square) {
+    if square == 0 || !(crate::basis::REGION_SIDE as u16).is_multiple_of(square) {
         return Err("ground.square divides a region evenly".into());
     }
     if !(rules.reach > 0. && rules.reach <= crate::sight::tune::REACH) || rules.fades == 0 {

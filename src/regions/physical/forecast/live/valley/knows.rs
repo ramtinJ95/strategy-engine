@@ -3,84 +3,18 @@
 //! anybody else it knows what it was told, and of whom it was told nothing it
 //! knows no more than of somebody who never was. `Asker::knows` alone decides
 //! that: every question and every order of a script goes through here.
-use super::{Found, Tried, Valley};
+use super::{Tried, Valley};
 use crate::{
     Kind, PersonId,
-    harm::Target,
+    harm::{Condition, Target},
     motion::End,
-    people::Person,
     regions::{Action, Viewer},
-    script::{News, Struck},
-    sightings::{Account, Around, Sighted, Sighting},
+    script::{Ask, Broken, Known, News, ScriptOrder, Struck, Turned, Voice, Whereabouts},
+    sightings::{Account, Around, Sighting},
     traffic::{Agent, Denied, Traffic, build::Build, employ::Opening, walk::Place},
 };
 use glam::DVec2;
 use std::borrow::Cow;
-
-/// For whom a part of a rule speaks.
-#[derive(Clone)]
-pub(crate) struct Voice {
-    kinds: Vec<Kind>,
-    /// Whether people hand in to it what they saw.
-    told: bool,
-}
-
-impl Voice {
-    /// The valley's own: of every kind that tells it what they saw.
-    pub fn valley() -> Self {
-        Self {
-            kinds: Kind::all().filter(|kind| kind.tells()).collect(),
-            told: true,
-        }
-    }
-
-    /// One for kinds that do not tell the valley. Nobody brings it news yet.
-    pub fn of(names: &[&str]) -> Result<Self, String> {
-        let mut kinds = Vec::new();
-        for name in names {
-            let kind: Kind = name.parse()?;
-            if kind.tells() {
-                return Err(format!(
-                    "a {kind} tells the valley what they see, and the handlers outside of voices speak for them"
-                ));
-            }
-            kinds.push(kind);
-        }
-        if kinds.is_empty() {
-            return Err("a voice names the kinds it speaks for".into());
-        }
-        Ok(Self { kinds, told: false })
-    }
-
-    pub fn speaks_for(&self, kind: Kind) -> bool {
-        self.kinds.contains(&kind)
-    }
-
-    /// Whom it speaks for, unless it is the valley's.
-    pub fn others(&self) -> &[Kind] {
-        if self.told { &[] } else { &self.kinds }
-    }
-}
-
-/// Somebody a voice knows.
-pub(crate) enum Known<'a> {
-    /// One of its own, as they are now.
-    Own(&'a Person),
-    /// Somebody it was told of, as they were seen.
-    Told(Kind, &'a Sighted),
-}
-
-/// Where somebody is, as far as a voice knows.
-pub(crate) enum Whereabouts {
-    Now(Found),
-    Told {
-        at: [f64; 2],
-        /// Civil minutes since they were seen there, and since that place was
-        /// seen with nobody there.
-        age: u64,
-        gone: Option<u64>,
-    },
-}
 
 /// The valley as one voice knows it.
 pub(crate) struct Asker<'v, 'a> {
@@ -345,5 +279,79 @@ impl<'v, 'a> Asker<'v, 'a> {
             }
             _ => self.voice.told,
         }
+    }
+}
+
+impl Ask for Asker<'_, '_> {
+    fn traffic(&self) -> &Traffic {
+        &self.valley.traffic
+    }
+
+    fn of_the_valley(&self, what: &str) -> Result<(), String> {
+        Asker::of_the_valley(self, what)
+    }
+
+    fn own(&self, id: &PersonId) -> bool {
+        Asker::own(self, id)
+    }
+
+    fn everyone(&self) -> Vec<(&PersonId, Known<'_>)> {
+        Asker::everyone(self).collect()
+    }
+
+    fn whereabouts(&self, id: &PersonId) -> Result<Whereabouts, String> {
+        Asker::whereabouts(self, id)
+    }
+
+    fn places(&self) -> Result<Vec<Opening>, String> {
+        Asker::places(self)
+    }
+
+    fn way(&self, from: &str, to: &Place) -> Result<Result<f64, String>, String> {
+        Asker::way(self, from, to)
+    }
+
+    fn sightings(&self) -> Result<Vec<Sighting>, String> {
+        Asker::sightings(self)
+    }
+
+    fn around(&self, at: DVec2, metres: f64) -> Result<Around, String> {
+        Asker::around(self, at, metres)
+    }
+
+    fn sight(&self, viewer: &str, at: DVec2) -> Result<Option<crate::sight::Sighting>, String> {
+        Asker::sight(self, viewer, at)
+    }
+
+    fn part(&self, site: &str, part: &str) -> Result<Option<Condition>, String> {
+        self.valley.part(site, part)
+    }
+
+    fn broken(&self) -> Vec<Broken> {
+        self.valley.broken()
+    }
+
+    fn works(&self) -> Vec<(&Build, Option<&PersonId>, Option<&String>)> {
+        Asker::works(self).collect()
+    }
+
+    fn shut(&self) -> Vec<(&String, Option<String>)> {
+        self.valley.shut().collect()
+    }
+
+    fn passage(&self, id: &str) -> Option<(bool, Turned)> {
+        self.valley.passage(id)
+    }
+
+    fn hears(&self, news: &News) -> bool {
+        Asker::hears(self, news)
+    }
+
+    fn may_give(&self, order: &ScriptOrder) -> Result<(), String> {
+        Asker::may_give(self, &Action::from(order.clone()))
+    }
+
+    fn told(&self, why: Denied) -> String {
+        Asker::told(self, why)
     }
 }

@@ -1572,7 +1572,7 @@ impl Cache {
             }
             Action::CustodyTrace { since, limit } => {
                 if !self.navigation_enabled {
-                    return Err("custody trace unsupported outside a resident session".into());
+                    return Err(crate::resident_only("custody trace"));
                 }
                 return self.custody(since, limit).map(Reply::CustodyTrace);
             }

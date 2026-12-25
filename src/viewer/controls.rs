@@ -365,7 +365,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             if let Some(id) = &id
                 && !stage.tunnel(id)
             {
-                crate::check_roof_lift(id, stage.site(id))?;
+                crate::site::check_roof_lift(id, stage.site(id))?;
             }
             stage.set_cutaway(id);
         }

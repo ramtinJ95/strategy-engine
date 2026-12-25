@@ -18,11 +18,11 @@ use crate::{
         storage::Header,
     },
     routes,
-    script::{Giver, Slot, Tellers, Turned},
+    script::{Broken, Found, Giver, Host, ScriptOrder, Slot, Tellers, Turned, Voice},
     sight::{Eye, Stands, Tile},
     sightings::{Account, Around, Book, Moment},
     traffic::{
-        Denied, Traffic,
+        Denied, Doing, Traffic,
         build::{Build, Job},
         employ::Opening,
         walk::{Place, Ways},
@@ -38,7 +38,7 @@ use std::{
 };
 
 mod knows;
-pub(crate) use knows::{Asker, Known, Voice, Whereabouts};
+use knows::Asker;
 
 /// The valley on the tick of an event, as every question of a script sees
 /// it. Nothing here changes any of it: an order is tried on a copy of the
@@ -141,39 +141,6 @@ impl Ground for Here<'_, '_> {
     }
 }
 
-/// What someone is about, as their card says it.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum Doing {
-    /// They have no part in the delivery.
-    Home,
-    /// Indoors with nothing to carry or make.
-    Idle,
-    /// Out with the crew without a load, or making or building something.
-    Working,
-    Carrying,
-    /// Out alone, or about to be.
-    Walking,
-    /// Where they were sent.
-    Waiting,
-    /// No way led on to where they were sent.
-    Stopped,
-}
-
-pub(crate) struct Found {
-    pub at: At,
-    /// Where that is on the map.
-    pub point: DVec2,
-    pub doing: Doing,
-    /// Whether they were taken off the job.
-    pub off: bool,
-    /// The building they were sent to.
-    pub to: Option<String>,
-    pub fallen: bool,
-    /// Who gave them their last order, if anyone did.
-    pub told_by: Option<String>,
-}
-
 /// The delivery after a rule heard the news of a tick, and what it ordered.
 pub(in crate::regions) struct Heard {
     pub prepared: Prepared,
@@ -181,15 +148,6 @@ pub(in crate::regions) struct Heard {
     pub orders: Vec<(Action, Giver)>,
     /// What the closures among them come to, in the same order.
     pub closures: Vec<Closure>,
-}
-
-/// A part that is broken and can go up again now.
-#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
-pub(crate) struct Broken {
-    pub site: String,
-    pub part: String,
-    /// The work that is ordered for it, if any is.
-    pub order: Option<String>,
 }
 
 #[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
@@ -563,6 +521,61 @@ impl<'a> Valley<'a> {
     }
 }
 
+impl<'a> Host for Valley<'a> {
+    type Tried = Tried;
+    type Ask<'v>
+        = Asker<'v, 'a>
+    where
+        Self: 'v;
+
+    fn traffic_mut(&mut self) -> &mut Traffic {
+        &mut self.traffic
+    }
+
+    fn ask<'v>(&'v self, voice: &'v Voice) -> Self::Ask<'v> {
+        Asker::new(self, voice)
+    }
+
+    fn copy(&self) -> Self::Tried {
+        Valley::copy(self)
+    }
+
+    fn take(
+        &self,
+        voice: &Voice,
+        copy: &mut Self::Tried,
+        order: &mut ScriptOrder,
+    ) -> Result<Vec<(PersonId, Denied)>, Denied> {
+        let mut action = Action::from(order.clone());
+        let refused = Asker::new(self, voice).take(copy, &mut action)?;
+        if let (
+            ScriptOrder::OrderWork {
+                work,
+                worker,
+                takes,
+                from,
+            },
+            Action::OrderWork {
+                work: settled_work,
+                worker: settled_worker,
+                takes: settled_takes,
+                from: settled_from,
+            },
+        ) = (order, action)
+        {
+            *work = settled_work;
+            *worker = settled_worker;
+            *takes = settled_takes;
+            *from = settled_from;
+        }
+        Ok(refused)
+    }
+
+    fn accept(&mut self, taken: Self::Tried) {
+        Valley::accept(self, taken);
+    }
+}
+
 /// Tell the rule everything the last tick brought, in order. What it orders
 /// on one piece of news is done before it hears the next.
 pub(super) fn hear(
@@ -614,7 +627,12 @@ pub(super) fn hear(
     let mut hear_all = || {
         for (n, news) in news.iter().enumerate() {
             for (order, by) in slot.hear(&mut valley, news, n == 0)? {
-                valley.tellers.note(&order, &by.script);
+                let order = Action::from(order);
+                valley.tellers.note(
+                    order.told(),
+                    matches!(order, Action::OrderWork { .. }),
+                    &by.script,
+                );
                 if let Some(id) = order.closes() {
                     let turned = Turned {
                         told_by: Some(by.script.clone()),

@@ -40,7 +40,7 @@ use plots::Plots;
 pub(in crate::regions) use town::{Stood, Town};
 pub(in crate::regions) use undo::Undo;
 pub(in crate::regions) use valley::Heard;
-pub(crate) use valley::{Asker, Doing, Known, Tried, Valley, Voice, Whereabouts};
+pub(crate) use valley::Valley;
 
 const MAX_PARCEL: f64 = 6.;
 const ROAD_PAD: f64 = crate::MAX_BAKED_PARCEL * 0.5

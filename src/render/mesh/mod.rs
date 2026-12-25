@@ -14,8 +14,7 @@ use std::f32::consts::TAU;
 
 mod cart;
 #[cfg(test)]
-pub(crate) use cart::footprint;
-pub(crate) use cart::measure_vehicle;
+pub(crate) use cart::{footprint, measure_vehicle};
 mod pick;
 mod sites;
 mod structures;

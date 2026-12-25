@@ -3,12 +3,13 @@
 //! until they are ordered alone, stand down or are gone. An order that one
 //! of them cannot follow is given to nobody: whoever gives it does so on a
 //! copy of the delivery, and drops the copy on a refusal.
+use super::Doing;
 use super::{
     Agent, Denied, Traffic,
     walk::{Claims, PAST, Phase, Place, Ways, holds},
 };
 pub(crate) use crate::people::Called;
-use crate::{Kind, people::PersonId, regions::Doing};
+use crate::{Kind, people::PersonId};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

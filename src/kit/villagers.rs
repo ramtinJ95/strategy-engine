@@ -8,6 +8,7 @@ use serde::Serialize;
 use std::{collections::BTreeMap, fmt, num::NonZeroU32, str::FromStr};
 
 pub(crate) type Dye = [u8; 3];
+crate::state::state!(plain Kind);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

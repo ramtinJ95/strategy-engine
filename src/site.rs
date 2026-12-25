@@ -2,7 +2,7 @@
 //! single site must meet wherever it stands.
 use crate::{
     Archetype, Barrier, Bench, Construction, Cover, Environment, Fill, Hydrology, Piece, Relief,
-    Road, Role, Roof, Span, Terrace, Top, barrier,
+    Road, Role, Roof, Span, Terrace, Top,
     fingerprint::{Canonical, Section},
     kit,
 };
@@ -89,7 +89,7 @@ pub(crate) const MIN_SITE: f64 = 1.0;
 /// half of it more and the view's reach would leave its two prefetch rings.
 pub(crate) const MAX_BAKED_PARCEL: f64 = 7.;
 
-#[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Site {
     /// Dry span support: ground or a span ID for boulders; ground for a house inside an opening.
@@ -151,82 +151,17 @@ pub(crate) fn upright(turn: &f64) -> bool {
     *turn == 0.
 }
 
-// Read every site through one shim so plans saved before barrier kits
-// open as stone lines. Only the current form is ever written.
-impl<'de> Deserialize<'de> for Site {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Fields;
-        impl<'de> serde::de::Visitor<'de> for Fields {
-            type Value = serde_json::Value;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a site")
-            }
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut fields = serde_json::Map::new();
-                while let Some((key, value)) = map.next_entry()? {
-                    fields.insert(key, value);
-                }
-                Ok(fields.into())
-            }
-        }
-        // Name the fields so a site flattened into a command claims them.
-        const FIELDS: &[&str] = &[
-            "level",
-            "center",
-            "size",
-            "door",
-            "turn",
-            "disconnected",
-            "wall_height",
-            "roof_rise",
-            "door_angle",
-            "landmark",
-            "construction",
-            "role",
-            "prop",
-            "barrier",
-            "broken",
-            "high_crown",
-            "asset_seed",
-            "gate_closed",
-        ];
-        let mut value = d.deserialize_struct("Site", FIELDS, Fields)?;
-        barrier::upgrade_site(&mut value);
-        SiteFields::deserialize(value).map_err(serde::de::Error::custom)
+crate::state::state!(plain Side, Site);
+
+impl Section {
+    /// The resolved wheel and race of one site, for identities that must
+    /// change with the kit.
+    pub(crate) fn rotor(site: &Site) -> Option<String> {
+        let mut section = Self::new("rotor");
+        site.rotor()?.feed(&mut section);
+        Some(section.finish())
     }
 }
-
-#[derive(Deserialize)]
-#[serde(remote = "Site", deny_unknown_fields)]
-struct SiteFields {
-    level: Option<String>,
-    center: DVec2,
-    size: DVec2,
-    door: Option<Side>,
-    #[serde(default)]
-    turn: f64,
-    #[serde(default)]
-    disconnected: bool,
-    wall_height: Option<f32>,
-    roof_rise: Option<f32>,
-    door_angle: Option<f32>,
-    landmark: Option<Landmark>,
-    construction: Option<Construction>,
-    #[serde(default)]
-    role: Option<Role>,
-    prop: Option<Prop>,
-    barrier: Option<Barrier>,
-    #[serde(default)]
-    broken: Vec<String>,
-    #[serde(default)]
-    high_crown: bool,
-    asset_seed: Option<u32>,
-}
-
-crate::state::state!(plain Side, Site);
 
 impl Site {
     pub fn new(center: [f64; 2], size: [f64; 2], door: Option<Side>) -> Self {

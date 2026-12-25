@@ -19,6 +19,8 @@ use std::{
 };
 
 #[cfg(test)]
+mod inputs;
+#[cfg(test)]
 mod tests;
 
 const VERSION: i64 = 2;
@@ -165,11 +167,11 @@ const REACH: f64 = 3.;
 
 pub struct Navigation {
     pub(super) laid: Arc<Laid>,
-    pub(crate) graph: Network<'static>,
+    pub(in crate::regions) graph: Network<'static>,
     /// Where the streets meet as they are laid. What is closed or barred for
     /// now changes the graph, not these.
     junctions: Vec<DVec2>,
-    pub(crate) inputs: Inputs,
+    inputs: Inputs,
     road_ids: Vec<String>,
     pub(super) bench: Option<crate::Bench>,
     pub(super) closed: Option<String>,

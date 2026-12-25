@@ -15,6 +15,74 @@ pub(crate) mod rubble;
 pub(crate) mod vehicles;
 pub(crate) mod villagers;
 
+// A plan without wings keeps its earlier digest.
+impl crate::fingerprint::Canonical for Construction {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        let Self {
+            archetype,
+            roof,
+            eave_lip,
+            crown_clearance,
+            front_bay,
+            side_bay,
+            plaster,
+            tile,
+            wings,
+        } = self;
+        archetype.feed(out);
+        roof.feed(out);
+        eave_lip.feed(out);
+        crown_clearance.feed(out);
+        front_bay.feed(out);
+        side_bay.feed(out);
+        plaster.feed(out);
+        tile.feed(out);
+        for wing in wings.iter() {
+            wing.feed(out);
+        }
+    }
+}
+
+impl crate::fingerprint::Canonical for Wing {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        // A joined wing keeps its earlier digest.
+        let (side, offset, width, depth) = self.parts();
+        [7u8, self.plan() as u8, side as u8].feed(out);
+        [offset, width, depth].feed(out);
+    }
+}
+
+crate::fingerprint::record!(Rotor: mount, radius_cm, paddles, dip_cm, rim_ratio, axle_cm, race);
+crate::fingerprint::record!(Race: width_cm, depth_cm, bank, max_cut_cm, reach_m, roughness);
+
+impl crate::fingerprint::Canonical for (&'static Rotor, glam::Vec3) {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        self.0.feed(out);
+        self.1.as_dvec3().feed(out);
+    }
+}
+
+crate::fingerprint::tags!(Mount { End = 0 });
+
+impl crate::fingerprint::Canonical for Archetype {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        let kit = kit().expect("building kit validated at placement");
+        match kit.building(*self).digest {
+            Some(number) => number.feed(out),
+            None => {
+                u8::MAX.feed(out);
+                self.id().feed(out);
+            }
+        }
+    }
+}
+
+crate::fingerprint::tags!(Roof { Gable = 0, Hip = 1, Open = 2 });
+crate::fingerprint::tags!(CrownClearance { Setback = 0, Model = 1 });
+crate::fingerprint::tags!(Bay { Window = 0, Slit = 1, Solid = 2, Loading = 3 });
+crate::fingerprint::tags!(Finish { Lime = 0, Ochre = 1, Sage = 2, Chalk = 3, Tile = 4, Clay = 5, Slate = 6,
+    Timber = 7, Stone = 8, Oak = 9, Brass = 10, Plank = 11, Glass = 12, Ember = 13 });
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Bay {

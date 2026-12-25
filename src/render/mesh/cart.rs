@@ -82,6 +82,7 @@ impl Rigid {
 
 /// Refuse a vehicle whose bed cannot hold a load. Return the farthest any
 /// of its vertices can reach from the puller, and the farthest on the ground.
+#[cfg(test)]
 pub(crate) fn measure_vehicle(name: &str, vehicle: &Vehicle) -> Result<(f32, f64, f64), String> {
     let vertices = built(name, vehicle)?;
     let far = vertices.iter().map(distance).fold(0., f32::max);
@@ -90,7 +91,7 @@ pub(crate) fn measure_vehicle(name: &str, vehicle: &Vehicle) -> Result<(f32, f64
         .map(|v| glam::Vec2::new(v.vertex.position[0], v.vertex.position[2]).distance(grip))
         .fold(0., f32::max);
     // The axle is a hitch from the puller's centre, half a body above ground.
-    let reach = vehicle.hitch as f32 + crate::traffic::BODY.y as f32 * 0.5 + far;
+    let reach = vehicle.hitch as f32 + crate::basis::BODY.y as f32 * 0.5 + far;
     let across = (vertices.iter())
         .map(|v| v.vertex.position[0].abs())
         .fold(0., f32::max);
@@ -98,6 +99,7 @@ pub(crate) fn measure_vehicle(name: &str, vehicle: &Vehicle) -> Result<(f32, f64
 }
 
 // The body with every load it can carry.
+#[cfg(test)]
 fn built(name: &str, vehicle: &Vehicle) -> Result<Vec<BodyVertex>, String> {
     let mut vertices = body(vehicle);
     for (good, recipe) in VILLAGERS.recipes() {
@@ -125,6 +127,7 @@ pub(crate) fn footprint(vehicle: &Vehicle) -> [glam::Vec2; 2] {
     ]
 }
 
+#[cfg(test)]
 fn distance(v: &BodyVertex) -> f32 {
     Vec3::from(v.vertex.position).length()
 }

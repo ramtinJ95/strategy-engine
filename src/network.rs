@@ -54,15 +54,15 @@ impl Road {
 }
 
 #[derive(Debug)]
-struct Segment<'a> {
+pub(crate) struct Segment<'a> {
     // Only a flight or grade link can have two different owners.
     // These are indivisible: connect at the matching landings only.
-    levels: [&'a str; 2],
-    a: DVec2,
-    b: DVec2,
+    pub(crate) levels: [&'a str; 2],
+    pub(crate) a: DVec2,
+    pub(crate) b: DVec2,
     // Node IDs, including both endpoints. Coincident nodes on the same
     // segment are joined just like any other pair of adjacent cuts.
-    cuts: Vec<usize>,
+    pub(crate) cuts: Vec<usize>,
     // Steps on this road: a loaded crew goes round where it can.
     foot_only: bool,
 }
@@ -342,7 +342,7 @@ impl From<&Snapshot<'_>> for Inputs {
     }
 }
 
-type Pair<'a> = ([DVec2; 2], [&'a str; 2], bool);
+pub(crate) type Pair<'a> = ([DVec2; 2], [&'a str; 2], bool);
 
 // The runs of one segment inside the blocked boxes, as ordered,
 // disjoint parameter intervals along it.
@@ -431,9 +431,9 @@ impl Inputs {
 // graph: unrelated doorsteps must not add waypoints or change tie breaks.
 #[derive(Debug)]
 pub(crate) struct Network<'a> {
-    nodes: Vec<RoutePoint<'a>>,
-    edges: Vec<Vec<usize>>,
-    segments: Vec<Segment<'a>>,
+    pub(crate) nodes: Vec<RoutePoint<'a>>,
+    pub(crate) edges: Vec<Vec<usize>>,
+    pub(crate) segments: Vec<Segment<'a>>,
     index: Index,
 }
 
@@ -574,6 +574,14 @@ impl<'a> Network<'a> {
         #[cfg(test)]
         crate::candidate::tests::GRAPH_BUILDS.set(crate::candidate::tests::GRAPH_BUILDS.get() + 1);
         Self::from_pairs(input.pairs(intern).collect(), 0).map_err(|e| e.to_string())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_pairs_for_test(
+        pairs: Vec<Pair<'a>>,
+        node_capacity: usize,
+    ) -> Result<Self, String> {
+        Self::from_pairs(pairs, node_capacity).map_err(|e| e.to_string())
     }
 
     fn from_pairs(pairs: Vec<Pair<'a>>, node_capacity: usize) -> Result<Self, preflight::Limit> {
@@ -782,7 +790,17 @@ impl Bounds {
 }
 
 #[cfg(test)]
-pub(crate) mod inputs;
+pub(crate) fn scene(commands: &str) -> World {
+    let mut session = crate::Session::default();
+    for line in commands.lines() {
+        let cmd = serde_json::from_str(line).unwrap();
+        if matches!(cmd, crate::Command::Traffic { .. }) {
+            break;
+        }
+        session.execute(cmd).unwrap();
+    }
+    session.world
+}
 
 #[test]
 fn mixed_segment_only_accepts_each_landing_on_its_own_level() {

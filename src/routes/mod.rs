@@ -69,6 +69,49 @@ pub enum Road {
     },
 }
 
+crate::state::state!(plain crate::basis::Ribbon, Road);
+
+impl crate::fingerprint::Canonical for Road {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        match self {
+            Self::Plain(points) => {
+                0u8.feed(out);
+                points.feed(out);
+            }
+            Self::On { level, points } => {
+                1u8.feed(out);
+                level.feed(out);
+                points.feed(out);
+            }
+            Self::Sized { width, points } => {
+                4u8.feed(out);
+                width.feed(out);
+                points.feed(out);
+            }
+            Self::Native {
+                native_width,
+                cart,
+                points,
+                earthwork,
+                deck,
+            } => {
+                (if *cart { 3u8 } else { 2u8 }).feed(out);
+                native_width.feed(out);
+                points.feed(out);
+                // Roads on natural ground keep their earlier identity.
+                if let Some(e) = earthwork {
+                    "earthwork.v1".feed(out);
+                    e.feed(out);
+                }
+                if let Some(d) = deck {
+                    "deck.v1".feed(out);
+                    d.kit.feed(out);
+                }
+            }
+        }
+    }
+}
+
 impl std::ops::Deref for Road {
     type Target = [DVec2];
 
