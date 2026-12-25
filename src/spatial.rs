@@ -1,7 +1,7 @@
 //! Plan geometry: upright boxes, the same boxes turned with a plot or a
 //! deck, and an immutable 2D broad phase. Leaves retain original IDs; callers
 //! own the exact geometric predicate and any ordering used for tie breaks.
-use glam::DVec2;
+use glam::{DVec2, DVec3, Vec3Swizzles};
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(crate) struct Bounds {
@@ -36,6 +36,14 @@ impl Bounds {
             span = slab(span, a[axis], b[axis], self.min[axis], self.max[axis]);
         }
         (span[0] < span[1]).then_some(span)
+    }
+}
+
+/// The plan of a box from its lowest to its highest corner.
+pub(crate) fn projection([lo, hi]: [DVec3; 2]) -> Bounds {
+    Bounds {
+        min: lo.xz(),
+        max: hi.xz(),
     }
 }
 

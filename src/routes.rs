@@ -1,7 +1,8 @@
 use super::{DVec2, Side, Site, World};
 use crate::basis::{EPS, GROUND, segment_project};
+pub(crate) use crate::spatial::projection;
 use crate::spatial::{Bounds, Frame, Index, Rect};
-use glam::{DVec3, Vec3Swizzles};
+use glam::Vec3Swizzles;
 use std::{
     cell::{Cell, OnceCell},
     cmp::Reverse,
@@ -100,6 +101,22 @@ impl Road {
         match self {
             Self::Sized { width, .. } => width * 0.5,
             _ => ROAD_RADIUS,
+        }
+    }
+
+    /// Half the ground a road keeps clear of props: a native ribbon's whole
+    /// level bed and its deck's kerbs, not just its paint.
+    pub(crate) fn clearance(&self) -> f64 {
+        match self {
+            Self::Native {
+                native_width,
+                earthwork,
+                deck,
+                ..
+            } => earthwork
+                .map_or(native_width * 0.5, |bed| bed.level(*native_width))
+                .max(deck.as_ref().map_or(0., |d| d.half(*native_width))),
+            _ => self.radius(),
         }
     }
 
@@ -536,27 +553,6 @@ impl Site {
         self.obstructs(road, ROAD_RADIUS)
     }
 
-    /// Whether what broke of a wall piece lets a body straight through the
-    /// line it stood in. An open gate that still closes is no breach.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn breached(&self) -> bool {
-        let Some(left) = self.wreckage().filter(|_| !self.can_close()) else {
-            return false;
-        };
-        let axis = self.line_axis();
-        let mut bars: Vec<[f64; 2]> = (left.iter()).map(|b| [b.min[axis], b.max[axis]]).collect();
-        bars.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        let half = 0.5 * self.size[axis];
-        let mut free = self.center[axis] - half;
-        for [from, to] in bars {
-            if from - free >= crate::basis::WIDTH {
-                return true;
-            }
-            free = free.max(to);
-        }
-        self.center[axis] + half - free >= crate::basis::WIDTH
-    }
-
     // A damaged piece stands in the way only where something of it does.
     pub(super) fn obstructs(&self, road: &[DVec2], clearance: f64) -> bool {
         let blocks = |b: Rect| road.windows(2).any(|p| b.cuts(p[0], p[1]));
@@ -566,13 +562,6 @@ impl Site {
                 .any(|b| blocks(b.expanded(clearance).into())),
             None => blocks(self.padded(clearance)),
         }
-    }
-}
-
-pub(super) fn projection([lo, hi]: [DVec3; 2]) -> Bounds {
-    Bounds {
-        min: lo.xz(),
-        max: hi.xz(),
     }
 }
 

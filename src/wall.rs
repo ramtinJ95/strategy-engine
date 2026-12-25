@@ -44,6 +44,27 @@ impl Site {
         usize::from(self.size.x < self.size.y)
     }
 
+    /// Whether what broke of a wall piece lets a body straight through the
+    /// line it stood in. An open gate that still closes is no breach.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn breached(&self) -> bool {
+        let Some(left) = self.wreckage().filter(|_| !self.can_close()) else {
+            return false;
+        };
+        let axis = self.line_axis();
+        let mut bars: Vec<[f64; 2]> = (left.iter()).map(|b| [b.min[axis], b.max[axis]]).collect();
+        bars.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let half = 0.5 * self.size[axis];
+        let mut free = self.center[axis] - half;
+        for [from, to] in bars {
+            if from - free >= crate::basis::WIDTH {
+                return true;
+            }
+            free = free.max(to);
+        }
+        self.center[axis] + half - free >= crate::basis::WIDTH
+    }
+
     /// A piece of a kit that can stand on ground nobody levelled, within
     /// the limits its seat is checked against.
     pub(crate) fn takes_slopes(&self) -> bool {
@@ -80,7 +101,7 @@ impl Site {
         if self.gate_closed() {
             let model = crate::geometry::Model::build("", self, 0., 0.);
             let leaves = crate::geometry::Model::extent(model.leaves());
-            shut.push(crate::routes::projection(leaves));
+            shut.push(crate::spatial::projection(leaves));
         }
         shut
     }

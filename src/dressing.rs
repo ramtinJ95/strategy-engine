@@ -232,22 +232,11 @@ impl<'a> Clearance<'a> {
     /// its ends by the vehicle's ground reach: a trip may join the road at
     /// any vertex, with the vehicle hitched straight behind its puller.
     pub(crate) fn road(&mut self, road: &'a Road) {
-        let (radius, kind) = match *road {
-            Road::Native {
-                native_width,
-                cart,
-                earthwork,
-                ref deck,
-                ..
-            } => (
-                // A bed's whole level formation and a deck's kerbs are kept
-                // clear, not just the paint.
-                earthwork
-                    .map_or(native_width * 0.5, |bed| bed.level(native_width))
-                    .max(deck.as_ref().map_or(0., |d| d.half(native_width))),
-                if cart { Ribbon::Cart } else { Ribbon::Native },
-            ),
-            _ => (road.radius(), Ribbon::Graded),
+        let radius = road.clearance();
+        let kind = match *road {
+            Road::Native { cart: true, .. } => Ribbon::Cart,
+            Road::Native { .. } => Ribbon::Native,
+            _ => Ribbon::Graded,
         };
         let line: &[DVec2] = road;
         let vehicle = VEHICLES.on(kind).filter(|_| line.len() > 1);

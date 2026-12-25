@@ -228,7 +228,7 @@ fn stair_treads_partition_every_flight_up_to_the_toe() {
 
 impl Slab {
     fn footprint(&self) -> Bounds {
-        crate::routes::projection([self.min, self.max])
+        crate::spatial::projection([self.min, self.max])
     }
 
     fn part(&self) -> Part {
