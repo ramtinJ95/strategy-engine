@@ -15,7 +15,7 @@ use std::{
 };
 
 /// The answer, if it comes in time. Without a limit it is waited for.
-fn within<T>(
+pub(super) fn within<T>(
     answer: &Receiver<Result<T, String>>,
     patience: Option<Duration>,
 ) -> Option<Result<T, String>> {
@@ -41,9 +41,10 @@ pub(super) struct Awaited {
 enum What {
     /// The rule hears the news.
     Heard(Receiver<worker::Heard>),
-    /// A piece of work that is done is put up, or finds its people. The edit
-    /// that it ends in.
-    Stood(Action, Receiver<worker::LiveResult>),
+    /// A piece of work that is done is put up, with the edit it ends in.
+    Stood(Receiver<worker::LiveResult>),
+    /// Places at work that nobody had yet find their people.
+    Staffed(Receiver<worker::FollowResult>),
 }
 
 impl Cache {
@@ -66,12 +67,9 @@ impl Cache {
             }
             let mut prepared = self.prepared.clone().expect("a delivery");
             prepared.hired = Some(Box::new(self.everyone()));
-            What::Stood(edit, self.worker.stand(self.revision, build, prepared)?)
+            What::Stood(self.worker.stand(self.revision, build, prepared, edit)?)
         } else if t.due_hire().is_some() {
-            let edit = Action::Staff {};
-            let prepared = self.prepared.as_ref();
-            let staffed = (self.worker).follow_up(self.revision, edit.clone(), prepared)?;
-            What::Stood(edit, staffed)
+            What::Staffed(self.ask_follow(physical::FollowUp::Staff)?)
         } else if std::mem::take(&mut self.untold) {
             let told = self.tell()?;
             let Some(hearing) = self.hearing(told)? else {
@@ -192,16 +190,25 @@ impl Cache {
                     self.giver = None;
                 }
                 Some(Awaited {
-                    what: What::Stood(edit, stood),
+                    what: What::Stood(stood),
                     ..
                 }) => {
                     let Some(stood) = within(stood, patience) else {
                         return Ok(false);
                     };
-                    let edit = edit.clone();
                     self.awaited = None;
-                    let stood = self.follow_from(edit, stood)?;
+                    let stood = self.follow_from(stood)?;
                     self.stood.extend(stood);
+                }
+                Some(Awaited {
+                    what: What::Staffed(staffed),
+                    ..
+                }) => {
+                    let Some(staffed) = within(staffed, patience) else {
+                        return Ok(false);
+                    };
+                    self.awaited = None;
+                    self.followed(staffed)?;
                 }
             }
         }
@@ -228,7 +235,10 @@ impl Cache {
             dirty: dirty.clone(),
         };
         self.worker.publish(closure)?;
-        self.apply_as(order, Ok(made))
+        self.apply(Ok(physical::Answer {
+            action: order,
+            update: made,
+        }))
     }
 
     /// Whether the delivery stands still at its tick for something.
@@ -241,7 +251,7 @@ impl Cache {
     pub(super) fn let_stand(&mut self) -> Result<(), String> {
         self.follow_out(None)?;
         let due = match (&self.awaited, self.prepared.as_ref().map(|p| &p.trial)) {
-            (Some(a), _) => matches!(a.what, What::Stood(..)),
+            (Some(a), _) => matches!(a.what, What::Stood(_) | What::Staffed(_)),
             (None, Some(Trial::Traffic(t))) => self.untold && t.due_build().is_some(),
             _ => false,
         };
@@ -269,28 +279,7 @@ impl Cache {
     /// layout edits made under it as well.
     pub(crate) fn orders(&self) -> impl DoubleEndedIterator<Item = Ordered<'_>> {
         let log = self.played.iter().flat_map(|played| played.orders());
-        log.filter(|o| {
-            matches!(
-                o.order,
-                Action::Restock { .. }
-                    | Action::Reorder { .. }
-                    | Action::OrderGood { .. }
-                    | Action::SetNeed { .. }
-                    | Action::Convoy { .. }
-                    | Action::Duty { .. }
-                    | Action::Employ { .. }
-                    | Action::Send { .. }
-                    | Action::OrderWork { .. }
-                    | Action::CancelWork { .. }
-                    | Action::Group { .. }
-                    | Action::GateClosure { .. }
-                    | Action::RoadClosure { .. }
-                    | Action::PutPerson { .. }
-                    | Action::RemovePerson { .. }
-                    | Action::Strike { .. }
-                    | Action::TakeLoad { .. }
-            )
-        })
+        log.filter(|o| o.order.logged())
     }
 
     /// Who last closed or opened a gate or a road, of the orders that no Undo

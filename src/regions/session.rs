@@ -98,8 +98,8 @@ pub(crate) struct Cache {
     pub(super) edits: Vec<(Action, Moved)>,
     /// Every gate and road that an edit closed or opened, by id.
     pub(super) turned: BTreeMap<String, Turned>,
-    /// What a live request will commit if the worker accepts it.
-    pub(super) requested: Option<Action>,
+    /// A live request is out, and what it makes is not taken yet.
+    pub(super) requested: bool,
     /// Overrides saved in the opened package file. New land takes them
     /// again before this session's edits.
     pub(super) persisted: Vec<Change>,
@@ -240,7 +240,7 @@ impl Cache {
             digest: header.digest.clone(),
             edits: Vec::new(),
             turned: BTreeMap::new(),
-            requested: None,
+            requested: false,
             persisted: store.saved().map_err(|e| e.to_string())?,
             scratch: None,
             worker: Worker::spawn(store, render, header)?,
@@ -347,18 +347,11 @@ impl Cache {
 
     /// Whoever is ordered about has a seat first.
     fn begin_for(&mut self, action: &Action) -> Result<(), String> {
-        let orders = matches!(
-            action,
-            Action::Duty { .. }
-                | Action::Send { .. }
-                | Action::Strike { .. }
-                | Action::Group { .. }
-                | Action::Employ { .. }
-                | Action::PutPerson { .. }
-                | Action::PreviewSend { .. }
-                | Action::PreviewGroup { .. }
-        );
-        if orders { self.seat_all() } else { Ok(()) }
+        if action.seats() {
+            self.seat_all()
+        } else {
+            Ok(())
+        }
     }
 
     /// Refuse to end a delivery while somebody has a load in hand that lay on
@@ -729,8 +722,7 @@ impl Cache {
             self.await_look()?;
         }
         self.begin_for(&action)?;
-        let requested = action.clone();
-        let pending = match action {
+        let pending = match &action {
             Action::OrderWork { .. } => {
                 let mut prepared = self.prepared.clone();
                 if let Some(p) = &mut prepared {
@@ -739,19 +731,28 @@ impl Cache {
                 self.worker.live(self.revision, action, prepared.as_ref())
             }
             Action::Supply { plan } => {
-                let request =
-                    physical::Request::Supply(plan, Box::new(self.slot.again()?), self.folk()?);
-                self.worker.start(self.revision, request)
+                let (plan, slot) = (plan.clone(), Box::new(self.slot.again()?));
+                let request = physical::Request::Supply(plan, slot, self.folk()?);
+                self.worker.start(self.revision, request, action)
             }
-            edit => (self.worker).live(self.revision, edit, self.prepared.as_ref()),
+            _ => (self.worker).live(self.revision, action, self.prepared.as_ref()),
         }?;
-        self.requested = Some(requested);
+        self.requested = true;
         Ok(pending)
     }
 
-    /// Take over what came of a live request. Whoever an edit left without
-    /// their house, or gave one, goes to their place at once.
+    /// Take over what came of a live request.
     pub(super) fn apply_live(
+        &mut self,
+        answer: worker::LiveResult,
+    ) -> Result<Option<Reply<'static>>, String> {
+        self.requested = false;
+        self.apply(answer)
+    }
+
+    /// Take over what the worker made of an action. Whoever an edit left
+    /// without their house, or gave one, goes to their place at once.
+    pub(super) fn apply(
         &mut self,
         answer: worker::LiveResult,
     ) -> Result<Option<Reply<'static>>, String> {
@@ -774,43 +775,34 @@ impl Cache {
     /// Both the CLI barrier and viewer poll publish a complete snapshot. None
     /// if the delivery itself is all there is to tell.
     fn publish(&mut self, answer: worker::LiveResult) -> Result<Option<Reply<'static>>, String> {
-        let mut action = self.requested.take().expect("a live request");
-        Ok(Some(match answer? {
+        let physical::Answer { mut action, update } = answer?;
+        Ok(Some(match update {
             physical::Update::Delivery(p) => {
                 self.begin(p);
                 return Ok(None);
             }
-            physical::Update::Duty(p, duty) => {
+            physical::Update::Duty(p, resident, duty) => {
                 self.prepared = Some(p);
                 self.ordered(&action);
-                let Action::Duty { resident, .. } = action else {
-                    unreachable!("the answer to a duty order")
-                };
                 Reply::Duty {
                     name: self.name(&resident).expect("a carrier").into(),
                     resident,
                     duty,
                 }
             }
-            physical::Update::Send(p, sent) => {
+            physical::Update::Send(p, resident, sent) => {
                 self.prepared = Some(p);
                 self.ordered(&action);
-                let Action::Send { resident, .. } = action else {
-                    unreachable!("the answer to a send order")
-                };
                 Reply::Send {
                     name: self.name(&resident).expect("a carrier").into(),
                     resident,
                     sent,
                 }
             }
-            physical::Update::Employed(p, employed) => {
+            physical::Update::Employed(p, resident, employed) => {
                 self.prepared = Some(p);
                 self.ordered(&action);
                 self.job_given(&action);
-                let Action::Employ { resident, .. } = action else {
-                    unreachable!("the answer to an order about work")
-                };
                 Reply::Employed {
                     name: self.name(&resident).expect("somebody here").into(),
                     resident,
@@ -823,12 +815,9 @@ impl Cache {
                 self.ordered(&action);
                 Reply::WorkOrdered(taken)
             }
-            physical::Update::Cancelled(p) => {
+            physical::Update::Cancelled(p, order) => {
                 self.prepared = Some(p);
                 self.ordered(&action);
-                let Action::CancelWork { order } = action else {
-                    unreachable!("the answer to a cancelled order")
-                };
                 Reply::WorkCancelled { order }
             }
             physical::Update::OrderedGood(p) => {
@@ -836,59 +825,37 @@ impl Cache {
                 self.ordered(&action);
                 return Ok(None);
             }
-            physical::Update::Held(p) | physical::Update::Moved(p) => {
+            physical::Update::Held(p) => {
                 self.prepared = Some(p);
                 return Ok(None);
             }
-            physical::Update::Staffed(p, hired) => {
-                self.prepared = Some(p);
-                if !hired.is_empty() {
-                    self.edits.iter_mut().for_each(|(_, m)| m.forget_work());
-                }
-                for (who, job) in hired {
-                    self.people.employ(&who, job);
-                }
-                return Ok(None);
-            }
-            physical::Update::Strike(p, order) => {
+            physical::Update::Strike(p, resident, order) => {
                 self.prepared = Some(p);
                 self.ordered(&action);
-                let Action::Strike { resident, .. } = action else {
-                    unreachable!("the answer to an order to strike")
-                };
                 Reply::Strike {
                     name: self.name(&resident).expect("somebody here").into(),
                     resident,
                     order,
                 }
             }
-            physical::Update::TakeLoad(p, taking) => {
+            physical::Update::TakeLoad(p, resident, taking) => {
                 self.prepared = Some(p);
                 self.ordered(&action);
-                let Action::TakeLoad { resident, .. } = action else {
-                    unreachable!("the answer to an order to take up a load")
-                };
                 Reply::TakeLoad {
                     name: self.name(&resident).expect("somebody here").into(),
                     resident,
                     taking,
                 }
             }
-            physical::Update::Group(p, given) => {
+            physical::Update::Group(p, people, given) => {
                 let before = self.group_numbers();
                 self.prepared = Some(p);
                 self.ordered(&action);
-                let Action::Group { people, .. } = action else {
-                    unreachable!("the answer to a group order")
-                };
                 self.regrouped(&before, &people);
                 Reply::Group(given)
             }
             physical::Update::GroupPreview(p) => Reply::GroupPreview(p),
-            physical::Update::Put(mut p, at) => {
-                let Action::PutPerson { kind, .. } = action else {
-                    unreachable!("the answer to putting somebody down")
-                };
+            physical::Update::Put(mut p, kind, at) => {
                 let Trial::Traffic(t) = &mut p.trial else {
                     unreachable!("a trial with people")
                 };
@@ -1491,12 +1458,6 @@ impl Cache {
                 }
             }
             Action::Inspect {} => {}
-            Action::Follow { .. }
-            | Action::StandClear { .. }
-            | Action::Disperse {}
-            | Action::Staff {} => {
-                return Err("nobody can order this".into());
-            }
             Action::Forecast(request) => {
                 if !self.navigation_enabled {
                     return Err("forecast requires --regions --navigation".into());
@@ -1522,52 +1483,6 @@ impl Cache {
                 self.prepared = Some(prepared);
                 self.gather(false);
                 return Ok(Reply::trial(self.trial().expect("just begun")));
-            }
-            Action::PlaceSite { .. }
-            | Action::PreviewSite { .. }
-            | Action::PreviewRoad { .. }
-            | Action::PreviewWall { .. }
-            | Action::UndoLayout {}
-            | Action::RefitSite(_)
-            | Action::VacateSite { .. }
-            | Action::MoveSite { .. }
-            | Action::Road { .. }
-            | Action::RoadWidth { .. }
-            | Action::PreviewRoadWidth { .. }
-            | Action::PinRoad { .. }
-            | Action::ConnectSite { .. }
-            | Action::RoadClosure { .. }
-            | Action::GateClosure { .. }
-            | Action::Wall { .. }
-            | Action::FitOpening { .. }
-            | Action::RemoveBarrier { .. }
-            | Action::Break { .. }
-            | Action::Repair { .. }
-            | Action::Duty { .. }
-            | Action::Employ { .. }
-            | Action::Send { .. }
-            | Action::Strike { .. }
-            | Action::TakeLoad { .. }
-            | Action::OrderGood { .. }
-            | Action::Group { .. }
-            | Action::PreviewGroup { .. }
-            | Action::PutPerson { .. }
-            | Action::OrderWork { .. }
-            | Action::CancelWork { .. }
-            | Action::PreviewPut { .. }
-            | Action::PreviewSend { .. } => {
-                let answer = loop {
-                    let answer = self.request_live(action.clone())?.recv();
-                    let answer = answer.map_err(|e| e.to_string()).flatten();
-                    // Nobody here moves the aim on, so it is asked again.
-                    if !answer.as_ref().is_err_and(|e| e == GAVE_WAY) {
-                        break answer;
-                    }
-                };
-                return Ok(match self.apply_live(answer)? {
-                    Some(reply) => reply,
-                    None => Reply::trial(self.trial().expect("a delivery")),
-                });
             }
             Action::Traffic { flows } => {
                 if !self.navigation_enabled {
@@ -1880,6 +1795,22 @@ impl Cache {
                 self.show(area);
                 let image = renderer.capture_scene(&self.window, camera, None, &frame)?;
                 return Ok(Reply::Capture(Box::new(image)));
+            }
+            // The rest is for the live worker, by `Action::live`.
+            action => {
+                debug_assert!(action.live().is_some(), "{action:?}");
+                let answer = loop {
+                    let answer = self.request_live(action.clone())?.recv();
+                    let answer = answer.map_err(|e| e.to_string()).flatten();
+                    // Nobody here moves the aim on, so it is asked again.
+                    if !answer.as_ref().is_err_and(|e| e == GAVE_WAY) {
+                        break answer;
+                    }
+                };
+                return Ok(match self.apply_live(answer)? {
+                    Some(reply) => reply,
+                    None => Reply::trial(self.trial().expect("a delivery")),
+                });
             }
         }
         let sites = inspect.then(|| {

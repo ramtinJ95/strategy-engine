@@ -7009,7 +7009,7 @@ fn goods_are_brought_to_the_work_wherever_it_stands() {
     };
     let gave_way = aim(&mut s, true).err();
     assert_eq!(gave_way.as_deref(), Some(crate::regions::GAVE_WAY));
-    let seen = aim(&mut s, false).unwrap();
+    let seen = aim(&mut s, false).unwrap().update;
     assert!(matches!(seen, crate::regions::physical::Update::WallPreview(p) if p.goods.is_some()));
 
     // A wall comes to stand where the goods of a repair were to lie.

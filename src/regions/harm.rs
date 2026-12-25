@@ -2,7 +2,11 @@
 //! can take no more breaks by the player's own command, and a body falls. The
 //! record of orders has the order to strike and nothing of what follows from
 //! it.
-use super::{Action, Cache, Reply, physical, worker::LiveResult};
+use super::{
+    Action, Cache, Reply,
+    physical::{self, FollowUp},
+    worker::{FollowResult, LiveResult},
+};
 use crate::{
     Trial,
     harm::{Blow, Condition, Outcome, Target},
@@ -12,7 +16,7 @@ use crate::{
 };
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::mpsc::{Receiver, RecvTimeoutError},
+    sync::mpsc::Receiver,
     time::Duration,
 };
 
@@ -119,8 +123,7 @@ impl Harm {
 
 /// Somebody's way to whom they strike, while it is looked for.
 pub(super) struct Following {
-    action: Action,
-    found: Receiver<LiveResult>,
+    found: Receiver<FollowResult>,
 }
 
 impl Cache {
@@ -212,9 +215,8 @@ impl Cache {
             trial.is_some_and(|t| t.agents[seat].strikes() || t.hauls(seat).is_some())
         });
         if let Some(seat) = seeks {
-            let action = Action::Follow { seat };
-            let found = self.ask(&action)?;
-            self.following = Some(Following { action, found });
+            let found = self.ask_follow(FollowUp::Seek { seat })?;
+            self.following = Some(Following { found });
         }
         Ok(())
     }
@@ -230,17 +232,11 @@ impl Cache {
         let Some(following) = &self.following else {
             return Ok(true);
         };
-        let found = match patience {
-            None => (following.found.recv()).map_err(|_| RecvTimeoutError::Disconnected),
-            Some(wait) => following.found.recv_timeout(wait),
+        let Some(found) = super::rules::within(&following.found, patience) else {
+            return Ok(false);
         };
-        let found = match found {
-            Err(RecvTimeoutError::Timeout) => return Ok(false),
-            Err(RecvTimeoutError::Disconnected) => Err("the region worker stopped".into()),
-            Ok(found) => found,
-        };
-        let Following { action, .. } = self.following.take().expect("one");
-        self.follow_from(action, found)?;
+        self.following = None;
+        self.followed(found)?;
         Ok(true)
     }
 
@@ -355,7 +351,7 @@ impl Cache {
         giving.next = tick + (RETRY[0] << giving.tries.min(8)).min(RETRY[1]);
         giving.tries += 1;
         giving.why = why;
-        self.derive(Action::StandClear { id: at.0 }).ok();
+        self.derive_follow(FollowUp::StandClear { id: at.0 }).ok();
         false
     }
 
@@ -363,9 +359,16 @@ impl Cache {
     fn derive(&mut self, action: Action) -> Result<(), String> {
         // Nobody still looks at the land before it.
         self.await_look()?;
-        let answer = self.ask(&action)?;
-        self.follow_from(action, answer.recv().map_err(|e| e.to_string()).flatten())?;
+        let answer = self.ask(action)?;
+        self.follow_from(answer.recv().map_err(|e| e.to_string()).flatten())?;
         Ok(())
+    }
+
+    /// The same for what the session does by itself.
+    fn derive_follow(&mut self, follow: FollowUp) -> Result<(), String> {
+        self.await_look()?;
+        let found = self.ask_follow(follow)?;
+        self.followed(found.recv().map_err(|e| e.to_string()).flatten())
     }
 
     /// Whoever is free and not at their place goes there. Should that not work
@@ -375,39 +378,45 @@ impl Cache {
             return;
         };
         if (self.struck_in()).is_some_and(|t| t.adrift(|site| nav.stands(site))) {
-            self.derive(Action::Disperse {}).ok();
+            self.derive_follow(FollowUp::Disperse).ok();
         }
     }
 
-    fn ask(&self, action: &Action) -> Result<Receiver<LiveResult>, String> {
+    fn ask(&self, action: Action) -> Result<Receiver<LiveResult>, String> {
         let mut prepared = self.prepared.clone();
-        if let (Some(p), Action::Break { .. }) = (&mut prepared, action) {
+        if let (Some(p), Action::Break { .. }) = (&mut prepared, &action) {
             p.must = true;
         }
-        (self.worker).follow_up(self.revision, action.clone(), prepared.as_ref())
+        (self.worker).follow_up(self.revision, action, prepared.as_ref())
     }
 
+    pub(super) fn ask_follow(&self, follow: FollowUp) -> Result<Receiver<FollowResult>, String> {
+        (self.worker).derive(self.revision, follow, self.prepared.as_ref())
+    }
+
+    /// Take the answer to what follows from an order on record, whatever
+    /// else waits for one.
     pub(super) fn follow_from(
         &mut self,
-        action: Action,
         answer: LiveResult,
     ) -> Result<Option<Reply<'static>>, String> {
         let derives = std::mem::replace(&mut self.derives, true);
-        let reply = self.apply_as(action, answer);
+        let reply = self.apply(answer);
         self.derives = derives;
         reply
     }
 
-    /// Take the answer to this, whatever else waits for one.
-    pub(super) fn apply_as(
-        &mut self,
-        action: Action,
-        answer: LiveResult,
-    ) -> Result<Option<Reply<'static>>, String> {
-        let waiting = self.requested.replace(action);
-        let reply = self.apply_live(answer);
-        self.requested = waiting;
-        reply
+    /// Take the delivery a follow-up made, with whoever it put to work.
+    pub(super) fn followed(&mut self, found: FollowResult) -> Result<(), String> {
+        let physical::Followed { prepared, hired } = found?;
+        self.prepared = Some(prepared);
+        if !hired.is_empty() {
+            self.edits.iter_mut().for_each(|(_, m)| m.forget_work());
+        }
+        for (who, job) in hired {
+            self.people.employ(&who, job);
+        }
+        Ok(())
     }
 
     /// Parts that no longer stand, or stand anew after an edit, are as good

@@ -1,6 +1,6 @@
 //! Non-blocking view of a package on the viewer's own graphics device.
 use super::{
-    Action, Cache, Carried, Crossing, Key, Reply, SIDE, SiteEdit, SitePreview, WallEdit,
+    Action, Cache, Carried, Crossing, Key, LiveKind, Reply, SIDE, SiteEdit, SitePreview, WallEdit,
     WallPreview, numbered, worker::LiveResult,
 };
 use crate::{
@@ -1331,33 +1331,10 @@ impl Live {
             Action::PreviewSend { resident, to } => return self.aim_send(resident, to),
             Action::PreviewPut { kind, at } => return self.aim_put(kind, at),
             Action::PreviewGroup { people, order } => return self.aim_group(people, order),
-            Action::Supply { .. }
-            | Action::PlaceSite { .. }
-            | Action::RefitSite(_)
-            | Action::VacateSite { .. }
-            | Action::MoveSite { .. }
-            | Action::UndoLayout {}
-            | Action::Road { .. }
-            | Action::RoadWidth { .. }
-            | Action::PinRoad { .. }
-            | Action::ConnectSite { .. }
-            | Action::RoadClosure { .. }
-            | Action::GateClosure { .. }
-            | Action::Wall { .. }
-            | Action::FitOpening { .. }
-            | Action::RemoveBarrier { .. }
-            | Action::Break { .. }
-            | Action::Repair { .. }
-            | Action::Duty { .. }
-            | Action::Employ { .. }
-            | Action::Send { .. }
-            | Action::OrderWork { .. }
-            | Action::CancelWork { .. }
-            | Action::Strike { .. }
-            | Action::TakeLoad { .. }
-            | Action::OrderGood { .. }
-            | Action::Group { .. }
-            | Action::PutPerson { .. } => {
+            action
+                if matches!(action, Action::Supply { .. })
+                    || action.live().is_some_and(|live| live != LiveKind::Aim) =>
+            {
                 let undone = (matches!(action, Action::UndoLayout {}))
                     .then(|| Some(edit_name(&self.cache.edits.last()?.0)));
                 self.pending = Some(self.cache.request_live(action)?);

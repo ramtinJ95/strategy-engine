@@ -38,7 +38,7 @@ pub use protocol::{
     Action, Broken, Carried, Change, Crossing, DoorPath, GoodsAhead, NavigationReply, RefitSite,
     RefittedSite, Repaired, Reply, SiteEdit, SitePreview, WallEdit, WallPreview,
 };
-pub(crate) use protocol::{GAVE_WAY, SHUT_BY, built_anew};
+pub(crate) use protocol::{GAVE_WAY, LiveKind, SHUT_BY, built_anew};
 #[cfg(feature = "viewer")]
 pub(crate) use saves::Retake;
 pub use saves::SlotReport;

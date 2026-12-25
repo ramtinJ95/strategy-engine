@@ -3,7 +3,7 @@
 mod ground;
 use super::{Map, Navigation, Owners, Prepared, Profiles, Simulation, Store};
 use crate::{
-    Command, RoadClosure, Session, Trial,
+    Command, PersonId, RoadClosure, Session, Trial,
     admission::Footing,
     motion::Reads,
     regions::{
@@ -75,30 +75,26 @@ pub(in crate::regions) enum RoadChange {
 pub(in crate::regions) enum Update {
     Delivery(Prepared),
     /// The delivery with one carrier taken off the job or put back.
-    Duty(Prepared, crate::traffic::recall::Duty),
+    Duty(Prepared, PersonId, crate::traffic::recall::Duty),
     /// The delivery with one of them at another job, or about to be.
-    Employed(Prepared, crate::traffic::employ::Employed),
+    Employed(Prepared, PersonId, crate::traffic::employ::Employed),
     /// The delivery with one of those off the job sent somewhere.
-    Send(Prepared, crate::traffic::walk::Sent),
+    Send(Prepared, PersonId, crate::traffic::walk::Sent),
     /// The delivery with an order for work taken.
     Ordered(Prepared, crate::traffic::build::Taken),
-    /// The delivery with an order for work ended.
-    Cancelled(Prepared),
+    /// The delivery with this order for work ended.
+    Cancelled(Prepared, String),
     /// The delivery with a piece of work that is done but cannot stand yet.
     Held(Prepared),
     /// The delivery with one of them ordered to strike, or to stop.
-    Strike(Prepared, crate::traffic::strike::Order),
-    TakeLoad(Prepared, crate::traffic::haul::Taking),
+    Strike(Prepared, PersonId, crate::traffic::strike::Order),
+    TakeLoad(Prepared, PersonId, crate::traffic::haul::Taking),
     OrderedGood(Prepared),
-    /// The delivery with whoever had to go somewhere for what goes on in it.
-    Moved(Prepared),
-    /// The delivery with these at work in places that were nobody's yet.
-    Staffed(Prepared, Vec<(crate::PersonId, crate::people::Job)>),
-    /// The delivery with one order given to several people.
-    Group(Prepared, crate::traffic::group::Grouped),
+    /// The delivery with one order given to these people.
+    Group(Prepared, Vec<PersonId>, crate::traffic::group::Grouped),
     GroupPreview(Box<crate::traffic::group::GroupOutlook>),
-    /// The delivery with somebody new on the ground, and where.
-    Put(Prepared, crate::motion::End),
+    /// The delivery with somebody new of a kind on the ground, and where.
+    Put(Prepared, crate::Kind, crate::motion::End),
     /// The way someone would take, or why they would not.
     SendPreview(Box<crate::traffic::walk::Outlook>),
     PutPreview(Box<crate::traffic::walk::Landing>),
@@ -157,6 +153,29 @@ pub(in crate::regions) enum Update {
         dirty: Vec<crate::regions::Key>,
         plot_reach: f32,
     },
+}
+
+/// What the worker made of an action, with the action as it was asked.
+pub(in crate::regions) struct Answer {
+    pub action: Action,
+    pub update: Update,
+}
+
+/// What the session does by itself, never a command: for whoever is out of
+/// reach of what they strike or has come to a load, for everyone free and
+/// not at their place, for places at work that nobody had yet, and for
+/// everyone who stands where a part of a site comes down.
+pub(in crate::regions) enum FollowUp {
+    Seek { seat: usize },
+    Disperse,
+    Staff,
+    StandClear { id: String },
+}
+
+/// The delivery after a follow-up, with whoever it put to work.
+pub(in crate::regions) struct Followed {
+    pub prepared: Prepared,
+    pub hired: Vec<(PersonId, crate::people::Job)>,
 }
 
 /// One part lost to a break command or put up again by a repair, and the
@@ -739,7 +758,7 @@ pub(in crate::regions) fn prepare(
             revision,
         );
         let sent = sent.map(|update| match update {
-            Update::Send(prepared, _) => prepared.trial,
+            Update::Send(prepared, ..) => prepared.trial,
             _ => unreachable!("sent"),
         });
         let way = sent.map(|trial| match trial {
@@ -770,12 +789,12 @@ pub(in crate::regions) fn prepare(
     if let Action::Group { people, order } = &action {
         let given = group_order(people, order, prepared, &stage, sim, store)?;
         let (prepared, given) = given.map_err(|no| crate::traffic::group::refusal(&no))?;
-        return Ok(Update::Group(prepared, given));
+        return Ok(Update::Group(prepared, people.clone(), given));
     }
     if let Action::PreviewPut { kind, at } = action {
         let put = Action::PutPerson { kind, at };
         let put = prepare(put, prepared, sim, store, nav, header, revision).map(|u| match u {
-            Update::Put(_, end) => crate::people::Out::at(end),
+            Update::Put(.., end) => crate::people::Out::at(end),
             _ => unreachable!("put"),
         });
         return Ok(Update::PutPreview(Box::new(
@@ -800,38 +819,21 @@ pub(in crate::regions) fn prepare(
             | Action::Strike { .. }
             | Action::TakeLoad { .. }
             | Action::OrderGood { .. }
-            | Action::Follow { .. }
-            | Action::StandClear { .. }
-            | Action::Disperse {}
-            | Action::Staff {}
     ) {
-        if sim.revision != revision {
-            return Err("stale physical read".into());
-        }
-        let mut prepared = prepared.ok_or("start a supply trial first")?;
-        let Trial::Traffic(t) = &mut prepared.trial else {
-            return Err("start a supply trial first".into());
-        };
-        if matches!(action, Action::Strike { .. } | Action::Follow { .. }) {
-            // Many ask again and again for one place: only the first without
-            // a way is dear.
-            super::Closed::keep(&mut sim.closed, nav, revision);
-        }
-        let mut map = stage.map(sim, store);
-        map.owners = (*prepared.owners).clone();
-        let given = carrier_order(t, &mut map, &action).map_err(Denied::in_full)?;
-        prepared.owners = map.owners.into();
+        let seeks = matches!(action, Action::Strike { .. }).then_some(nav);
+        let given = on_delivery(prepared, &stage, sim, store, seeks, |t, map| {
+            carrier_order(t, map, &action)
+        });
+        let (prepared, given) = given?;
         return Ok(match given {
-            Given::Duty(duty) => Update::Duty(prepared, duty),
-            Given::Employed(employed) => Update::Employed(prepared, employed),
-            Given::Send(sent) => Update::Send(prepared, sent),
-            Given::Put(at) => Update::Put(prepared, at),
-            Given::Cancelled => Update::Cancelled(prepared),
-            Given::Strike(order) => Update::Strike(prepared, order),
-            Given::TakeLoad(taking) => Update::TakeLoad(prepared, taking),
+            Given::Duty(who, duty) => Update::Duty(prepared, who, duty),
+            Given::Employed(who, employed) => Update::Employed(prepared, who, employed),
+            Given::Send(who, sent) => Update::Send(prepared, who, sent),
+            Given::Put(kind, at) => Update::Put(prepared, kind, at),
+            Given::Cancelled(order) => Update::Cancelled(prepared, order),
+            Given::Strike(who, order) => Update::Strike(prepared, who, order),
+            Given::TakeLoad(who, taking) => Update::TakeLoad(prepared, who, taking),
             Given::OrderedGood => Update::OrderedGood(prepared),
-            Given::Moved => Update::Moved(prepared),
-            Given::Staffed(who) => Update::Staffed(prepared, who),
         });
     }
     stage.mind_orders(prepared.as_ref(), sim, store);
@@ -1146,21 +1148,65 @@ fn preview_group(
     })
 }
 
+/// Take what follows from a tick on the delivery, as the session does.
+pub(in crate::regions) fn follow_up(
+    follow: FollowUp,
+    prepared: Option<Prepared>,
+    sim: &mut Simulation,
+    store: &mut Store,
+    nav: &Arc<Navigation>,
+    header: &Header,
+    revision: i64,
+) -> Result<Followed, String> {
+    let stage = Stage::new(nav, header, revision);
+    let seeks = matches!(follow, FollowUp::Seek { .. }).then_some(nav);
+    let (prepared, hired) = on_delivery(prepared, &stage, sim, store, seeks, |t, map| {
+        follow_order(t, map, &follow)
+    })?;
+    Ok(Followed { prepared, hired })
+}
+
+/// Give an order on the running delivery with the owners it keeps. One that
+/// `seeks` a way keeps the closed places of this layout.
+fn on_delivery<T>(
+    prepared: Option<Prepared>,
+    stage: &Stage<'_>,
+    sim: &mut Simulation,
+    store: &Store,
+    seeks: Option<&Arc<Navigation>>,
+    order: impl FnOnce(&mut crate::traffic::Traffic, &mut Map<'_>) -> Result<T, Denied>,
+) -> Result<(Prepared, T), String> {
+    if sim.revision != stage.revision {
+        return Err("stale physical read".into());
+    }
+    let mut prepared = prepared.ok_or("start a supply trial first")?;
+    let Trial::Traffic(t) = &mut prepared.trial else {
+        return Err("start a supply trial first".into());
+    };
+    if let Some(nav) = seeks {
+        // Many ask again and again for one place: only the first without
+        // a way is dear.
+        super::Closed::keep(&mut sim.closed, nav, stage.revision);
+    }
+    let mut map = stage.map(sim, store);
+    map.owners = (*prepared.owners).clone();
+    let given = order(t, &mut map).map_err(Denied::in_full)?;
+    prepared.owners = map.owners.into();
+    Ok((prepared, given))
+}
+
 /// What became of an order to one person.
 enum Given {
-    Duty(crate::traffic::recall::Duty),
-    Employed(crate::traffic::employ::Employed),
-    Send(crate::traffic::walk::Sent),
-    /// Somebody new on the ground, and where.
-    Put(crate::motion::End),
-    /// An order for work is over.
-    Cancelled,
-    Strike(crate::traffic::strike::Order),
-    TakeLoad(crate::traffic::haul::Taking),
+    Duty(PersonId, crate::traffic::recall::Duty),
+    Employed(PersonId, crate::traffic::employ::Employed),
+    Send(PersonId, crate::traffic::walk::Sent),
+    /// Somebody new of a kind on the ground, and where.
+    Put(crate::Kind, crate::motion::End),
+    /// This order for work is over.
+    Cancelled(String),
+    Strike(PersonId, crate::traffic::strike::Order),
+    TakeLoad(PersonId, crate::traffic::haul::Taking),
     OrderedGood,
-    /// Whoever had to, by themselves.
-    Moved,
-    Staffed(Vec<(crate::PersonId, crate::people::Job)>),
 }
 
 /// Take an order to one person, whoever gives it.
@@ -1208,7 +1254,7 @@ fn carrier_order(
             };
             t.hold(seat);
             t.leave_group(seat);
-            Given::Duty(duty)
+            Given::Duty(resident.clone(), duty)
         }
         Action::OrderGood { site, good, units } => {
             crate::roles::good(good)?;
@@ -1250,7 +1296,7 @@ fn carrier_order(
         }
         Action::CancelWork { order } => {
             t.cancel_build(order, map)?;
-            Given::Cancelled
+            Given::Cancelled(order.clone())
         }
         Action::Send { resident, .. }
             if (t.builds_on(resident)).is_some_and(|b| !t.builds()[b].resting) =>
@@ -1268,61 +1314,79 @@ fn carrier_order(
             }
             let (site, makes) = (site.clone(), makes.clone());
             let job = crate::people::Job { site, makes };
-            Given::Employed(t.employ(resident, &job, instead_of.as_ref(), map)?)
+            let employed = t.employ(resident, &job, instead_of.as_ref(), map)?;
+            Given::Employed(resident.clone(), employed)
         }
         Action::Send { resident, to } => {
             let seat = seat(t, resident)?;
             let sent = t.send(seat, to.clone(), map)?;
             t.hold(seat);
             t.leave_group(seat);
-            Given::Send(sent)
+            Given::Send(resident.clone(), sent)
         }
         Action::Strike { resident, target } => {
             let seat = seat(t, resident)?;
             let order = map.strike(t, seat, target.clone())?;
             t.leave_group(seat);
             t.agents[seat].free = false;
-            Given::Strike(order)
+            Given::Strike(resident.clone(), order)
         }
         Action::TakeLoad { resident, load } => {
             let seat = seat(t, resident)?;
             let taking = t.take_load(seat, load, map)?;
             t.hold(seat);
             t.leave_group(seat);
-            Given::TakeLoad(taking)
+            Given::TakeLoad(resident.clone(), taking)
         }
-        Action::Follow { seat } if !t.agents[*seat].strikes() => {
+        Action::PutPerson { kind, at } => Given::Put(*kind, t.put(*kind, *at, map)?),
+        _ => unreachable!("an order to one person"),
+    };
+    within_budget(map)?;
+    Ok(given)
+}
+
+/// Whom a follow-up put to work, if anybody.
+fn follow_order(
+    t: &mut crate::traffic::Traffic,
+    map: &mut Map<'_>,
+    follow: &FollowUp,
+) -> Result<Vec<(PersonId, crate::people::Job)>, Denied> {
+    let hired = match follow {
+        FollowUp::Seek { seat } if !t.agents[*seat].strikes() => {
             t.lift(*seat, map);
             map.cost.visits = 0;
-            Given::Moved
+            Vec::new()
         }
-        Action::Follow { seat } => {
+        FollowUp::Seek { seat } => {
             if !t.gives_up(*seat, map) {
                 let found = map.reach_for(t, *seat);
                 let (sent, waits) = found.unwrap_or((None, Some(Wait::Way)));
                 t.sought(*seat, sent.is_some(), waits);
             }
             map.cost.visits = 0;
-            Given::Moved
+            Vec::new()
         }
-        Action::StandClear { id } => {
+        FollowUp::StandClear { id } => {
             map.stand_clear(t, id)?;
-            Given::Moved
+            Vec::new()
         }
-        Action::Disperse {} => {
+        FollowUp::Disperse => {
             let nav = map.nav;
             t.disperse(|site| nav.stands(site), map);
             map.cost.visits = 0;
-            Given::Moved
+            Vec::new()
         }
-        Action::Staff {} => Given::Staffed(map.staff(t)),
-        Action::PutPerson { kind, at } => Given::Put(t.put(*kind, *at, map)?),
-        _ => unreachable!("an order to one person"),
+        FollowUp::Staff => map.staff(t),
     };
+    within_budget(map)?;
+    Ok(hired)
+}
+
+fn within_budget(map: &Map<'_>) -> Result<(), Denied> {
     if map.cost.visits == super::VISITS {
         return Err("forecast exceeds page budget".into());
     }
-    Ok(given)
+    Ok(())
 }
 
 /// Let the rule hear what the last tick brought.

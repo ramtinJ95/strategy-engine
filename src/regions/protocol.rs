@@ -569,27 +569,6 @@ pub enum Action {
         resident: PersonId,
         load: PersonId,
     },
-    /// What the session does by itself for whoever is out of reach of what
-    /// they strike, or has come to a load. It is no command.
-    #[serde(skip)]
-    #[schemars(skip)]
-    Follow {
-        seat: usize,
-    },
-    /// The same for everyone who is free and not at their place.
-    #[serde(skip)]
-    #[schemars(skip)]
-    Disperse {},
-    /// The same for places at work that nobody had yet.
-    #[serde(skip)]
-    #[schemars(skip)]
-    Staff {},
-    /// The same for everyone who stands where a part of a site comes down.
-    #[serde(skip)]
-    #[schemars(skip)]
-    StandClear {
-        id: String,
-    },
     /// Give several people one order: to a place, to hold, or to stand down.
     /// If one of them cannot follow it, it is refused with everyone who
     /// cannot, and nothing changes. Undo takes back layout edits alone;
@@ -731,17 +710,125 @@ pub(super) fn route_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String,
     Ok(id.into_owned())
 }
 
+/// How the live worker takes an action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LiveKind {
+    /// An edit of the layout, published with the routes it changes.
+    Layout,
+    /// An order on the running delivery.
+    Order,
+    /// A look at what the player aims at. Nothing of it is published.
+    Aim,
+}
+
 impl Action {
+    /// How the live worker takes it, or None if the session does it alone.
+    pub(crate) fn live(&self) -> Option<LiveKind> {
+        match self {
+            Self::PlaceSite { .. }
+            | Self::RefitSite(_)
+            | Self::VacateSite { .. }
+            | Self::MoveSite { .. }
+            | Self::ConnectSite { .. }
+            | Self::UndoLayout {}
+            | Self::Road { .. }
+            | Self::RoadWidth { .. }
+            | Self::PinRoad { .. }
+            | Self::RoadClosure { .. }
+            | Self::GateClosure { .. }
+            | Self::Wall { .. }
+            | Self::FitOpening { .. }
+            | Self::RemoveBarrier { .. }
+            | Self::Break { .. }
+            | Self::Repair { .. } => Some(LiveKind::Layout),
+            Self::OrderGood { .. }
+            | Self::Duty { .. }
+            | Self::Employ { .. }
+            | Self::Send { .. }
+            | Self::OrderWork { .. }
+            | Self::CancelWork { .. }
+            | Self::Strike { .. }
+            | Self::TakeLoad { .. }
+            | Self::Group { .. }
+            | Self::PutPerson { .. } => Some(LiveKind::Order),
+            Self::PreviewSite { .. }
+            | Self::PreviewRoad { .. }
+            | Self::PreviewRoadWidth { .. }
+            | Self::PreviewWall { .. }
+            | Self::PreviewSend { .. }
+            | Self::PreviewGroup { .. }
+            | Self::PreviewPut { .. } => Some(LiveKind::Aim),
+            Self::Focus { .. }
+            | Self::Pump {}
+            | Self::Settle {}
+            | Self::Inspect {}
+            | Self::Surface { .. }
+            | Self::Water { .. }
+            | Self::Save { .. }
+            | Self::Capture {}
+            | Self::Forecast(_)
+            | Self::Travel(_)
+            | Self::Traffic { .. }
+            | Self::StartWork {}
+            | Self::Supply { .. }
+            | Self::Restock { .. }
+            | Self::Reorder { .. }
+            | Self::SetNeed { .. }
+            | Self::Groups {}
+            | Self::RemovePerson { .. }
+            | Self::SupplyPlan {}
+            | Self::CustodyTrace { .. }
+            | Self::Convoy { .. }
+            | Self::Sightings { .. }
+            | Self::Census {}
+            | Self::Resident { .. }
+            | Self::LaneDistance {}
+            | Self::StepCensus { .. }
+            | Self::ClearMotion {}
+            | Self::Terrain { .. }
+            | Self::ApplyScript { .. }
+            | Self::SaveSlot { .. }
+            | Self::LoadSlot { .. }
+            | Self::SetTime { .. }
+            | Self::SetDayLength { .. }
+            | Self::Hold { .. }
+            | Self::Step { .. }
+            | Self::Probe { .. }
+            | Self::Route { .. } => None,
+        }
+    }
+
     /// Whether it only looks at what the player aims at.
     pub(crate) fn aims(&self) -> bool {
+        self.live() == Some(LiveKind::Aim)
+    }
+
+    /// Whether it is an order the delivery takes and keeps in its log.
+    pub(crate) fn logged(&self) -> bool {
+        self.live() == Some(LiveKind::Order)
+            || self.closes().is_some()
+            || matches!(
+                self,
+                Self::Restock { .. }
+                    | Self::Reorder { .. }
+                    | Self::SetNeed { .. }
+                    | Self::Convoy { .. }
+                    | Self::RemovePerson { .. }
+            )
+    }
+
+    /// Whether everybody needs a seat in the delivery first: it orders, or
+    /// looks at the way of, people who may have none yet.
+    pub(crate) fn seats(&self) -> bool {
         matches!(
             self,
-            Self::PreviewSite { .. }
-                | Self::PreviewRoad { .. }
-                | Self::PreviewRoadWidth { .. }
-                | Self::PreviewWall { .. }
+            Self::Duty { .. }
+                | Self::Send { .. }
+                | Self::Strike { .. }
+                | Self::Group { .. }
+                | Self::Employ { .. }
+                | Self::PutPerson { .. }
                 | Self::PreviewSend { .. }
-                | Self::PreviewPut { .. }
                 | Self::PreviewGroup { .. }
         )
     }
