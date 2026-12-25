@@ -8,9 +8,9 @@
 //! holds each of them up, as those of a wall or a building do.
 use super::Finish;
 use super::parts::{PartId, parts};
+use super::rubble::{Rubble, check_rubble};
 use crate::{
-    barrier::{Rubble, check_rubble},
-    geometry::{Paint, finish},
+    basis::{Paint, finish},
     support::{Parts, WALL},
 };
 use glam::{Vec2, Vec3};
@@ -191,7 +191,7 @@ pub struct KitProp {
 
 impl KitProp {
     pub(crate) fn find(name: &str) -> Self {
-        let place = DRESSING.props.keys().position(|n| n == name);
+        let place = DRESSING.place(name);
         Self {
             place: place.expect("a prop the kit names") as u16,
             room: [0; 4],
@@ -214,8 +214,7 @@ impl KitProp {
     }
 
     pub(crate) fn kit(self) -> &'static Prop {
-        let mut props = DRESSING.props.values();
-        props.nth(self.place.into()).expect("a prop of the kit")
+        &DRESSING.props[usize::from(self.place)].1
     }
 }
 
@@ -228,12 +227,20 @@ struct Source {
 }
 
 pub(crate) struct DressingKit {
-    pub props: BTreeMap<String, Prop>,
+    /// By name, in order.
+    props: Vec<(String, Prop)>,
     /// What a broken part of any prop leaves on the ground.
     pub rubble: BTreeMap<String, Rubble>,
     /// Props set out on open ground at road junctions, one per junction,
     /// picked by its seed.
     pub commons: Vec<String>,
+}
+
+impl std::ops::Index<&str> for DressingKit {
+    type Output = Prop;
+    fn index(&self, name: &str) -> &Prop {
+        self.prop(name).expect("a prop the kit names")
+    }
 }
 
 pub(crate) static DRESSING: LazyLock<DressingKit> = LazyLock::new(|| {
@@ -242,6 +249,20 @@ pub(crate) static DRESSING: LazyLock<DressingKit> = LazyLock::new(|| {
 });
 
 impl DressingKit {
+    fn place(&self, name: &str) -> Option<usize> {
+        (self.props)
+            .binary_search_by(|(n, _)| n.as_str().cmp(name))
+            .ok()
+    }
+
+    pub(crate) fn prop(&self, name: &str) -> Option<&Prop> {
+        self.place(name).map(|i| &self.props[i].1)
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.props.iter().map(|(n, _)| n.as_str())
+    }
+
     pub(crate) fn parse(json: &str) -> Result<Self, String> {
         let source: Source = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let mut props = BTreeMap::new();
@@ -286,7 +307,7 @@ impl DressingKit {
             return Err(format!("the commons list an unknown prop {name}"));
         }
         Ok(Self {
-            props,
+            props: props.into_iter().collect(),
             rubble: source.rubble,
             commons: source.commons,
         })

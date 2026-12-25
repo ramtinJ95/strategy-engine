@@ -1,13 +1,16 @@
 //! Route on the actual road centre lines. Pavement overlap alone does not
 //! authorize a shortcut. Share junctions across queries on one snapshot.
 use crate::spatial::{Bounds, Index};
-use crate::{Crossing, Road, Snapshot, World, routes::Ribbon, terrain::GROUND};
+use crate::{
+    Crossing, Road, Snapshot, World,
+    basis::{GROUND, Ribbon, segment_project},
+};
 use glam::DVec2;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 mod preflight;
 
-pub(crate) const EPS: f64 = 1e-8;
+pub(crate) use crate::basis::EPS;
 
 // Borrow the level from the world, not the snapshot's temporary projections.
 /// A route waypoint: position [x, z] in metres and the level to follow there.
@@ -73,9 +76,7 @@ impl<'a> Segment<'a> {
         if level != self.levels[0] {
             return false;
         }
-        let v = self.b - self.a;
-        let t = (p - self.a).dot(v) / v.length_squared();
-        (self.a + v * t.clamp(0., 1.)).distance(p) <= EPS
+        segment_project(p, self.a, self.b).distance(p) <= EPS
     }
 
     fn bare(([a, b], levels, foot_only): Pair<'a>) -> Self {
@@ -262,7 +263,7 @@ pub(crate) trait Routing<'a> {
     ) -> Result<Vec<T>, String> {
         let graph = self.graph()?;
         let [a, b] = [start, end].map(|path| *path.last().expect("connected path"));
-        let road = if width > crate::traffic::WIDTH {
+        let road = if width > crate::basis::WIDTH {
             graph.hauled(a, b)
         } else {
             graph.shortest(a, b)
@@ -346,25 +347,9 @@ type Pair<'a> = ([DVec2; 2], [&'a str; 2], bool);
 // The runs of one segment inside the blocked boxes, as ordered,
 // disjoint parameter intervals along it.
 pub(crate) fn inside(blocked: &[Bounds], p: &[DVec2]) -> Vec<(f64, f64)> {
-    let (a, d) = (p[0], p[1] - p[0]);
     let mut runs: Vec<(f64, f64)> = blocked
         .iter()
-        .filter_map(|bounds| {
-            let (mut t0, mut t1) = (0f64, 1f64);
-            for axis in 0..2 {
-                if d[axis] == 0. {
-                    if a[axis] <= bounds.min[axis] || a[axis] >= bounds.max[axis] {
-                        return None;
-                    }
-                    continue;
-                }
-                let lo = (bounds.min[axis] - a[axis]) / d[axis];
-                let hi = (bounds.max[axis] - a[axis]) / d[axis];
-                t0 = t0.max(lo.min(hi));
-                t1 = t1.min(lo.max(hi));
-            }
-            (t1 > t0).then_some((t0, t1))
-        })
+        .filter_map(|bounds| bounds.clip(p[0], p[1]).map(|[t0, t1]| (t0, t1)))
         .collect();
     runs.sort_by(|x, y| x.0.total_cmp(&y.0));
     runs.dedup_by(|next, run| {
@@ -382,7 +367,7 @@ impl Inputs {
     pub(crate) fn cut_barred<'a>(&mut self, sites: impl Iterator<Item = &'a crate::Site>) {
         let blocked: Vec<_> = sites
             .flat_map(crate::Site::shut_ground)
-            .map(|b| b.expanded(crate::routes::PATH_RADIUS))
+            .map(|b| b.expanded(crate::basis::PATH_RADIUS))
             .collect();
         if blocked.is_empty() {
             return;
@@ -538,9 +523,8 @@ impl<'a> Network<'a> {
                 let at = |p: DVec2| ((p - a).dot(line) / (length * length)).clamp(0., 1.);
                 let (u, v) = (at(s.a), at(s.b));
                 let on = |t: f64| {
-                    let (p, road) = (a.lerp(b, t), s.b - s.a);
-                    let along = (p - s.a).dot(road) / road.length_squared();
-                    (s.a + road * along.clamp(0., 1.)).distance(p) <= 1e-6
+                    let p = a.lerp(b, t);
+                    segment_project(p, s.a, s.b).distance(p) <= 1e-6
                 };
                 (u != v && on(u) && on(v)).then_some((u.min(v), u.max(v)))
             })
@@ -564,7 +548,7 @@ impl<'a> Network<'a> {
         let key = |p: DVec2| (p * 1e3).round().as_i64vec2().to_array();
         let mut arms = std::collections::BTreeMap::<_, (DVec2, Vec<DVec2>)>::new();
         for (node, edges) in self.nodes.iter().zip(&self.edges) {
-            if node.level != crate::terrain::GROUND {
+            if node.level != crate::basis::GROUND {
                 continue;
             }
             let (_, out) = arms.entry(key(node.at)).or_insert((node.at, Vec::new()));

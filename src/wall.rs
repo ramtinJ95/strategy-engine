@@ -4,17 +4,12 @@
 use crate::{
     Site, World,
     barrier::{Barrier, Kit, KitName, Piece, Top},
-    terrain::GROUND,
+    basis::GROUND,
 };
 use glam::DVec2;
 use std::collections::BTreeMap;
 
-/// Every joint along a line lies on this grid, so neighbouring pieces
-/// share one exact number for the edge between them: every sum and half
-/// of a grid value is exact, in memory and in a saved plan. A kit keeps
-/// its tower size and opening width on twice the grid, so their halves
-/// land on it.
-pub(crate) const JOINT: f64 = 1. / 64.;
+pub(crate) use crate::basis::JOINT;
 
 pub(crate) fn arm(end: [i32; 2], tower: [i32; 2]) -> Result<DVec2, String> {
     let delta = glam::IVec2::from(end).as_dvec2() - glam::IVec2::from(tower).as_dvec2();
@@ -28,7 +23,7 @@ impl crate::Road {
     /// Whether the passage of a gate takes this road, which it does by the
     /// paved width and not by what fitted the road to the land.
     pub(crate) fn supports_gate(&self) -> bool {
-        self.level() == GROUND && self.width() <= 2. * crate::routes::ROAD_RADIUS
+        self.level() == GROUND && self.width() <= 2. * crate::basis::ROAD_RADIUS
     }
 }
 
@@ -47,6 +42,27 @@ impl Site {
     /// longer than the short side.
     pub(crate) fn line_axis(&self) -> usize {
         usize::from(self.size.x < self.size.y)
+    }
+
+    /// Whether what broke of a wall piece lets a body straight through the
+    /// line it stood in. An open gate that still closes is no breach.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn breached(&self) -> bool {
+        let Some(left) = self.wreckage().filter(|_| !self.can_close()) else {
+            return false;
+        };
+        let axis = self.line_axis();
+        let mut bars: Vec<[f64; 2]> = (left.iter()).map(|b| [b.min[axis], b.max[axis]]).collect();
+        bars.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let half = 0.5 * self.size[axis];
+        let mut free = self.center[axis] - half;
+        for [from, to] in bars {
+            if from - free >= crate::basis::WIDTH {
+                return true;
+            }
+            free = free.max(to);
+        }
+        self.center[axis] + half - free >= crate::basis::WIDTH
     }
 
     /// A piece of a kit that can stand on ground nobody levelled, within
@@ -85,7 +101,7 @@ impl Site {
         if self.gate_closed() {
             let model = crate::geometry::Model::build("", self, 0., 0.);
             let leaves = crate::geometry::Model::extent(model.leaves());
-            shut.push(crate::routes::projection(leaves));
+            shut.push(crate::spatial::projection(leaves));
         }
         shut
     }
@@ -1099,8 +1115,11 @@ fn the_kit_check_refuses_what_a_wall_command_could_not_lay() {
         )
     };
     let gate = frame(3.5, 3., 0.35, 3.);
-    let load =
-        |panel: &str, tower, opening: &str| crate::barrier::load(&kit(panel, tower, opening));
+    let load = |panel: &str, tower, opening: &str| {
+        let kits = crate::barrier::load(&kit(panel, tower, opening))?;
+        kits.iter()
+            .try_for_each(|(_, kit)| crate::geometry::check_drawn(kit))
+    };
     load(panel, 5., &gate).unwrap();
     for (panel, tower, opening) in [
         // Thinner than any site may be.

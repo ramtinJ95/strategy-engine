@@ -799,9 +799,8 @@ pub(super) fn level_components(r: &River) -> HashMap<IVec2, f64> {
         for z in lo.y..=hi.y {
             for x in lo.x..=hi.x {
                 let p = IVec2::new(x, z);
-                let d = b.at - a.at;
-                let t = ((p.as_dvec2() - a.at).dot(d) / d.length_squared()).clamp(0., 1.);
-                if p.as_dvec2().distance(a.at + t * d) <= bank::CORE {
+                let near = crate::basis::segment_project(p.as_dvec2(), a.at, b.at);
+                if p.as_dvec2().distance(near) <= bank::CORE {
                     queue.push_back((p, a.head));
                 }
             }

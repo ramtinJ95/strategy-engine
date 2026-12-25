@@ -6,7 +6,7 @@ use crate::{
 };
 use glam::DVec2;
 
-pub(crate) const FLOOR: f32 = 0.18;
+pub(crate) use crate::basis::FLOOR;
 const THICKNESS: f32 = 0.16;
 const DOOR_FRAME: f32 = 0.25;
 // A 2 cm lap tolerates accumulated world-space rounding at 10 km.
@@ -15,10 +15,14 @@ const LAP: f32 = 0.02;
 
 const UP: Vec3 = Vec3::Y;
 
+mod walls;
 mod wing;
+pub(crate) use crate::kit::bays;
+#[cfg(test)]
+pub(crate) use crate::kit::building_parts;
+use crate::kit::{ROOFS, Sides, TURRETS, WALLS, WHEELS, WING_ROOFS, WINGS};
 use glam::{Vec2, Vec3Swizzles};
 use wing::WingFrame;
-pub(crate) use wing::{wing_clears, wing_room};
 
 // Assemble the kit locally, then translate the whole model once. Share
 // the coarsest f32 spacing anywhere on the parcel, including its trim.
@@ -51,34 +55,6 @@ struct Facade<'a> {
     flanks: Bay,
     /// Spans along the wall, from its centre, that joined wings cover.
     joins: &'a [[f32; 2]],
-}
-
-/// The kit parts on each side of a building, seen from before its door:
-/// front, back, left and right.
-type Sides = [&'static str; 4];
-const WALLS: Sides = ["wall_front", "wall_back", "wall_left", "wall_right"];
-pub(super) const ROOFS: Sides = ["roof_front", "roof_back", "roof_left", "roof_right"];
-const WHEELS: Sides = ["wheel_front", "wheel_back", "wheel_left", "wheel_right"];
-const WINGS: Sides = ["wing_front", "wing_back", "wing_left", "wing_right"];
-const WING_ROOFS: Sides = [
-    "wing_roof_front",
-    "wing_roof_back",
-    "wing_roof_left",
-    "wing_roof_right",
-];
-pub(super) const STACKS: Sides = ["stack_front", "stack_back", "stack_left", "stack_right"];
-/// What sits astride a ridge along the front, and one running back from it.
-const TURRETS: [&str; 2] = ["turret", "turret_deep"];
-
-/// Every part a building can draw, for its kit to say what holds it up.
-pub(crate) fn building_parts() -> Vec<&'static str> {
-    let sides = [WALLS, ROOFS, WHEELS, WINGS, WING_ROOFS, STACKS]
-        .into_iter()
-        .flatten();
-    let rest = [
-        "door_a", "door_b", "hearth", "chimney", "ridge", "loft", "post_a", "post_b", "canopy",
-    ];
-    sides.chain(rest).chain(TURRETS).collect()
 }
 
 /// The name for the side `n` faces, for a door facing `front`.
@@ -216,10 +192,6 @@ fn body_roof(site: &Site, kit: &BuildingKit, c: Vec3, front: Vec3, plaster: Pain
         form,
         ends: [lip; 2],
     }
-}
-
-pub(crate) fn bays(length: f32) -> u32 {
-    ((length / 2.).round() as u32).clamp(1, 11) | 1
 }
 
 /// Whether bay `i` of `count` along a wall of `length` keeps clear of

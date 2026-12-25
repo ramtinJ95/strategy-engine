@@ -173,12 +173,9 @@ impl Flight {
                 .treads()
                 .find(|s| s.contains(p.xz()))
                 .expect("contiguous treads cover [edge_z, toe) across the full stair width");
-            let top = if slab.min.z == self.edge_z {
-                self.edge_z // Flush with the deck or shelf.
-            } else {
-                slab.min.z + inset
-            };
-            p.z = p.z.clamp(top, slab.max.z - inset);
+            // The first tread is flush with the deck or shelf.
+            let flush = slab.min.z == self.edge_z;
+            p.z = crate::basis::tread_station(p.z, [slab.min.z, slab.max.z], inset, flush);
             p.y = slab.max.y;
         }
         true
@@ -231,7 +228,7 @@ fn stair_treads_partition_every_flight_up_to_the_toe() {
 
 impl Slab {
     fn footprint(&self) -> Bounds {
-        crate::routes::projection([self.min, self.max])
+        crate::spatial::projection([self.min, self.max])
     }
 
     fn part(&self) -> Part {
@@ -262,36 +259,6 @@ impl Support<'static> {
             level: GROUND,
             part: (elevation != 0.).then_some(Part::Relief),
         }
-    }
-}
-
-impl crate::geometry::Rotor {
-    /// Plan position of the rotor's lowest point, where it meets water.
-    pub(crate) fn bottom(&self) -> DVec2 {
-        DVec2::new(self.hub.x.into(), self.hub.z.into())
-    }
-
-    /// Turning rate in rad/s from the water at the rotor's lowest point:
-    /// the rim runs at a fixed fraction of the current across the wheel,
-    /// in proportion to the paddles' immersion up to full dip. Positive
-    /// turns right-handed about the axle. A query with no data at the
-    /// paddles (outside a region's lattice) is no water.
-    pub(crate) fn rate(&self, water: impl Fn(DVec2) -> Option<Water>) -> f32 {
-        let bottom = self.hub - glam::Vec3::Y * self.radius;
-        let Some(water) = water(self.bottom()) else {
-            return 0.;
-        };
-        let Some(surface) = water.surface_elevation else {
-            return 0.;
-        };
-        let immersion = (surface as f32 - bottom.y).clamp(0., self.dip) / self.dip;
-        // At the bottom the rim moves along UP x axle for a positive rate.
-        let across = glam::Vec3::Y.cross(self.axle);
-        let current = water
-            .current
-            .as_vec2()
-            .dot(glam::Vec2::new(across.x, across.z));
-        self.rim_ratio * current * immersion / self.radius
     }
 }
 

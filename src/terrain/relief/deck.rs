@@ -4,10 +4,8 @@
 //! `assets/crossings.json` holds every number the design and its refusals
 //! use; the code knows no kit by name.
 use super::Field;
-use crate::{
-    Road,
-    geometry::{Paint, Shape},
-};
+pub(super) use crate::basis::Pigment;
+use crate::{Road, basis::Paint, geometry::Shape};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -65,7 +63,7 @@ impl DeckPlan {
 
     /// Every kit's name and what the kit states.
     #[cfg(feature = "viewer")]
-    pub(crate) fn variants() -> impl Iterator<Item = (&'static str, crate::showcase::Variant)> {
+    pub(crate) fn variants() -> impl Iterator<Item = (&'static str, crate::basis::Variant)> {
         kits().iter().map(|(name, kit)| {
             let loads: Vec<_> = kit.loads.iter().map(|l| l.label()).collect();
             let steepest = |grade: f64| ("Steepest deck", format!("{:.0}%", grade * 100.));
@@ -88,7 +86,7 @@ impl DeckPlan {
                     ));
                 }
             }
-            let name_of = crate::showcase::Variant {
+            let name_of = crate::basis::Variant {
                 name: kit.label.clone(),
                 facts,
             };
@@ -132,19 +130,8 @@ impl Load {
     }
 }
 
-#[derive(Debug, Deserialize)]
-pub(super) struct Pigment(u8, u8, u8, String);
-
-impl Pigment {
-    pub(super) fn check(&self) -> Result<(), String> {
-        crate::finish_code(&self.3).map(drop)
-    }
-
-    pub(super) fn paint(&self) -> Paint {
-        let Pigment(r, g, b, finish) = self;
-        let code = crate::finish_code(finish).expect("checked when the kits load");
-        [*r, *g, *b, code]
-    }
+pub(super) fn paint(pigment: &Pigment) -> Paint {
+    (pigment.paint(crate::finish_code)).expect("checked when the kits load")
 }
 
 /// A crossing kit.
@@ -371,15 +358,15 @@ pub(crate) struct Span {
 
 impl Span {
     pub(crate) fn deck_paint(&self) -> Paint {
-        self.palette.deck.paint()
+        paint(&self.palette.deck)
     }
 
     pub(crate) fn beam_paint(&self) -> Paint {
-        self.palette.beam.paint()
+        paint(&self.palette.beam)
     }
 
     pub(crate) fn seat_paint(&self) -> Paint {
-        self.palette.seat.paint()
+        paint(&self.palette.seat)
     }
 
     fn check(&self, kerb: f64) -> Result<(), String> {
@@ -441,19 +428,19 @@ pub(crate) struct Steps {
 
 impl Steps {
     pub(crate) fn tread_paint(&self) -> Paint {
-        self.palette.tread.paint()
+        paint(&self.palette.tread)
     }
 
     pub(crate) fn riser_paint(&self) -> Paint {
-        self.palette.riser.paint()
+        paint(&self.palette.riser)
     }
 
     pub(crate) fn cheek_paint(&self) -> Paint {
-        self.palette.cheek.paint()
+        paint(&self.palette.cheek)
     }
 
     pub(crate) fn paving_paint(&self) -> Paint {
-        self.palette.paving.paint()
+        paint(&self.palette.paving)
     }
 
     /// The plan length of a flight that climbs `rise` on a bank steeper
@@ -505,15 +492,17 @@ impl Kit {
                 vec![&p.tread, &p.riser, &p.cheek, &p.paving]
             }
         };
-        paints.into_iter().try_for_each(Pigment::check)
+        paints
+            .into_iter()
+            .try_for_each(|p| p.paint(crate::finish_code).map(drop))
     }
 }
 
 fn load(text: &str) -> Result<Vec<(String, Kit)>, String> {
     let kits: BTreeMap<String, Kit> = serde_json::from_str(text).map_err(|e| e.to_string())?;
     for (name, kit) in &kits {
-        let props = &crate::kit::dressing::DRESSING.props;
-        let lamp = kit.lamp.as_ref().filter(|l| !props.contains_key(*l));
+        let props = &crate::kit::dressing::DRESSING;
+        let lamp = kit.lamp.as_ref().filter(|l| props.prop(l).is_none());
         kit.check()
             .and(lamp.map_or(Ok(()), |l| Err(format!("unknown prop {l}"))))
             .map_err(|e| format!("crossing kit {name}: {e}"))?;
@@ -890,11 +879,9 @@ impl Deck {
             .treads()
             .find(|([a, b], _)| (a.min(*b)..=a.max(*b)).contains(&s))
             .expect("treads cover the flight");
-        let (lo, hi) = (
-            edges[0].min(edges[1]) + inset,
-            edges[0].max(edges[1]) - inset,
-        );
-        let shift = (self.b - self.a) / self.len() * (s.clamp(lo, hi) - s);
+        let span = [edges[0].min(edges[1]), edges[0].max(edges[1])];
+        let on = crate::basis::tread_station(s, span, inset, false);
+        let shift = (self.b - self.a) / self.len() * (on - s);
         *p = DVec3::new(p.x + shift.x, level, p.z + shift.y);
     }
 
@@ -992,8 +979,7 @@ impl Deck {
                 }
                 continue;
             }
-            let [x, y] = [lo, hi].map(|e| (e - u) / (v - u));
-            span = [span[0].max(x.min(y)), span[1].min(x.max(y))];
+            span = crate::spatial::slab(span, u, v, lo, hi);
         }
         (span[1] - span[0] > 1e-9).then_some(span)
     }
@@ -1153,10 +1139,10 @@ impl Field {
     /// for every body traffic sends along it.
     pub(crate) fn check_walks(
         &self,
-        legs: impl IntoIterator<Item = ([DVec2; 2], crate::routes::Ribbon)>,
+        legs: impl IntoIterator<Item = ([DVec2; 2], crate::basis::Ribbon)>,
     ) -> Result<(), String> {
         for ([a, b], ribbon) in legs {
-            for width in crate::traffic::bodies(ribbon) {
+            for width in crate::kit::vehicles::bodies(ribbon) {
                 let near = format!(
                     "the leg [{:.1},{:.1}]-[{:.1},{:.1}] for a {width:.2} m body",
                     a.x, a.y, b.x, b.y
@@ -1359,14 +1345,15 @@ impl<'d> Decks<'d> {
         half: i32,
     ) -> Result<Vec<DVec3>, String> {
         if self.0.is_empty() {
-            return Field::profile_with(points, lift, half, |p| ground.height(p));
+            return crate::basis::lattice_profile(points, lift, half, |p| ground.height(p));
         }
         let mut path = vec![points[0]];
         let rest = |ground: &mut _, path: &mut Vec<DVec3>, to: DVec3| -> Result<(), String> {
             let from = *path.last().unwrap();
             if from.xz() != to.xz() {
-                let leg =
-                    Field::profile_with(vec![from, to], lift, half, |p| Ground::height(ground, p))?;
+                let leg = crate::basis::lattice_profile(vec![from, to], lift, half, |p| {
+                    Ground::height(ground, p)
+                })?;
                 path.extend_from_slice(&leg[1..]);
             }
             Ok(())
@@ -1819,7 +1806,7 @@ mod tests {
         let deck = |points: serde_json::Value| json!({"native_width":1.2,"cart":true,"points":points,"deck":{"kit":"timber"}});
         let widest = |w: &World| -> Vec<_> {
             let legs = w.snapshot().walked_legs().unwrap().into_iter();
-            legs.map(|(leg, r)| (leg, crate::traffic::bodies(r).fold(0., f64::max)))
+            legs.map(|(leg, r)| (leg, crate::kit::vehicles::bodies(r).fold(0., f64::max)))
                 .collect()
         };
         // A spur meets the bridge's west side at z = -49; nothing meets
@@ -1831,7 +1818,7 @@ mod tests {
         );
         let (field, legs) = (w.relief.as_ref().unwrap(), widest(&w));
         let [west, east] = [130., 136.].map(|x| field.decks.iter().find(|d| d.a.x == x).unwrap());
-        let cart = crate::traffic::bodies(crate::routes::Ribbon::Cart).fold(0., f64::max);
+        let cart = crate::kit::vehicles::bodies(crate::basis::Ribbon::Cart).fold(0., f64::max);
         let junction = west.station_along(DVec2::new(130., -49.));
         let open = west.openings(field, &legs, 0.06);
         let [lo, hi] = [junction - cart * 0.5, junction + cart * 0.5];

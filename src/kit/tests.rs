@@ -1048,12 +1048,7 @@ fn joined_wings_stand_outside_the_body_under_its_eaves() {
     let kit = kit().unwrap();
     let mut c = site.construction.unwrap();
     c.roof = Roof::Gable;
-    let wing = |side, offset, width, depth| Wing::Joined {
-        side,
-        offset,
-        width,
-        depth,
-    };
+    let wing = |side, offset, width, depth| Wing::new(Plan::Joined, side, offset, width, depth);
     let fits = |site: &Site, c: Construction, wings: &[Wing]| {
         let c = Construction {
             wings: wings.try_into().unwrap(),
@@ -1118,7 +1113,8 @@ fn round_wings_close_the_back_in_a_half_circle_under_the_body() {
     site.center = glam::DVec2::ZERO;
     site.size = [8., 7.5].into();
     let c = site.construction.as_mut().unwrap();
-    let round = Wing::Round {
+    let round = Wing {
+        plan: Plan::Round,
         side: Flank::Back,
         offset: 1.5,
         width: 4.,
@@ -1158,7 +1154,8 @@ fn round_wings_close_the_back_in_a_half_circle_under_the_body() {
         let mut s = site.clone();
         s.size = [8., 5. + f64::from(depth)].into();
         let c = s.construction.as_mut().unwrap();
-        let wing = Wing::Round {
+        let wing = Wing {
+            plan: Plan::Round,
             side: Flank::Back,
             offset: 1.5,
             width,
@@ -1183,7 +1180,8 @@ fn round_wings_close_the_back_in_a_half_circle_under_the_body() {
         }
     }
     // Too shallow a strip leaves no straight wall before the half circle.
-    let shallow = Wing::Round {
+    let shallow = Wing {
+        plan: Plan::Round,
         side: Flank::Back,
         offset: 1.5,
         width: 4.,
@@ -1194,4 +1192,12 @@ fn round_wings_close_the_back_in_a_half_circle_under_the_body() {
         ..site.construction.unwrap()
     };
     assert!(kit().unwrap().validate(&site, Side::North, c).is_err());
+}
+
+#[test]
+fn vehicle_measures_match_the_drawn_body() {
+    for (name, v) in &vehicles::VEHICLES.0 {
+        let drawn = crate::render::measure_vehicle(name, v).unwrap();
+        assert_eq!((v.reach, v.radius, v.half_width), drawn, "{name}");
+    }
 }

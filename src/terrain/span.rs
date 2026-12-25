@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const GROUND: &str = "ground";
+pub use crate::basis::GROUND;
 
 /// A flat ground terrace adjoining the full depth of one end of a span.
 /// The terrace remains in place even when the crossing is closed.
@@ -55,7 +55,7 @@ fn separated(a: Bounds, b: Bounds) -> bool {
 }
 
 fn landing(p: DVec2) -> Bounds {
-    let r = crate::routes::ROAD_RADIUS;
+    let r = crate::basis::ROAD_RADIUS;
     Bounds {
         min: p - r,
         max: p + r,
@@ -349,7 +349,7 @@ impl Span {
             let mut at = DVec2::ZERO;
             at[along] = rim;
             at[across] = link?;
-            let d = DVec2::AXES[along] * (outward * crate::routes::ROAD_RADIUS);
+            let d = DVec2::AXES[along] * (outward * crate::basis::ROAD_RADIUS);
             Some([at + d, at - d])
         };
         let [first, last] = self.ends();
@@ -494,7 +494,7 @@ impl Span {
             if self.height != t.rise() && self.height != (t.rise() * 100.).round() / 100. {
                 return Err("north rim height must equal the terrace height".into());
             }
-            let r = crate::routes::ROAD_RADIUS;
+            let r = crate::basis::ROAD_RADIUS;
             if !(deck.min.x + r..=deck.max.x - r).contains(&x) {
                 return Err("north terrace link requires 2 m of full-width support".into());
             }
@@ -516,15 +516,14 @@ impl Span {
             || !(6.0..=64.).contains(&self.size[1])
             || !(2.5..=self.size[0] - 8.).contains(&self.opening_width)
             || !(Self::MIN_HEIGHT..=8.).contains(&self.height)
-            || !(self.clear_height
-                > crate::geometry::BODY_CLEARANCE + crate::geometry::MAX_BODY_HEIGHT
+            || !(self.clear_height > crate::basis::BODY_CLEARANCE + crate::basis::MAX_BODY_HEIGHT
                 && self.clear_height <= self.top() - 0.25)
         {
             return Err("span requires size [16..256,6..64], opening width >=2.5 with 4 m shoulders, height 3.5..8, clearance above a 3 m body and at least 0.25 m of cap".into());
         }
         // A bank is a single solid slab, not point samples: both landing
         // discs and the full strip between them must have flat support.
-        let r = crate::routes::ROAD_RADIUS;
+        let r = crate::basis::ROAD_RADIUS;
         let [_, across] = self.axes();
         let key = ["link_x", "link_z"][across];
         for bank in self.ends().into_iter().flatten() {
@@ -935,7 +934,7 @@ fn half_metre_clearance_is_independent_of_span_ids() {
 
     // Straddle powers of two where adding a buffer can lose one bit.
     // In Z the two landing caps, not the rock faces, determine the gap.
-    let mut rng = crate::generate::Stream::new(73, 4);
+    let mut rng = crate::basis::Stream::new(73, 4);
     for exponent in 4..=13 {
         let edge = 2_f64.powi(exponent);
         let ulp = edge - edge.next_down();

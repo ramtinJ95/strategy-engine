@@ -4,7 +4,9 @@
 use super::{BODY_CLEARANCE, FLOOR, Model, Paint, Placement, Rotor, Section, Shape, Span, ground};
 use crate::{
     Part, Site,
-    barrier::{Kit, Piece, Rubble, seat::Seat},
+    barrier::{Kit, Piece, seat::Seat},
+    basis::Stream,
+    kit::rubble::{Rubble, Takes},
     spatial::{Bounds, Frame, Rect},
     support::Parts,
 };
@@ -41,6 +43,7 @@ type Drawn = (Shape, Paint);
 type Standing = (Bounds, [f32; 2]);
 
 /// The part names each piece of a kit draws, with every option fitted.
+#[cfg(test)]
 pub(crate) fn drawn_parts(kit: &Kit) -> [(Piece, Vec<&str>); 3] {
     let level = Seat::level(0.);
     let plot = |size: [f64; 2]| Site::new([0.; 2], size, None);
@@ -67,33 +70,6 @@ pub(crate) fn drawn_parts(kit: &Kit) -> [(Piece, Vec<&str>); 3] {
             names(&|m| m.gatehouse(&gate, kit, false, &level)),
         ),
     ]
-}
-
-/// A repeatable stream of fractions in 0..1.
-struct Dice(u64);
-
-impl Dice {
-    fn new(name: &str, at: DVec2) -> Self {
-        let seed = at.to_array().map(f64::to_bits);
-        let bytes = name
-            .bytes()
-            .chain(seed.into_iter().flat_map(u64::to_le_bytes));
-        Self(bytes.fold(0xcbf2_9ce4_8422_2325, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        }))
-    }
-
-    fn roll(&mut self) -> f32 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
-    }
-
-    fn within(&mut self, reach: f32) -> f32 {
-        (self.roll() * 2. - 1.) * reach
-    }
 }
 
 /// The heaped rubble of one piece: how high it lies over the ground, on a
@@ -190,7 +166,7 @@ impl Fallen {
     }
 
     /// Big pieces leave most of the chunks.
-    fn paint(&self, dice: &mut Dice) -> Paint {
+    fn paint(&self, dice: &mut Stream) -> Paint {
         let mut pick = dice.roll() * self.volume;
         let found = self.paints.iter().find(|(volume, _)| {
             pick -= volume;
@@ -227,7 +203,6 @@ fn free_places(
 pub(super) struct Lot<'a> {
     parts: &'a Parts,
     rubble: &'a BTreeMap<String, Rubble>,
-    /// Half the plot.
     half: Vec2,
     /// The height of the ground a chunk comes to rest on.
     ground: Box<dyn Fn(Vec2) -> f32 + 'a>,
@@ -470,13 +445,13 @@ impl Model {
         };
         for (part, name, pieces, rubble) in &fallen {
             if rubble.ragged > 0. && lot.parts.founded(name) {
-                let mut dice = Dice::new(name, site.center);
+                let mut dice = Stream::at(name, site.center);
                 self.section(*part, |m| m.stumps(lot, rubble, pieces, &mut dice));
             }
         }
         let mut heap = Heap::new(lot.reach());
         for (_, name, pieces, rubble) in fallen {
-            let mut dice = Dice::new(name, site.center);
+            let mut dice = Stream::at(name, site.center);
             self.section(Part::Rubble, |m| {
                 m.drop_part(lot, rubble, &pieces, &still, &mut heap, &mut dice);
             });
@@ -485,7 +460,7 @@ impl Model {
 
     /// The torn ends of a founded part, still bonded to whatever stands
     /// beside the plot: courses that reach less far in the higher they are.
-    fn stumps(&mut self, lot: &Lot, rubble: &Rubble, fallen: &[Drawn], dice: &mut Dice) {
+    fn stumps(&mut self, lot: &Lot, rubble: &Rubble, fallen: &[Drawn], dice: &mut Stream) {
         const COURSE: f32 = 0.36;
         const STONE: f32 = 0.58;
         let blocks: Vec<([Vec3; 2], Paint)> = (fallen.iter())
@@ -571,7 +546,7 @@ impl Model {
         pieces: &[Drawn],
         still: &[Standing],
         heap: &mut Heap,
-        dice: &mut Dice,
+        dice: &mut Stream,
     ) {
         let fallen = Fallen::of(pieces);
         if fallen.volume == 0. {
@@ -611,7 +586,7 @@ impl Model {
         // Under the loose pieces the heap is solid.
         let step = 3. * CELL;
         let core = (heap.reach * 2. / step).ceil().as_ivec2();
-        let mut settle = Dice::new("core", from.as_dvec2());
+        let mut settle = Stream::at("core", from.as_dvec2());
         for i in 0..core.x * core.y {
             let at =
                 (Vec2::new((i % core.x) as f32, (i / core.x) as f32) + 0.5) * step - heap.reach;
@@ -753,7 +728,7 @@ impl Model {
 
     /// The same, each with the heights it reaches between.
     fn standing_blocks(&self, ground: impl Fn(DVec2) -> f32) -> Vec<Standing> {
-        let head = BODY_CLEARANCE + crate::traffic::BODY.y;
+        let head = BODY_CLEARANCE + crate::basis::BODY.y;
         (self.pieces.iter())
             .map(|&(shape, _)| Self::extent(std::iter::once(shape)))
             .filter(|[lo, hi]| {
@@ -922,7 +897,7 @@ impl Site {
 
     /// What its own kit says of the material of a part. None for one that
     /// falls as nothing.
-    fn made_of(&self, part: &str) -> Option<&'static crate::barrier::Rubble> {
+    fn made_of(&self, part: &str) -> Option<&'static Rubble> {
         let rubble = match &self.barrier {
             Some(barrier) => &barrier.kit.kit().rubble,
             None if self.dressing().is_some() => &crate::kit::dressing::DRESSING.rubble,
@@ -1014,9 +989,9 @@ impl Site {
     pub(crate) fn costs<'p>(
         &self,
         parts: impl IntoIterator<Item = &'p str>,
-    ) -> Result<crate::barrier::Takes, String> {
+    ) -> Result<Takes, String> {
         self.held().ok_or("its kit names no parts to build")?;
-        let mut all = crate::barrier::Takes::default();
+        let mut all = Takes::default();
         for made in parts.into_iter().filter_map(|part| self.made_of(part)) {
             all.add(&made.costs)?;
         }
@@ -1257,7 +1232,7 @@ fn rubble(model: &Model) -> Vec<[DVec3; 2]> {
 #[test]
 fn every_part_of_a_prop_comes_to_lie_in_its_room_and_in_nothing_that_stands() {
     use crate::kit::dressing::{DRESSING, KitProp};
-    for name in DRESSING.props.keys() {
+    for name in DRESSING.names() {
         // Hardly any room, and all a prop may take.
         for room in [[0, 0, 0, 10], [50; 4]] {
             let prop = KitProp::find(name).with_room(room);

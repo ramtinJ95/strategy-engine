@@ -6,7 +6,7 @@ use super::{Facade, Panel, RoofFrame, THICKNESS, UP, body_roof};
 use crate::geometry::{Model, Paint, Shape, TIMBER, Vec3};
 use crate::kit::{BuildingKit, Plan, Wing};
 use crate::spatial::Bounds;
-use crate::{Bay, Construction, Part, Site};
+use crate::{Bay, Construction, Part, Side, Site};
 use glam::Vec3Swizzles;
 use std::f32::consts::PI;
 
@@ -378,11 +378,32 @@ impl Model {
     }
 }
 
+impl BuildingKit {
+    /// A building's plan by the kit's rules, and its wings by the roofs and
+    /// parts the building builds.
+    pub(crate) fn validate(&self, site: &Site, door: Side, c: Construction) -> Result<(), String> {
+        self.validate_plan(site, door, c)?;
+        if c.wings.is_empty() {
+            return Ok(());
+        }
+        let mut parcel = site.clone();
+        parcel.door = Some(door);
+        parcel.construction = Some(c);
+        if !wing_clears(&parcel, self) {
+            return Err("a wing's roof must stay under the body's eaves".into());
+        }
+        if !wing_room(&parcel, self) {
+            return Err("a wing may not stand on what the building builds outside its body".into());
+        }
+        Ok(())
+    }
+}
+
 /// Whether a fitted site's wings stay under the body's roof and clear of
 /// each other: no point of a wing's roof may reach the underside of the
 /// body's roof above it, and no two wing roofs may overlap in plan. All
 /// roofs come from the frames that `house` builds.
-pub(crate) fn wing_clears(site: &Site, kit: &BuildingKit) -> bool {
+fn wing_clears(site: &Site, kit: &BuildingKit) -> bool {
     let site = site.upright();
     let body = site.body();
     let (front, _) = body.jamb();
@@ -489,7 +510,7 @@ fn crossing(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Option<f32> {
 /// reserves outside its own walls: a wheel and its reach, a canopy, a
 /// landing. The body is built alone, as `house` builds it; its roof,
 /// which the wings stand under, is left to [`wing_clears`].
-pub(crate) fn wing_room(site: &Site, kit: &BuildingKit) -> bool {
+fn wing_room(site: &Site, kit: &BuildingKit) -> bool {
     let site = site.upright();
     let body = site.body();
     let mut m = Model::default();

@@ -4,7 +4,8 @@
 #[cfg(test)]
 mod assembly;
 mod curtain;
-pub(crate) mod finish;
+pub(crate) use crate::basis::finish;
+pub(crate) use crate::kit::parts::Placement;
 mod foundation;
 mod gatehouse;
 mod house;
@@ -22,20 +23,27 @@ use crate::{
 };
 pub(crate) use finish::Veil;
 pub(crate) use foundation::Foundation;
-pub(crate) use gatehouse::{PASSAGE_MARGIN, blocked_passage, leaf_sweep};
+#[cfg(test)]
+pub(crate) use gatehouse::drawn::check_drawn;
 use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
 pub(crate) use house::wall_facing;
-pub(crate) use house::{FLOOR, RoomWall, bays, building_parts, wing_clears, wing_room};
+pub(crate) use house::{FLOOR, RoomWall};
+#[cfg(test)]
+pub(crate) use house::{bays, building_parts};
 pub(crate) use probe::{Cast, Standing, contact_order};
 pub use probe::{Doorway, Hit};
 pub(crate) use rubble::Bulk;
-pub(crate) use rubble::drawn_parts;
+#[cfg(test)]
+use rubble::drawn_parts;
 use std::ops::Range;
 
 // sRGB pigments; fourth byte selects the surface pattern in settlement.wgsl.
-pub(crate) type Paint = [u8; 4];
+pub(crate) use crate::basis::Paint;
 const STONE: Paint = [154, 147, 132, finish::STONE];
 pub(crate) const TIMBER: Paint = [91, 56, 42, finish::TIMBER];
+const OAK: Paint = [151, 87, 47, finish::TIMBER];
+const IRON: Paint = [54, 46, 45, finish::PLAIN];
+const ASHLAR: Paint = [155, 140, 123, finish::STONE];
 pub(crate) const LANTERN_CAP: Paint = [236, 171, 48, finish::PLAIN];
 pub(crate) const GLASS: Paint = [75, 105, 117, finish::GLOW];
 pub(crate) const PANE_DEPTH: f32 = 0.04;
@@ -128,8 +136,7 @@ fn turned(frame: Frame, v: Vec3) -> Vec3 {
     ground(frame.turn(v.as_dvec3().xz()), v.y)
 }
 
-pub(crate) const BODY_CLEARANCE: f64 = house::FLOOR as f64 + 0.04;
-pub(crate) const MAX_BODY_HEIGHT: f64 = 3.;
+pub(crate) use crate::basis::{BODY_CLEARANCE, MAX_BODY_HEIGHT};
 
 /// Clearance relative to the local terrain. Allow 4 cm above the raised
 /// floor for the rug. Both the probe and the moving body use this height.
@@ -184,19 +191,34 @@ pub(crate) struct Rotor {
     pub race: Option<crate::kit::Race>,
 }
 
-/// One placement of a shared kit part (assets/parts.json). Its pieces
-/// are the part expanded in this frame, so picking, probes, shelter and
-/// support read the same record that the renderer instances.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Placement {
-    pub part: PartId,
-    pub center: Vec3,
-    /// Unit axes. Recipe anchors scale with `half` along each.
-    pub units: [Vec3; 3],
-    pub half: Vec3,
-    /// Paints for the recipe's placed and wall slots.
-    pub slots: [Paint; 2],
-    pub pieces: Range<usize>,
+impl Rotor {
+    /// Plan position of the rotor's lowest point, where it meets water.
+    pub(crate) fn bottom(&self) -> glam::DVec2 {
+        glam::DVec2::new(self.hub.x.into(), self.hub.z.into())
+    }
+
+    /// Turning rate in rad/s from the water at the rotor's lowest point:
+    /// the rim runs at a fixed fraction of the current across the wheel,
+    /// in proportion to the paddles' immersion up to full dip. Positive
+    /// turns right-handed about the axle. A query with no data at the
+    /// paddles (outside a region's lattice) is no water.
+    pub(crate) fn rate(&self, water: impl Fn(glam::DVec2) -> Option<crate::Water>) -> f32 {
+        let bottom = self.hub - glam::Vec3::Y * self.radius;
+        let Some(water) = water(self.bottom()) else {
+            return 0.;
+        };
+        let Some(surface) = water.surface_elevation else {
+            return 0.;
+        };
+        let immersion = (surface as f32 - bottom.y).clamp(0., self.dip) / self.dip;
+        // At the bottom the rim moves along UP x axle for a positive rate.
+        let across = glam::Vec3::Y.cross(self.axle);
+        let current = water
+            .current
+            .as_vec2()
+            .dot(glam::Vec2::new(across.x, across.z));
+        self.rim_ratio * current * immersion / self.radius
+    }
 }
 
 pub(crate) fn in_units(units: [Vec3; 3], v: Vec3) -> Vec3 {
@@ -665,7 +687,14 @@ impl Model {
     ) -> bool {
         if let Some(c) = carried {
             let part = crate::kit::parts::parts().id(&c.part);
-            self.place(kit, part, frame, c.paints.each_ref().map(|p| p.paint()));
+            self.place(
+                kit,
+                part,
+                frame,
+                c.paints.each_ref().map(|p| {
+                    (p.paint(crate::finish_code)).expect("finish checked when the kit loads")
+                }),
+            );
         }
         carried.is_some()
     }
@@ -736,6 +765,13 @@ impl Model {
             },
             paint,
         ));
+    }
+
+    // All braces lie in a vertical plane; the normal is a parcel axis.
+    fn brace(&mut self, a: Vec3, b: Vec3, n: Vec3, thickness: f32, paint: Paint) {
+        let half = (b - a) * 0.5;
+        let edge = n * (thickness * 0.5);
+        self.oriented_block(a + half, half, edge, half.normalize().cross(edge), paint);
     }
 
     fn basin(&mut self, site: &Site) {

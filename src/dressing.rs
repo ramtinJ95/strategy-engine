@@ -18,14 +18,14 @@
 //! Commons (a well) stand on open ground at street junctions, one per
 //! junction, by a second rule that reads only the streets, the sites
 //! and the water of the region holding the junction. See [`commons`].
+use crate::basis::{PATH_RADIUS, ROAD_RADIUS, SETBACK, segment_project};
 use crate::geometry::Model;
 use crate::kit::dressing::{DRESSING, KitProp};
 use crate::kit::vehicles::VEHICLES;
 use crate::routes::Ribbon;
-use crate::routes::{PATH_RADIUS, ROAD_RADIUS, SETBACK};
 use crate::spatial::{Bounds, Rect};
 use crate::support::WALL;
-use crate::{Archetype, PlacedSite, Road, Side, Site, generate::Stream};
+use crate::{Archetype, PlacedSite, Road, Side, Site, basis::Stream};
 use glam::{DVec2, Vec3Swizzles};
 use std::{borrow::Cow, collections::BTreeMap};
 
@@ -102,14 +102,12 @@ pub(crate) fn validate(id: &str, broken: &[String]) -> Result<(), String> {
     let kind = match host(id) {
         // The second of its kind in a yard has a number.
         Some(_) => name.split('-').next(),
-        None => (DRESSING.props.keys())
-            .find(|kind| {
-                name.strip_prefix(&***kind)
-                    .is_some_and(|at| at.starts_with('_'))
-            })
-            .map(String::as_str),
+        None => (DRESSING.names()).find(|kind| {
+            name.strip_prefix(kind)
+                .is_some_and(|at| at.starts_with('_'))
+        }),
     };
-    let kind = kind.filter(|kind| DRESSING.props.contains_key(*kind));
+    let kind = kind.filter(|kind| DRESSING.prop(kind).is_some());
     let prop = KitProp::find(kind.ok_or_else(|| unknown(id))?);
     let site = plan(prop, DVec2::ZERO, 0., broken.to_vec());
     site.validate_damage().map_err(|e| format!("{id}: {e}"))
@@ -234,22 +232,11 @@ impl<'a> Clearance<'a> {
     /// its ends by the vehicle's ground reach: a trip may join the road at
     /// any vertex, with the vehicle hitched straight behind its puller.
     pub(crate) fn road(&mut self, road: &'a Road) {
-        let (radius, kind) = match *road {
-            Road::Native {
-                native_width,
-                cart,
-                earthwork,
-                ref deck,
-                ..
-            } => (
-                // A bed's whole level formation and a deck's kerbs are kept
-                // clear, not just the paint.
-                earthwork
-                    .map_or(native_width * 0.5, |bed| bed.level(native_width))
-                    .max(deck.as_ref().map_or(0., |d| d.half(native_width))),
-                if cart { Ribbon::Cart } else { Ribbon::Native },
-            ),
-            _ => (road.radius(), Ribbon::Graded),
+        let radius = road.clearance();
+        let kind = match *road {
+            Road::Native { cart: true, .. } => Ribbon::Cart,
+            Road::Native { .. } => Ribbon::Native,
+            _ => Ribbon::Graded,
         };
         let line: &[DVec2] = road;
         let vehicle = VEHICLES.on(kind).filter(|_| line.len() > 1);
@@ -283,7 +270,7 @@ impl<'a> Clearance<'a> {
     pub(crate) fn decks(&mut self, field: &crate::terrain::Field, legs: &[([DVec2; 2], f64)]) {
         for deck in field.decks.iter() {
             if let Some(name) = &deck.kit().lamp {
-                let inset = f64::from(DRESSING.props[name].size[0]);
+                let inset = f64::from(DRESSING[name.as_str()].size[0]);
                 self.lamps
                     .extend(deck.corners(inset, field, legs).map(|foot| (foot, &**name)));
             }
@@ -358,11 +345,7 @@ impl<'a> Clearance<'a> {
     pub(crate) fn carries(&self, [a, b]: [DVec2; 2], half: f64) -> bool {
         self.ribbons.iter().any(|(line, radius)| {
             line.windows(2).any(|p| {
-                let along = p[1] - p[0];
-                let off = |at: DVec2| {
-                    let t = (at - p[0]).dot(along) / along.length_squared();
-                    at.distance(p[0] + along * t.clamp(0., 1.))
-                };
+                let off = |at: DVec2| at.distance(segment_project(at, p[0], p[1]));
                 off(a).max(off(b)) + half <= radius + MARGIN
             })
         })
@@ -373,7 +356,7 @@ impl<'a> Clearance<'a> {
     /// on. The region of the place holds the prop.
     pub(crate) fn public(&self) -> impl Iterator<Item = (DVec2, Bounds)> {
         let across = |name: &str| {
-            let [w, _, d] = DRESSING.props[name].size.map(f64::from);
+            let [w, _, d] = DRESSING[name].size.map(f64::from);
             w.hypot(d)
         };
         let commons = DRESSING.commons.iter().map(|name| across(name));
@@ -441,7 +424,7 @@ fn low_parts(site: &PlacedSite, floor: f32, proud: f64) -> Vec<(Bounds, [f64; 2]
     let tall = groups(site)
         .iter()
         .flatten()
-        .map(|name| DRESSING.props[name].top());
+        .map(|name| DRESSING[name].top());
     let top = floor + tall.fold(0., f64::max);
     // A yard is laid out once, for the whole building: what breaks later
     // moves nothing beside it.
@@ -528,7 +511,7 @@ pub(crate) fn yard(
                     1 => format!("{id}/{name}"),
                     n => format!("{id}/{name}-{n}"),
                 };
-                (id, &DRESSING.props[name], KitProp::find(name))
+                (id, &DRESSING[name], KitProp::find(name))
             })
             .collect();
         let width = items
@@ -640,7 +623,7 @@ pub(crate) fn yard(
 
 /// The square region of streamed terrain holding a point.
 pub(crate) fn region(at: DVec2) -> Bounds {
-    let side = f64::from(crate::regions::SIDE);
+    let side = f64::from(crate::basis::REGION_SIDE);
     let min = (at / side).floor() * side;
     Bounds {
         min,
@@ -697,7 +680,7 @@ pub(crate) fn commons(
         let Some(name) = names.get(roll.pick(names.len() as u32) as usize) else {
             return;
         };
-        let item = &DRESSING.props[name];
+        let item = &DRESSING[name];
         let half = DVec2::new(f64::from(item.size[0]), f64::from(item.size[2])) * 0.5;
         let room = region(at).expanded(-SEAM);
         let first = roll.pick(8);
@@ -801,7 +784,7 @@ pub(crate) fn resident(scene: &crate::Snapshot) -> Vec<Placed> {
 
 /// The ground a building's yard stands on; none for one on a span deck.
 fn floor(world: &crate::World, site: &PlacedSite) -> Option<f32> {
-    (site.owner() == crate::terrain::GROUND).then(|| {
+    (site.owner() == crate::basis::GROUND).then(|| {
         let floor = site
             .support
             .as_ref()
@@ -834,7 +817,6 @@ fn seed(id: &str, site: &Site) -> u32 {
 mod tests {
     use super::*;
 
-    // Footprint of a placed prop on the ground.
     fn footprint((_, p): &Placed) -> Bounds {
         p.padded(0.).bounds()
     }
@@ -845,10 +827,7 @@ mod tests {
             return 0.;
         }
         let to_rect = |p: DVec2| (p.clamp(rect.min, rect.max) - p).length();
-        let to_segment = |p: DVec2| {
-            let t = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0., 1.);
-            (a + (b - a) * t - p).length()
-        };
+        let to_segment = |p: DVec2| segment_project(p, a, b).distance(p);
         let corners = [
             rect.min,
             rect.max,

@@ -3,18 +3,15 @@
 //! one kit from another, so an entry added to its asset file stands here.
 use crate::{
     Bench, Command, DeckPlan, Hydrology, Incline, Masonry, Recipe, Relief, Session, Side, Site,
-    Step, barrier, kit, spatial::Bounds, terrain::CART_GRADE,
+    Step,
+    barrier::{self, KitName, Top},
+    kit,
+    spatial::Bounds,
+    terrain::CART_GRADE,
 };
 use glam::{DVec2, IVec2};
 
-/// One entry as a registry offers it, before it has a place.
-#[derive(Clone)]
-pub(crate) struct Variant {
-    /// What a player calls it.
-    pub name: String,
-    /// What its kit states, as a label and a value.
-    pub facts: Vec<(&'static str, String)>,
-}
+pub(crate) use crate::basis::Variant;
 
 /// An entry built on the ground: a site or road of this id.
 #[derive(Clone, Debug)]
@@ -224,7 +221,7 @@ fn buildings() -> Result<Vec<Standing>, String> {
 }
 
 fn barriers() -> Result<Vec<Standing>, String> {
-    let variants = barrier::variants();
+    let variants = barrier_variants();
     Ok((variants.into_iter())
         .map(|(kit, top, variant)| {
             let sample = kit.sample();
@@ -254,6 +251,60 @@ fn barriers() -> Result<Vec<Standing>, String> {
             }
         })
         .collect())
+}
+
+/// Every kit under every top its tower takes, and what the kit states.
+fn barrier_variants() -> Vec<(KitName, Top, Variant)> {
+    let named = barrier::kit_names().map(|name| KitName::named(name).expect("a listed kit"));
+    let each = named.flat_map(|kit| Top::ALL.map(|top| (kit, top)));
+    each.map(|(name, top)| {
+        let kit = name.kit();
+        let word = format!("{top:?}").to_lowercase();
+        let [shortest, longest] = kit.panel.length;
+        let slopes = match kit.seating {
+            None => "level ground only".to_owned(),
+            Some(barrier::Seating::Steps { fall }) => format!("in steps · {fall} m under a piece"),
+            Some(barrier::Seating::Follows { slope, fall, .. }) => {
+                format!("up to {:.0}% · {fall} m under a tower", slope * 100.)
+            }
+        };
+        let mut facts = vec![("Slopes", slopes)];
+        if let Some(barrier::Seating::Follows { bow, .. }) = kit.seating {
+            facts.push(("Bumps", format!("{bow} m off an even slope")));
+        }
+        let gate = match kit.seating {
+            None => String::new(),
+            Some(_) => format!(" · {} m of fall", kit.opening.rise),
+        };
+        facts.extend([
+            (
+                "Panels",
+                format!(
+                    "{shortest}–{longest} m long · {:.1} m thick",
+                    kit.panel.thickness
+                ),
+            ),
+            (
+                "Tower",
+                format!("{0:.1} × {0:.1} m · {word}", kit.tower.size),
+            ),
+            (
+                "Gate",
+                format!(
+                    "{:.1} m wide · {:.1} m deep{gate}",
+                    kit.opening.width, kit.opening.depth
+                ),
+            ),
+        ]);
+        let mut label = name.name().to_owned();
+        label[..1].make_ascii_uppercase();
+        let variant = Variant {
+            name: format!("{label}, {word} tower"),
+            facts,
+        };
+        (name, top, variant)
+    })
+    .collect()
 }
 
 /// Low river lands to try in turn, as peak and age: banks too steep for one

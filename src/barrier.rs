@@ -1,12 +1,18 @@
 //! Defensive lines as data. A kit in `assets/barriers.json` names its
 //! palette, the plot of each piece and the courses of a straight section;
 //! a site carries one barrier piece of one kit.
-use crate::{geometry::Paint, support::Parts};
+use crate::{
+    basis::{Paint, Pigment},
+    support::Parts,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, ops::Range, sync::LazyLock};
 
 pub(crate) mod seat;
+
+pub use crate::kit::rubble::Takes;
+pub(crate) use crate::kit::rubble::{Rubble, check_rubble};
 
 /// The kit a line uses when its command names none.
 pub(crate) const DEFAULT_KIT: &str = "stone";
@@ -25,25 +31,20 @@ pub(crate) fn is_default_kit(kit: &str) -> bool {
 
 /// A loaded kit, stored by its place in the kit file and written by name,
 /// so every site keeps the size it had before kits were data.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(into = "String", try_from = "String")]
 pub struct KitName(u8);
 
+crate::basis::catalog!(
+    KitName: (String, Kit),
+    kits(),
+    name = |kit| kit.0.as_str(),
+    |name| format!("unknown barrier kit {name:?}")
+);
+
 impl KitName {
-    pub(crate) fn named(name: &str) -> Result<Self, String> {
-        let kits = kits()?;
-        let index = kits
-            .iter()
-            .position(|(n, _)| n == name)
-            .ok_or_else(|| format!("unknown barrier kit {name:?}"))?;
-        Ok(Self(index as u8))
-    }
-
-    pub fn name(self) -> &'static str {
-        &kits().expect("a named kit was loaded")[usize::from(self.0)].0
-    }
-
     pub(crate) fn kit(self) -> &'static Kit {
-        &kits().expect("a named kit was loaded")[usize::from(self.0)].1
+        &self.entry().1
     }
 }
 
@@ -56,19 +57,6 @@ impl KitName {
 impl Default for KitName {
     fn default() -> Self {
         Self::named(DEFAULT_KIT).expect("assets/barriers.json holds the default kit")
-    }
-}
-
-impl Serialize for KitName {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(self.name())
-    }
-}
-
-impl<'de> Deserialize<'de> for KitName {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let name = String::deserialize(d)?;
-        Self::named(&name).map_err(serde::de::Error::custom)
     }
 }
 
@@ -137,76 +125,6 @@ pub(crate) struct Kit {
     /// keeps to graded ground.
     #[serde(default)]
     pub seating: Option<Seating>,
-}
-
-/// What a fallen part leaves on the ground, in metres. Its volume heaps up
-/// over the piece's plot, against whatever still stands there, and a few
-/// chunks roll up to `spread` metres off it.
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Rubble {
-    /// How much harm a part of this takes before it breaks, on the scale of
-    /// the force of a strike.
-    pub takes: std::num::NonZeroU32,
-    /// Length, height and depth of a common chunk.
-    pub chunk: [f32; 3],
-    /// The share of the fallen volume that lies there.
-    pub bulk: f32,
-    /// The most chunks one part leaves.
-    pub most: u16,
-    /// How high they pile up on the plot itself.
-    pub height: f32,
-    /// The width across the middle of the plot that stays open to a road:
-    /// low scree at its edges and nothing on the track bodies take. Zero
-    /// leaves no way across.
-    pub way: f32,
-    pub spread: f32,
-    /// How far in the torn ends of a founded part reach, where it was bonded
-    /// to its neighbours. Zero breaks clean.
-    #[serde(default)]
-    pub ragged: f32,
-    /// What it takes to put up a part that falls as this, each good that it
-    /// is made of. With no goods it takes only the work.
-    pub costs: Takes,
-}
-
-/// The goods and the ticks of one person's work that something takes to stand.
-#[derive(Clone, Debug, Default, Deserialize, JsonSchema, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Takes {
-    pub goods: Vec<crate::traffic::Amount>,
-    pub ticks: u32,
-}
-
-crate::state::state!(plain Takes);
-
-impl Takes {
-    pub(crate) fn add(&mut self, other: &Self) -> Result<(), String> {
-        const MUCH: &str = "that is too much work for one order";
-        for more in &other.goods {
-            match self.goods.iter_mut().find(|a| a.good == more.good) {
-                Some(a) => a.units = a.units.checked_add(more.units).ok_or(MUCH)?,
-                None => self.goods.push(more.clone()),
-            }
-        }
-        self.ticks = self.ticks.checked_add(other.ticks).ok_or(MUCH)?;
-        Ok(())
-    }
-
-    /// Whether these are goods there are, and some work.
-    pub(crate) fn check(&self) -> Result<(), String> {
-        let mut seen = std::collections::BTreeSet::new();
-        for a in &self.goods {
-            crate::roles::good(&a.good)?;
-            if a.units == 0 || !seen.insert(&a.good) {
-                return Err(format!("name {} once, with some units", a.good));
-            }
-        }
-        if self.ticks == 0 {
-            return Err("work takes at least one tick".into());
-        }
-        Ok(())
-    }
 }
 
 /// The courses of a straight section, in order, with the part each run of
@@ -291,7 +209,7 @@ pub enum Top {
 
 #[cfg(feature = "viewer")]
 impl Top {
-    const ALL: [Self; 2] = [Self::Roofed, Self::Crenellated];
+    pub(crate) const ALL: [Self; 2] = [Self::Roofed, Self::Crenellated];
 }
 
 /// The shortest line that shows every piece of a kit: a longest panel, the
@@ -319,61 +237,6 @@ impl KitName {
             across: kit.tower.size.max(kit.opening.depth),
         }
     }
-}
-
-/// Every kit under every top its tower takes, and what the kit states.
-#[cfg(feature = "viewer")]
-pub(crate) fn variants() -> Vec<(KitName, Top, crate::showcase::Variant)> {
-    let named = kit_names().map(|name| KitName::named(name).expect("a listed kit"));
-    let each = named.flat_map(|kit| Top::ALL.map(|top| (kit, top)));
-    each.map(|(name, top)| {
-        let kit = name.kit();
-        let word = format!("{top:?}").to_lowercase();
-        let [shortest, longest] = kit.panel.length;
-        let slopes = match kit.seating {
-            None => "level ground only".to_owned(),
-            Some(Seating::Steps { fall }) => format!("in steps · {fall} m under a piece"),
-            Some(Seating::Follows { slope, fall, .. }) => {
-                format!("up to {:.0}% · {fall} m under a tower", slope * 100.)
-            }
-        };
-        let mut facts = vec![("Slopes", slopes)];
-        if let Some(Seating::Follows { bow, .. }) = kit.seating {
-            facts.push(("Bumps", format!("{bow} m off an even slope")));
-        }
-        let gate = match kit.seating {
-            None => String::new(),
-            Some(_) => format!(" · {} m of fall", kit.opening.rise),
-        };
-        facts.extend([
-            (
-                "Panels",
-                format!(
-                    "{shortest}–{longest} m long · {:.1} m thick",
-                    kit.panel.thickness
-                ),
-            ),
-            (
-                "Tower",
-                format!("{0:.1} × {0:.1} m · {word}", kit.tower.size),
-            ),
-            (
-                "Gate",
-                format!(
-                    "{:.1} m wide · {:.1} m deep{gate}",
-                    kit.opening.width, kit.opening.depth
-                ),
-            ),
-        ]);
-        let mut label = name.name().to_owned();
-        label[..1].make_ascii_uppercase();
-        let variant = crate::showcase::Variant {
-            name: format!("{label}, {word} tower"),
-            facts,
-        };
-        (name, top, variant)
-    })
-    .collect()
 }
 
 impl Barrier {
@@ -470,22 +333,6 @@ struct Palette {
     leaf_shade: Pigment,
 }
 
-/// A colour and the finish it is painted on, by name.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct Pigment(u8, u8, u8, String);
-
-impl Pigment {
-    pub(crate) fn check(&self) -> Result<(), String> {
-        crate::finish_code(&self.3).map(|_| ())
-    }
-
-    /// Only once checked.
-    pub(crate) fn paint(&self) -> Paint {
-        let finish = crate::finish_code(&self.3).expect("finish checked when the kit loads");
-        [self.0, self.1, self.2, finish]
-    }
-}
-
 /// Section layers in local metres, drawn in order along the panel.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -537,25 +384,6 @@ pub(crate) enum Width {
     Share(f32),
 }
 
-/// Check that every part falls as rubble the kit describes.
-pub(crate) fn check_rubble(parts: &Parts, rubble: &BTreeMap<String, Rubble>) -> Result<(), String> {
-    let unknown = |n: &&str| parts.falls(n).is_some_and(|r| !rubble.contains_key(r));
-    if let Some(name) = parts.names().find(unknown) {
-        return Err(format!("part {name} falls as unknown rubble"));
-    }
-    for (name, r) in rubble {
-        let sizes = r.chunk.iter().all(|m| (0.05..=2.).contains(m));
-        let room = [r.bulk, r.height, r.way, r.spread, r.ragged]
-            .iter()
-            .all(|m| (0. ..=10.).contains(m));
-        if !sizes || !room || r.most > 160 {
-            return Err(format!("rubble {name} is out of range"));
-        }
-        (r.costs.check()).map_err(|e| format!("rubble {name}: {e}"))?;
-    }
-    Ok(())
-}
-
 impl Kit {
     /// The parts of one of its pieces, with what holds each up.
     pub(crate) fn parts(&self, piece: Piece) -> &Parts {
@@ -578,7 +406,7 @@ impl Kit {
             Role::Leaf => &p.leaf,
             Role::LeafShade => &p.leaf_shade,
         };
-        pigment.paint()
+        (pigment.paint(crate::finish_code)).expect("finish checked when the kit loads")
     }
 
     fn check(&self) -> Result<(), String> {
@@ -593,7 +421,7 @@ impl Kit {
             &p.leaf,
             &p.leaf_shade,
         ] {
-            pigment.check()?;
+            pigment.paint(crate::finish_code)?;
         }
         let [short, long] = self.panel.length;
         // Every span from the shortest panel up must split into panels in
@@ -623,7 +451,7 @@ impl Kit {
             ));
         }
         // Joints along a line stay on the grid when halves of these are added.
-        let grid = 2. * crate::wall::JOINT;
+        let grid = 2. * crate::basis::JOINT;
         if [self.tower.size, width]
             .into_iter()
             .any(|metres| (metres / grid).fract() != 0.)
@@ -674,26 +502,8 @@ impl Kit {
             }
             _ => {}
         }
-        for (piece, draws) in crate::geometry::drawn_parts(self) {
-            let parts = self.parts(piece);
-            parts.check(&draws).map_err(|e| format!("{piece:?}: {e}"))?;
-            check_rubble(parts, &self.rubble).map_err(|e| format!("{piece:?}: {e}"))?;
-        }
-        if let Some(part) = crate::geometry::blocked_passage(self) {
-            return Err(format!(
-                "the open opening's {part:?} stands within {} m of the {} m wide, {:.2} m high passage a road needs",
-                crate::geometry::PASSAGE_MARGIN,
-                2. * crate::routes::ROAD_RADIUS,
-                crate::geometry::BODY_CLEARANCE + crate::traffic::BODY.y
-            ));
-        }
-        // The reserved depth holds the leaves the geometry swings open.
-        let sweep = f64::from(crate::geometry::leaf_sweep(self));
-        if sweep > depth * 0.5 {
-            return Err(format!(
-                "open leaves reach {sweep:.2} m along the road but the opening reserves only {} m each side of the line",
-                depth * 0.5
-            ));
+        for piece in [Piece::Panel, Piece::Tower, Piece::Opening] {
+            check_rubble(self.parts(piece), &self.rubble).map_err(|e| format!("{piece:?}: {e}"))?;
         }
         Ok(())
     }

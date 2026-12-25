@@ -174,13 +174,19 @@ impl Heals {
 #[schemars(with = "String")]
 pub struct Kind(u8);
 
+crate::basis::catalog!(
+    Kind: Entry,
+    Ok(&VILLAGERS.kinds[..]),
+    name = |kind| kind.name.as_str(),
+    |name| {
+        let known: Vec<_> = Kind::all().map(Kind::name).collect();
+        format!("there is no kind {name}, only {}", known.join(", "))
+    }
+);
+
 impl Kind {
     pub(crate) fn all() -> impl Iterator<Item = Self> {
         (0..VILLAGERS.kinds.len() as u8).map(Self)
-    }
-
-    fn entry(self) -> &'static Entry {
-        &VILLAGERS.kinds[usize::from(self.0)]
     }
 
     pub(crate) fn is_first(&self) -> bool {
@@ -189,10 +195,6 @@ impl Kind {
 
     pub(crate) fn index(self) -> usize {
         self.0.into()
-    }
-
-    pub fn name(self) -> &'static str {
-        &self.entry().name
     }
 
     /// What so many of them are called.
@@ -291,24 +293,7 @@ impl FromStr for Kind {
     type Err = String;
 
     fn from_str(name: &str) -> Result<Self, String> {
-        Self::all().find(|k| k.name() == name).ok_or_else(|| {
-            let known: Vec<_> = Self::all().map(Self::name).collect();
-            format!("there is no kind {name}, only {}", known.join(", "))
-        })
-    }
-}
-
-impl TryFrom<String> for Kind {
-    type Error = String;
-
-    fn try_from(name: String) -> Result<Self, String> {
-        name.parse()
-    }
-}
-
-impl From<Kind> for String {
-    fn from(kind: Kind) -> Self {
-        kind.name().into()
+        Self::named(name)
     }
 }
 
@@ -346,7 +331,7 @@ impl Gait {
         // On anything steeper the ground meets a corner of the body, however
         // the slope lies.
         let rise = self.slope * self.wide * std::f64::consts::FRAC_1_SQRT_2;
-        if !(0. ..crate::geometry::BODY_CLEARANCE).contains(&rise) {
+        if !(0. ..crate::basis::BODY_CLEARANCE).contains(&rise) {
             return Err("nobody can stand on ground that steep".into());
         }
         (self.steps >= 1. && self.open.is_none_or(|price| price > 0.))
@@ -473,7 +458,7 @@ impl VillagerKit {
         let Gaits { crew, laden } = &kit.gaits;
         crew.check().and(laden.check())?;
         // Every leg is swept with one of these two bodies.
-        if [crew.wide, laden.wide] != [crate::traffic::WIDTH, crate::traffic::LOADED_WIDTH] {
+        if [crew.wide, laden.wide] != [crate::basis::WIDTH, crate::basis::LOADED_WIDTH] {
             return Err("a crew is as wide on open ground as on a road".into());
         }
         let holds = kit.holds.iter().map(|(name, parts)| (name.as_str(), parts));

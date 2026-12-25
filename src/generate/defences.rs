@@ -15,27 +15,6 @@ struct Line {
     openings: Vec<IVec2>,
 }
 
-impl Line {
-    fn arms(&self) -> [IVec2; 2] {
-        [
-            self.points[0] - self.points[1],
-            self.points[2] - self.points[1],
-        ]
-    }
-
-    // Pull one arm's end a metre towards the tower.
-    fn shorter(&self, end: usize) -> Self {
-        let mut points = self.points;
-        let arm = points[end] - points[1];
-        points[end] -= arm.signum();
-        Self {
-            id: self.id.clone(),
-            points,
-            openings: self.openings.clone(),
-        }
-    }
-}
-
 /// A straight line with one gate becomes two lines whose towers stand
 /// either side of it, one shortest panel clear. The line whose tower was
 /// already on that side keeps the id and the gate. Any other line, or a
@@ -115,10 +94,10 @@ fn fit(world: &mut World, wall: &RecipeWall, given: Line, street: Street, near: 
         if lay(world, wall, &line, street) {
             return Ok(());
         }
-        if line.arms()[end / 2].abs().max_element() <= shortest.max(4) {
-            return Err(line);
+        match super::pulled(line.points, end, shortest.max(4)) {
+            Some(points) => line.points = points,
+            None => return Err(line),
         }
-        line = line.shorter(end);
     };
     let Err(short) = shrink(given.clone(), 2) else {
         return true;

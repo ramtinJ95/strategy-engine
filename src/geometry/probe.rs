@@ -341,7 +341,7 @@ impl Cast {
         mut emit: impl FnMut(f64, Hit, [i32; 2]),
     ) {
         let terrain = grid.hit(self);
-        let land = |_| terrain.map(|(t, part, _)| (t, part, crate::terrain::GROUND));
+        let land = |_| terrain.map(|(t, part, _)| (t, part, crate::basis::GROUND));
         // A tile rank only breaks ties between pieces of the same terrain.
         let rank = terrain.map_or([0; 2], |(_, _, tile)| tile);
         Self::contacts([self], land, sites, |_, (t, id, part, _)| {
@@ -493,7 +493,7 @@ impl World {
         let outward = DVec3::new(n.x, 0., n.y);
         let center = DVec3::new(door.x, y, door.y);
         (
-            center + outward * crate::routes::DOOR_LANDING,
+            center + outward * crate::basis::DOOR_LANDING,
             center - outward * 0.5,
         )
     }
