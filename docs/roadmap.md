@@ -5,16 +5,16 @@ We start building [*A siege on the river*](design.md) when **one siege day runs 
 
 The valley can already be read, shaped, lit, rained on, breached, saved and given one scripted delivery rule (see [Built](#built-the-valley-so-far)). Its 24 people live in nine houses, some of them work, and everybody is somewhere to be seen and sent. One script already runs a siege day there: the houses eat bread, a scout's news calls people to the gate, raiders break in and fight them, and the wall is repaired. Milestone A finishes those mechanisms. Work that only improves the picture waits until the day runs (see [Finish](#finish-after-the-first-siege-day)).
 
-| Part | Status | Goal |
-| --- | --- | --- |
-| **Built. The valley so far** | **11 done** | A streamed, editable river town that reads with roofs on, by day, by lamplight and in rain, and breaks by its supports |
-| **A1. People with day jobs** | **4 of 4 done** | Persons with a home and a workplace, whose absence stops work and whose needs use up goods |
-| **A2. Work that changes the valley** | **2 of 2 done** | Roles and goods as data; building and repair that take goods and labour |
-| **A3. Bodies off the road** | **4 of 4 done** | Any kind of actor on open ground, able to harm actors and parts, ordered as a group |
-| **A4. Knowing** | **2 of 2 done** | Sight through the real world, and sightings that carry the tick they were seen and the tick they were reported |
-| **A5. Rules in Luau, and saves that survive them** | **4 of 4 done** | Events, queries and commands for scripts; saves that load after a rule changes |
-| **Finish. After the first siege day** | **Deferred** | Painted atlases, HDR, falls and foam, a gorge, planting tools, rain sound |
-| **B. Scale, caves & shipping hardening** | **Deferred** | Generated caves, 16k-inhabitant scale gates, crash-safe regrowth/migration saves, hardware VRAM certification |
+| Part | Goal |
+| --- | --- |
+| **Built. The valley so far** | A streamed, editable river town that reads with roofs on, by day, by lamplight and in rain, and breaks by its supports |
+| **A1. People with day jobs** | Persons with a home and a workplace, whose absence stops work and whose needs use up goods |
+| **A2. Work that changes the valley** | Roles and goods as data; building and repair that take goods and labour |
+| **A3. Bodies off the road** | Any kind of actor on open ground, able to harm actors and parts, ordered as a group |
+| **A4. Knowing** | Sight through the real world, and sightings that carry the tick they were seen and the tick they were reported |
+| **A5. Rules in Luau, and saves that survive them** | Events, queries and commands for scripts; saves that load after a rule changes |
+| **Finish. After the first siege day (deferred)** | Painted atlases, HDR, falls and foam, a gorge, planting tools, rain sound |
+| **B. Scale, caves & shipping hardening (deferred)** | Generated caves, 16k-inhabitant scale gates, crash-safe regrowth/migration saves, hardware VRAM certification |
 
 **Build order:**
 1. **Persons first** (first A1 item), with the typed API for rules (A5) beside them. Every later item reads or commands a person, and every later mechanism arrives with its events, queries and commands for scripts.
