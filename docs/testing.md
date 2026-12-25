@@ -254,6 +254,8 @@ The last line only confirms that the headless build still compiles; nothing else
 
 When a PR changes rendering, lighting, or viewer controls, also run the relevant targeted ignored capture test (e.g. `cargo test --locked --test agents -- --ignored --test-threads=1 <filter>`) and inspect the capture. Run `--no-default-features` tests, release geometry sweeps, or full region/readiness stress passes only when changing those specific subsystems.
 
+A test waits for a tick or an event of the engine, never for real time, and steps the simulation as fast as the machine allows. Real time is right only where it is the subject of the test, with a bound that holds on fast and slow machines.
+
 ## Run a session
 
 Run `"$bin" --schema` for the [resident commands](../src/lib.rs).
