@@ -551,6 +551,11 @@ impl Walk {
         true
     }
 
+    /// Whether they are at the end of the stretch they were given.
+    fn at_end(&self) -> bool {
+        self.phase == Phase::Walks && self.aside.is_none() && self.elapsed == self.until
+    }
+
     /// Whether they go back to where there is room.
     fn backs(&self) -> bool {
         self.until < self.elapsed
@@ -1528,21 +1533,30 @@ impl Traffic {
         let mut looks: Vec<(u64, usize)> = Vec::new();
         let mut blocked = Vec::new();
         for (id, a) in self.agents.iter_mut().enumerate() {
-            let Some(walk) = &mut a.walk else { continue };
+            let Some(walk) = &mut a.walk else {
+                // A crew that may go on and does not, every so often.
+                let may = |lane: usize| !self.lanes[lane].waits() && !self.lanes[lane].held;
+                if matches!(a.state, State::Queued | State::Waiting)
+                    && a.wait_ticks > 0
+                    && a.wait_ticks.is_multiple_of(PATIENCE.into())
+                    && a.lane.is_some_and(may)
+                {
+                    blocked.push((0, id));
+                }
+                continue;
+            };
             if walk.phase == Phase::Pending && walk.barred {
                 continue;
             }
             if walk.phase == Phase::Pending && a.state == State::Idle {
                 (walk.phase, any) = (Phase::Waits, true);
             }
-            let at_end =
-                walk.phase == Phase::Walks && walk.aside.is_none() && walk.elapsed == walk.until;
             if walk.stuck > PATIENCE {
                 blocked.push((walk.asked, id));
-            } else if at_end && walk.elapsed == 0 && walk.former.is_some() {
+            } else if walk.at_end() && walk.elapsed == 0 && walk.former.is_some() {
                 // Back where they turned off: the room is further on.
                 blocked.push((walk.asked, id));
-            } else if walk.phase == Phase::Waits || at_end {
+            } else if walk.phase == Phase::Waits || walk.at_end() {
                 looks.push((walk.asked, id));
             }
         }
@@ -1575,7 +1589,10 @@ impl Traffic {
         };
         for (_, id) in looks {
             let mut walk = self.agents[id].walk.take().expect("on the way");
-            self.go_on(id, &mut walk, &needs, &crews);
+            // Whoever was just sent back to make way goes there first.
+            if walk.phase == Phase::Waits || walk.at_end() {
+                self.go_on(id, &mut walk, &needs, &crews);
+            }
             self.agents[id].walk = Some(walk);
             needs[id] = self.need(id);
         }
@@ -1631,10 +1648,23 @@ impl Traffic {
     }
 
     /// Someone has stood before another for too long. Either they or the
-    /// other goes back to where there is room.
+    /// other goes back to where there is room. A crew never does: only who
+    /// stands aside where it is to go makes way for it.
     fn make_way(&mut self, id: usize) {
         let stander = (self.before(id)).filter(|&who| self.agents[who].waits_aside().is_some());
-        let walk = self.agents[id].walk.as_ref().expect("on the way");
+        let Some(walk) = &self.agents[id].walk else {
+            if let Some(who) = stander {
+                // The crew waits until they are gone, so it is not in their way.
+                let lane = self.agents[id].lane;
+                let crew = |&seat: &usize| {
+                    let a = &self.agents[seat];
+                    a.lane == lane && a.walk.is_none()
+                };
+                let mut crew = (0..self.agents.len()).filter(crew).collect();
+                self.retreat(who, &mut crew);
+            }
+            return;
+        };
         if walk.aside.as_ref().is_some_and(|aside| aside.back)
             && stander.is_some_and(|who| self.retreat(who, &mut Vec::new()))
         {
