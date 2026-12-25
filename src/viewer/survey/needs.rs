@@ -9,6 +9,7 @@ use crate::{
     },
 };
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
+use std::collections::BTreeMap;
 
 /// Periods to choose from, in ticks.
 const PERIODS: [u32; 5] = [600, 1200, 1800, 3600, 7200];
@@ -52,11 +53,47 @@ pub(in crate::viewer) fn cause(
     }
 }
 
-/// What a site holds of the goods it uses up.
+/// How many are in a building, and what it holds of the goods it uses up if
+/// it uses up any.
+#[derive(Clone, Copy)]
+pub(super) struct Roof {
+    people: u32,
+    larder: Option<Larder>,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Larder {
     units: u32,
     short: bool,
+}
+
+impl Roof {
+    pub fn size(self) -> Vec2 {
+        let people = self.people.min(PIPS) as f32 * 2.5 * PIP;
+        let larder = self.larder.map_or(PIP + 4., |l| l.size().x);
+        Vec2::new(people + larder, 2. * PIP + 8.)
+    }
+
+    /// One small figure for each who is in, and then the goods.
+    pub fn paint(self, p: &egui::Painter, plate: Rect) {
+        let larder = self.larder.map_or(0., |l| l.size().x);
+        p.rect_filled(plate, plate.height() * 0.5, INK);
+        if let Some(larder) = self.larder {
+            let size = Vec2::new(larder.size().x, plate.height());
+            let at = Rect::from_min_size(plate.right_top() - Vec2::new(size.x, 0.), size);
+            larder.paint(p, at);
+        }
+        let n = self.people.min(PIPS);
+        let middle = plate.center() - Vec2::new(0.5 * larder, 0.);
+        for i in 0..n {
+            let x = (i as f32 - 0.5 * (n - 1) as f32) * 2.5 * PIP;
+            let at: Pos2 = middle + Vec2::new(x, 0.);
+            let body =
+                Rect::from_center_size(at + Vec2::new(0., 0.6 * PIP), Vec2::new(1.5, 1.4) * PIP);
+            p.rect_filled(body, 0.5 * PIP, Color32::WHITE);
+            p.circle_filled(at - Vec2::new(0., 0.8 * PIP), 0.6 * PIP, Color32::WHITE);
+        }
+    }
 }
 
 impl Larder {
@@ -106,8 +143,26 @@ impl Survey {
         uses.find(|u| u.3).map(|(need, ..)| need.good.as_str())
     }
 
+    /// Who is in each building now, at home or at work.
+    pub fn indoors(&self) -> BTreeMap<String, u32> {
+        let mut inside = BTreeMap::new();
+        for at in self.live.cache.whereabouts() {
+            if let crate::people::At::Site(site) = at {
+                *inside.entry(site).or_default() += 1;
+            }
+        }
+        inside
+    }
+
+    /// What the roof of a building says, if anything.
+    pub(super) fn roof(&self, id: &str, indoors: &BTreeMap<String, u32>) -> Option<Roof> {
+        let people = indoors.get(id).copied().unwrap_or(0);
+        let larder = self.larder(id);
+        (people > 0 || larder.is_some()).then_some(Roof { people, larder })
+    }
+
     /// What a site holds of all it uses up, if it uses up anything.
-    pub(super) fn larder(&self, id: &str) -> Option<Larder> {
+    fn larder(&self, id: &str) -> Option<Larder> {
         (self.board()?.uses(id)).fold(None, |sum, (_, _, units, short)| {
             let sum = sum.unwrap_or(Larder {
                 units: 0,

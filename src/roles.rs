@@ -52,6 +52,9 @@ pub(crate) struct Entry {
     /// Whoever comes here tells what they have seen.
     #[serde(default)]
     pub reports: bool,
+    /// Whoever has no home stays by the door of the first of these.
+    #[serde(default)]
+    pub gathers: bool,
     /// Goods it takes in from whoever makes them and hands on to whoever
     /// needs them.
     #[serde(default)]

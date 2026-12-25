@@ -11,13 +11,7 @@ use crate::{
     kit::villagers::Heals,
     motion::End,
     state::state,
-    traffic::{
-        Traffic,
-        employ::{Hire, Known},
-        group::Called,
-        strike::Fallen,
-        walk::Place,
-    },
+    traffic::{group::Called, strike::Fallen, walk::Place},
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
@@ -154,7 +148,7 @@ pub(crate) struct Person {
     pub name: String,
     pub home: Option<String>,
     pub work: Option<Job>,
-    /// Put on the ground rather than in a house. A trial that runs knows
+    /// Where they are if it is not indoors at home. A trial that runs knows
     /// better where they are by now.
     pub out: Option<Out>,
     /// The harm done to them. Whoever has taken all that their kind takes has
@@ -166,13 +160,15 @@ pub(crate) struct Person {
     pub lies: Option<Box<Fallen>>,
 }
 
-/// Where someone is on the ground, and where they are on their way to.
+/// Where someone is, and where they are on their way to.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Out {
     pub at: End,
     pub to: Option<Place>,
     /// The group they are of, if they were ordered with others.
     pub called: Option<Called>,
+    /// Nothing holds them there, see [`crate::traffic::Agent::free`].
+    pub free: bool,
 }
 
 impl Out {
@@ -181,24 +177,20 @@ impl Out {
             at,
             to: None,
             called: None,
+            free: false,
         }
     }
 
-    pub(crate) fn point(&self) -> DVec2 {
+    /// None behind a door.
+    pub(crate) fn point(&self) -> Option<DVec2> {
         match self.at {
-            End::Beside { side: at, .. } | End::At(at) | End::Here(at) => at,
-            End::Door(_) => unreachable!("behind a door nobody is out"),
+            End::Beside { side: at, .. } | End::At(at) | End::Here(at) => Some(at),
+            End::Door(_) => None,
         }
     }
 }
 
 impl Person {
-    /// Neither lives nor works here, nor is out on the ground. The record
-    /// stays, so that whoever comes back is the same person.
-    fn away(&self) -> bool {
-        self.home.is_none() && self.work.is_none() && self.out.is_none()
-    }
-
     pub(crate) fn condition(&self) -> Condition {
         Condition::after(self.hurt, self.kind.takes())
     }
@@ -221,6 +213,11 @@ pub enum At {
 impl At {
     pub(crate) fn ground(p: DVec3) -> Self {
         Self::Ground([p.x, p.z])
+    }
+
+    /// Whether this is inside somebody's own house. The one answer to that.
+    pub(crate) fn is_home(&self, home: Option<&str>) -> bool {
+        matches!(self, Self::Site(site) if home == Some(site))
     }
 }
 
@@ -276,18 +273,18 @@ pub(crate) struct People(BTreeMap<PersonId, Person>);
 
 state!(Job { kept: site, makes; });
 state!(Person { kept: kind, name, home, work, out, hurt, struck_by, lies; });
-state!(Out { kept: at, to, called; });
+state!(Out { kept: at, to, called, free = false; });
 state!(Was { kept: home, work; });
 state!(around Moved, People);
 
 impl People {
     pub(crate) fn get(&self, id: &PersonId) -> Option<&Person> {
-        self.0.get(id).filter(|p| !p.away())
+        self.0.get(id)
     }
 
-    /// Everyone who lives or works here or is out on the ground, by id.
+    /// Everyone there is, by id.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&PersonId, &Person)> {
-        self.0.iter().filter(|(_, p)| !p.away())
+        self.0.iter()
     }
 
     /// Somebody new of a kind, who stands here. `seed` is for their name.
@@ -304,23 +301,53 @@ impl People {
         id
     }
 
-    /// Everyone out on the ground, by id.
+    /// Everyone who is not indoors at home, by id.
     pub(crate) fn out(&self) -> impl Iterator<Item = (&PersonId, Kind, &Out)> {
         (self.0.iter()).filter_map(|(id, p)| Some((id, p.kind, p.out.as_ref()?)))
     }
 
-    /// Someone out on the ground has come this far.
-    pub(crate) fn note(&mut self, id: &PersonId, out: Out) {
-        self.0.get_mut(id).expect("someone out").out = Some(out);
+    /// Everyone has come this far. None is indoors at home.
+    pub(crate) fn note(&mut self, out: impl Fn(&PersonId) -> Option<Out>) {
+        self.0.iter_mut().for_each(|(id, p)| p.out = out(id));
     }
 
-    /// Whether someone who was put on the ground can be taken away again:
-    /// not whoever has a house here by now.
+    /// Where everyone lives who has a house.
+    pub(crate) fn homes(&self) -> BTreeMap<PersonId, String> {
+        (self.0.iter())
+            .filter_map(|(id, p)| Some((id.clone(), p.home.clone()?)))
+            .collect()
+    }
+
+    /// While nobody has a seat: whoever had one of these houses and has none
+    /// now stands where its `door` was, and whoever has one is in it.
+    pub(crate) fn turn_out(
+        &mut self,
+        had: &BTreeMap<PersonId, String>,
+        door: impl Fn(&str) -> Option<DVec2>,
+    ) {
+        for (id, p) in &mut self.0 {
+            if p.home.is_some() {
+                p.out = None;
+            } else if let Some(at) = had.get(id).and_then(|house| door(house)) {
+                p.out = Some(Out {
+                    free: true,
+                    ..Out::at(End::Here(at))
+                });
+            }
+        }
+    }
+
+    /// Whether someone can be taken away again: only who was put on the
+    /// ground, and has neither house nor work here by now. Whoever came with a
+    /// house or for work is one of the valley's people, also without either.
     pub(crate) fn can_leave(&self, id: &PersonId) -> Result<(), String> {
         match self.get(id) {
             None => Err(format!("nobody here is {id}")),
             Some(p) if p.home.is_some() => Err(format!("{id} lives here")),
-            Some(p) if p.out.is_none() || p.work.is_some() => Err(format!("{id} works here")),
+            Some(p) if p.work.is_some() => Err(format!("{id} works here")),
+            Some(p) if matches!(id.origin, Origin::Site(_)) => {
+                Err(format!("{} is one of the people here", p.name))
+            }
             Some(_) => Ok(()),
         }
     }
@@ -364,38 +391,14 @@ impl People {
         self.0.get_mut(id).expect("someone here").lies = fallen.cloned().map(Box::new);
     }
 
-    /// What an order about somebody's work has to know of them.
-    fn known(&self, id: &PersonId) -> Result<Known, String> {
-        let person = (self.get(id)).ok_or_else(|| format!("nobody here is {id}"))?;
-        Ok(Known {
-            id: id.clone(),
-            kind: person.kind,
-            home: person.home.clone(),
-        })
-    }
-
-    /// The order to give somebody a job, with what is known of everyone in it.
-    pub(crate) fn job_order(
-        &self,
-        who: &PersonId,
-        job: Job,
-        instead_of: Option<&PersonId>,
-    ) -> Result<Hire, String> {
-        Ok(Hire {
-            who: self.known(who)?,
-            job,
-            instead_of: instead_of.map(|id| self.known(id)).transpose()?,
-        })
-    }
-
-    /// The delivery took that order. Whoever fell keeps the name of the work
-    /// they had.
-    pub(crate) fn job_given(&mut self, order: &Hire, t: &Traffic) {
-        let loses = order.instead_of.as_ref().map(|known| &known.id);
-        if let Some(id) = loses.filter(|id| self.get(id).is_some_and(|p| !p.fallen())) {
-            self.let_go(id, t.out(id));
+    /// The delivery gave somebody a job. Whoever had it and fell keeps the name
+    /// of the work they had.
+    pub(crate) fn job_given(&mut self, who: &PersonId, job: Job, instead_of: Option<&PersonId>) {
+        let loses = instead_of.filter(|id| self.get(id).is_some_and(|p| !p.fallen()));
+        if let Some(id) = loses {
+            self.let_go(id);
         }
-        self.employ(&order.who.id, order.job.clone());
+        self.employ(who, job);
     }
 
     /// They have this job from now on, wherever they were before.
@@ -404,16 +407,9 @@ impl People {
         (person.work, person.out) = (Some(job), None);
     }
 
-    /// Somebody else has their job. They are on their way home, or by the
-    /// door of the place, unless they are at home already.
-    fn let_go(&mut self, id: &PersonId, out: Option<Out>) {
-        let person = self.0.get_mut(id).expect("someone here");
-        (person.work, person.out) = (None, out);
-    }
-
-    /// Whoever was out on the ground has gone into their house.
-    pub(crate) fn went_home(&mut self, id: &PersonId) {
-        self.0.get_mut(id).expect("someone out").out = None;
+    /// Somebody else has their job.
+    fn let_go(&mut self, id: &PersonId) {
+        self.0.get_mut(id).expect("someone here").work = None;
     }
 
     /// As if they had never been put here.
@@ -556,14 +552,14 @@ impl People {
 
     /// Take the last edit back: everyone lives where they lived before it.
     /// Work given since then stays, and so does whoever has it, unless the
-    /// building was for that work only since the edit. So does whoever is
-    /// `outside` right now.
+    /// building was for that work only since the edit. So does whoever is not
+    /// at `leisure` right now.
     pub(crate) fn undo(
         &mut self,
         moved: Moved,
         sites: &BTreeMap<&str, u16>,
         refitted: &[(&str, Role)],
-        outside: &[PersonId],
+        leisure: impl Fn(&PersonId) -> bool,
         seed: u32,
     ) {
         self.lapse(refitted);
@@ -575,7 +571,7 @@ impl People {
             let was = was.unwrap_or_default();
             person.home = was.home;
             person.work = person.work.take().or(was.work);
-            if new && person.away() && !outside.contains(&id) {
+            if new && person.home.is_none() && person.work.is_none() && leisure(&id) {
                 self.0.remove(&id);
             }
         }
@@ -584,10 +580,11 @@ impl People {
 
     /// Fill each crew, in seat order: first whoever has that job already and
     /// can still come to it from home, then the free people who live nearest
-    /// by the way they would walk. `far` is that way in metres, or None
-    /// without one. What is still missing comes from outside, registered
-    /// under the workplace and without a home. Nobody else has work after
-    /// this. Whoever is out on the ground is left alone.
+    /// by the way they would walk, and those without a home after them. `far`
+    /// is that way in metres, or None without one. What is still missing
+    /// comes from outside, registered under the workplace and without a home.
+    /// Nobody else has work after this. Whoever is under an order is left
+    /// alone.
     pub(crate) fn hire(
         &mut self,
         crews: &[(Job, u16)],
@@ -602,7 +599,7 @@ impl People {
             }
         };
         let mut free = self.0.clone();
-        free.retain(|_, p| p.out.is_none());
+        free.retain(|_, p| p.out.as_ref().is_none_or(|out| out.free));
         let able = |p: &Person, job: &Job| match job.makes {
             Some(_) => p.kind.works(),
             None => p.kind.carries(),
@@ -630,10 +627,10 @@ impl People {
             let mut ways: BTreeMap<&str, Option<f64>> = BTreeMap::new();
             let mut near: Vec<(f64, PersonId)> = Vec::new();
             for (id, person) in free.iter().filter(|(_, p)| able(p, job)) {
-                let Some(home) = person.home.as_deref() else {
-                    continue;
+                let way = match person.home.as_deref() {
+                    Some(home) => *ways.entry(home).or_insert_with(|| far(home, &job.site)),
+                    None => (person.kind.lives_in_houses()).then_some(f64::INFINITY),
                 };
-                let way = *ways.entry(home).or_insert_with(|| far(home, &job.site));
                 near.extend(way.map(|metres| (metres, id.clone())));
             }
             near.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -685,9 +682,9 @@ mod tests {
         let three = people.hire(&[crew(None, 3)], 7, far);
         assert_eq!(three, ["b.1", "b.2", "mill.1"].map(id));
         assert_eq!(people.iter().count(), 4);
-        // Whoever works there stays, and hands who leave can come back.
+        // Whoever works there stays, and hands who leave are still here.
         assert_eq!(people.hire(&[crew(None, 1)], 7, far), [id("b.1")]);
-        assert_eq!(people.get(&id("mill.1")), None);
+        assert_eq!(people.get(&id("mill.1")).unwrap().work, None);
         assert_eq!(people.hire(&[crew(None, 3)], 7, far), three);
         // One of them makes something, and has that job again among carriers.
         let jobs = [crew(Some("flour"), 1), crew(None, 2)];
@@ -726,20 +723,16 @@ mod tests {
         assert_eq!(home(&people, "d.1").as_deref(), Some("d"));
         // Whoever was hired since keeps the job when their house is undone.
         assert_eq!(people.hire(&[crew(None, 3)], 7, far).len(), 3);
-        people.undo(built_d, &[("c", 1), ("mill", 0)].into(), &[], &[], 7);
+        people.undo(built_d, &[("c", 1), ("mill", 0)].into(), &[], |_| true, 7);
         assert_eq!(home(&people, "d.1"), None);
         assert!(people.get(&id("d.1")).is_some_and(|p| p.work.is_some()));
         // Nobody else is left over, and everyone is back where they lived.
         assert_eq!(people.hire(&[crew(None, 1)], 7, far), [id("a.1")]);
         edits.iter_mut().for_each(Moved::forget_work);
-        people.undo(edits.pop().unwrap(), &[("mill", 0)].into(), &[], &[], 7);
-        people.undo(
-            edits.pop().unwrap(),
-            &[("b", 1), ("mill", 0)].into(),
-            &[],
-            &[],
-            7,
-        );
+        for sites in [vec![("mill", 0)], vec![("b", 1), ("mill", 0)]] {
+            let sites = sites.into_iter().collect();
+            people.undo(edits.pop().unwrap(), &sites, &[], |_| true, 7);
+        }
         assert_eq!(home(&people, "b.1").as_deref(), Some("b"));
         assert_eq!(people.get(&id("a.1")), without_a.get(&id("a.1")));
     }

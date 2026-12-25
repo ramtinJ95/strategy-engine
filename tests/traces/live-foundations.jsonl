@@ -35,6 +35,10 @@
 {"op":"click","label":"End delivery"}
 {"op":"click","label":"Scenario"}
 {"op":"settle"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":600}
+{"op":"key","key":"P"}
+{"op":"settle"}
 {"op":"click_map","at":[-150,-150]}
 {"op":"settle"}
 {"op":"capture"}

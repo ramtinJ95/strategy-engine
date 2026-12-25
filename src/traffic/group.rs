@@ -28,7 +28,8 @@ pub enum GroupOrder {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct Called {
     pub group: u16,
-    /// Where someone without work here was before the group's first order.
+    /// Where someone was before the group's first order who has neither work
+    /// nor a place of their own to go to after it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub left: Option<End>,
     /// They were off the job before it.
@@ -238,6 +239,17 @@ impl Traffic {
         })
     }
 
+    /// Whether an order to stand down changes anything for somebody.
+    pub(crate) fn stands_down(&self, seat: usize) -> bool {
+        let a = &self.agents[seat];
+        let off = match self.building(seat) {
+            Some((_, resting)) => resting,
+            None if a.lane.is_some() => a.off,
+            None => self.may_free(seat) == Ok(true),
+        };
+        a.fallen.is_none() && (a.called.is_some() || off)
+    }
+
     /// One part of an order, for each of them in turn. Whoever is refused has
     /// no part in the rest.
     fn each<W: Ways>(
@@ -268,18 +280,19 @@ impl Traffic {
             .find(|n| !taken.contains(n))
             .expect("fewer groups than people");
         for &seat in seats {
+            let goes = self.has_place(&self.agents[seat]);
             let a = &mut self.agents[seat];
             let called = a.called.take().map_or_else(
                 || Called {
                     group,
                     left: (a.walk.as_ref())
-                        .filter(|_| a.lane.is_none())
+                        .filter(|_| a.lane.is_none() && !goes)
                         .map(|w| w.last_goal().clone()),
                     was_off: a.off,
                 },
                 |old| Called { group, ..*old },
             );
-            a.called = Some(Box::new(called));
+            (a.called, a.free) = (Some(Box::new(called)), false);
         }
         group
     }
@@ -289,10 +302,9 @@ impl Traffic {
         self.agents[seat].called = None;
     }
 
-    /// What they are to build or left their house for, and whether they were
-    /// taken off it.
+    /// What they are to build, and whether they were taken off it.
     fn building(&self, seat: usize) -> Option<(usize, bool)> {
-        let build = self.hired_for(self.agents[seat].person.as_ref()?)?;
+        let build = self.builds_on(self.agents[seat].person.as_ref()?)?;
         Some((build, self.builds()[build].resting))
     }
 
@@ -302,7 +314,7 @@ impl Traffic {
         }
         let a = &self.agents[seat];
         if a.off {
-            // Nobody holds on the way home from work they lost.
+            // Nobody holds on the way home.
             let home = a.walk.as_ref().is_some_and(|w| w.to.is_none());
             if a.lane.is_none() && home && a.under_way() {
                 self.stop_short(seat, ways);
@@ -332,13 +344,14 @@ impl Traffic {
                 Ok(())
             };
         }
-        let Some(left) = called.and_then(|c| c.left) else {
+        let Some(called) = called else {
+            if self.may_free(seat) == Ok(true) {
+                self.set_free(seat, ways);
+            }
             return Ok(());
         };
-        if matches!(left, End::Door(_)) {
-            return self.head_for(seat, None, left, ways);
-        }
-        let Some(at) = left.spot() else {
+        let Some((left, at)) = called.left.and_then(|end| Some((end.clone(), end.spot()?))) else {
+            self.set_free(seat, ways);
             return Ok(());
         };
         let (kind, to) = (self.agents[seat].kind, Place::Ground(at.to_array()));
@@ -367,7 +380,10 @@ impl Traffic {
         let Some(place) = place else { return };
         let far = |seat: usize| {
             let a = &self.agents[seat];
-            let door = || Some(self.lanes[a.lane?].leg.forecast.points[0]);
+            let door = || match a.lane {
+                Some(lane) => Some(self.lanes[lane].leg.forecast.points[0]),
+                None => Some(a.walk.as_ref()?.way.leg.forecast.points[0]),
+            };
             let at = a.at().or_else(door).unwrap_or(DVec3::INFINITY);
             at.xz().distance(place)
         };

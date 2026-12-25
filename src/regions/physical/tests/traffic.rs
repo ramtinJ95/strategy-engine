@@ -28,13 +28,22 @@ fn anonymous(mut reply: String) -> String {
             reply.replace_range(from..to, "");
         }
     }
+    // Whoever is on no crew comes after the crews.
+    while let Some(from) = reply.find(",{\"release\":") {
+        let mut deep = 0;
+        let end = reply[from + 1..].find(|c| {
+            deep += i32::from(c == '{') - i32::from(c == '}');
+            deep == 0
+        });
+        reply.replace_range(from..from + 2 + end.expect("a closed row"), "");
+    }
     reply
 }
 
 // Compare borrowed replies in wire order, including hidden transitions on
 // return legs via resident queries. Refusals must also agree byte for byte.
-// Only a streamed valley knows who its walkers are and keeps the orders it
-// took, which are left out.
+// Only a streamed valley has people and keeps the orders it took: who they are
+// is left out, and so are the orders and whoever has no work.
 fn same(s: &mut Stream, r: &mut Session, cmd: Value) -> std::result::Result<(), String> {
     // A streamed valley answers these about its people, by who they are.
     if cmd["op"] == "resident" || cmd["op"] == "census" {

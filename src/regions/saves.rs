@@ -320,6 +320,8 @@ impl Cache {
             if cache.slot.check_again(cache.trial_tick()) {
                 cache.rule_changed();
             }
+            // A save from before everybody had a seat gives them theirs here.
+            cache.settle_in();
             cache.sound().map_err(&damaged)?;
             if let Some(Trial::Traffic(t)) = cache.prepared.as_mut().map(|p| &mut p.trial) {
                 t.taken_up();

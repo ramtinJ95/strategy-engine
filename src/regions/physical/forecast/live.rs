@@ -779,7 +779,10 @@ pub(in crate::regions) fn prepare(
             crate::traffic::walk::Landing {
                 kind,
                 at,
-                spot: put.as_ref().ok().map(|out| out.point().to_array()),
+                spot: put
+                    .as_ref()
+                    .ok()
+                    .and_then(|out| Some(out.point()?.to_array())),
                 refusal: put.err(),
             },
         )));
@@ -787,7 +790,7 @@ pub(in crate::regions) fn prepare(
     if matches!(
         action,
         Action::Duty { .. }
-            | Action::Hire(_)
+            | Action::Employ { .. }
             | Action::Send { .. }
             | Action::PutPerson { .. }
             | Action::CancelWork { .. }
@@ -796,25 +799,12 @@ pub(in crate::regions) fn prepare(
             | Action::OrderGood { .. }
             | Action::Follow { .. }
             | Action::StandClear { .. }
+            | Action::Disperse {}
     ) {
         if sim.revision != revision {
             return Err("stale physical read".into());
         }
-        let mut prepared = match (prepared, &action) {
-            (Some(prepared), _) => prepared,
-            // The first one on the ground, with nothing else going on.
-            (None, Action::PutPerson { .. }) => {
-                let nobody = crate::traffic::SupplyPlan::nobody();
-                let request =
-                    super::Request::Supply(nobody, Default::default(), Default::default());
-                Prepared {
-                    // Who is here stays as it is.
-                    hired: None,
-                    ..request.run(sim, store, nav, revision)?
-                }
-            }
-            (None, _) => return Err("start a supply trial first".into()),
-        };
+        let mut prepared = prepared.ok_or("start a supply trial first")?;
         let Trial::Traffic(t) = &mut prepared.trial else {
             return Err("start a supply trial first".into());
         };
@@ -1152,34 +1142,33 @@ fn carrier_order(
     let given = match order {
         // Either one ends an order to strike, and one with others.
         Action::Duty { resident, on } => {
-            let ticket = None;
-            match t.hired_for(resident) {
-                Some(build) => {
-                    let seat = seat(t, resident)?;
-                    t.rest(build, *on, map)?;
-                    t.hold(seat);
-                    t.leave_group(seat);
-                    use crate::traffic::recall::{Duty, Outcome};
-                    let outcome = if *on {
-                        Outcome::BackToWork
-                    } else {
-                        Outcome::LeavesWork
-                    };
-                    Given::Duty(Duty {
-                        tick: t.tick,
-                        on: *on,
-                        outcome,
-                        ticket,
-                    })
-                }
-                None => {
-                    let seat = seat(t, resident)?;
-                    let duty = t.duty(seat, *on, map)?;
-                    t.hold(seat);
-                    t.leave_group(seat);
-                    Given::Duty(duty)
-                }
-            }
+            use crate::traffic::recall::{Duty, Outcome};
+            let seat = seat(t, resident)?;
+            let outcome = if let Some(build) = t.builds_on(resident) {
+                t.rest(build, *on, map)?;
+                Some(if *on {
+                    Outcome::BackToWork
+                } else {
+                    Outcome::LeavesWork
+                })
+            } else if *on && t.may_free(seat)? {
+                t.set_free(seat, map);
+                Some(Outcome::GoesHome)
+            } else {
+                None
+            };
+            let duty = match outcome {
+                Some(outcome) => Duty {
+                    tick: t.tick,
+                    on: *on,
+                    outcome,
+                    ticket: None,
+                },
+                None => t.duty(seat, *on, map)?,
+            };
+            t.hold(seat);
+            t.leave_group(seat);
+            Given::Duty(duty)
         }
         Action::OrderGood { site, good, units } => {
             crate::roles::good(good)?;
@@ -1228,26 +1217,31 @@ fn carrier_order(
         {
             return Err("Take them off the job first".into());
         }
-        Action::Hire(hire) => {
-            let full = t.seat(&hire.who.id).and_then(|seat| t.hands_full(seat));
-            if let Some(why) = full {
+        Action::Employ {
+            resident,
+            site,
+            makes,
+            instead_of,
+        } => {
+            if let Some(why) = (t.seat(resident)).and_then(|seat| t.hands_full(seat)) {
                 return Err(why);
             }
-            Given::Employed(t.employ(hire, map)?)
+            let (site, makes) = (site.clone(), makes.clone());
+            let job = crate::people::Job { site, makes };
+            Given::Employed(t.employ(resident, &job, instead_of.as_ref(), map)?)
         }
         Action::Send { resident, to } => {
             let seat = seat(t, resident)?;
             let sent = t.send(seat, to.clone(), map)?;
             t.hold(seat);
             t.leave_group(seat);
-            t.stay_out(resident);
             Given::Send(sent)
         }
         Action::Strike { resident, target } => {
             let seat = seat(t, resident)?;
             let order = map.strike(t, seat, target.clone())?;
             t.leave_group(seat);
-            t.stay_out(resident);
+            t.agents[seat].free = false;
             Given::Strike(order)
         }
         Action::TakeLoad { resident, load } => {
@@ -1255,7 +1249,6 @@ fn carrier_order(
             let taking = t.take_load(seat, load, map)?;
             t.hold(seat);
             t.leave_group(seat);
-            t.stay_out(resident);
             Given::TakeLoad(taking)
         }
         Action::Follow { seat } if !t.agents[*seat].strikes() => {
@@ -1271,6 +1264,12 @@ fn carrier_order(
         }
         Action::StandClear { id } => {
             map.stand_clear(t, id)?;
+            Given::Moved
+        }
+        Action::Disperse {} => {
+            let nav = map.nav;
+            t.disperse(|site| nav.stands(site), map);
+            map.cost.visits = 0;
             Given::Moved
         }
         Action::PutPerson { kind, at } => Given::Put(t.put(*kind, *at, map)?),
