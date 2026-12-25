@@ -286,12 +286,12 @@ pub(crate) fn unsupplied(at: &str, buildings: &[(&str, Role)]) -> Option<&'stati
 /// Share `units` out evenly in lots over the places. The first ones get what is
 /// left over. A place with goods left in `has` comes before one without, and
 /// what it is asked for is taken off.
-fn deal<'a>(
+pub(crate) fn deal<K: Copy + Ord>(
     units: u32,
     lot: u32,
-    places: &[&'a str],
-    has: &mut BTreeMap<&str, u32>,
-) -> Vec<(&'a str, u32)> {
+    places: &[K],
+    has: &mut BTreeMap<K, u32>,
+) -> Vec<(K, u32)> {
     let mut shares: Vec<_> = places.iter().map(|&at| (at, 0)).collect();
     let mut left = units;
     for i in (0..places.len()).cycle() {
@@ -300,7 +300,7 @@ fn deal<'a>(
         }
         let mut n = lot.min(left);
         if places.iter().any(|at| has.get(at).is_some_and(|&n| n != 0)) {
-            let Some(rest) = has.get_mut(places[i]).filter(|n| **n != 0) else {
+            let Some(rest) = has.get_mut(&places[i]).filter(|n| **n != 0) else {
                 continue;
             };
             n = n.min(*rest);
@@ -416,6 +416,7 @@ pub(crate) fn plan(
             site: id.into(),
             good: uses.good.clone(),
             schedule: uses.schedule,
+            keeps: uses.order,
         })
         .collect();
     // Only what someone has a use for is counted.

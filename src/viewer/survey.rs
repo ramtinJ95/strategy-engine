@@ -326,6 +326,9 @@ impl Stage for Survey {
             schedule,
         })
     }
+    fn order_good(&mut self, site: String, good: String, units: u32) -> Result<(), String> {
+        (self.live).after_preview(Action::OrderGood { site, good, units })
+    }
     fn reorder(&mut self, request: usize, units: u32) -> Result<(), String> {
         self.live.execute(Action::Reorder { request, units })
     }

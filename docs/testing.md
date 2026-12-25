@@ -649,8 +649,8 @@ does. Several share the work evenly, however far they are, and only what does
 not divide goes to the nearest. A building off the road gives
 and takes nothing, and its card says so. Press **P**. Grain goes through the
 gate, flour across the bridge, bread back and on to the houses, which
-[eat it](#let-a-building-use-up-goods). More houses order bread than two
-batches bake, so the work ends short.
+[eat it](#let-a-building-use-up-goods). More houses order bread than the
+grain and the fuel there make, so the work ends short.
 
 The plan is taken when work starts. A building placed or given a role later
 joins when it starts again: **Start again…** on its card or under **Scenario**.
@@ -1836,8 +1836,13 @@ end with the work names a tick, or steps until `status` says so.
 ## Let a building use up goods
 
 A site can use up any good on a schedule: so many units, every so many ticks.
-What it has it takes, and what lacks goes on record. Nothing is ordered by
-itself; that is for you or a script.
+What it has it takes, and what lacks goes on record. Work follows what is
+asked. A site keeps the units its role says (`uses.order`), or one meal, there
+or on the way; below that the order that brings the good grows by what lacks.
+So does the order of whoever then lacks an input, up to a place that has it or
+has nobody to ask. A process works while its good is asked for, with inputs for
+at most `makes.batches` batches on hand and on order. With nothing asked it
+rests, and its card says so. The same holds for a plan given to `supply`.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-needs.jsonl > target/live-needs.jsonl
@@ -1846,23 +1851,30 @@ jq -c '[.traffic.tick, .traffic.status, .unmet.latest[-1]]' target/live-needs.js
 
 The trace takes the store's carriers off the job until the house has eaten its
 bread, reads the lack on the roof, on the card and in the custody list, and
-puts them back. Then `feed_the_short` orders the next loaf. The bakery gets fuel,
+puts them back. The next loaf is on order by itself, so `feed_the_short` hears
+the lack and adds nothing; the card's button adds one. The bakery gets fuel,
 and its bread goes first to the houses that have had none.
+
+`tests/traces/live-two-days.jsonl` plays into the second day at 4 Hz with no
+script: the houses eat what is made meanwhile, the grain runs out and an order
+is refused, and a restock and the miller's return each start the work again.
 
 - **On the map:** a pip over the roof for each unit, up to five. When the site
   went short the empty pip has a gold ring and the name says what it needs,
   until enough of it is there again.
 - **On the card:** the schedule, with **Less**, **More**, **How often** and
   **Stop**, and **Use up…** for another good of the delivery. A short site
-  names the request that feeds it, with **Order +1** to add a unit there.
+  says what it waits for. **Order +1** asks for one more unit, also where no
+  request brings any: a new one comes from the nearest place by road that has
+  the good or makes it, or the refusal says what is missing.
 - **In the custody list:** each lack with its tick, site and good, the request
   that should have brought it, the request where the goods stood still, and why.
   A delivery keeps the latest 256 and says how many came before them. A site
   can use up several goods, at most 256 needs in a delivery.
 
 As a control: `{"op":"control","control":"set_need","site":"plot4","good":"bread","schedule":{"units":1,"ticks":3600}}`,
-with a null `schedule` to end it, and `{"op":"control","control":"reorder","request":3,"units":1}`
-for **Order +1**. **Restock +1** and **Add 1 …** are `{"op":"control","control":"restock","stock":{"site":"plot4","good":"fuel","units":1}}`,
+with a null `schedule` to end it, and `{"op":"control","control":"order_good","site":"plot4","good":"bread","units":1}`
+for **Order +1**; `reorder` adds to a request by its number. **Restock +1** and **Add 1 …** are `{"op":"control","control":"restock","stock":{"site":"plot4","good":"fuel","units":1}}`,
 and a road's **Close road** is `{"op":"control","control":"close_road","id":"stairs","action":"close"}`. A `--regions --navigation` session takes
 `set_need` with the same fields, and a script `order.set_need(site, good, units, ticks)`,
 where 0 units end it. A supply plan lists its own under `needs`.

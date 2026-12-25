@@ -94,15 +94,16 @@ fn grain_is_consumed_only_on_site_and_bread_waits_for_both_inputs() {
 }
 
 #[test]
-fn idle_plan_carries_remaining_batches_but_never_exports_an_active_machine() {
+fn idle_plan_carries_what_is_still_asked_but_never_exports_an_active_machine() {
     let (mut s, recipe) = scene();
     send(&mut s, recipe);
     for _ in 0..3 {
         step(&mut s, 3600);
     }
     let save = serde_json::to_value(s.execute(Command::SupplyPlan {}).unwrap()).unwrap();
-    assert_eq!(save["plan"]["production"][0]["batches"], 0);
-    assert_eq!(save["plan"]["production"][1]["batches"], 1);
+    // All the grain came. Half the bread is still to be baked and carried.
+    assert_eq!(save["plan"]["requests"][0]["units"], 0);
+    assert_eq!(save["plan"]["requests"][2]["units"], 2);
     let (mut copy, _) = scene();
     send(&mut copy, json!({"op":"supply","plan":save["plan"]}));
     for session in [&mut copy, &mut s] {
@@ -132,6 +133,10 @@ fn completions_publish_before_ordered_claims_and_cannot_double_spend() {
         {"site":"mill","inputs":[{"good":"fuel","units":1}],"output":{"good":"brick","units":2},"ticks":3,"batches":1},
         {"site":"mill","inputs":[{"good":"wood","units":1}],"output":{"good":"fuel","units":1},"ticks":2,"batches":1},
         {"site":"mill","inputs":[{"good":"fuel","units":1}],"output":{"good":"iron","units":1},"ticks":3,"batches":1}
+    ]);
+    p["needs"] = json!([
+        {"site":"mill","good":"brick","schedule":{"units":2,"ticks":1000}},
+        {"site":"mill","good":"iron","schedule":{"units":1,"ticks":1000}}
     ]);
     send(&mut s, recipe);
     step(&mut s, 2);
@@ -165,4 +170,40 @@ fn invalid_production_never_replaces_existing_traffic() {
         assert!(s.execute(serde_json::from_value(bad).unwrap()).is_err());
         assert!(serde_json::to_vec(s.traffic().unwrap()).unwrap() == before);
     }
+}
+
+/// The day after the first: whoever eats keeps the chain at work for as long
+/// as there is grain, and it goes on by itself once there is grain again.
+#[test]
+fn a_need_keeps_the_chain_at_work_and_a_restock_starts_it_again() {
+    let (mut s, mut recipe) = scene();
+    recipe["plan"]["needs"] = json!([
+        {"site":"store","good":"bread","schedule":{"units":1,"ticks":12000},"keeps":2}
+    ]);
+    send(&mut s, recipe);
+    let hours = |s: &mut Session, n: u32| (0..n).for_each(|_| step(s, 3600));
+    let state = |s: &Session| {
+        let board = s.traffic().unwrap().supply.as_ref().unwrap();
+        let made: Vec<_> = board.production.iter().map(|job| job.finished).collect();
+        (made, board.needs[0].missed)
+    };
+    hours(&mut s, 17);
+    let (first, _) = state(&s);
+    hours(&mut s, 4);
+    let (still, short) = state(&s);
+    assert!(short > 0 && still == first, "made out of nothing");
+
+    for (site, good) in [("store", "grain"), ("bakery", "fuel")] {
+        let stock = json!({"site":site,"good":good,"units":16});
+        send(&mut s, json!({"op":"restock","stock":stock}));
+    }
+    hours(&mut s, 7);
+    let (then, short) = state(&s);
+    assert!(then[0] > first[0] && then[1] > first[1]);
+    // From then on it is never short, and no more is made than is asked for.
+    for _ in 0..12 {
+        hours(&mut s, 1);
+        assert!(stock(&s, "store", "bread") <= 4);
+    }
+    assert!(state(&s).1 == short && stock(&s, "store", "grain") > 0);
 }

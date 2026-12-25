@@ -28,6 +28,14 @@ pub struct Need {
     pub site: String,
     pub good: String,
     pub schedule: Schedule,
+    /// The units it keeps there or on the way, and never less than it takes
+    /// at once.
+    #[serde(default, skip_serializing_if = "none")]
+    pub keeps: u32,
+}
+
+fn none(units: &u32) -> bool {
+    *units == 0
 }
 
 /// A need under way. One that ended keeps its place and its counts.
@@ -46,6 +54,10 @@ pub struct Use {
     pub used: u64,
     /// Whether it went short the last time.
     pub lacked: bool,
+    /// The units it asks to have there or on the way, or what it takes at
+    /// once if that is more.
+    #[serde(skip_serializing_if = "none")]
+    pub(super) keeps: u32,
     /// The tick it is counted from: when it last took any, or was set.
     #[serde(skip)]
     since: u64,
@@ -55,7 +67,7 @@ pub struct Use {
 
 crate::state::state!(plain Schedule, Cause);
 crate::state::state!(Use {
-    kept: site, good, schedule, due, met, missed, used, lacked, since, bin;
+    kept: site, good, schedule, due, met, missed, used, lacked, since, bin, keeps = 0;
 });
 crate::state::state!(Miss { kept: tick, bin, units, order, stopped, at, cause; });
 
@@ -94,7 +106,7 @@ pub(crate) struct Miss {
 }
 
 crate::fingerprint::record!(Schedule: units, ticks);
-crate::fingerprint::record!(Use: site, good, schedule, due, met, missed, used, lacked, since, bin);
+crate::fingerprint::record!(Use: site, good, schedule, due, met, missed, used, lacked, since, bin; skip keeps);
 crate::fingerprint::record!(Miss: tick, bin, units, order, stopped, at, cause);
 
 impl crate::fingerprint::Canonical for Cause {
@@ -190,6 +202,7 @@ impl Supply {
         if let Some(place) = place {
             let need = &mut self.needs[place];
             (need.schedule, need.since, need.due) = (Some(schedule), since, due);
+            self.wake = true;
         } else {
             if self.needs.len() == MAX_FLOWS {
                 return Err(format!(
@@ -207,6 +220,7 @@ impl Supply {
                 missed: 0,
                 used: 0,
                 lacked: false,
+                keeps: 0,
                 since,
                 bin: bin(&mut self.stock, site, good),
             });
@@ -277,7 +291,7 @@ impl Supply {
 
     /// Follow a lack from an empty bin to the one before it, up to where
     /// goods stand still.
-    fn trace(&self, tick: u64, bin: usize, units: u32) -> Miss {
+    pub(super) fn trace(&self, tick: u64, bin: usize, units: u32) -> Miss {
         let mut miss = Miss {
             tick,
             bin,
@@ -317,12 +331,30 @@ impl Supply {
                 miss.cause = Cause::NoWorker;
                 return miss;
             }
+            // One that has all it takes starts with the next dispatch.
+            let starts = |p: &Station| p.asked != 0 && p.lacks(&self.stock).is_none();
+            if makers.clone().any(starts) {
+                miss.cause = Cause::Making;
+                return miss;
+            }
             match makers.find_map(|p| p.lacks(&self.stock)) {
                 Some(input) => miss.at = input,
                 None => return miss,
             }
         }
         miss
+    }
+
+    /// What a process lacks for its next batch, if none of it is coming.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn runs_out_of<'a>(&self, tick: u64, job: &'a Station) -> Option<&'a super::Amount> {
+        job.missing(&self.stock)?;
+        let inputs = job.process.inputs.iter().zip(&job.inputs);
+        let mut short = inputs.filter(|(item, bin)| self.stock[**bin].units < item.units);
+        let dry = |bin, units| self.trace(tick, bin, units).cause == Cause::NothingComing;
+        short
+            .find(|(item, bin)| dry(**bin, item.units))
+            .map(|(item, _)| item)
     }
 
     /// The needs that went short on this tick.
@@ -355,7 +387,7 @@ impl Supply {
 impl Station {
     /// The bin that the next batch waits for.
     fn lacks(&self, stock: &[Stock]) -> Option<usize> {
-        if self.batch.is_some() || self.finished == self.process.batches {
+        if self.batch.is_some() || self.asked == 0 {
             return None;
         }
         (self.process.inputs.iter().zip(&self.inputs))
@@ -367,7 +399,7 @@ impl Station {
     fn unstaffed(&self, stock: &[Stock]) -> bool {
         self.process.workers != 0
             && self.due().is_none()
-            && self.finished != self.process.batches
+            && self.asked != 0
             && self.lacks(stock).is_none()
     }
 }

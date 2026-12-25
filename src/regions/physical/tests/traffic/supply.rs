@@ -11,6 +11,15 @@ fn supply() -> Value {
     .unwrap()
 }
 
+/// The same, with so many bars asked for where they are made.
+fn supply_of_bars(keeps: u32) -> Value {
+    let mut trial = supply();
+    trial["plan"]["needs"] = json!([
+        {"site":"plot2","good":"bar","schedule":{"units":1,"ticks":100_000},"keeps":keeps}
+    ]);
+    trial
+}
+
 /// Who has a seat of the delivery.
 fn who(s: &mut Stream, seat: usize) -> crate::PersonId {
     let t = s.cache.traffic().unwrap();
@@ -480,7 +489,7 @@ fn opposing_crews_credit_only_at_the_far_door() {
         let pkg = Package::new(source);
         let mut r = pkg.resident();
         let mut s = pkg.stream();
-        same(&mut s, &mut r, supply()).unwrap();
+        same(&mut s, &mut r, supply_of_bars(1)).unwrap();
         assert_eq!(s.cache.worker.stats.forecast.profiles, 4);
         for tick in 0..=2164 {
             if tick > 0 {
@@ -704,7 +713,7 @@ fn supply_sections_and_custody_match_at_one_and_four_workers() {
 
 fn independent_station() -> Value {
     // All freight stays north of the seam. The mill is south at plot2.
-    let mut trial = supply();
+    let mut trial = supply_of_bars(1);
     let p = &mut trial["plan"];
     p["crews"] = json!([{"home":"plot1","count":1}]);
     p["requests"] = json!([{"from":"plot1","to":"plot4","good":"ore","units":1}]);
@@ -790,6 +799,7 @@ fn station_owner_is_guarded_even_off_the_haul_route() {
     assert_eq!(t.census().supply.unwrap().produced, 1);
     // Removing only the station releases its dependency.
     trial["plan"]["production"] = json!([]);
+    trial["plan"]["needs"] = json!([]);
     trial["plan"]["stock"].as_array_mut().unwrap().pop();
     same(&mut s, &mut r, trial).unwrap();
     s.execute(edit()).unwrap();
@@ -920,16 +930,15 @@ fn refused_plans_leave_claims_and_custody_intact() {
 fn repeated_dispatch_and_production_do_not_allocate_or_read_pages() {
     let pkg = Package::new(RANGE);
     let mut s = pkg.stream();
-    let mut order = supply();
+    let mut order = supply_of_bars(3);
     for slot in 0..2 {
         order["plan"]["requests"][slot]["units"] = json!(3);
         order["plan"]["stock"][slot]["units"] = json!(3);
     }
     order["plan"]["production"][0]["batches"] = json!(3);
     // Nothing brings this, so the record of it wraps too.
-    order["plan"]["needs"] = json!([
-        {"site":"plot4","good":"bread","schedule":{"units":1,"ticks":5}}
-    ]);
+    (order["plan"]["needs"].as_array_mut().unwrap())
+        .push(json!({"site":"plot4","good":"bread","schedule":{"units":1,"ticks":5}}));
     s.execute(action(order)).unwrap();
     let before = s.cache.worker.stats.reads;
     assert!(before > 0);
@@ -1031,6 +1040,63 @@ fn a_lack_names_the_order_that_failed_and_a_save_keeps_it() {
     ask(&mut s, stop);
     ask(&mut s, json!({"op":"step","ticks":600}));
     assert_eq!(used(&mut s), 3);
+}
+
+#[test]
+fn a_good_is_ordered_for_a_place_that_nothing_served_or_the_order_says_what_lacks() {
+    let pkg = Package::with(RIVER, |recipe| recipe.wings = 0);
+    let mut s = pkg.stream();
+    s.execute(bread(0)).unwrap();
+    let order = |s: &mut Stream, site: &str| {
+        let one = json!({"op":"order_good","site":site,"good":"bread","units":1});
+        s.execute(action(one)).map(drop)
+    };
+    let came = |t: &crate::traffic::Traffic, site: &str| {
+        let all = t.supply.as_ref().unwrap().requests.iter();
+        let to = all.filter(|r| r.demand.to == site && r.demand.good == "bread");
+        Vec::from_iter(to.map(|r| (r.delivered, r.demand.units)))
+    };
+    // The two loaves that are there go to whoever orders them, in one order.
+    step_until(&mut s, |t| t.status != TrafficStatus::Running);
+    order(&mut s, "plot4").unwrap();
+    order(&mut s, "plot4").unwrap();
+    step_until(&mut s, |t| came(t, "plot4") == [(2, 2)]);
+    // Then there is no fuel to bake with, and none is under way.
+    step_until(&mut s, |t| t.status != TrafficStatus::Running);
+    let before = told(&mut s);
+    let why = order(&mut s, "plot2").unwrap_err().to_string();
+    assert!(why.contains("fuel") && why.contains("plot3"), "{why}");
+    assert_eq!(told(&mut s), before);
+
+    // The order counts at once, though the batch starts with the next tick. An
+    // older one gets the first loaves, so there is grain for more.
+    for (site, good) in [("plot1", "grain"), ("plot3", "fuel")] {
+        let stock = json!({"site":site,"good":good,"units":4});
+        s.execute(action(json!({"op":"restock","stock":stock})))
+            .unwrap();
+    }
+    order(&mut s, "plot2").unwrap();
+    step_until(&mut s, |t| came(t, "plot2") == [(1, 1)]);
+    s.cache.sound().unwrap();
+
+    // A script hears of what a site went without, and can order on that.
+    #[cfg(feature = "luau-dispatch")]
+    {
+        let more = "return { version = 1, unmet_need = function(event, ask, order)
+                order.reorder(event.request, 1)
+            end }";
+        s.cache.apply_rule(crate::dispatch::Draft::fixture(more));
+        let need = json!({"op":"set_need","site":"plot4","good":"bread",
+            "schedule":{"units":3,"ticks":60}});
+        s.execute(action(need)).unwrap();
+        s.execute(action(json!({"op":"step","ticks":120}))).unwrap();
+        let trace = s.execute(action(json!({"op":"custody_trace"}))).unwrap();
+        let trace = serde_json::to_value(trace).unwrap();
+        let mut orders = trace["orders"].as_array().unwrap().iter();
+        assert!(orders.any(
+            |o| o["order"]["op"] == "reorder" && o["by"]["on"]["unmet_need"]["site"] == "plot4"
+        ));
+    }
 }
 
 #[test]
@@ -1569,7 +1635,17 @@ fn a_busy_valley_plays_on_from_one_save() {
             put([156., -29.]),
         ],
     );
-    s.execute(bread(1)).unwrap();
+    let mut plan = bread(1);
+    if let Action::Supply { plan } = &mut plan {
+        let need =
+            json!({"site":"plot5","good":"bread","schedule":{"units":1,"ticks":500},"keeps":2});
+        plan.needs.push(serde_json::from_value(need).unwrap());
+    }
+    s.execute(plan).unwrap();
+    play(
+        &mut s,
+        vec![json!({"op":"order_good","site":"plot5","good":"bread","units":1})],
+    );
     let rule = |tick: &str| {
         crate::dispatch::Draft::fixture(&format!(
             "return {{ version = 1, every = 60, tick = function(event, ask, order) {tick} end }}"

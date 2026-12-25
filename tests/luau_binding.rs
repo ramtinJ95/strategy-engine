@@ -444,7 +444,7 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
     assert!(at(orders.first()) < failed && failed < at(orders.last()));
 
     // A house goes short while the carriers are off the job, and is fed once
-    // they are back. Then the script orders what it lacks.
+    // they are back. What it lacks is on order by itself.
     let frames = play(include_str!("traces/live-needs.jsonl"));
     assert!(frames.iter().all(|f| f["editor_error"].is_null()));
     // Every house misses the same meal, each for want of a carrier on its order.
@@ -455,15 +455,6 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
         let to = &first["traffic"]["supply"]["requests"][order]["to"];
         assert_eq!((to, &lack["cause"]), (&lack["site"], &json!("no_carrier")));
     }
-    let orders = frames.last().unwrap()["script"]["orders"]
-        .as_array()
-        .unwrap();
-    let heard = |o: &&Value| o["by"]["on"]["unmet_need"]["site"] == "plot4";
-    let order = orders.iter().find(heard).expect("an order for the house");
-    assert_eq!(
-        order["order"],
-        json!({"op":"reorder","request":3,"units":1})
-    );
     // The card's button is the player's order, with no script behind it.
     let clicked = include_str!("traces/live-needs.jsonl")
         .lines()
@@ -471,7 +462,12 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
         .unwrap();
     let ordered = |f: &Value| f["traffic"]["supply"]["requests"][3]["units"].as_u64();
     let before = ordered(&frames[clicked - 1]).unwrap();
-    assert_eq!(ordered(&frames[clicked]), Some(before + 1));
+    // What the house lacked was on order before, so the script that feeds the
+    // short had nothing to add.
+    let script = &frames[clicked - 1]["script"];
+    assert_eq!(script["running"]["name"], "feed_the_short");
+    assert!(script["orders"].is_null() && Some(before) > ordered(&frames[0]));
+    assert_eq!(ordered(&frames[clicked + 1]), Some(before + 1));
     // The next loaves go to those who have had none yet.
     let delivered = |to: &str| {
         let requests = &frames.last().unwrap()["traffic"]["supply"]["requests"];
@@ -482,6 +478,66 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
             .as_u64()
     };
     assert!(delivered("plot4") == Some(2) && delivered("plot5") > Some(0));
+}
+
+/// The day after the first, with no script: the houses are fed from what is
+/// made while they eat. Work stops for want of grain or of the miller, says
+/// so, and goes on by itself once they are there.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_second_day_is_fed_and_work_waits_only_for_what_lacks() {
+    let frames = play(include_str!("traces/live-two-days.jsonl"));
+    let parts: Vec<_> = frames.iter().filter(|f| f["people"].is_array()).collect();
+    let [evening, morning, dry, refused, hungry, idle, ordered, fed] = parts[..] else {
+        panic!("{} parts", parts.len());
+    };
+    let supply = |f: &Value, what: &str| f["traffic"]["supply"][what].as_array().unwrap().clone();
+    let made = |f: &Value| {
+        let jobs = supply(f, "production").into_iter();
+        Vec::from_iter(jobs.map(|p| p["finished"].as_u64().unwrap()))
+    };
+    let more = |a: &Value, b: &Value| made(a).iter().zip(made(b)).all(|(a, b)| *a < b);
+    assert!(more(evening, morning) && more(idle, fed));
+    assert_eq!(made(dry), made(idle));
+
+    // An order that nothing would come of is refused with what lacks, and
+    // taken once there is grain.
+    let to_the_mill = |f: &Value| {
+        let mut all = supply(f, "requests").into_iter();
+        all.find(|r| r["to"] == "plot2" && r["good"] == "bread")
+    };
+    let why = refused["editor_error"].as_str().unwrap();
+    assert!(
+        why.contains("plot1") && to_the_mill(refused).is_none(),
+        "{why}"
+    );
+    assert!(to_the_mill(ordered).is_some());
+    assert_eq!(to_the_mill(fed).unwrap()["delivered"], 1);
+
+    // The house that eats too fast goes short, first for grain and then for
+    // the miller. Every other meal of both days is there.
+    let last = |f: &Value| {
+        f["unmet"]["latest"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone()
+    };
+    let (grain, miller) = (last(hungry), last(idle));
+    assert_eq!(
+        (&grain["cause"], &grain["cause_site"]),
+        (&json!("nothing_coming"), &json!("plot1"))
+    );
+    assert_eq!(
+        (&miller["cause"], &miller["cause_site"]),
+        (&json!("no_worker"), &json!("plot2"))
+    );
+    for (then, now) in supply(morning, "needs").iter().zip(supply(fed, "needs")) {
+        assert!(now["met"].as_u64() > then["met"].as_u64());
+        assert!(now["missed"] == 0 || now["site"] == "plot4", "{now}");
+    }
 }
 
 /// The roadmap's exit check of rules and saves, in the default valley: a load

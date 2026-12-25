@@ -1,0 +1,234 @@
+//! Work follows demand. A place asks for a good while what is ordered from
+//! it, the next inputs of its process and what its need keeps come to more
+//! than it has and is sent. Whoever makes that good there works for as long;
+//! where nobody does, the orders that bring it grow by what is short, and
+//! whoever they come from asks in turn.
+use super::{
+    Candidate, Demand, Lane, MAX_BINS, MAX_FLOWS, Request, Supply, SupplyMap, needs::Cause,
+};
+use crate::traffic::{Traffic, TrafficStatus};
+use arrayvec::ArrayVec;
+use std::collections::BTreeMap;
+
+/// Most lots that one shortfall is dealt out in.
+const LOTS: u32 = 1024;
+
+impl Candidate {
+    /// Work out what every process is asked for, and order what is short all
+    /// the way up. Done again with nothing changed, it changes nothing.
+    pub(super) fn ask(&mut self, board: &Supply) {
+        self.ask_up(board);
+        let jobs = board.production.iter().zip(&self.asked).zip(&self.batches);
+        self.pending_output = jobs.fold(0, |sum: u32, ((job, &asked), (_, batch))| {
+            let batches = asked.saturating_add(batch.is_some().into());
+            sum.saturating_add(batches.saturating_mul(job.process.output.units))
+        });
+    }
+
+    fn ask_up(&mut self, board: &Supply) {
+        self.asked.iter_mut().for_each(|n| *n = 0);
+        // A pass goes one link up the chain. Rings of processes are bounded
+        // by the batches each keeps inputs for, and rings of orders are cut.
+        for _ in 0..=board.requests.len() + board.production.len() {
+            let short = self.short(board);
+            let mut more = false;
+            for (job, asked) in board.production.iter().zip(&mut self.asked) {
+                let n = short[job.output].max(0) as u64;
+                let n = n.div_ceil(job.process.output.units.into());
+                let n = u32::try_from(n).unwrap_or(u32::MAX);
+                more |= *asked != n;
+                *asked = n;
+            }
+            for (bin, &units) in short.iter().enumerate().filter(|(_, n)| **n > 0) {
+                if !board.production.iter().any(|job| job.output == bin) {
+                    more |= self.top_up(board, bin, units, &short);
+                }
+            }
+            if !more {
+                return;
+            }
+        }
+    }
+
+    /// What each bin is asked for beyond what it has and is sent. Less than
+    /// nothing is to spare.
+    fn short(&self, board: &Supply) -> ArrayVec<i64, MAX_BINS> {
+        let mut short: ArrayVec<i64, MAX_BINS> = self.free.iter().map(|&n| -i64::from(n)).collect();
+        for (id, r) in board.requests.iter().enumerate().filter(|(_, r)| !r.closed) {
+            short[r.source] += i64::from(self.unclaimed[id]);
+            short[r.target] -= i64::from(r.demand.units + self.more[id] - r.delivered);
+        }
+        for ((job, &asked), (_, batch)) in
+            (board.production.iter().zip(&self.asked)).zip(&self.batches)
+        {
+            let next = i64::from(asked.min(job.process.batches));
+            for (a, &bin) in job.process.inputs.iter().zip(&job.inputs) {
+                short[bin] += next * i64::from(a.units);
+            }
+            if batch.is_some() {
+                short[job.output] -= i64::from(job.process.output.units);
+            }
+        }
+        for need in &board.needs {
+            if let Some(schedule) = need.schedule {
+                short[need.bin] += i64::from(need.keeps.max(schedule.units));
+            }
+        }
+        short
+    }
+
+    /// Add what a bin is short of to the orders that bring it, in lots, by
+    /// the rule that dealt them out when work started.
+    fn top_up(&mut self, board: &Supply, bin: usize, units: i64, short: &[i64]) -> bool {
+        let from: ArrayVec<usize, MAX_FLOWS> = (0..board.requests.len())
+            .filter(|&id| {
+                board.requests[id].target == bin
+                    && board.takes_more(id)
+                    && !board.comes_from(board.requests[id].source, bin)
+            })
+            .collect();
+        if from.is_empty() {
+            return false;
+        }
+        let units = u32::try_from(units).unwrap_or(u32::MAX);
+        let made = board.production.iter().flat_map(|job| {
+            let out = from
+                .iter()
+                .any(|&id| board.requests[id].source == job.output);
+            let inputs = job.process.inputs.iter().zip(&job.inputs);
+            let taken = inputs.filter(|(_, at)| **at == bin).map(|(a, _)| a.units);
+            taken.chain(out.then_some(job.process.output.units))
+        });
+        let lot = made.max().unwrap_or(1);
+        let lot = lot.saturating_mul(units / lot.saturating_mul(LOTS) + 1);
+        let mut has: BTreeMap<usize, u32> = (from.iter())
+            .map(|&id| (id, short[board.requests[id].source]))
+            .filter(|&(_, n)| n < 0)
+            .map(|(id, n)| (id, u32::try_from(-n).unwrap_or(u32::MAX)))
+            .collect();
+        let mut more = false;
+        for (id, n) in crate::roles::deal(units, lot, &from, &mut has) {
+            let n = n.min(u32::MAX - board.requests[id].demand.units - self.more[id]);
+            self.more[id] += n;
+            self.unclaimed[id] += n;
+            more |= n != 0;
+        }
+        more
+    }
+}
+
+impl Traffic {
+    /// The order that brings a good to a site and takes more.
+    pub(crate) fn brings(&self, site: &str, good: &str) -> Option<usize> {
+        let board = self.supply.as_ref()?;
+        (0..board.requests.len()).find(|&id| {
+            let to = &board.requests[id].demand;
+            to.to == site && to.good == good && board.takes_more(id)
+        })
+    }
+
+    /// Put a new order for a good on the board. It is refused, and what lacks
+    /// is named, if nothing would come of it.
+    pub(crate) fn order_good(
+        &mut self,
+        demand: Demand,
+        map: &mut impl SupplyMap,
+    ) -> Result<(), String> {
+        if demand.units == 0 {
+            return Err("an order needs positive units".into());
+        }
+        // Tried on a copy: a refusal leaves nothing behind.
+        let mut board = self.supply.clone().ok_or("start a supply trial first")?;
+        let units = demand.units;
+        let id = board.order(&self.lanes, demand, map)?;
+        let mut then = Candidate::new(&board);
+        then.ask(&board);
+        then.publish_orders(&mut board);
+        let r = &board.requests[id];
+        let lack = board.trace(self.tick, r.target, units);
+        if lack.cause == Cause::NothingComing {
+            let bin = &board.stock[lack.at];
+            return Err(format!(
+                "There is no {} at {}, and none is coming",
+                bin.good, bin.site
+            ));
+        }
+        (self.custody.as_mut().expect("supply trial")).more_requests(board.requests.len());
+        self.supply = Some(board);
+        self.status = TrafficStatus::Running;
+        Ok(())
+    }
+}
+
+impl Supply {
+    /// Order units of a good from one place for another: more of the order
+    /// between them, opened again if it closed, or else a new one. What is
+    /// ordered for work stays as it is.
+    fn order(
+        &mut self,
+        lanes: &[Lane],
+        demand: Demand,
+        map: &mut impl SupplyMap,
+    ) -> Result<usize, String> {
+        let units = demand.units;
+        let pair =
+            |d: &Demand| (&d.from, &d.to, &d.good) == (&demand.from, &demand.to, &demand.good);
+        let at = (0..self.requests.len())
+            .find(|&id| pair(&self.requests[id].demand) && !self.for_work(id));
+        if at.is_none_or(|id| self.requests[id].closed) {
+            if at.is_none() && self.requests.len() == MAX_FLOWS {
+                return Err("this delivery has no room for more orders".into());
+            }
+            let new = Request::compile(demand, &mut self.stock, map)?;
+            let Some(id) = at else {
+                self.wake = true;
+                return Ok(self.add_request(lanes, new));
+            };
+            let old = &mut self.requests[id];
+            (old.route, old.closed) = (new.route, false);
+        }
+        let id = at.expect("found above");
+        self.reorder(id, units)?;
+        Ok(id)
+    }
+
+    /// Put an order on the board, for the crews at the place it comes from.
+    pub(in crate::traffic) fn add_request(&mut self, lanes: &[Lane], request: Request) -> usize {
+        let id = self.requests.len();
+        let crews = lanes.iter().zip(&mut self.choices);
+        for (_, ids) in crews.filter(|(lane, _)| lane.flow.from == request.demand.from) {
+            ids.push(id);
+        }
+        self.requests.push(request);
+        id
+    }
+
+    /// Work out again what every process is asked for, without an order.
+    pub(super) fn look_asked(&mut self) {
+        let mut now = Candidate::new(self);
+        now.ask(self);
+        for (job, asked) in self.production.iter_mut().zip(now.asked) {
+            job.asked = asked;
+        }
+        self.pending_output = now.pending_output;
+    }
+
+    /// Whether orders bring the goods of one bin on from another.
+    fn comes_from(&self, bin: usize, other: usize) -> bool {
+        let mut seen = ArrayVec::<usize, MAX_BINS>::new();
+        seen.push(bin);
+        let mut next = 0;
+        while let Some(&at) = seen.get(next) {
+            if at == other {
+                return true;
+            }
+            next += 1;
+            for r in self.requests.iter().filter(|r| r.target == at && !r.closed) {
+                if !seen.contains(&r.source) {
+                    seen.push(r.source);
+                }
+            }
+        }
+        false
+    }
+}

@@ -365,7 +365,7 @@ impl Traffic {
             .map(|(seat, _)| seat)
             .collect();
         let short = job.missing(&board.stock).is_some();
-        if job.finished == job.process.batches
+        if job.asked == 0 && job.batch.is_none()
             || short && !away.iter().any(|&seat| self.agents[seat].off)
         {
             return Vec::new();

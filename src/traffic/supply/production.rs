@@ -1,6 +1,6 @@
 //! Finite production jobs, independent of the carrier roster. Change the
 //! ledger only at tick boundaries, never as a side effect of reading it.
-use super::{Candidate, Stock, SupplyMap, Use, bin};
+use super::{Candidate, Stock, Supply, SupplyMap, bin};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -74,6 +74,9 @@ pub struct Station {
     #[serde(flatten)]
     pub process: Process,
     pub finished: u32,
+    /// The batches it is asked for beside the one under way.
+    #[serde(skip)]
+    pub(crate) asked: u32,
     #[serde(flatten, serialize_with = "clock")]
     pub batch: Option<Batch>,
     /// The lane of the people it takes.
@@ -86,7 +89,7 @@ pub struct Station {
 }
 
 crate::state::state!(plain Process, Batch);
-crate::state::state!(Station { kept: process, finished, batch, crew, inputs, output; });
+crate::state::state!(Station { kept: process, finished, batch, crew, inputs, output, asked = 0; });
 
 // Whether a batch waits and how many people it takes are suffixes of their
 // sections: a process that runs by itself has neither.
@@ -95,6 +98,7 @@ impl crate::fingerprint::Canonical for Station {
         let Self {
             process,
             finished,
+            asked: _, // Follows from the ledger.
             batch: _, // As its due tick.
             crew: _,  // The staffed processes in order, after the carriers.
             inputs,
@@ -115,7 +119,7 @@ pub(super) const STATION_CASES: &[crate::fingerprint::tests::Case<Station>] = cr
     batch ["production"] => *v = Some(Batch::Runs { due: 864 }),
     inputs ["production"] => v[0] = 2,
     output ["production"] => *v = 3,
-    ; skip crew
+    ; skip crew, asked
 });
 
 impl Station {
@@ -137,6 +141,9 @@ impl Station {
                 return Err("production quantities must be positive".into());
             }
         }
+        if process.output.units.checked_mul(process.batches).is_none() {
+            return Err("too many planned output units".into());
+        }
         let mut inputs = vec![];
         for item in &process.inputs {
             let i = bin(stock, site, &item.good);
@@ -149,6 +156,7 @@ impl Station {
         Ok(Self {
             process,
             finished: 0,
+            asked: 0,
             batch: None,
             crew: None,
             inputs,
@@ -157,7 +165,7 @@ impl Station {
     }
 
     pub(crate) fn missing(&self, stock: &[Stock]) -> Option<&Amount> {
-        if self.batch.is_some() || self.finished == self.process.batches {
+        if self.batch.is_some() || self.asked == 0 {
             return None;
         }
         self.shortage(|i| stock[i].units)
@@ -175,24 +183,12 @@ impl Station {
     pub fn due(&self) -> Option<u64> {
         self.batch.and_then(Batch::due)
     }
-
-    pub(super) fn remaining_output(&self) -> Option<u32> {
-        self.process
-            .output
-            .units
-            .checked_mul(self.process.batches - self.finished)
-    }
 }
 
 impl Candidate {
     /// `hands` is how many of each lane's people are there and at work.
-    pub(super) fn produce(
-        &mut self,
-        tick: u64,
-        stations: &[Station],
-        hands: &[u16],
-        needs: &[Use],
-    ) {
+    pub(super) fn produce(&mut self, tick: u64, board: &Supply, hands: &[u16]) {
+        let stations = &board.production;
         let staffed = |s: &Station| (s.crew).is_none_or(|crew| hands[crew] == s.process.workers);
         // Nothing is finished by nobody, not even on its last tick.
         for (station, (_, batch)) in stations.iter().zip(&mut self.batches) {
@@ -213,31 +209,37 @@ impl Candidate {
                 let n = station.process.output.units;
                 self.free[station.output] += n;
                 self.total += n;
-                self.pending_output -= n;
                 *finished += 1;
                 *batch = None;
             }
         }
-        self.use_up(tick, needs);
-        for (station, (finished, batch)) in stations.iter().zip(&mut self.batches) {
-            if *finished == station.process.batches {
-                continue;
-            }
-            if batch.is_none() {
-                if !staffed(station) || station.shortage(|i| self.free[i]).is_some() {
-                    continue;
-                }
+        self.use_up(tick, &board.needs);
+        self.ask(board);
+        for (at, station) in stations.iter().enumerate() {
+            let out = station.process.output.units;
+            let running = stations.iter().zip(&self.batches);
+            let coming = running.filter(|(_, (_, batch))| batch.is_some());
+            let coming: u64 = coming.map(|(s, _)| u64::from(s.process.output.units)).sum();
+            let room = u64::from(self.total) + coming + u64::from(out) <= u64::from(u32::MAX);
+            if self.batches[at].1.is_none()
+                && self.asked[at] != 0
+                && room
+                && staffed(station)
+                && station.shortage(|i| self.free[i]).is_none()
+            {
                 for (a, &i) in station.process.inputs.iter().zip(&station.inputs) {
                     self.free[i] -= a.units;
                     self.total -= a.units;
                 }
-                *batch = Some(Batch::Runs {
+                self.batches[at].1 = Some(Batch::Runs {
                     due: tick + u64::from(station.process.ticks),
                 });
-            }
-            if let Some(due) = batch.and_then(Batch::due) {
-                self.next_due = Some(self.next_due.map_or(due, |d| d.min(due)));
+                // Its next inputs are ordered at once, and whoever makes the
+                // same thing here has less to do.
+                self.ask(board);
             }
         }
+        let due = |(_, batch): &(u32, Option<Batch>)| batch.and_then(Batch::due);
+        self.next_due = self.batches.iter().filter_map(due).min();
     }
 }

@@ -3,7 +3,7 @@
 //! or another valley lists what stands there now.
 use super::{INK, Rect, Survey, Ui, controls::Stage, egui, groups::Pressing};
 use crate::{
-    traffic::{State, TrafficStatus},
+    traffic::State,
     viewer::{hud::SMALL, navigation::Over},
 };
 use egui::Color32;
@@ -281,9 +281,8 @@ impl Survey {
         {
             return Some(Sign::Waits(missing));
         }
-        let item = job.missing(&board.stock);
-        item.filter(|_| t.status == TrafficStatus::Shortage)
-            .map(|item| Sign::Short(item.good.clone()))
+        let item = board.runs_out_of(t.tick, job);
+        item.map(|item| Sign::Short(item.good.clone()))
             .or_else(short)
     }
 

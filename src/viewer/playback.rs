@@ -1118,11 +1118,11 @@ pub(super) fn activity(
     } else if job.batch.is_some() {
         "working".into()
     } else if let Some(item) = job.missing(&board.stock) {
-        format!("needs {}", item.good)
-    } else if job.finished < job.process.batches {
+        format!("waits for {}", item.good)
+    } else if job.asked != 0 {
         "ready".into()
     } else {
-        "done".into()
+        "nothing asked".into()
     }
 }
 
@@ -1133,12 +1133,14 @@ pub(super) fn station_state(
     t: &crate::traffic::Traffic,
     who: impl Fn(&PersonId) -> String,
 ) -> String {
-    let process = &job.process;
+    let more = match job.asked {
+        0 => String::new(),
+        n => format!(" · {n} more to make"),
+    };
     format!(
-        "{} {}/{} · {}",
-        process.output.good,
-        job.finished,
-        process.batches,
+        "{} · {} made{more} · {}",
+        job.process.output.good,
+        u64::from(job.finished) * u64::from(job.process.output.units),
         activity(job, board, t, who)
     )
 }
