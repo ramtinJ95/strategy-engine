@@ -27,7 +27,7 @@ impl Package {
 
     fn with(source: &str, edit: impl FnOnce(&mut Recipe)) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let (mut recipe, roads) = crate::regions::scene_source(source).unwrap();
+        let (mut recipe, roads) = crate::regions::bake::scene_source(source).unwrap();
         edit(&mut recipe);
         let path = std::env::temp_dir().join(format!(
             "physical-{}-{}.sqlite",

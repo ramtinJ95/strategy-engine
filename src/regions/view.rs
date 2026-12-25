@@ -1,10 +1,13 @@
 //! Non-blocking view of a package on the viewer's own graphics device.
 use super::{
-    Action, Cache, Carried, Crossing, Key, Renderer, Reply, SIDE, Scene, SiteEdit, SitePreview,
-    WallEdit, WallPreview, numbered, worker::LiveResult,
+    Action, Cache, Carried, Crossing, Key, Reply, SIDE, SiteEdit, SitePreview, WallEdit,
+    WallPreview, numbered, worker::LiveResult,
 };
 use crate::{
-    Camera, Road, RoadClosure, Site, Trial, World, render::Frame, traffic::Traffic, wall::line_of,
+    Camera, Road, RoadClosure, Site, Trial, World,
+    render::{Frame, Page, Renderer, Scene},
+    traffic::Traffic,
+    wall::line_of,
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use serde::Serialize;
@@ -1419,7 +1422,7 @@ impl Live {
             .filter_map(|e| e.approach.as_ref())
             .flat_map(|a| a.paint.iter().copied());
         let mut pages = renderer.region_base(&roads, &paths, fitted, None, nav.bench)?;
-        let mut uploaded = pages.iter().map(super::Page::bytes).sum::<u64>();
+        let mut uploaded = pages.iter().map(Page::bytes).sum::<u64>();
         let ribbon = pages.pop().expect("base includes ribbons");
         self.cache.window.upload = crate::render::StaticUpload {
             ribbon_bytes: ribbon.bytes(),
@@ -1431,7 +1434,7 @@ impl Live {
         for resident in self.cache.window.residents.values_mut() {
             resident.props = resident.chunk.props(&clear, &self.cache.worker);
             resident.dressing = renderer.dressing_page(&resident.props)?;
-            uploaded += resident.dressing.as_ref().map_or(0, super::Page::bytes);
+            uploaded += resident.dressing.as_ref().map_or(0, Page::bytes);
         }
         if let Some(bytes) = bytes {
             *bytes += uploaded;
@@ -2063,7 +2066,7 @@ impl Cache {
     }
 
     pub(crate) fn fixed_geometry_bytes(&self) -> u64 {
-        self.window.fixed.iter().map(super::Page::bytes).sum()
+        self.window.fixed.iter().map(Page::bytes).sum()
     }
 
     /// The request includes a prefetch margin. Crossing a cell edge need
