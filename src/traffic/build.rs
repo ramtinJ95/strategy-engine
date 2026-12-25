@@ -3,7 +3,7 @@
 //! site does and runs only while its worker is there, as a staffed process.
 //! Once it is through, whoever keeps the layout makes the edit.
 use super::{
-    Agent, Demand, Stock, SupplyMap, Traffic, TrafficStatus,
+    Agent, Demand, Denied, Stock, SupplyMap, Traffic, TrafficStatus,
     supply::Request,
     walk::{Phase as Going, Place, Ways},
 };
@@ -370,14 +370,15 @@ impl Traffic {
         person: &PersonId,
         spot: End,
         ways: &mut impl Ways,
-    ) -> Result<(), String> {
+    ) -> Result<(), Denied> {
         let at = spot.spot().expect("somewhere to stand");
         let seat = self.seat(person).ok_or("they are not here")?;
         if !self.agents[seat].off {
             return Err("Take them off the job first".into());
         }
         if let Some(why) = self.changes_job(seat).or_else(|| self.hands_full(seat)) {
-            return Err(why);
+            let unnamed = "somebody has something else to finish first".into();
+            return Err(Denied::by(person.clone(), why, unnamed));
         }
         self.head_for(seat, Some(Place::Ground(at.to_array())), spot, ways)?;
         self.hold(seat);
@@ -394,12 +395,12 @@ impl Traffic {
         build: usize,
         on: bool,
         ways: &mut impl Ways,
-    ) -> Result<(), String> {
+    ) -> Result<(), Denied> {
         let b = &self.builds()[build];
         let person = b.worker.clone().expect("whoever works on it");
         if b.resting != on {
             let now = if on { "at work" } else { "off the job" };
-            return Err(format!("{person} is {now} already"));
+            return Err(format!("{person} is {now} already").into());
         }
         let at = b.spot;
         let seat = self.seat(&person).ok_or("they are not here")?;

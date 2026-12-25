@@ -112,6 +112,19 @@ pub(crate) struct Sighted {
     pub reported: Option<Moment>,
 }
 
+#[cfg(feature = "luau-dispatch")]
+impl Sighted {
+    /// One to try a script on.
+    pub fn imagined() -> Self {
+        Self {
+            at: [0.; 2],
+            seen: Moment::default(),
+            by: None,
+            reported: Some(Moment::default()),
+        }
+    }
+}
+
 /// Squares of ground, and when each was last seen to be clear or not.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -201,6 +214,9 @@ pub(crate) struct Glimpse {
     pub empty: Vec<[f64; 2]>,
     /// Squares of the ground, on a look that took it in.
     pub ground: Vec<u32>,
+    /// Whom they see of those they are to strike at sight. They tell nobody.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sought: Vec<(PersonId, [f64; 2])>,
 }
 
 /// What somebody has to tell, or what the valley has been told: the last
@@ -259,6 +275,7 @@ impl Book {
             people,
             empty,
             ground,
+            sought: _,
         } = glimpse;
         let own = self.carried.entry(by.clone()).or_default();
         for (who, at) in people {
@@ -550,6 +567,7 @@ mod tests {
                 people,
                 empty,
                 ground: vec![],
+                sought: Vec::new(),
             };
             book.note(saw(&a, vec![(who.clone(), place)], vec![]), at(60), 48);
             book.note(saw(&b, vec![], vec![place]), at(120), 48);
@@ -577,6 +595,7 @@ mod tests {
             people: vec![(id("b.1"), [x, 0.])],
             empty: Vec::new(),
             ground: ground.to_vec(),
+            sought: Vec::new(),
         };
         let mut book = Book::default();
         // One sees them first and is home last.

@@ -12,6 +12,7 @@ fn budget(steps: u64) -> Budget {
 fn call(vm: &mut Vm, n: f64, budget: &mut Budget) -> Result<Option<f64>, String> {
     let ask = Ask {
         handler: c"f",
+        voice: 0,
         facts: &Answer::Record(vec![("n", Answer::Number(n))]),
         questions: &["twice", "people"],
         orders: &[],
@@ -116,6 +117,7 @@ fn a_panic_of_the_engine_fails_the_call_and_not_the_process() {
     let mut vm = Vm::load(CAP, TWICE).unwrap();
     let ask = Ask {
         handler: c"f",
+        voice: 0,
         facts: &Answer::Record(Vec::new()),
         questions: &["twice", "people"],
         orders: &[],

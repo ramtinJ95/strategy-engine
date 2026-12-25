@@ -145,7 +145,7 @@ impl Follows {
     /// They are not there yet, and can get there as far as anyone knows.
     fn comes(self) -> bool {
         match self {
-            Self::Strikes(Closing::Strikes) => false,
+            Self::Strikes(Closing::Strikes | Closing::Looks) => false,
             Self::Strikes(_) => !self.stopped(),
             _ => self == Self::Comes,
         }
@@ -162,6 +162,7 @@ impl Follows {
     fn words(self) -> [&'static str; 2] {
         match self {
             Self::Strikes(Closing::Strikes) => ["strikes", "strike"],
+            Self::Strikes(Closing::Looks) => ["looks out to strike", "look out to strike"],
             Self::Strikes(Closing::Goes) => ["comes to strike", "come to strike"],
             Self::Strikes(Closing::Indoors) => {
                 ["waits for them to come out", "wait for them to come out"]
@@ -316,6 +317,7 @@ impl Survey {
             let (place, go) = match target {
                 Target::Person(who) => (self.carrier_called(who), self.show_person(who)),
                 Target::Part { site, .. } => (self.struck_name(site), self.show_site(site)),
+                Target::Kinds(_) => (self.target_name(target), Vec::new()),
             };
             Pressing {
                 marks: Mark::each(&by),

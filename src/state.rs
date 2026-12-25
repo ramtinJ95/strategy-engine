@@ -262,7 +262,7 @@ macro_rules! state {
 pub(crate) use state;
 
 state!(plain u16, u32, u64, usize, bool, f64, String);
-state!(plain [String; 2], [i32; 2], [glam::DVec2; 2]);
+state!(plain [String; 2], [i32; 2], [f64; 2], [glam::DVec2; 2]);
 state!(plain std::collections::BTreeSet<String>);
 state!(plain glam::DVec2, glam::DVec3, std::time::Duration);
 state!(plain std::num::NonZeroU32, crate::harm::Blow, crate::harm::Condition, crate::harm::Target);
