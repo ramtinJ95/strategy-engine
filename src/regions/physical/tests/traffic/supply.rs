@@ -1587,10 +1587,20 @@ fn a_busy_valley_plays_on_from_one_save() {
     let since = s.cache.traffic().unwrap().tick;
     let [struck, carrier, scout, one, two, miller] =
         [0, 1, 3, 4, 5, 6].map(|seat| who(&mut s, seat));
-    // It gives an order, and fails at the next look.
+    let baker = who(&mut s, 7);
+    let builder = s.cache.traffic().unwrap().builds()[0].worker.clone();
+    let next = (s.cache.listing().unwrap().into_iter())
+        .find(|p| p.work.is_none() && p.home.is_some() && Some(&p.id) != builder.as_ref())
+        .unwrap()
+        .id;
+    // It gives orders, with one too many for a tick, and fails at the next look.
     s.cache.apply_rule(rule(&format!(
         "if event.tick > {since} + 60 then order.nobody() end
-        order.set_need('plot4', 'bread', 1, 400)"
+        order.set_need('plot4', 'bread', 1, 400)
+        order.duty('{baker}', false)
+        order.employ('{next}', 'plot3', 'bread', '{baker}')
+        order.wall('w2', 'palisade', {{116, 8, 116, 14, 116, 20}})
+        order.building('shop', 'workshop', 124, 6, 5)"
     )));
     play(
         &mut s,
@@ -1620,10 +1630,16 @@ fn a_busy_valley_plays_on_from_one_save() {
     let t = s.cache.traffic().unwrap();
     let works: Vec<_> = t.builds().iter().map(|b| b.phase.clone()).collect();
     assert!(t.agents[1].moves.is_some(), "a change of work under way");
+    let refused = &t.supply.as_ref().unwrap().rule_refusals;
     assert!(
-        matches!(works[..], [Phase::Runs { .. }, Phase::Gathers]),
-        "{works:?}"
+        matches!(
+            works[..],
+            [Phase::Runs { .. }, Phase::Gathers, Phase::Gathers]
+        ),
+        "{works:?} {refused:?}"
     );
+    assert!(refused.iter().any(|r| r.tried[0].order.is_some()));
+    assert_eq!(who(&mut s, 7), next, "the script gave work");
     assert!(s.cache.slot.failed().is_some() && !s.cache.groups().is_empty());
     assert!(
         held[0].contains("[\"hut\",\"wall_front\"]"),
@@ -2839,6 +2855,87 @@ fn a_script_goes_on_without_who_fell_and_knows_who_ordered_a_strike() {
     assert!(s.cache.slot.refused().is_none() && s.cache.slot.failed().is_none());
 }
 
+/// The shipped script gives the place of whoever fell to somebody without
+/// work. A later order of one hearing goes by the earlier ones, new things are
+/// built as work, and one refused order drops all that came with it.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn a_script_gives_work_on_and_has_new_things_built() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    s.execute(bread(1)).unwrap();
+    let [miller, baker] = [6, 7].map(|seat| who(&mut s, seat));
+    let foe = striker(&mut s, [106., 20.]);
+    let off = |who: &crate::PersonId| json!({"op":"duty","resident":who,"on":false});
+    run(&mut s, off(&baker));
+    let to = json!({"ground":[100,20]});
+    run(&mut s, json!({"op":"send","resident":baker,"to":to}));
+    s.cache
+        .apply_rule(crate::dispatch::Draft::shipped("stand_in"));
+    step_until(&mut s, |t| stands(t, 7));
+    // Whoever is only off the job keeps their place.
+    let given = |s: &Stream| {
+        let last = s.cache.orders().rev().find(|o| o.by.is_some())?;
+        Some((last.order.clone(), last.by?.on.clone()))
+    };
+    assert!(given(&s).is_none());
+    strike(&mut s, &foe, crate::harm::Target::Person(baker.clone())).unwrap();
+    step_until(&mut s, |t| {
+        t.agents[7].person.as_ref().is_some_and(|p| *p != baker)
+    });
+    let second = who(&mut s, 7);
+    let (order, on) = given(&s).unwrap();
+    assert!(matches!(on, crate::script::News::Tick(_)));
+    assert!(matches!(order, Action::Employ { resident, .. } if resident == second));
+
+    let job = |s: &Stream, id: &crate::PersonId| {
+        let p = s.cache.person(id).unwrap();
+        (p.work, p.makes)
+    };
+    let [mill, bakery] = [&miller, &second].map(|id| job(&s, id));
+    let idle = (s.cache.listing().unwrap().into_iter())
+        .find(|p| p.work.is_none() && p.home.is_some())
+        .unwrap()
+        .id;
+    run(&mut s, off(&miller));
+    run(&mut s, off(&second));
+    // One hearing of these orders.
+    let hear = |s: &mut Stream, orders: &str| {
+        s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+            "return {{ version = 1, every = 60, tick = function(event, ask, order)
+                {orders}
+            end }}"
+        )));
+        run(s, json!({"op":"step","ticks":60}));
+        assert!(
+            s.cache.slot.failed().is_none(),
+            "{:?}",
+            s.cache.slot.failed()
+        );
+        s.cache.slot.refused().is_none()
+    };
+    let swap = format!("order.employ('{idle}', 'plot2', 'flour', '{miller}')");
+    let far = format!("{swap} order.building('shop', 'workshop', 9000, 6)");
+    assert!(!hear(&mut s, &far));
+    assert_eq!(
+        (job(&s, &idle), job(&s, &miller)),
+        ((None, None), mill.clone())
+    );
+    // The miller has no work by the time that they get the bakery.
+    let both = format!("{swap} order.employ('{miller}', 'plot3', 'bread', '{second}')");
+    assert!(hear(&mut s, &both));
+    for (id, has) in [(&idle, &mill), (&miller, &bakery), (&second, &(None, None))] {
+        assert_eq!(&job(&s, id), has, "{id}");
+    }
+    let build = "order.building('shop', 'workshop', 124, 6)
+        order.wall('w1', 'palisade', {107, -80, 107, -74, 107, -58}, {107, -70})";
+    assert!(hear(&mut s, build), "{:?}", s.cache.slot.refused());
+    let builds = s.cache.traffic().unwrap().builds();
+    assert!(builds.len() == 2 && builds.iter().all(|b| b.open()));
+    assert!(!s.navigation().unwrap().paths.contains_key("shop"));
+}
+
 /// The shipped script has strangers strike a palisade until it is down, hears
 /// the blow that broke it and sends them through by one order. A group order
 /// that one of them cannot follow names them and moves nobody, and the rest
@@ -2866,7 +2963,10 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
         raid[0]
     )));
     s.execute(Action::Step { ticks: 60 }).unwrap();
-    let given: Vec<_> = s.cache.orders().map(|o| o.order.told().to_vec()).collect();
+    let given = s.cache.orders().map(|o| o.order.told());
+    let given: Vec<Vec<_>> = given
+        .map(|who| who.into_iter().cloned().collect())
+        .collect();
     assert_eq!(given.last().unwrap(), &raid[..1]);
     assert!(s.cache.slot.refused().is_some() && !off(&mut s));
 
@@ -2921,7 +3021,10 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
         panic!("{last:?}");
     };
     assert_eq!(news.blow.outcome, crate::harm::Outcome::Breaks);
-    assert_eq!((news.blow.tick, last.order.told()), (last.tick, &raid[..]));
+    assert_eq!(
+        (news.blow.tick, last.order.told()),
+        (last.tick, raid.iter().collect())
+    );
 
     // Whoever puts it up again has that for work, though they are on no crew:
     // called away they are off it, and the same script stands them down.
