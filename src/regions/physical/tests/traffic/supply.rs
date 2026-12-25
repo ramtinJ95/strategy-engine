@@ -5158,6 +5158,36 @@ fn a_wall_goes_up_where_someone_set_out_who_now_waits_elsewhere() {
     assert!((t.agents.iter()).all(|a| a.walk.as_ref().is_none_or(|w| !w.barred)));
 }
 
+/// Whoever is sent to the street where goods are to be set down stands beside
+/// that place, so the crew gets there. So it stays until they are home again.
+#[test]
+fn nobody_stands_where_a_crew_has_to_set_down_its_goods() {
+    use crate::traffic::build::Phase;
+    const AT: [f64; 2] = [136., -12.4];
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    for line in [
+        json!({"op":"start_work"}),
+        json!({"op":"break","id":"watch2-b1","part":"stakes"}),
+        json!({"op":"order_work","work":{"kind":"repair","id":"watch2-b1","part":"stakes"},
+            "takes":{"goods":[{"good":"planks","units":2}],"ticks":1}}),
+        json!({"op":"restock","stock":{"site":"plot1","good":"planks","units":2}}),
+    ] {
+        s.execute(action(line)).unwrap();
+    }
+    let one = sent(&mut s, &[[134.4, 6.]], AT);
+    step_until(&mut s, |t| {
+        matches!(t.builds()[0].phase, Phase::Stands { .. })
+    });
+    // Those who brought the planks are still there.
+    send_all(&mut s, &one, AT).unwrap();
+    s.execute(Action::Step { ticks: 2400 }).unwrap();
+    let t = s.cache.traffic().unwrap();
+    let seat = t.seat(&one[0]).unwrap();
+    let at = t.agents[seat].at().unwrap().xz();
+    assert!(stands(t, seat) && at.distance(t.builds()[0].drop.side) > 0.9);
+}
+
 /// What nobody can walk through: whole pieces of walls and the closed leaves
 /// of gates.
 fn solid(valley: &crate::World) -> Vec<crate::spatial::Rect> {
