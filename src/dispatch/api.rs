@@ -702,7 +702,7 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             })
         },
     },
-    // No units end the need.
+    // For each who lives there if it is a house. No units end the need.
     Host {
         name: "set_need",
         signature: "(site: string, good: string, units: number, ticks: number) -> ()",
@@ -1173,6 +1173,8 @@ fact! {
     Option<f64>: "number?", |n| n.map_or(Value::Nil, Value::Number);
     Option<u64>: "number?", |n| n.map_or(Value::Nil, |n| Value::Number(n as f64));
     Option<String>: "string?", |text| text.as_deref().map_or(Value::Nil, Value::Text);
+    Option<PersonId>: "string?", |id| (id.as_ref().map(ToString::to_string).as_deref())
+        .map_or(Value::Nil, Value::Text);
     Doing: "\"home\" | \"idle\" | \"working\" | \"carrying\" | \"walking\" | \"waiting\" | \"stopped\"",
         |doing| Value::Text(match doing {
             Doing::Home => "home",
@@ -1260,7 +1262,8 @@ facts!(Arrival {
 });
 facts!(UnmetNeed {
     tick: u64,
-    site: String,
+    person: Option<PersonId>,
+    site: Option<String>,
     good: String,
     units: u32,
     coming: u32,

@@ -436,7 +436,15 @@ impl Survey {
         let on = match &by.on {
             News::Tick(on) => format!("at {}", hour(on.minute)),
             News::Arrival(on) => format!("as {} came to {}", on.good, self.site_name(&on.site)),
-            News::UnmetNeed(on) => format!("as {} lacked {}", self.site_name(&on.site), on.good),
+            News::UnmetNeed(on) => {
+                let site = || {
+                    on.site
+                        .as_deref()
+                        .map_or(String::new(), |id| self.site_name(id))
+                };
+                let who = (on.person.as_ref()).map_or_else(site, |id| self.person_name(id));
+                format!("as {who} lacked {}", on.good)
+            }
             News::Sighting(on) => {
                 format!(
                     "as {} told of {}",

@@ -213,7 +213,7 @@ fn fingerprint_tracks_each_supply_field() {
             wake ["supply"] => *v = !*v,
             total ["supply"] => *v += 1,
             ; skip refuse_crew, scripted, rule_failures, rule_refusals, arrived,
-                needs, works, next_need, misses, misses_dropped, lost,
+                needs, eaters, feeds, works, next_need, misses, misses_dropped, lost,
                 restocked, discarded
         }),
     );

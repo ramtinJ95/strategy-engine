@@ -2,6 +2,7 @@
 //! The same recipe is rolled by resident ID on both sides of a stream seam.
 //! A carried good is data: a list of parts and the arms that hold them.
 use super::{Deserialize, LazyLock, Stream};
+use crate::traffic::Schedule;
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::{collections::BTreeMap, fmt, num::NonZeroU32, str::FromStr};
@@ -53,6 +54,8 @@ struct Entry {
     takes: NonZeroU32,
     /// How they get better, if they do. Whoever has fallen does not.
     heals: Option<Heals>,
+    /// What each of them uses up where they live. Empty for nothing.
+    needs: Vec<Needs>,
     /// Out alone with nothing to carry.
     gait: Gait,
     tunics: Vec<Dye>,
@@ -106,6 +109,27 @@ pub(crate) struct Strike {
     pub force: NonZeroU32,
     /// From one blow to the next.
     pub ticks: NonZeroU32,
+}
+
+/// A good that somebody uses up, however many live with them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Needs {
+    pub good: String,
+    /// So many units at once, and how often.
+    pub units: NonZeroU32,
+    pub ticks: NonZeroU32,
+    /// How many times that is kept there for them, or is on its way.
+    pub ahead: NonZeroU32,
+}
+
+impl Needs {
+    pub(crate) fn schedule(&self) -> Schedule {
+        Schedule {
+            units: self.units.get(),
+            ticks: self.ticks.get(),
+        }
+    }
 }
 
 /// How whoever is hurt gets better.
@@ -219,6 +243,10 @@ impl Kind {
 
     pub(crate) fn heals(self) -> Option<&'static Heals> {
         self.entry().heals.as_ref()
+    }
+
+    pub(crate) fn needs(self) -> &'static [Needs] {
+        &self.entry().needs
     }
 
     /// The ground they cross when they are out alone.
@@ -488,6 +516,12 @@ impl Entry {
             );
         }
         self.gait.check()?;
+        for (i, need) in self.needs.iter().enumerate() {
+            crate::roles::good(&need.good)?;
+            if self.needs[..i].iter().any(|n| n.good == need.good) {
+                return Err(format!("it needs {} twice", need.good));
+            }
+        }
         // Two bodies never come nearer than this.
         let near = crate::traffic::walk::PAST;
         if (self.can.strike.as_ref()).is_some_and(|s| !(near..=16.).contains(&s.reach)) {

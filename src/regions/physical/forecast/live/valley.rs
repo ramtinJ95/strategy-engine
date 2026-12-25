@@ -499,7 +499,7 @@ impl<'a> Valley<'a> {
                 site,
                 good,
                 schedule,
-            } => (copy.traffic).set_need(site, good, *schedule, &|id| self.nav.stands(id))?,
+            } => (copy.traffic).set_need(site, good, *schedule, &|id| self.nav.houses(id))?,
             _ => {
                 if let Some(land) = &self.land {
                     return (land.borrow_mut())

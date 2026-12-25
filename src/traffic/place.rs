@@ -59,14 +59,15 @@ impl Traffic {
     /// Follow the register: whoever is in it has a seat and lives where it
     /// says, and nobody else has one. Whoever is new here starts indoors, at
     /// home or in the building at `from`, and comes out of there. `door` is
-    /// where a building has its door, if it stands. Whoever is in one that
-    /// was moved is in it still.
+    /// where a building has its door, if it stands, and `houses` whether
+    /// people live in it. Whoever is in one that was moved is in it still.
     pub(crate) fn settle_in(
         &mut self,
         folk: BTreeMap<PersonId, (Kind, Option<String>)>,
         gathers: Option<String>,
         from: Option<String>,
         door: impl Fn(&str) -> Option<DVec2>,
+        houses: impl Fn(&str) -> bool,
     ) {
         if !self.supply.as_ref().is_some_and(|b| b.right_of_way) {
             return;
@@ -115,6 +116,10 @@ impl Traffic {
         if self.agents.len() != before {
             self.recount();
         }
+        if let Some(board) = &mut self.supply {
+            board.house(houses);
+        }
+        self.follow_needs();
     }
 
     /// Nothing holds somebody any more, and they go to their place. Without a

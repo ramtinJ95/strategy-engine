@@ -278,6 +278,20 @@ state!(Was { kept: home, work; });
 state!(around Moved, People);
 
 impl People {
+    /// What everybody who lives in a building asks to have there ahead.
+    pub(crate) fn asked(&self) -> crate::roles::Asked<'_> {
+        let mut all = crate::roles::Asked::new();
+        for (_, p) in self.iter().filter(|(_, p)| !p.fallen()) {
+            let Some(home) = &p.home else { continue };
+            for need in p.kind.needs() {
+                let units = need.units.get().saturating_mul(need.ahead.get());
+                let sum = all.entry((home, &*need.good)).or_default();
+                *sum = sum.saturating_add(units);
+            }
+        }
+        all
+    }
+
     pub(crate) fn get(&self, id: &PersonId) -> Option<&Person> {
         self.0.get(id)
     }

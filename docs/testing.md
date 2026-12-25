@@ -1847,21 +1847,40 @@ jq -c '[.playing, .speed, .minute, .traffic.tick, .traffic.status]' target/live-
 A session's `step` takes exactly the ticks it is asked for. A run that should
 end with the work names a tick, or steps until `status` says so.
 
-## Let a building use up goods
+## Let people use up goods
 
-A site can use up any good on a schedule: so many units, every so many ticks.
-What it has it takes, and what lacks goes on record. Work follows what is
-asked. A site keeps the units its role says (`uses.order`), there or on the way,
-and never less than it uses at once, which is also what 0 means. Below that the
-order that brings the good grows by what lacks. So does the order of whoever
-then lacks an input, up to a place that has it or has nobody to ask. A process works while its good is asked for, with inputs for
-at most `makes.batches` batches on hand and on order. With nothing asked it
-rests, and its card says so. The same holds for a plan given to `supply`.
+A need is a person's. Their kind says which good, how many units and how often
+(`needs` in `assets/villagers.json`; an empty list for nothing), and the house
+they live in serves it, also while they are out. Each has a clock of their own
+and keeps it wherever they live; those of one house take turns. What the house
+has they take, and what lacks goes on record by person. Whoever has no house is
+served by nothing, and that is on record too. Whoever falls needs nothing more.
+A building that houses nobody can still use up a good by itself (`uses` in
+`assets/roles.json`, or a control), as nobody in particular.
+
+Work follows what is asked. A house asks for what its people keep ahead, so
+many meals each (`ahead`), there or on the way, and never for less than one of
+them takes at once. With nobody living there it asks for nothing. Below that
+the order that brings the good grows by what lacks. So does the order of
+whoever then lacks an input, up to a place that has it or has nobody to ask. A
+process works while its good is asked for, with inputs for at most
+`makes.batches` batches on hand and on order. With nothing asked it rests, and
+its card says so. The same holds for a plan given to `supply`. In one that does
+not say `"feeds":true`, as **Start work** does, only those eat for whose house
+it sets a rate.
+
+A rate set at a house, by its card, a control or a script, is what **each person
+who lives there** takes instead of what their kind says. It holds for whoever
+moves in. Four people at one loaf every 14,400 ticks eat one every 3,600. A change
+scales the wait each has left, so a script that sets it every tick puts no meal
+off.
 
 What is asked for is not in a save: each load works it out. In a save from
 before work followed demand, a process that had made all its batches goes back
-to work if its good is asked for, and a site that uses up goods keeps what it
-uses at once until a new delivery starts with what its role says.
+to work if its good is asked for. In one from before a need was a person's, a
+house ate as one: those who live there now share that out, each as much less
+often as there are of them, and the first of them is due when the house was.
+Until the next **Start work** nobody else there eats.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-needs.jsonl > target/live-needs.jsonl
@@ -1878,25 +1897,31 @@ and its bread goes first to the houses that have had none.
 script: the houses eat what is made meanwhile, the grain runs out and an order
 is refused, and a restock and the miller's return each start the work again.
 
+`tests/traces/live-own-needs.jsonl` removes a house: nothing is brought there any
+more, and its people go short by name for want of a house. Then somebody falls,
+and their house asks for one less.
+
 - **On the map:** a pip over the roof for each unit, up to five. When the site
   went short the empty pip has a gold ring and the name says what it needs,
   until enough of it is there again.
-- **On the card:** the schedule, with **Less**, **More**, **How often** and
+- **On the card:** how many people take how much and how often, and how many
+  units the house asks for, with **Less**, **More**, **How often** and
   **Stop**, and **Use up…** for another good of the delivery. A short site
   says what it waits for. **Order +1** asks for one more unit, also where no
   request brings any: a new one comes from the nearest place by road that has
   the good or makes it, or the refusal says what is missing.
-- **In the custody list:** each lack with its tick, site and good, the request
+- **On a person's card:** what they need, or what they went without and when.
+- **In the custody list:** each lack with its tick, person, site and good, the request
   that should have brought it, the request where the goods stood still, and why.
-  A delivery keeps the latest 256 and says how many came before them. A site
-  can use up several goods, at most 256 needs in a delivery.
+  A delivery keeps the latest 256 and says how many came before them. A
+  delivery has at most 256 pairs of a site and a good that is used up there.
 
-As a control: `{"op":"control","control":"set_need","site":"plot4","good":"bread","schedule":{"units":1,"ticks":3600}}`,
-with a null `schedule` to end it, and `{"op":"control","control":"order_good","site":"plot4","good":"bread","units":1}`
+As a control: `{"op":"control","control":"set_need","site":"plot4","good":"bread","schedule":{"units":1,"ticks":14400}}`,
+for each of those who live there, with a null `schedule` to end it, and `{"op":"control","control":"order_good","site":"plot4","good":"bread","units":1}`
 for **Order +1**; `reorder` adds to a request by its number. **Restock +1** and **Add 1 …** are `{"op":"control","control":"restock","stock":{"site":"plot4","good":"fuel","units":1}}`,
 and a road's **Close road** is `{"op":"control","control":"close_road","id":"stairs","action":"close"}`. A `--regions --navigation` session takes
 `set_need` with the same fields, and a script `order.set_need(site, good, units, ticks)`,
-where 0 units end it, and `order.good(site, good, units)`, refused as the button is. A supply plan lists its own under `needs`.
+where 0 units end it, at a house for each who lives there too, and `order.good(site, good, units)`, refused as the button is. A supply plan lists its own under `needs`.
 **End delivery** is `{"op":"control","control":"end_delivery"}`, and **Deliver 2 …**
 is `supply` with a `plan`.
 
@@ -1965,8 +1990,9 @@ return {
   and 16 KiB of text.
 - **Events:** `arrival` is a load that came in, and `serves` says what for: a
   building's own `need`, a `batch` of a workplace, a piece of `work`, or
-  `stock`, which is any other order. `unmet_need` is a good that a site
-  was to use up and did not have. [`feed-the-short.luau`](../assets/scripts/feed-the-short.luau)
+  `stock`, which is any other order. `unmet_need` is a good that somebody
+  was to use up and did not get: the `person`, and the `site` they live in, which
+  is nil for whoever has no house. A site's own use has no `person`. [`feed-the-short.luau`](../assets/scripts/feed-the-short.luau)
   answers the second with a reorder. `tick` is time that has passed: the module
   states `every`, at least 60 ticks, and hears of each tick that divides by it,
   with the minute of the day. Ticks are the delivery's own and start at 0 with

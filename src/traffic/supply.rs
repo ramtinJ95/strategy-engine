@@ -17,8 +17,8 @@ use crate::{
     state::state,
 };
 use arrayvec::ArrayVec;
-use needs::{MISSES, Miss, Taken};
-pub use needs::{Need, Schedule, Use};
+pub use needs::{Eater, Need, Schedule, Use};
+use needs::{MISSES, Miss};
 pub(crate) use production::Does;
 pub use production::{Amount, Batch, Process, Station};
 use schemars::JsonSchema;
@@ -71,6 +71,10 @@ pub struct SupplyPlan {
     /// What sites use up, whether or not anything brings it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<Need>,
+    /// Whether everybody takes what their kind needs. If not, only what is set
+    /// where they live.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub feeds: bool,
     /// Goods that lie where somebody carries them out, before anybody has
     /// ordered them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -89,6 +93,7 @@ impl SupplyPlan {
             requests: Vec::new(),
             production: Vec::new(),
             needs: Vec::new(),
+            feeds: false,
             kept: Vec::new(),
         }
     }
@@ -304,7 +309,8 @@ struct Candidate {
     next_due: Option<u64>,
     pending_output: u32,
     total: u32,
-    taken: Taken,
+    /// The units of each bin that were used up.
+    eaten: ArrayVec<u32, MAX_BINS>,
 }
 
 impl Candidate {
@@ -324,7 +330,7 @@ impl Candidate {
             next_due: None,
             pending_output: board.pending_output,
             total: board.total,
-            taken: Taken::new(),
+            eaten: board.stock.iter().map(|_| 0).collect(),
         }
     }
 
@@ -354,7 +360,7 @@ impl Candidate {
         board.next_due = self.next_due;
         board.pending_output = self.pending_output;
         board.total = self.total;
-        board.record_needs(tick, &self.taken, people);
+        board.record_needs(tick, self.eaten, people);
     }
 }
 
@@ -379,6 +385,12 @@ pub struct Supply {
     pub production: Vec<Station>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<Use>,
+    /// Whether people take what their kind needs, as the plan says.
+    #[serde(skip)]
+    pub(super) feeds: bool,
+    /// Whoever uses any of it up, each by their own clock.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub eaters: Vec<Eater>,
     /// What was ordered to be built, the oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub works: Vec<super::build::Build>,
@@ -437,7 +449,7 @@ state!(Supply {
     kept: right_of_way, fair, initial_stock, stock, requests, production, needs, next_need,
         misses, misses_dropped, next_due, pending_output, choices, released, wake, total,
         scripted, rule_failures, rule_refusals, arrived, lost, restocked = BTreeMap::new(),
-        works = Vec::new(), discarded = BTreeMap::new();
+        works = Vec::new(), eaters = Vec::new(), feeds = false, discarded = BTreeMap::new();
     made: #[cfg(test)] refuse_crew = None;
 });
 
@@ -535,6 +547,8 @@ impl Supply {
             requests,
             production,
             needs,
+            eaters,
+            feeds,
             works,
             next_need,
             misses,
@@ -660,13 +674,11 @@ impl Supply {
             }
         }
         // A delivery without needs is what it was before there were any.
-        if !needs.is_empty() {
-            "needs.v1".feed(stations);
+        if !needs.is_empty() || !eaters.is_empty() {
+            "needs.v2".feed(stations);
+            feeds.feed(stations);
+            eaters.feed(stations);
             needs.feed(stations);
-            if needs.iter().any(|n| n.keeps != 0) {
-                "keeps.v1".feed(stations);
-                needs.iter().for_each(|n| n.keeps.feed(stations));
-            }
             next_need.feed(stations);
             misses.as_slice().feed(stations);
             misses_dropped.feed(stations);
@@ -756,6 +768,7 @@ impl Traffic {
             requests: demands,
             production: processes,
             needs,
+            feeds,
             kept,
         } = plan;
         if processes.len() > MAX_FLOWS {
@@ -823,6 +836,8 @@ impl Traffic {
             restocked: BTreeMap::new(),
             production,
             needs: Vec::new(),
+            eaters: Vec::new(),
+            feeds,
             works: Vec::new(),
             next_need: None,
             misses: ArrayVec::new(),
@@ -843,21 +858,17 @@ impl Traffic {
             lost: Vec::new(),
         });
         for need in needs {
-            let Need {
-                site,
-                good,
-                schedule,
-                keeps,
-            } = need;
-            if (board.needs.iter()).any(|n| n.site == site && n.good == good) {
-                return Err(format!("{site} uses up {good} twice"));
+            if (board.needs.iter()).any(|n| n.site == need.site && n.good == need.good) {
+                return Err(format!("{} uses up {} twice", need.site, need.good));
             }
-            let stands = map.building(&site)?;
-            board.set_need(0, &site, &good, Some(schedule), &|_| stands)?;
-            board.needs.last_mut().expect("just set").keeps = keeps;
+            let stands = map.building(&need.site)?;
+            board.plan_need(need, stands)?;
         }
         for item in &initial {
-            board.add_stock(item, false)?;
+            // The people of a house are there only once this has begun.
+            let mut homes = board.needs.iter().filter(|n| n.homes);
+            let theirs = homes.any(|n| n.site == item.site && n.good == item.good);
+            board.add_stock(item, theirs)?;
         }
         board.initial_stock = initial;
         for item in kept {
@@ -931,7 +942,7 @@ impl Traffic {
                 .map(|(i, r)| (i, r.demand.units, r.unclaimed))
                 .collect(),
             needs: (board.needs.iter().enumerate())
-                .filter(|(_, n)| n.site == id && n.schedule.is_some())
+                .filter(|(_, n)| n.site == id && !n.homes && n.schedule.is_some())
                 .map(|(i, n)| (i, n.clone()))
                 .collect(),
             stock: (board.stock.iter().enumerate())
@@ -951,7 +962,7 @@ impl Traffic {
         for ids in &mut board.choices {
             ids.retain(|&order| !board.requests[order].closed);
         }
-        board.end_needs(id);
+        board.end_needs(id, self.tick, &self.agents);
         for bin in board.stock.iter_mut().filter(|bin| bin.site == id) {
             board.total -= std::mem::take(&mut bin.units);
         }
@@ -982,7 +993,7 @@ impl Traffic {
                 .filter(|(_, r)| !r.closed && r.demand.from == lane.flow.from);
             *ids = open.map(|(id, _)| id).collect();
         }
-        board.resume_needs(was.needs, self.tick - was.tick);
+        board.resume_needs(was.needs, self.tick, self.tick - was.tick, &self.agents);
         for (bin, units) in was.stock {
             board.total = (board.total.checked_add(units)).ok_or("too many stocked units")?;
             board.stock[bin].units += units;
@@ -1103,6 +1114,7 @@ impl Traffic {
         Ok(SupplyPlan {
             right_of_way: board.right_of_way,
             fair: board.fair,
+            feeds: board.feeds,
             production: board.production.iter().map(|j| j.process.clone()).collect(),
             crews: (self.lanes.iter().zip(&board.choices))
                 .map(|(l, _)| Crew {
@@ -1117,13 +1129,12 @@ impl Traffic {
                 .collect(),
             kept: self.spare(),
             needs: (board.needs.iter())
-                .filter_map(|n| {
-                    Some(Need {
-                        site: n.site.clone(),
-                        good: n.good.clone(),
-                        schedule: n.schedule?,
-                        keeps: n.keeps,
-                    })
+                .filter(|n| board.eats(n).next().is_some())
+                .map(|n| Need {
+                    site: n.site.clone(),
+                    good: n.good.clone(),
+                    schedule: n.schedule,
+                    keeps: n.keeps,
                 })
                 .collect(),
             requests: (board.requests.iter())
@@ -1365,11 +1376,9 @@ impl Supply {
     /// What the goods of a request are for, by what its site does with them.
     fn serves(&self, request: usize) -> Serves {
         let r = &self.requests[request];
-        let eaten =
-            |n: &Use| n.schedule.is_some() && n.site == r.demand.to && n.good == r.demand.good;
         if self.for_work(request) {
             Serves::Work
-        } else if self.needs.iter().any(eaten) {
+        } else if self.used_up(r.target) {
             Serves::Need
         } else if (self.production.iter()).any(|p| p.inputs.contains(&r.target)) {
             Serves::Batch
@@ -1446,7 +1455,7 @@ impl Supply {
     }
 
     pub(super) fn used_up(&self, bin: usize) -> bool {
-        (self.needs.iter()).any(|n| n.bin == bin && n.schedule.is_some())
+        self.eating().any(|(_, from)| from == Some(bin))
     }
 
     /// Whether the delivery has to do with a site. A need that ended lets go
@@ -1454,7 +1463,7 @@ impl Supply {
     pub(super) fn holds(&self, site: &str) -> bool {
         (self.stock.iter().enumerate())
             .any(|(i, bin)| bin.site == site && (bin.units != 0 || self.works(i)))
-            || (self.needs.iter()).any(|n| n.site == site && n.schedule.is_some())
+            || (self.needs.iter()).any(|n| n.site == site && self.eats(n).next().is_some())
     }
 
     /// The order each crew that would next go to `site` goes for instead, or

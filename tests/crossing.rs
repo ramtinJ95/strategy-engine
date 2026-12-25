@@ -175,6 +175,8 @@ fn benchmark_crossing() {
         requests: vec![],
         fair: false,
         needs: vec![],
+        feeds: false,
+        kept: vec![],
     };
     for f in flows {
         for (from, to, good) in [(&f.from, &f.to, "grain"), (&f.to, &f.from, "bread")] {

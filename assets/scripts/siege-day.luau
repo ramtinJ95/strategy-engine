@@ -12,23 +12,24 @@
 local DAWN, DUSK, NIGHT = 360, 1080, 1320
 -- The ticks of a civil minute, in a day of 24 minutes at normal speed.
 local MINUTE = 60
--- What the houses eat by day: so many units each, every so many ticks. With 0 a
--- house eats nothing. House 1 lives on what the mill and the bakery make that
+-- What each person of a house eats by day: so many units, every so many ticks.
+-- With 0 they eat nothing. They take turns: four who eat every 21600 ticks take
+-- a loaf every 5400. House 1 lives on what the mill and the bakery make that
 -- day, the others on what they have. A change here holds from the next dawn on.
 local MEAL = "bread"
 local EATS = {
-	{ site = "plot4", units = 1, ticks = 5400 },
-	{ site = "plot5", units = 1, ticks = 10800 },
-	{ site = "plot6", units = 1, ticks = 10800 },
-	{ site = "plot7", units = 1, ticks = 10800 },
-	{ site = "plot8", units = 1, ticks = 10800 },
-	{ site = "plot9", units = 1, ticks = 10800 },
-	{ site = "plot10", units = 1, ticks = 10800 },
-	{ site = "plot11", units = 1, ticks = 10800 },
-	{ site = "plot12", units = 1, ticks = 10800 },
+	{ site = "plot4", units = 1, ticks = 21600 },
+	{ site = "plot5", units = 1, ticks = 21600 },
+	{ site = "plot6", units = 1, ticks = 21600 },
+	{ site = "plot7", units = 1, ticks = 21600 },
+	{ site = "plot8", units = 1, ticks = 32400 },
+	{ site = "plot9", units = 1, ticks = 32400 },
+	{ site = "plot10", units = 1, ticks = 32400 },
+	{ site = "plot11", units = 1, ticks = 32400 },
+	{ site = "plot12", units = 1, ticks = 21600 },
 }
--- Whoever went short looks for a meal again after so many ticks.
-local HUNGRY = 1800
+-- Once one of a house went short, each who lives there eats this often.
+local HUNGRY = 7200
 -- The last meal is this many minutes before dusk.
 local LAST = 10
 -- Who musters, and where. News calls them until it is this many minutes old:

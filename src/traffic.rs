@@ -28,14 +28,14 @@ pub mod strike;
 use stand::Member;
 mod supply;
 pub mod walk;
-#[cfg(feature = "viewer")]
-pub(crate) use supply::Does;
 pub(crate) use supply::needs;
 pub use supply::{
     Amount, Batch, Crew, Demand, Need, Process, Schedule, Serves, Station, Stock, Supply,
     SupplyPlan, SupplyTotals, Use,
 };
 pub(crate) use supply::{Bound, Dispatcher, Job, MAX_BINS, Reason, Refusal, SupplyMap, Tryout};
+#[cfg(feature = "viewer")]
+pub(crate) use supply::{Does, needs::Uses};
 mod work;
 use crate::{
     Kind, Motion, MotionStatus, Route, TICK_HZ, World,

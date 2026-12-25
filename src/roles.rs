@@ -64,6 +64,8 @@ pub(crate) struct Entry {
     pub stock: Vec<Amount>,
     #[serde(default)]
     pub makes: Option<Makes>,
+    /// What it uses up by itself. In one that houses people only they do, by
+    /// their kind.
     #[serde(default)]
     pub uses: Vec<Uses>,
     /// Who carries its goods out.
@@ -161,6 +163,9 @@ impl Entry {
         {
             return Err("its household needs an ordered range in 1..12".into());
         }
+        if self.household.is_some() && !self.uses.is_empty() {
+            return Err("people live in it, and only they use anything up".into());
+        }
         if (self.uses.iter()).any(|u| u.schedule.units == 0 || u.schedule.ticks == 0) {
             return Err("it uses something up at no rate".into());
         }
@@ -218,6 +223,11 @@ impl Role {
 
     pub(crate) fn id(self) -> &'static str {
         &self.entry().id
+    }
+
+    /// Whether people live in one.
+    pub(crate) fn houses(self) -> bool {
+        self.entry().household.is_some()
     }
 
     /// How many people live in the building `id` of this role in a valley of
@@ -282,11 +292,15 @@ pub(crate) fn good(id: &str) -> Result<&'static Good, String> {
 /// The first good a building needs for its role that no other building here
 /// makes, or keeps some of when work starts.
 #[cfg(feature = "viewer")]
-pub(crate) fn unsupplied(at: &str, buildings: &[(&str, Role)]) -> Option<&'static Good> {
+pub(crate) fn unsupplied(
+    at: &str,
+    buildings: &[(&str, Role)],
+    people: &Asked,
+) -> Option<&'static Good> {
     let (_, role) = buildings.iter().find(|(id, _)| *id == at)?;
     goods().iter().find(|good| {
         let mut others = buildings.iter().filter(|(id, _)| *id != at);
-        role.entry().wants(&good.id).0 != 0
+        (role.entry().wants(&good.id).0 != 0 || people.contains_key(&(at, &*good.id)))
             && !others.any(|(_, r)| {
                 let has = r.entry().stock.iter().any(|a| a.good == good.id);
                 r.employs(Some(&good.id)) || has && r.entry().keeps.contains(&good.id)
@@ -324,6 +338,10 @@ pub(crate) fn deal<K: Copy + Ord>(
     shares
 }
 
+/// The units that those who live in a building have asked for ahead, by its id
+/// and the good.
+pub(crate) type Asked<'a> = BTreeMap<(&'a str, &'a str), u32>;
+
 /// The work these buildings have for each other, in the order given. Goods go
 /// from who makes them to who keeps them and on to who needs them, or
 /// straight there where nobody keeps them. Several who could give or take share
@@ -334,6 +352,7 @@ pub(crate) fn deal<K: Copy + Ord>(
 /// makes anything, and only uses up what it has.
 pub(crate) fn plan(
     buildings: &[(&str, Role)],
+    people: &Asked,
     mut far: impl FnMut(&str, &str) -> Option<f64>,
 ) -> Result<SupplyPlan, String> {
     let all = || buildings.iter().map(|&(id, role)| (id, role.entry()));
@@ -394,6 +413,8 @@ pub(crate) fn plan(
         let sources: BTreeSet<_> = gives.keys().copied().collect();
         for (id, role) in all().filter(|(_, role)| !keeps(role)) {
             let (wants, lot) = role.wants(&good.id);
+            let theirs = people.get(&(id, &*good.id)).copied().unwrap_or(0);
+            let wants = wants.saturating_add(theirs);
             let mut from = who(id, &|_| true);
             from.retain(|at| sources.contains(at));
             for (from, units) in deal(wants, lot, &from, &mut gives) {
@@ -421,15 +442,21 @@ pub(crate) fn plan(
             })
         })
         .collect();
-    let needs: Vec<_> = all()
+    let own = all()
         .flat_map(|(id, role)| role.uses.iter().map(move |uses| (id, uses)))
         .map(|(id, uses)| Need {
             site: id.into(),
             good: uses.good.clone(),
-            schedule: uses.schedule,
+            schedule: Some(uses.schedule),
             keeps: uses.order,
-        })
-        .collect();
+        });
+    let theirs = people.keys().map(|&(id, good)| Need {
+        site: id.into(),
+        good: good.into(),
+        schedule: None,
+        keeps: 0,
+    });
+    let needs: Vec<_> = own.chain(theirs).collect();
     // Only what someone has a use for is counted.
     let counts = |site: &str, good: &str| {
         (requests.iter()).any(|r| r.good == good && (r.from == site || r.to == site))
@@ -462,6 +489,7 @@ pub(crate) fn plan(
     Ok(SupplyPlan {
         right_of_way: true,
         fair: true,
+        feeds: true,
         crews,
         stock,
         requests,
@@ -486,7 +514,9 @@ mod tests {
             ("e", role("house")),
             ("f", role("house")),
         ];
-        let plan = plan(&valley, |from, to| (from != "d" && to != "d").then_some(1.)).unwrap();
+        let eat = Asked::from([(("e", "bread"), 2), (("f", "bread"), 2)]);
+        let far = |from: &str, to: &str| (from != "d" && to != "d").then_some(1.);
+        let plan = plan(&valley, &eat, far).unwrap();
         let works: Vec<_> = plan.production.iter().map(|p| p.site.as_str()).collect();
         assert_eq!(works, ["b", "c"]);
         for mill in works {
@@ -498,8 +528,8 @@ mod tests {
         assert!(plan.needs.iter().any(|n| n.site == "e"));
         #[cfg(feature = "viewer")]
         {
-            assert!(unsupplied("d", &valley).is_none());
-            assert_eq!(unsupplied("e", &valley).unwrap().id, "bread");
+            assert!(unsupplied("d", &valley, &eat).is_none());
+            assert_eq!(unsupplied("e", &valley, &eat).unwrap().id, "bread");
         }
     }
 
@@ -510,7 +540,8 @@ mod tests {
         let mut town = vec![("mill", role("mill")), ("bakery", role("bakery"))];
         town.extend(["s1", "s2", "s3"].map(|id| (id, role("store"))));
         town.extend(["h1", "h2", "h3", "h4"].map(|id| (id, role("house"))));
-        let plan = plan(&town, |_, _| Some(1.)).unwrap();
+        let eat = Asked::from(["h1", "h2", "h3", "h4"].map(|id| ((id, "bread"), 2)));
+        let plan = plan(&town, &eat, |_, _| Some(1.)).unwrap();
         let sum = |ours: &dyn Fn(&&Demand) -> bool| -> u32 {
             plan.requests.iter().filter(ours).map(|r| r.units).sum()
         };

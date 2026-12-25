@@ -283,6 +283,11 @@ impl Navigation {
         self.paths.contains_key(id)
     }
 
+    /// Whether a building houses people. None if there is none.
+    pub(super) fn houses(&self, id: &str) -> Option<bool> {
+        self.paths.get(id).map(|door| door.role.houses())
+    }
+
     /// The building by whose door those without a home stay: the first one
     /// whose role says so. None where nothing built does.
     pub(super) fn gathers(&self) -> Option<&str> {
