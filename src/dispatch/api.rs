@@ -41,6 +41,9 @@ mod price {
     pub const WORK: u64 = 2 * WAY;
 }
 
+/// What an order costs that is none, or not theirs to give, whatever it is.
+pub(super) const REFUSED: u64 = price::LOOK;
+
 /// Said of an order for work that no longer fits in a tick. It is left out,
 /// and the script goes on: each piece of work stands by itself, so the others
 /// are ordered, and this one can be on a later tick.

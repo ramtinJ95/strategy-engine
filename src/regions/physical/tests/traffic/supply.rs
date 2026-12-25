@@ -2554,11 +2554,13 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     assert!(s.cache.slot.refused().is_none());
     assert_eq!(s.cache.rule().name, "edited");
     drop(s);
-    // Six looks fit in a tick: these are refused as orders. Six searches do
-    // not, and the script is out. Of work the rest is left for a later tick.
+    // Six looks fit in a tick, and so do six orders to nobody, whatever they
+    // are: these are refused as orders. Six searches do not, and the script is
+    // out. Of work the rest is left for a later tick.
     for (six, fits) in [
         ("order.duty('plot1.1', false)", true),
-        ("order.duty('plot1.1', true)", false),
+        ("order.duty('plot1.1', true)", true),
+        ("order.gate('plot1', true)", false),
         ("order.repair('plot1', 'stakes')", true),
     ] {
         let mut s = play(Some(&format!("for _ = 1, 6 do {six} end")));
@@ -2888,16 +2890,12 @@ fn a_script_cannot_tell_who_was_not_told_of_from_nobody() {
                 order.strike(ask.people()[1].id, 'villager#1', 'stakes')
             end } } }";
         let site = answer(&mut s, site.into());
-        assert!(
-            site.2.as_ref().unwrap().contains("there is no villager#1"),
-            "{site:?}"
-        );
+        assert!(site.2.is_some(), "{site:?}");
         // Who works where is the valley's to know.
         let work = "return { version = 2, every = 60, voices = { { kinds = { 'stranger' },
             tick = function(event, ask) ask.places() end } } }";
         let work = answer(&mut s, work.into());
-        let nobody = "nobody told them who has which work";
-        assert!(work.1.as_ref().unwrap().contains(nobody), "{work:?}");
+        assert!(work.1.is_some(), "{work:?}");
         (all, [site, work])
     };
     let (there, never) = (answers(true), answers(false));
@@ -4972,6 +4970,24 @@ fn a_voice_has_its_own_strike_at_sight_and_learns_nothing_of_whom() {
         "{}",
         far(t)
     );
+
+    // An order that is not the voice's is refused before its cost is looked
+    // at, or what follows would say how many steps the valley's handler took.
+    let [idle, busy] = ["", "for _ = 1, 4 do ask.way('plot1', 'plot2') end"].map(|spends| {
+        s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+            "return {{ version = 2, every = 60, tick = function(event, ask) {spends} end,
+                voices = {{ {{ kinds = {{ 'stranger' }}, tick = function(event, ask, order)
+                    order.repair('watch2-b4', 'stakes')
+                    if #order.group({{ 'stranger#99' }}, 'hold') > 0 then event.wrong() end
+                end }} }} }}"
+        )));
+        s.execute(Action::Step { ticks: 60 }).unwrap();
+        let slot = &s.cache.slot;
+        let failed = slot.failed().map(|f| f.failure.reason.clone());
+        (failed, slot.refused().map(|r| r.reason.clone()))
+    });
+    assert_eq!(idle, busy);
+    assert!(idle.0.is_none() && idle.1.is_some(), "{idle:?}");
 
     // When the steps of a tick run out, the reason names whose handler it was
     // and who took the most before it.

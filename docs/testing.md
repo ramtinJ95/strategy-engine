@@ -1943,7 +1943,8 @@ return {
   first, so twenty go at once, and `"hold"` costs 64 for any number. `strike`
   costs a search, and 64 to stop or at sight. Hearing a blow costs
   only the handler's own steps: twenty that land in one tick took a script that
-  looks at each of them 240. Each value in an answer costs one more. A 1 MiB heap
+  looks at each of them 240. An order that is not the script's to give costs 64,
+  whatever it is. Each value in an answer costs one more. A 1 MiB heap
   and 16 KiB of text.
 - **Events:** `arrival` is a load that came in, and `serves` says what for: a
   building's own `need`, a `batch` of a workplace, a piece of `work`, or

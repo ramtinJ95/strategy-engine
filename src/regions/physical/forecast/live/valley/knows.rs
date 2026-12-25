@@ -245,30 +245,20 @@ impl<'v, 'a> Asker<'v, 'a> {
         Cow::Owned(own)
     }
 
-    /// Take an order on a copy of the delivery. Only its own people follow
-    /// it, and they strike nobody it was only told of: they would go where
-    /// that person is, and not where they were seen. A refusal can still come
-    /// of somebody unknown who is in the way: the player may read who, and the
-    /// script reads it by [`Self::told`].
-    pub fn take(
-        &self,
-        copy: &mut Tried,
-        order: &mut Action,
-    ) -> Result<Vec<(PersonId, Denied)>, Denied> {
-        let not_own = |id: &PersonId| match self.knows(id) {
-            Some(Known::Own(_)) => None,
-            Some(Known::Told(..)) => Some(format!("{id} does not follow this rule")),
-            None => Some(nobody(id)),
-        };
-        if let Action::Group { people, order } = order {
-            return self.take_group(copy, people, order, not_own);
+    /// Whether an order is this voice's to give, by what it knows alone. Only
+    /// its own people follow it, and they strike nobody it was only told of:
+    /// they would go where that person is, and not where they were seen. Of a
+    /// group each is answered for by [`Self::take`].
+    pub fn may_give(&self, order: &Action) -> Result<(), String> {
+        if let Action::Group { .. } = order {
+            return Ok(());
         }
         let people = order.told();
         if people.is_empty() {
             self.of_the_valley("what is its to order")?;
         }
-        if let Some(why) = people.into_iter().find_map(not_own) {
-            return Err(why.into());
+        if let Some(why) = people.into_iter().find_map(|id| self.not_own(id)) {
+            return Err(why);
         }
         if let Action::Strike {
             target: Some(Target::Person(who)),
@@ -278,10 +268,33 @@ impl<'v, 'a> Asker<'v, 'a> {
         {
             return Err(format!(
                 "{who} is only known from what was told, and nobody is sent to strike on that"
-            )
-            .into());
+            ));
         }
-        self.valley.take(copy, order)
+        Ok(())
+    }
+
+    /// Why somebody does not follow its orders, if they do not.
+    fn not_own(&self, id: &PersonId) -> Option<String> {
+        match self.knows(id) {
+            Some(Known::Own(_)) => None,
+            Some(Known::Told(..)) => Some(format!("{id} does not follow this rule")),
+            None => Some(nobody(id)),
+        }
+    }
+
+    /// Take an order that it [may give](Self::may_give) on a copy of the
+    /// delivery. A refusal can still come of somebody unknown who is in the
+    /// way: the player may read who, and the script reads it by
+    /// [`Self::told`].
+    pub fn take(
+        &self,
+        copy: &mut Tried,
+        order: &mut Action,
+    ) -> Result<Vec<(PersonId, Denied)>, Denied> {
+        match order {
+            Action::Group { people, order } => self.take_group(copy, people, order),
+            order => self.valley.take(copy, order),
+        }
     }
 
     fn take_group(
@@ -289,10 +302,9 @@ impl<'v, 'a> Asker<'v, 'a> {
         copy: &mut Tried,
         people: &[PersonId],
         order: &crate::traffic::group::GroupOrder,
-        not_own: impl Fn(&PersonId) -> Option<String>,
     ) -> Result<Vec<(PersonId, Denied)>, Denied> {
         let others = people.iter();
-        let others = others.filter_map(|id| Some((id.clone(), not_own(id)?.into())));
+        let others = others.filter_map(|id| Some((id.clone(), self.not_own(id)?.into())));
         let mut cannot: Vec<_> = others.collect();
         let own: Vec<_> = people.iter().filter(|id| self.own(id)).cloned().collect();
         let mut order = Action::Group {

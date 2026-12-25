@@ -424,15 +424,36 @@ impl Draft {
                     api::charge(left, (question.steps)(args))?;
                     return (question.run)(&asker, args);
                 };
-                let order = &api::ORDERS[order];
-                let steps = (order.steps)(args);
-                if api::work_later(order, steps, *left) {
+                let row = &api::ORDERS[order];
+                let no = |order, reason| Untaken { order, reason };
+                let answer = |refused: &[group::Refused]| match row.name {
+                    api::GROUP => api::cannot(refused),
+                    _ => vm::Answer::Nil,
+                };
+                // Whether it is an order, and theirs to give, comes before the
+                // steps that are left: else the script reads from what follows
+                // how many another voice took.
+                let mut refuse = |order, why| {
+                    api::charge(left, api::REFUSED)?;
+                    if given.is_ok() {
+                        given = Err(no(order, why));
+                    }
+                    Ok(answer(&[]))
+                };
+                let mut order = match (row.run)(args) {
+                    Ok(order) => order,
+                    Err(why) => return refuse(None, why),
+                };
+                if let Err(why) = asker.may_give(&order) {
+                    return refuse(Some(order), why);
+                }
+                let steps = (row.steps)(args);
+                if api::work_later(row, steps, *left) {
                     let said = |no: &Untaken| no.reason == api::WORK_LATER;
                     if given.is_ok() && !refusals.iter().any(said) {
-                        let (order, reason) = ((order.run)(args).ok(), api::WORK_LATER.into());
-                        refusals.push(Untaken { order, reason });
+                        refusals.push(no(Some(order), api::WORK_LATER.into()));
                     }
-                    return Ok(vm::Answer::Nil);
+                    return Ok(answer(&[]));
                 }
                 api::charge(left, steps)?;
                 let mut refused = Vec::new();
@@ -440,35 +461,27 @@ impl Draft {
                     let copy = copy.get_or_insert_with(|| {
                         (all.after.clone()).unwrap_or_else(|| valley.copy())
                     });
-                    let no = |order, reason| Untaken { order, reason };
-                    match (order.run)(args) {
-                        Ok(mut order) => match asker.take(copy, &mut order) {
-                            Ok(cannot) if cannot.is_empty() => orders.push(order),
-                            Ok(cannot) => {
-                                let each = |say: &dyn Fn(Denied) -> String| -> Vec<_> {
-                                    let cannot = cannot.iter().cloned();
-                                    cannot
-                                        .map(|(resident, why)| group::Refused {
-                                            resident,
-                                            why: say(why),
-                                        })
-                                        .collect()
-                                };
-                                let reason = group::refusal(&each(&Denied::in_full));
-                                refusals.push(no(Some(order), reason));
-                                refused = each(&|why| asker.told(why));
-                            }
-                            // No script hears why, only the player.
-                            Err(why) => given = Err(no(Some(order), why.in_full())),
-                        },
-                        Err(why) => given = Err(no(None, why)),
+                    match asker.take(copy, &mut order) {
+                        Ok(cannot) if cannot.is_empty() => orders.push(order),
+                        Ok(cannot) => {
+                            let each = |say: &dyn Fn(Denied) -> String| -> Vec<_> {
+                                let cannot = cannot.iter().cloned();
+                                cannot
+                                    .map(|(resident, why)| group::Refused {
+                                        resident,
+                                        why: say(why),
+                                    })
+                                    .collect()
+                            };
+                            let reason = group::refusal(&each(&Denied::in_full));
+                            refusals.push(no(Some(order), reason));
+                            refused = each(&|why| asker.told(why));
+                        }
+                        // No script hears why, only the player.
+                        Err(why) => given = Err(no(Some(order), why.in_full())),
                     }
                 }
-                Ok(if order.name == api::GROUP {
-                    api::cannot(&refused)
-                } else {
-                    vm::Answer::Nil
-                })
+                Ok(answer(&refused))
             });
             if let Err(why) = called {
                 let most = self.speakers.iter().max_by_key(|s| s.spent);
