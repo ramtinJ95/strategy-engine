@@ -1481,6 +1481,60 @@ fn live_repair_is_ordered_supplied_worked_on_and_closes_the_breach() {
 }
 
 #[test]
+#[ignore = "walls and repairs in stone and in timber; requires a wgpu adapter"]
+fn live_walls_wait_for_what_they_are_made_of_and_say_so() {
+    let mut driver = Driver::at_rate(None, 8).unwrap();
+    let (mut shot, mut before) = (0, [None; 2]);
+    for line in include_str!("../../../tests/traces/live-materials.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let t = f.traffic.as_ref().unwrap();
+        let phase = |i: usize| t.builds()[i].phase.name();
+        let sign = |of: &str| {
+            let mut labels = f.view.labels.iter().map(|l| &l.0);
+            labels.find(|l| l.contains(of)).expect("its sign").clone()
+        };
+        // What the work is called may name a good too.
+        let names = |of: &str| {
+            let says = sign(of)
+                .split_once(" · ")
+                .expect("what it waits for")
+                .1
+                .to_owned();
+            ["stone", "timber"].map(|good| says.contains(good))
+        };
+        let spare = ["stone", "timber"].map(|good| t.spares("plot1", good));
+        match shot {
+            // Masonry with a roof on its tower takes both, and says both.
+            1 => {
+                assert_eq!(names("New palisade wall"), [false, true]);
+                assert_eq!(names("New stone wall"), [true, true]);
+                before = spare;
+            }
+            // Its builder is off the job, and it still says both.
+            2 => {
+                assert!(sign("New stone wall").contains("· waits for "));
+                assert_eq!(names("New stone wall"), [true, true]);
+            }
+            // Those are called off, and two repairs ordered.
+            3 | 4 => {
+                assert_eq!([phase(0), phase(1)], ["cancelled"; 2]);
+                assert_eq!([phase(2), phase(3)], ["gathers"; 2]);
+                assert!((0..2).all(|i| spare[i] > before[i]));
+                assert_eq!(names("Repair of Watch"), [true, false]);
+            }
+            5 => assert_eq!([phase(2), phase(3)], ["stands"; 2]),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 5);
+}
+
+#[test]
 #[ignore = "a wall and a house ordered as work, beside a delivery; requires a wgpu adapter"]
 fn live_placing_as_work_shows_an_outline_waits_for_goods_and_people_and_then_bars() {
     use crate::traffic::build::Phase;
