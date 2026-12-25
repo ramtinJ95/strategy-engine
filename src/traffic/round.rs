@@ -363,7 +363,10 @@ fn files_off_the_road_give_way_unless_they_only_cross() {
 
 #[test]
 fn a_crew_with_no_way_left_stops_and_goes_on_once_one_opens() {
-    use crate::{RoadClosure, Session, Trial, traffic::TrafficStatus};
+    use crate::{
+        RoadClosure, Session, Trial,
+        traffic::{TrafficStatus, walk::Nowhere},
+    };
     /// Land that is shut between these pairs of houses, just ahead of whoever
     /// is out.
     struct Land(&'static [[&'static str; 2]]);
@@ -408,6 +411,7 @@ fn a_crew_with_no_way_left_stops_and_goes_on_once_one_opens() {
             stranded: vec![],
         };
         t.migrate(None, &mut reply, must, Land(shut));
+        t.turn_anew(&mut Nowhere);
         reply.stranded.len()
     };
     let out = |t: &super::Traffic| -> Vec<_> { t.agents.iter().map(|a| a.position).collect() };
@@ -426,8 +430,9 @@ fn a_crew_with_no_way_left_stops_and_goes_on_once_one_opens() {
     }
     assert_eq!(t.status, TrafficStatus::Shortage);
 
-    // Two crews stop, one after the other, while a third goes on. Whenever
-    // that is, the way opens to them at once and as much gets delivered.
+    // Two crews stop, one after the other, while a third goes on, and the
+    // front one of the first is off the job for a while. Whenever that is,
+    // the way opens to them at once and as much gets delivered.
     const TO: [[&str; 2]; 4] = [
         ["store", "mill"],
         ["mill", "bakery"],
@@ -452,8 +457,18 @@ fn a_crew_with_no_way_left_stops_and_goes_on_once_one_opens() {
             assert_eq!(edit(&mut t, true, one), 0);
             t.advance(400).unwrap();
             assert_eq!(edit(&mut t, true, both), 0);
+            let front = (t.agents.iter())
+                .position(|a| a.lane == Some(i) && a.position.is_some() && t.lanes[i].stops(a));
+            if let Some(front) = front {
+                t.duty(front, false, &mut Nowhere).unwrap();
+            }
             t.advance(1200).unwrap();
             assert_eq!(edit(&mut t, false, &[]), 0, "{both:?} at {at}");
+            t.advance(3000).unwrap();
+            assert_ne!(t.status, TrafficStatus::Stalled, "{both:?} at {at}");
+            if let Some(front) = front {
+                t.duty(front, true, &mut Nowhere).unwrap();
+            }
             assert_eq!(end(&mut t), whole, "{both:?} at {at}");
         }
         t.advance(250).unwrap();

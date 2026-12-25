@@ -1865,6 +1865,13 @@ fn move_agents(
                 progress |= lane.held;
                 continue;
             }
+            // They stood where they turn round. A step further on it would
+            // lie behind them, towards whoever has closed up.
+            if a.step_out(order) {
+                (order, progress) = (order + 1, true);
+                grid.set(i, a.position, size);
+                continue;
+            }
             if queued {
                 a.wait_ticks = tick.saturating_sub(a.release);
                 continue;

@@ -1696,7 +1696,14 @@ impl Traffic {
         }
         for id in 0..self.agents.len() {
             if self.agents[id].recall.is_some() {
-                let trailed = self.trailed(id);
+                let a = &self.agents[id];
+                let crew = |lane: usize| {
+                    let theirs = |b: &Agent| b.lane == Some(lane);
+                    let first = self.agents.iter().position(theirs).expect("their crew");
+                    let count = usize::from(self.lanes[lane].flow.count);
+                    self.lanes[lane].keeps_out(a, &self.agents[first..first + count])
+                };
+                let trailed = self.trailed(id) || a.lane.is_some_and(crew);
                 self.agents[id].recall.as_mut().expect("some").trailed = trailed;
             }
         }
@@ -2560,7 +2567,7 @@ fn whoever_is_all_the_way_aside_steps_no_further() {
     assert_eq!(walk.phase, Phase::Waits);
 }
 
-/// No land at all, for an order that asks nothing of it.
+/// No land but what lies beside a road, for an order that asks no more of it.
 #[cfg(test)]
 pub(crate) struct Nowhere;
 
@@ -2600,7 +2607,7 @@ impl Ways for Nowhere {
     fn ground(&mut self, _: DVec2) -> Result<DVec3, String> {
         Err("nowhere".into())
     }
-    fn roadside(&mut self, _: DVec3, _: DVec2) -> Option<DVec3> {
-        None
+    fn roadside(&mut self, road: DVec3, side: DVec2) -> Option<DVec3> {
+        Some(DVec3::new(side.x, road.y, side.y))
     }
 }

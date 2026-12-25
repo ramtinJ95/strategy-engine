@@ -5,7 +5,8 @@
 //! a spot with room beside the road and lets them by.
 use super::{
     Agent, Denied, HEIGHT, LOADED_WIDTH, LOOK, Lane, Leg, SPEED, State, Traffic, TrafficStatus,
-    custody, gap, priority, walk::Ways,
+    custody, gap, priority,
+    walk::{Ways, passes},
 };
 use crate::{Motion, MotionStatus, Route, motion::Between};
 use glam::{DVec2, DVec3, Vec3Swizzles};
@@ -35,7 +36,8 @@ pub struct Recall {
     /// How far they had come when they left the file.
     #[serde(skip)]
     pub(super) from: u64,
-    /// Whether someone out alone still comes up behind them, by the tick.
+    /// Whether someone out alone still comes up behind them, or one of the
+    /// crew is yet to clear the ground they come back over, by the tick.
     #[serde(skip)]
     pub(super) trailed: bool,
 }
@@ -292,6 +294,21 @@ impl Leg {
 }
 
 impl Lane {
+    /// Whether one of the file, however far along, is where someone who let
+    /// them by comes back onto the road. A way that turns back on itself
+    /// there leads past them twice, and each would wait for the other.
+    pub(super) fn keeps_out(&self, a: &Agent, people: &[Agent]) -> bool {
+        let Some(Phase::Aside { side, .. }) = a.recall.as_ref().map(|r| &r.phase) else {
+            return false;
+        };
+        let leg = self.leg_for(a);
+        let back = [side.xz(), leg.sample(a.elapsed).0.xz()];
+        let room = gap(leg.forecast.size).x;
+        (people.iter().filter(|b| b.coming().is_some()))
+            .filter_map(|b| b.position)
+            .any(|at| passes(back, at.xz(), room))
+    }
+
     /// The trip is over with nobody left on it. Whether the lane is routed
     /// another way now.
     pub(super) fn disband(&mut self, tick: u64) -> bool {
@@ -548,10 +565,11 @@ impl Traffic {
         let a = &mut self.agents[id];
         a.off = !on;
         // Whoever has not left the file yet just walks on with it. While it
-        // stands before a shut way the road home may be another crew's.
+        // stands before a shut way, or gives way, the road home may be
+        // another crew's.
         if !a.withdrawn() {
             a.recall = recall.map(Recall::new);
-            if !self.lanes[lane].stops(a) {
+            if !self.lanes[lane].stops(a) && !self.lanes[lane].waits() {
                 a.step_out(order);
             }
         }
@@ -631,4 +649,59 @@ impl Traffic {
             priority::admit(&mut self.lanes, &self.agents, None);
         }
     }
+}
+
+#[test]
+fn whoever_lets_others_by_leaves_them_room_where_the_way_turns_back() {
+    use crate::{Session, Trial};
+    let mut s = Session::default();
+    // Grain only, which takes all three of the crew.
+    let scene = include_str!("../../scenes/supply.jsonl")
+        .replace(r#"{"site":"mill","good":"timber","units":1},"#, "")
+        .replace(
+            r#"{"from":"mill","to":"store","good":"timber","units":2},"#,
+            "",
+        );
+    for line in scene.lines().take(2) {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    let Some(Trial::Traffic(mut t)) = s.trial.take() else {
+        unreachable!()
+    };
+    let done = |t: &Traffic| t.agents.iter().all(|a| a.position.is_none());
+    let gone = |t: &mut Traffic| {
+        (0..3000).any(|_| {
+            t.advance(1).unwrap();
+            done(t)
+        })
+    };
+    while done(&t) {
+        t.advance(1).unwrap();
+    }
+    // Up a road, round the corner, and there a shut gate had them turn: back
+    // past the corner and round over the grass.
+    let size = t.lanes[0].leg.forecast.size;
+    let at = [[0., -12.], [0., 0.], [-0.66, 0.], [3., 0.1], [3., 12.]];
+    let at = at.map(|[x, z]| DVec3::new(x, 0., z));
+    let part = |i: usize| Motion::straight([at[i], at[i + 1]], SPEED, size);
+    t.lanes[0].leg = (1..4).fold(Leg::compiled(part(0)), |leg, i| {
+        leg.turned_off(leg.forecast.distance, &part(i))
+    });
+    assert!(gone(&mut t.clone()), "the way itself lets a crew by");
+    // Wherever the first one is taken off the job, on the way or while the
+    // crew stands before a shut one, all of them get on.
+    let mut let_by = 0;
+    while let Some(at) = t.agents[0].position {
+        for shut in [false, true] {
+            let mut t = t.clone();
+            t.lanes[0].barred = shut;
+            t.advance(60).unwrap();
+            let outcome = t.duty(0, false, &mut crate::traffic::walk::Nowhere);
+            let_by += u32::from(matches!(outcome.unwrap().outcome, Outcome::CarriesBack));
+            t.lanes[0].barred = false;
+            assert!(gone(&mut t), "{at:?} {shut}");
+        }
+        t.advance(5).unwrap();
+    }
+    assert!(let_by > 20, "{let_by}");
 }

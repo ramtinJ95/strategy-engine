@@ -173,7 +173,11 @@ impl Lane {
             && (people.iter())
                 .filter(|a| !matches!(a.state, State::Idle | State::Arrived))
                 .all(|a| match a.withdrawn() {
-                    true => a.turned_aside() && last.is_some_and(|at| at < Some(a.elapsed)),
+                    true => {
+                        a.turned_aside()
+                            && (last.is_some_and(|at| at < Some(a.elapsed))
+                                || self.keeps_out(a, people))
+                    }
                     false => self.stops(a),
                 })
     }
