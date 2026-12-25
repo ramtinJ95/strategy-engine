@@ -284,6 +284,8 @@ enum Hover {
 pub(super) struct Survey {
     pub live: Live,
     valley: Option<land::Valley>,
+    /// Why the last valley edit was refused; the session is unchanged.
+    valley_error: Option<String>,
     saves: saves::Saves,
     scripts: script::Scripts,
     /// What this game was started on, in the live valley.
@@ -385,7 +387,7 @@ impl Survey {
     }
 
     fn from_live(live: Live, title: String) -> Self {
-        let valley = land::Valley::new(&live);
+        let valley = land::streamed(&live);
         let entrances = live.entrances();
         let mut navigation = Navigation::survey(&live, entrances.len() >= 2);
         if entrances.len() < 2
@@ -396,6 +398,7 @@ impl Survey {
         Self {
             live,
             valley,
+            valley_error: None,
             saves: Default::default(),
             scripts: Default::default(),
             began: None,

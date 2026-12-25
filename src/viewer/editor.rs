@@ -310,7 +310,7 @@ impl Editor {
             wall_kit: Default::default(),
             opening: None,
             drawer: None,
-            valley: super::valley::Valley::new(&session.world),
+            valley: super::valley::resident(&session.world),
             session,
             selected: None,
             cutaway: None,
@@ -333,7 +333,7 @@ impl Editor {
         self.recipe = self.initial_recipe;
         self.wall = None;
         self.opening = None;
-        self.valley = super::valley::Valley::new(&self.session.world);
+        self.valley = super::valley::resident(&self.session.world);
         self.road_draft = None;
         self.selected = self
             .selected

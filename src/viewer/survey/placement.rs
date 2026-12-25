@@ -936,9 +936,7 @@ impl Survey {
                     self.is_barrier(id) || self.is_prop(id) || self.exhibit(id).is_some()
                 }) {
                     response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                } else if (self.hovered())
-                    .is_some_and(|id| self.can_move(id) && self.whole(id))
-                {
+                } else if (self.hovered()).is_some_and(|id| self.can_move(id) && self.whole(id)) {
                     response.ctx.set_cursor_icon(egui::CursorIcon::Grab);
                 }
                 return;

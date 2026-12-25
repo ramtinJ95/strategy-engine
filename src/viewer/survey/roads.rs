@@ -548,8 +548,7 @@ impl Survey {
             } else if self.barrier_tool() {
                 return (self.barrier_overlay(p, rect, card, camera), None);
             } else if roads.draft.is_none() && roads.tool.is_none() {
-                if let Some(id) =
-                    (self.selected_site()).filter(|id| Some(*id) != self.hovered())
+                if let Some(id) = (self.selected_site()).filter(|id| Some(*id) != self.hovered())
                     && let Some(model) = self.live.cache.visible_model(id)
                 {
                     subject = super::preview::outline(
@@ -978,7 +977,7 @@ impl Survey {
                     )
                 }
             }
-        } else if let Some(error) = self.valley.as_ref().and_then(|v| v.error.as_ref()) {
+        } else if let Some(error) = &self.valley_error {
             error.clone()
         } else {
             return (subject, hint);
