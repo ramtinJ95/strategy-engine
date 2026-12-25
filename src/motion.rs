@@ -1,6 +1,4 @@
 //! One replayable, fixed-step movement trial. No wall clock, RNG or renderer.
-#[cfg(test)]
-pub(crate) mod fingerprint_tests;
 mod pose;
 pub(crate) use pose::{BOOT_HALF, Footing};
 pub use pose::{Foot, Pose};
@@ -196,7 +194,7 @@ impl<'a> Reads<'a> for &'a World {
 }
 
 /// For a route off the streets, past whatever is set out beside them.
-impl<'a> Reads<'a> for &geometry::Standing<'a> {
+impl<'a> Reads<'a> for &crate::world::Standing<'a> {
     fn layers(&self) -> Option<&'a World> {
         Reads::layers(&self.world)
     }
@@ -405,7 +403,7 @@ crate::state::state!(Motion {
 crate::state::state!(Stop { kept: next, hit; });
 crate::state::state!(Levels { kept: changes, has_grade; });
 crate::state::state!(Change { kept: start, level, boundary; });
-crate::state::state!(plain Boundary);
+crate::state::state!(plain Boundary, End, MotionStatus);
 
 // Immutable lane forecasts include the exact level transitions and collision cursor.
 crate::fingerprint::record!(Motion: tick, speed, size, between, points, position, level, levels,

@@ -9,13 +9,13 @@ use crate::{
     motion::End,
     spatial::Rect,
     traffic::{
-        Denied, Traffic,
+        Denied, Leg, Traffic,
         strike::{Hit, Order, Wait},
-        walk::{Claims, Outcome, PAST, Phase, Place, STATION, Ways},
+        walk::{Claims, Outcome, PAST, Phase, Place, STATION, Way, Ways},
     },
 };
-use glam::{DVec2, Vec3Swizzles};
-use std::num::NonZeroU32;
+use glam::{DVec2, DVec3, Vec3Swizzles};
+use std::{num::NonZeroU32, sync::Arc};
 
 /// How far off a plot a part of it may come down on somebody: what lies
 /// there too high to walk over, and half a body.
@@ -41,35 +41,94 @@ const FILE: f64 = 2.5;
 const BEHIND: f64 = 4.;
 const CLOSE: f64 = 8.;
 
-/// What the last places looked at for one order came to.
 #[derive(Default)]
-pub(in crate::regions::physical::forecast) struct Tried {
+struct Tried {
     places: Vec<DVec2>,
-    /// There are more, but others stand or walk there.
-    pub(super) taken: bool,
-    /// Those that were looked at, as far apart as the ones that are tried.
+    taken: bool,
     held: Vec<DVec2>,
-    /// A way led to one, were it not for others.
-    pub(super) open: bool,
-    /// The best one left, if whoever only stands there goes.
+    open: bool,
     asks: Option<DVec2>,
-    /// The order was only just given.
     first: bool,
 }
 
-/// What the next place to stand has to do besides being free.
-pub(in crate::regions::physical::forecast) enum Within {
-    /// Be as near as this to any of it, off the plot it stands on and, if
-    /// that can be, off the ground it comes down on.
+enum Within {
     Reach {
         bulk: Bulk,
         reach: f64,
         from: DVec2,
         off: Option<Rect>,
-        /// Where those stand who can be asked to go.
         idle: Vec<DVec2>,
     },
     Off(Rect),
+}
+
+struct ScopedWays<'m, 'a> {
+    map: &'m mut Map<'a>,
+    within: Option<Within>,
+    tried: Option<&'m mut Tried>,
+}
+
+impl Ways for ScopedWays<'_, '_> {
+    fn way(&mut self, kind: Kind, from: &End, to: &End, others: &Claims) -> Result<Way, String> {
+        let way = self.map.way(kind, from, to, others)?;
+        if let Some(tried) = &mut self.tried {
+            tried.open |= others.spots.is_empty();
+        }
+        Ok(way)
+    }
+
+    fn still(&mut self, kind: Kind, ends: [&End; 2], old: &Way, part: (f64, f64)) -> bool {
+        self.map.still(kind, ends, old, part)
+    }
+
+    fn again(&mut self, kind: Kind, ends: [&End; 2], old: &Way) -> Option<Way> {
+        self.map.again(kind, ends, old)
+    }
+
+    fn anew(&mut self) {
+        self.map.anew();
+    }
+
+    fn stop(&mut self, kind: Kind, place: &Place, others: &Claims) -> Result<End, String> {
+        if let (Some(within), Place::Ground(at)) = (self.within.take(), place) {
+            return self
+                .map
+                .within(kind, *at, &within, others, self.tried.as_deref_mut());
+        }
+        self.map.stop(kind, place, others)
+    }
+
+    fn holds(&mut self, kind: Kind, road: DVec2, side: DVec2) -> bool {
+        self.map.holds(kind, road, side)
+    }
+
+    fn ground(&mut self, at: DVec2) -> Result<DVec3, String> {
+        self.map.ground(at)
+    }
+
+    fn stands(&mut self, kind: Kind, at: DVec2) -> bool {
+        self.map.stands(kind, at)
+    }
+
+    fn leaves(&mut self, kind: Kind, at: DVec2) -> bool {
+        self.map.leaves(kind, at)
+    }
+
+    fn within_walls(&mut self, kind: Kind, at: DVec2) -> bool {
+        self.map.within_walls(kind, at)
+    }
+
+    fn off(&mut self, kind: Kind, at: DVec2, to: Option<&End>, others: &Claims) -> Option<End> {
+        self.map.off(kind, at, to, others)
+    }
+
+    fn crew(&mut self, kind: Kind, leg: &Arc<Leg>) -> Option<Way> {
+        self.map.crew(kind, leg)
+    }
+
+    fn roadside(&mut self, road: DVec3, side: DVec2) -> Option<DVec3> {
+        self.map.roadside(road, side)
+    }
 }
 
 impl Map<'_> {
@@ -145,8 +204,7 @@ impl Map<'_> {
             });
         }
         t.strike(seat, target.clone(), hit);
-        self.tried.first = true;
-        match self.reach_for(t, seat) {
+        match self.reach_for(t, seat, true) {
             Ok((sets_out, waits)) => {
                 t.sought(seat, sets_out.is_some(), waits);
                 Ok(Order {
@@ -168,13 +226,11 @@ impl Map<'_> {
         Ok(plan.bulk(part, ground as f32))
     }
 
-    /// Send somebody to where they reach what they strike. How they set out,
-    /// unless they stay where they stand, and what they wait for if there is
-    /// no place for them yet. Then they do that close by.
     pub(super) fn reach_for(
         &mut self,
         t: &mut Traffic,
         seat: usize,
+        first: bool,
     ) -> Result<(Option<Outcome>, Option<Wait>), Denied> {
         let a = &t.agents[seat];
         let kind = a.kind;
@@ -231,29 +287,39 @@ impl Map<'_> {
         } else {
             t.idle_in(zone, seat, &target)
         };
-        self.tried = Tried {
-            first: std::mem::take(&mut self.tried.first),
+        let mut tried = Tried {
+            first,
             ..Tried::default()
         };
         let mut lost = None;
         let sent = loop {
-            self.within = Some(Within::Reach {
-                bulk: bulk.clone(),
-                reach: reach - SHORT,
-                from: from.xz(),
-                off,
-                idle: idle.iter().map(|i| i.1).collect(),
-            });
-            let before = self.tried.places.len();
-            let sent = t.send(seat, Place::Ground(to.into()), &mut *self);
-            self.within = None;
+            let before = tried.places.len();
+            let mut scoped = ScopedWays {
+                map: &mut *self,
+                within: Some(Within::Reach {
+                    bulk: bulk.clone(),
+                    reach: reach - SHORT,
+                    from: from.xz(),
+                    off,
+                    idle: idle.iter().map(|i| i.1).collect(),
+                }),
+                tried: Some(&mut tried),
+            };
+            let sent = t.send(seat, Place::Ground(to.into()), &mut scoped);
             self.cost.visits = 0;
             match sent {
                 Ok(sent) => break sent,
-                Err(why) if self.tried.places.len() > before => lost = Some(why),
+                Err(why) if tried.places.len() > before => lost = Some(why),
                 Err(_) => {
-                    let Some(place) = self.tried.asks.take() else {
-                        return self.wait_for(t, seat, to, (!passes).then_some(zone), lost);
+                    let Some(place) = tried.asks.take() else {
+                        return self.wait_for(
+                            t,
+                            seat,
+                            to,
+                            (!passes).then_some(zone),
+                            lost,
+                            &mut tried,
+                        );
                     };
                     let near = |at: DVec2| (at - place).abs().max_element() < super::ways::APART;
                     let mut gone = true;
@@ -261,15 +327,14 @@ impl Map<'_> {
                         gone &= self.sends_off(t, who, at, zone);
                     }
                     if gone {
-                        self.tried.taken = true;
-                        return self.wait_for(t, seat, to, Some(zone), lost);
+                        tried.taken = true;
+                        return self.wait_for(t, seat, to, Some(zone), lost, &mut tried);
                     }
-                    // Somebody there cannot go.
-                    self.tried.places.push(place);
+                    tried.places.push(place);
                 }
             }
-            if self.tried.places.len() == TRIES {
-                return self.wait_for(t, seat, to, (!passes).then_some(zone), lost);
+            if tried.places.len() == TRIES {
+                return self.wait_for(t, seat, to, (!passes).then_some(zone), lost, &mut tried);
             }
         };
         // Blows land on what is nearest to where they will stand.
@@ -280,21 +345,20 @@ impl Map<'_> {
         Ok((Some(sent.outcome), None))
     }
 
-    /// Somebody who only stands there goes off this area. Whether they can.
     pub(super) fn sends_off(&mut self, t: &mut Traffic, who: usize, at: DVec2, area: Rect) -> bool {
         self.cost.visits = 0;
-        self.within = Some(Within::Off(area));
         let free = t.agents[who].free;
-        let sent = t.send(who, Place::Ground(at.into()), &mut *self);
+        let mut scoped = ScopedWays {
+            map: &mut *self,
+            within: Some(Within::Off(area)),
+            tried: None,
+        };
+        let sent = t.send(who, Place::Ground(at.into()), &mut scoped);
         t.agents[who].free = free;
-        self.within = None;
         self.cost.visits = 0;
         sent.is_ok()
     }
 
-    /// Somebody finds no place in reach. If one can come free they go near it
-    /// and wait, off the area round a target that stays; `lost` is why no way
-    /// led to one.
     fn wait_for(
         &mut self,
         t: &mut Traffic,
@@ -302,33 +366,30 @@ impl Map<'_> {
         to: DVec2,
         zone: Option<Rect>,
         lost: Option<Denied>,
+        tried: &mut Tried,
     ) -> Result<(Option<Outcome>, Option<Wait>), Denied> {
-        // A way may lead only to where others are: alone, one of those would
-        // have been the place. Nobody is refused for a target on the move, and
-        // they look again soon.
         if lost.is_some()
             && zone.is_some()
             && let Some(from) = t.sets_out_from(seat)
         {
             let kind = t.agents[seat].kind;
-            for at in std::mem::take(&mut self.tried.held) {
-                if self.tried.open {
+            for at in std::mem::take(&mut tried.held) {
+                if tried.open {
                     break;
                 }
                 self.cost.visits = 0;
-                self.tried.open = (self.way(kind, &from, &End::At(at), &Claims::default())).is_ok();
+                tried.open = (self.way(kind, &from, &End::At(at), &Claims::default())).is_ok();
             }
             self.cost.visits = 0;
         }
         let waits = match lost {
-            // The land keeps them from it, as long as it is there.
-            Some(why) if !self.tried.open => {
+            Some(why) if !tried.open => {
                 if zone.is_some() {
                     return Err(why);
                 }
                 Wait::Way
             }
-            None if !self.tried.taken && zone.is_some() => {
+            None if !tried.taken && zone.is_some() => {
                 return Err("There is no place to reach it from".into());
             }
             _ => Wait::Room,
@@ -340,26 +401,28 @@ impl Map<'_> {
         if clear && stop.distance(to) <= CLOSE && a.walk.as_ref().is_some_and(|w| !w.barred) {
             return Ok((None, Some(waits)));
         }
-        // Whoever cannot even go there waits where they are.
         // Those who have one set out before those who wait.
-        if self.tried.first {
+        if tried.first {
             return Ok((None, Some(waits)));
         }
         let near = to + (from - to).clamp_length_max(BEHIND);
-        self.within = zone.map(Within::Off);
-        let sent = t.send(seat, Place::Ground(near.into()), &mut *self);
-        self.within = None;
+        let mut scoped = ScopedWays {
+            map: &mut *self,
+            within: zone.map(Within::Off),
+            tried: None,
+        };
+        let sent = t.send(seat, Place::Ground(near.into()), &mut scoped);
         self.cost.visits = 0;
         Ok((sent.ok().map(|sent| sent.outcome), Some(waits)))
     }
 
-    /// A place to stand by what `within` says.
-    pub(super) fn within(
+    fn within(
         &mut self,
         kind: Kind,
         at: [f64; 2],
         within: &Within,
         others: &Claims,
+        tried: Option<&mut Tried>,
     ) -> Result<End, String> {
         let at = DVec2::from(at);
         let (bulk, reach, from, off, idle) = match within {
@@ -417,18 +480,19 @@ impl Map<'_> {
                 ([under, round, asks, !files(p)], far(p), p)
             })
             .collect();
+        let tried = tried.expect("tried state for Within::Reach");
         places.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         for ([_, _, asks, _], _, p) in places {
             let near = (p - at).abs().max_element() < BESIDE;
             if off.is_some_and(|o| o.contains(p)) || off.is_none() && near {
                 continue;
             }
-            if self.tried.places.iter().any(|q| q.distance(p) < APART) {
+            if tried.places.iter().any(|q| q.distance(p) < APART) {
                 continue;
             }
             let free = !holds(p, false) && others.leave(p, 0.);
             let near = |q: &DVec2| q.distance(p) < APART;
-            if !free && self.tried.held.iter().any(near) || !self.stands(kind, p) {
+            if !free && tried.held.iter().any(near) || !self.stands(kind, p) {
                 continue;
             }
             let body = self.ground(p)?;
@@ -437,15 +501,15 @@ impl Map<'_> {
                 continue;
             }
             if free && asks {
-                self.tried.asks = Some(p);
+                tried.asks = Some(p);
                 break;
             }
             if free {
-                self.tried.places.push(p);
+                tried.places.push(p);
                 return Ok(End::At(p));
             }
-            self.tried.taken = true;
-            self.tried.held.push(p);
+            tried.taken = true;
+            tried.held.push(p);
         }
         Err("There is no free place to reach it from".into())
     }

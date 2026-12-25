@@ -1,8 +1,9 @@
 //! Diagnostic plan view, not a second source of placement or routing logic.
 use super::{
-    DVec2, Snapshot,
+    Snapshot,
     routes::{PATH_RADIUS, ROAD_RADIUS},
 };
+use glam::DVec2;
 use std::fmt::Write;
 
 fn stroke(svg: &mut String, points: &[DVec2], radius: f64, color: &str) {
@@ -157,8 +158,8 @@ impl Snapshot<'_> {
         paint_roads(&mut svg, false);
         for (id, site) in &self.world.sites {
             if let Some(tree) = &site.model.tree {
-                let crown = crate::routes::projection(tree.crown);
-                let trunk = crate::routes::projection(tree.trunk);
+                let crown = crate::spatial::projection(tree.crown);
+                let trunk = crate::spatial::projection(tree.trunk);
                 let width = trunk.max - trunk.min;
                 let span = crown.max - crown.min;
                 write!(svg, r##"<g><title>{id}</title><rect x="{}" y="{}" width="{}" height="{}" fill="#386041" fill-opacity=".12" stroke="#386041" stroke-width=".08"/><rect x="{}" y="{}" width="{}" height="{}" fill="#5b382a"/></g>"##,

@@ -18,7 +18,7 @@ impl Start {
         Ok(Self {
             name: name.into(),
             recipe: valley(plan).ok_or("a new game requires the recipe of a valley")?,
-            rule: Script::from(script).admit(None).map_err(refused)?,
+            rule: Script::from(script).admit(None::<()>).map_err(refused)?,
         })
     }
 

@@ -1,14 +1,13 @@
-//! The viewer supplies time, never a variable physics delta. A trace opens
-//! paused at its recorded tick. Losing focus never queues a burst of ticks.
 pub(super) mod custody;
 #[cfg(test)]
 mod slot;
 
+use super::controls::Control;
 use super::{
     Editor, GOLD, Probe, comparison::Comparison, drive::DisplayTime, pressed_once,
     recording::Recorder,
 };
-use crate::traffic::custody::Ordered;
+use crate::regions::Ordered;
 use crate::{
     Command, MotionStatus, PersonId, Route, TICK_HZ, Trial,
     traffic::{Stock, TrafficStatus},
@@ -36,21 +35,15 @@ impl Time {
     }
 }
 
-// Both viewers drive the same clock, including stall/focus pauses and
-// partial steps. Each target owns the typed commands and its error display.
 pub(super) trait PlaybackTarget {
     fn trial(&self) -> Option<&Trial>;
     fn dragging(&self) -> bool {
         false
     }
-    /// Whether there is a clock to run, which the player starts and pauses.
     fn has_clock(&self) -> bool;
     fn step(&mut self, ticks: u32) -> Result<(), String>;
-    fn restock(&mut self, stock: Stock);
-    fn reorder(&mut self, request: usize);
     fn clear(&mut self);
     fn show_error(&mut self, error: String);
-    /// The orders the delivery took, oldest first, where they are kept.
     fn orders(&self) -> Vec<Ordered<'_>> {
         Vec::new()
     }
@@ -63,21 +56,11 @@ impl PlaybackTarget for Editor {
     fn dragging(&self) -> bool {
         self.dragging()
     }
-    // A resident scene shows its clock with a trial only.
     fn has_clock(&self) -> bool {
         self.session.trial.is_some()
     }
     fn step(&mut self, ticks: u32) -> Result<(), String> {
         self.session.execute(Command::Step { ticks }).map(|_| ())
-    }
-    fn restock(&mut self, stock: Stock) {
-        self.error = self.session.execute(Command::Restock { stock }).err();
-    }
-    fn reorder(&mut self, request: usize) {
-        self.error = self
-            .session
-            .execute(Command::Reorder { request, units: 1 })
-            .err();
     }
     fn clear(&mut self) {
         self.session.execute(Command::ClearMotion {}).unwrap();
@@ -88,8 +71,6 @@ impl PlaybackTarget for Editor {
     }
 }
 
-/// Ticks played for each tick of display time. The tick itself never
-/// changes, so every rate plays the same delivery.
 #[derive(Clone, Copy)]
 struct Rate(u32);
 
@@ -109,7 +90,6 @@ pub(super) struct Playback {
     // ends meanwhile has a tick of its own and changes nothing here.
     started: Option<(Time, u64)>,
     rate: Rate,
-    /// Display time of the frame being built.
     seen: Option<Time>,
     pub(super) display_time: Option<DisplayTime>,
     pub step_time: Duration,
@@ -187,30 +167,45 @@ fn a_stall_and_a_lost_focus_pause_without_playing_the_gap() {
     assert_eq!(frame(10., 10.05, false), (false, tick));
 }
 
-/// The orders that still take units, by their place in the plan.
 fn open_orders(board: &crate::traffic::Supply) -> Vec<usize> {
     let open = (board.requests.iter().enumerate()).filter(|(_, r)| !r.closed);
     open.map(|(i, _)| i).collect()
 }
 
-fn order_buttons(ui: &mut Ui, source: &Stock, more: bool) -> (Option<Stock>, bool) {
+fn order_buttons(ui: &mut Ui, source: &Stock, request: usize, more: bool) -> Option<Control> {
     ui.horizontal(|ui| {
         let restock = ui
             .button("Restock +1")
             .on_hover_text(format!("Add one {} at the source", source.good))
             .clicked()
-            .then(|| Stock {
-                units: 1,
-                ..source.clone()
-            });
+            .then(|| one(&source.site, &source.good));
         let reorder = ui
             .add_enabled(more, egui::Button::new("Order +1"))
             .on_hover_text("Request one more unit")
             .on_disabled_hover_text("Takes no more than it needs")
-            .clicked();
-        (restock, reorder)
+            .clicked()
+            .then_some(Control::Reorder { request, units: 1 });
+        restock.or(reorder)
     })
     .inner
+}
+
+fn one(site: &str, good: &str) -> Control {
+    let stock = Stock {
+        site: site.into(),
+        good: good.into(),
+        units: 1,
+    };
+    Control::Restock { stock }
+}
+
+fn lacking<'a>(
+    job: &'a crate::traffic::Station,
+    board: &crate::traffic::Supply,
+    t: &crate::traffic::Traffic,
+) -> Option<&'a str> {
+    let item = job.missing(&board.stock)?;
+    (t.status == TrafficStatus::Shortage).then_some(item.good.as_str())
 }
 
 impl Playback {
@@ -230,7 +225,6 @@ impl Playback {
         self.rate.0
     }
 
-    /// Play at a rate from this frame on, or pause with 0.
     pub fn set_rate(&mut self, rate: u32) -> Result<(), String> {
         if rate == 0 {
             self.pause();
@@ -245,7 +239,6 @@ impl Playback {
         Ok(())
     }
 
-    /// The top bar's button: the rate now, and the next one when clicked.
     pub fn rate_button(&self, ui: &mut Ui) -> Option<u32> {
         let at = RATES.iter().position(|r| *r == self.rate.0).unwrap_or(0);
         let next = RATES[(at + 1) % RATES.len()];
@@ -300,8 +293,6 @@ impl Playback {
             .map_or_else(|| Time::Native(ui.input(|i| i.time)), Time::Driven)
     }
 
-    /// Presentation seconds on the same display clock that paces play.
-    /// Moving surfaces read it; it never steps the simulation.
     pub fn seconds(&self, ui: &Ui) -> f64 {
         match self.now(ui) {
             Time::Native(seconds) => seconds,
@@ -350,7 +341,7 @@ impl Playback {
         ui.add_space(6.);
         ui.separator();
         if let Some((id, origin)) = building
-            && !editor.session.traffic().is_some_and(|t| t.supply.is_some())
+            && editor.session.traffic().is_none_or(|t| t.supply.is_none())
         {
             let mut route = None;
             ui.horizontal_wrapped(|ui| {
@@ -505,7 +496,9 @@ impl Playback {
             return;
         }
         self.transport(ui, editor, recording);
-        self.supply_controls(ui, editor, enabled, &Default::default());
+        if let Some(control) = self.supply_controls(ui, editor, enabled, &Default::default()) {
+            super::controls::run(editor, control);
+        }
         if !self.playing() && enabled {
             self.carrier_controls(ui, editor);
         }
@@ -691,7 +684,6 @@ impl Playback {
         }
     }
 
-    /// The play and step keys, with or without their buttons on screen.
     pub fn clock_keys(
         &mut self,
         ui: &Ui,
@@ -763,27 +755,14 @@ impl Playback {
         });
     }
 
-    /// The player picks a delivery by its goods and destination. The full
-    /// request ledger and custody trace are developer tools.
     pub fn orders<'a>(
         &mut self,
         ui: &mut Ui,
-        player: &mut impl PlaybackTarget,
+        trial: Option<&Trial>,
         name: impl Fn(&str) -> &'a str,
         who: impl Fn(&PersonId) -> String,
-    ) {
-        let Some(Trial::Traffic(t)) = player.trial() else {
-            return;
-        };
-        let Some(board) = &t.supply else { return };
-        let open = open_orders(board);
-        if !open.contains(&self.request) {
-            let Some(&first) = open.first() else {
-                ui.label("No order is open");
-                return;
-            };
-            self.request = first;
-        }
+    ) -> Option<Control> {
+        let (t, board, open) = self.open_order(ui, trial)?;
         let label = |i: usize| {
             let r = &board.requests[i];
             format!(
@@ -811,7 +790,7 @@ impl Playback {
             target.units,
             name(&target.site)
         ));
-        let (mut stock, more) = order_buttons(ui, source, board.takes_more(self.request));
+        let mut control = order_buttons(ui, source, self.request, board.takes_more(self.request));
         ui.scope(|ui| {
             // Reserve two lines so the order controls and Clear stay put.
             ui.set_min_height(54.);
@@ -824,57 +803,58 @@ impl Playback {
             }
             for job in &board.production {
                 let site = &job.process.site;
-                if t.status == TrafficStatus::Shortage
-                    && let Some(item) = job.missing(&board.stock)
-                {
+                if let Some(good) = lacking(job, board, t) {
                     ui.horizontal(|ui| {
-                        ui.colored_label(GOLD, format!("{} needs {}", name(site), item.good));
-                        if ui.button(format!("Add 1 {}", item.good)).clicked() {
-                            stock = Some(Stock {
-                                site: site.clone(),
-                                good: item.good.clone(),
-                                units: 1,
-                            });
+                        ui.colored_label(GOLD, format!("{} needs {good}", name(site)));
+                        if ui.button(format!("Add 1 {good}")).clicked() {
+                            control = Some(one(site, good));
                         }
                     });
                 } else {
-                    let state = station_state(job, board, t, &who);
+                    let state = super::format::station_state(job, board, t, &who);
                     ui.label(format!("{} · {state}", name(site)));
                 }
             }
         });
-        if let Some(stock) = stock {
-            player.restock(stock);
-            ui.ctx().request_repaint();
-        } else if more {
-            player.reorder(self.request);
+        if control.is_some() {
             ui.ctx().request_repaint();
         }
+        control
+    }
+
+    fn open_order<'t>(
+        &mut self,
+        ui: &mut Ui,
+        trial: Option<&'t Trial>,
+    ) -> Option<(
+        &'t crate::traffic::Traffic,
+        &'t crate::traffic::Supply,
+        Vec<usize>,
+    )> {
+        let Some(Trial::Traffic(t)) = trial else {
+            return None;
+        };
+        let board = t.supply.as_ref()?;
+        let open = open_orders(board);
+        if !open.contains(&self.request) {
+            let Some(&first) = open.first() else {
+                ui.label("No order is open");
+                return None;
+            };
+            self.request = first;
+        }
+        Some((t, board, open))
     }
 
     pub fn supply_controls(
         &mut self,
         ui: &mut Ui,
-        player: &mut impl PlaybackTarget,
+        player: &impl PlaybackTarget,
         enabled: bool,
         names: &custody::Names,
-    ) {
-        let Some(Trial::Traffic(t)) = player.trial() else {
-            return;
-        };
-        let Some(board) = &t.supply else {
-            return;
-        };
-        let open = open_orders(board);
-        if !open.contains(&self.request) {
-            let Some(&first) = open.first() else {
-                ui.label("No order is open");
-                return;
-            };
-            self.request = first;
-        }
-        let mut restock = None;
-        let mut reorder = false;
+    ) -> Option<Control> {
+        let (t, board, open) = self.open_order(ui, player.trial())?;
+        let mut control = None;
         ui.add_enabled_ui(enabled, |ui| {
             custody::heading(ui, t, &player.orders(), names);
             let label = |i: usize| {
@@ -910,32 +890,27 @@ impl Playback {
                 names.of(&target.site),
                 target.units
             ));
-            (restock, reorder) = order_buttons(ui, source, board.takes_more(self.request));
+            control = order_buttons(ui, source, self.request, board.takes_more(self.request));
             if !board.production.is_empty() {
                 ui.colored_label(GOLD, "Production");
                 let mut stations = |ui: &mut Ui| {
                     for job in &board.production {
                         let process = &job.process;
                         let site = &process.site;
-                        let missing = job.missing(&board.stock);
                         let name = names.of(site);
                         let who = |id: &PersonId| names.of(&id.to_string()).to_owned();
-                        ui.label(format!("{name} · {}", station_state(job, board, t, who)))
-                            .on_hover_text(format!(
-                                "{} ticks per batch · {} {} produced per batch",
-                                process.ticks, process.output.units, process.output.good
-                            ));
-                        if let Some(item) = missing
-                            && t.status == TrafficStatus::Shortage
-                            && ui
-                                .button(format!("Add 1 {} at {name}", item.good))
-                                .clicked()
+                        ui.label(format!(
+                            "{name} · {}",
+                            super::format::station_state(job, board, t, who)
+                        ))
+                        .on_hover_text(format!(
+                            "{} ticks per batch · {} {} produced per batch",
+                            process.ticks, process.output.units, process.output.good
+                        ));
+                        if let Some(good) = lacking(job, board, t)
+                            && ui.button(format!("Add 1 {good} at {name}")).clicked()
                         {
-                            restock = Some(Stock {
-                                site: site.clone(),
-                                good: item.good.clone(),
-                                units: 1,
-                            });
+                            control = Some(one(site, good));
                         }
                     }
                 };
@@ -956,13 +931,10 @@ impl Playback {
                     .copy_text(serde_json::to_string(&plan).expect("serializable supply plan"));
             }
         });
-        if let Some(stock) = restock {
-            player.restock(stock);
-            ui.ctx().request_repaint();
-        } else if reorder {
-            player.reorder(self.request);
+        if control.is_some() {
             ui.ctx().request_repaint();
         }
+        control
     }
 
     fn convoy_controls(&mut self, ui: &mut Ui, editor: &mut Editor, enabled: bool) {
@@ -1058,87 +1030,4 @@ impl Playback {
             ui.ctx().request_repaint();
         }
     }
-}
-
-/// Of the processes at a site the one that says most about it: one that
-/// waits for somebody, then one at work, then one short of a good.
-pub(super) fn station_at<'a>(
-    site: &str,
-    t: &'a crate::traffic::Traffic,
-) -> Option<&'a crate::traffic::Station> {
-    let board = t.supply.as_ref()?;
-    (board
-        .production
-        .iter()
-        .filter(|job| job.process.site == site))
-    .min_by_key(|job| {
-        (
-            t.waits_for(job).is_empty(),
-            job.batch.is_none(),
-            job.missing(&board.stock).is_none(),
-        )
-    })
-}
-
-/// Whom a process waits for, as `who` calls them, or who fell and leaves it
-/// standing still.
-pub(super) fn missing_hands(
-    job: &crate::traffic::Station,
-    t: &crate::traffic::Traffic,
-    who: impl Fn(&PersonId) -> String,
-) -> Option<String> {
-    let names = |seats: &[usize]| {
-        let name = |&i: &usize| {
-            let a = &t.agents[i];
-            a.person.as_ref().map_or_else(|| a.who(i), &who)
-        };
-        seats.iter().map(name).collect::<Vec<_>>().join(", ")
-    };
-    let missing = t.waits_for(job);
-    if missing.iter().any(|&i| t.agents[i].person.is_none()) {
-        return Some("stands still · nobody has the work".into());
-    }
-    let fallen = |i: &usize| t.agents[*i].fallen.is_some();
-    let fallen: Vec<_> = missing.iter().copied().filter(fallen).collect();
-    if !fallen.is_empty() {
-        return Some(format!("stands still · {} fell", names(&fallen)));
-    }
-    (!missing.is_empty()).then(|| format!("waits for {}", names(&missing)))
-}
-
-/// What a station is doing, in the words every text about it uses.
-pub(super) fn activity(
-    job: &crate::traffic::Station,
-    board: &crate::traffic::Supply,
-    t: &crate::traffic::Traffic,
-    who: impl Fn(&PersonId) -> String,
-) -> String {
-    use crate::traffic::Does;
-    match job.does(&board.stock, &t.agents) {
-        Does::WaitsForHands => missing_hands(job, t, who).expect("somebody is away"),
-        Does::Works => "working".into(),
-        Does::Lacks(bin) => format!("waits for {}", board.stock[bin].good),
-        Does::Starts => "ready".into(),
-        Does::Rests => "nothing asked".into(),
-    }
-}
-
-/// One station's batch count and what it is doing, as every panel shows it.
-pub(super) fn station_state(
-    job: &crate::traffic::Station,
-    board: &crate::traffic::Supply,
-    t: &crate::traffic::Traffic,
-    who: impl Fn(&PersonId) -> String,
-) -> String {
-    let units = u64::from(job.process.output.units);
-    let more = match u64::from(job.asked) * units {
-        0 => String::new(),
-        n => format!(" · {n} more to make"),
-    };
-    format!(
-        "{} · {} made{more} · {}",
-        job.process.output.good,
-        u64::from(job.finished) * units,
-        activity(job, board, t, who)
-    )
 }

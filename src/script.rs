@@ -8,26 +8,207 @@
 //! that the engine refuses is no failure: it is reported, as a player's is.
 use crate::Kind;
 use crate::harm::{Blow, Condition, Outcome, Target};
-use crate::people::{People, PersonId};
-use crate::regions::{Action, Tried, Valley};
-use crate::sightings::{Book, Moment, Sighting};
+use crate::people::{At, People, Person, PersonId};
+use crate::sightings::{Around, Book, Moment, Sighted, Sighting};
 use crate::state::Saved;
-use crate::traffic::{Dispatcher, Reason, Serves, Traffic, Tryout, group::NEXT_REASON};
+use crate::traffic::{
+    Denied, Doing, Reason, Schedule, Serves, Traffic, build,
+    employ::Opening,
+    group::{GroupOrder, NEXT_REASON},
+    walk::Place,
+};
+use glam::DVec2;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// The scripts that come with the game, by name: every file of
-/// `assets/scripts`, as build.rs finds them. `stand-to.luau` is `stand_to`.
+/// The orders a script may issue. Each matches its counterpart in
+/// `regions::Action` on the wire so saved refusals keep the same JSON format.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ScriptOrder {
+    RoadClosure {
+        id: String,
+        action: crate::ClosureAction,
+    },
+    GateClosure {
+        id: String,
+        action: crate::ClosureAction,
+    },
+    Reorder {
+        request: usize,
+        units: u32,
+    },
+    OrderGood {
+        site: String,
+        good: String,
+        units: u32,
+    },
+    SetNeed {
+        site: String,
+        good: String,
+        schedule: Option<Schedule>,
+    },
+    Duty {
+        resident: PersonId,
+        on: bool,
+    },
+    Employ {
+        resident: PersonId,
+        site: String,
+        makes: Option<String>,
+        instead_of: Option<PersonId>,
+    },
+    Send {
+        resident: PersonId,
+        to: Place,
+    },
+    OrderWork {
+        work: build::Job,
+        worker: Option<PersonId>,
+        takes: Option<crate::barrier::Takes>,
+        from: Option<Vec<String>>,
+    },
+    CancelWork {
+        order: String,
+    },
+    Strike {
+        resident: PersonId,
+        target: Option<Target>,
+    },
+    Group {
+        people: Vec<PersonId>,
+        order: GroupOrder,
+    },
+}
+
+crate::state::state!(plain ScriptOrder);
+
+#[derive(Clone)]
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) struct Voice {
+    kinds: Vec<Kind>,
+    pub(crate) told: bool,
+}
+
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+impl Voice {
+    pub fn valley() -> Self {
+        Self {
+            kinds: Kind::all().filter(|kind| kind.tells()).collect(),
+            told: true,
+        }
+    }
+
+    pub fn of(names: &[&str]) -> Result<Self, String> {
+        let mut kinds = Vec::new();
+        for name in names {
+            let kind: Kind = name.parse()?;
+            if kind.tells() {
+                return Err(format!(
+                    "a {kind} tells the valley what they see, and the handlers outside of voices speak for them"
+                ));
+            }
+            kinds.push(kind);
+        }
+        if kinds.is_empty() {
+            return Err("a voice names the kinds it speaks for".into());
+        }
+        Ok(Self { kinds, told: false })
+    }
+
+    pub fn speaks_for(&self, kind: Kind) -> bool {
+        self.kinds.contains(&kind)
+    }
+
+    pub fn others(&self) -> &[Kind] {
+        if self.told { &[] } else { &self.kinds }
+    }
+}
+
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) enum Known<'a> {
+    Own(&'a Person),
+    Told(Kind, &'a Sighted),
+}
+
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) struct Found {
+    pub at: At,
+    pub point: DVec2,
+    pub doing: Doing,
+    pub off: bool,
+    pub to: Option<String>,
+    pub fallen: bool,
+    pub told_by: Option<String>,
+}
+
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) enum Whereabouts {
+    Now(Found),
+    Told {
+        at: [f64; 2],
+        age: u64,
+        gone: Option<u64>,
+    },
+}
+
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) struct Broken {
+    pub site: String,
+    pub part: String,
+    pub order: Option<String>,
+}
+
+/// Read-only view of the valley as one voice knows it.
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) trait Ask {
+    fn traffic(&self) -> &Traffic;
+    fn of_the_valley(&self, what: &str) -> Result<(), String>;
+    fn own(&self, id: &PersonId) -> bool;
+    fn everyone(&self) -> Vec<(&PersonId, Known<'_>)>;
+    fn whereabouts(&self, id: &PersonId) -> Result<Whereabouts, String>;
+    fn places(&self) -> Result<Vec<Opening>, String>;
+    fn way(&self, from: &str, to: &Place) -> Result<Result<f64, String>, String>;
+    fn sightings(&self) -> Result<Vec<Sighting>, String>;
+    fn around(&self, at: DVec2, metres: f64) -> Result<Around, String>;
+    fn sight(&self, viewer: &str, at: DVec2) -> Result<Option<crate::sight::Sighting>, String>;
+    fn part(&self, site: &str, part: &str) -> Result<Option<Condition>, String>;
+    fn broken(&self) -> Vec<Broken>;
+    fn works(&self) -> Vec<(&build::Build, Option<&PersonId>, Option<&String>)>;
+    fn shut(&self) -> Vec<(&String, Option<String>)>;
+    fn passage(&self, id: &str) -> Option<(bool, Turned)>;
+    fn hears(&self, news: &News) -> bool;
+    fn may_give(&self, order: &ScriptOrder) -> Result<(), String>;
+    fn told(&self, why: Denied) -> String;
+}
+
+/// The valley state against which a script hears news and tries orders.
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) trait Host {
+    type Tried: Clone;
+    type Ask<'v>: Ask + 'v
+    where
+        Self: 'v;
+    fn traffic_mut(&mut self) -> &mut Traffic;
+    fn ask<'v>(&'v self, voice: &'v Voice) -> Self::Ask<'v>;
+    fn copy(&self) -> Self::Tried;
+    fn take(
+        &self,
+        voice: &Voice,
+        copy: &mut Self::Tried,
+        order: &mut ScriptOrder,
+    ) -> Result<Vec<(PersonId, Denied)>, Denied>;
+    fn accept(&mut self, taken: Self::Tried);
+}
+
+/// Shipped scripts from `assets/scripts` generated by `build.rs` (`stand-to.luau` -> `stand_to`).
 pub(crate) const LIBRARY: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/scripts.rs"));
 
-/// The longest script, in bytes.
 pub(crate) const MAX_SOURCE: usize = 16 << 10;
-/// Why a build without the VM takes no script.
 pub(crate) const NO_SCRIPTS: &str = "this build runs only the built-in rule";
 
-/// The digest of a script's text that names it.
 pub(crate) fn identity(source: &str) -> String {
     use crate::fingerprint::{Canonical, Section};
     let mut identity = Section::new("rules");
@@ -35,7 +216,6 @@ pub(crate) fn identity(source: &str) -> String {
     identity.finish()
 }
 
-/// The version of the API that scripts are written for, where they run.
 pub(crate) fn api_version() -> Option<u32> {
     #[cfg(feature = "luau-dispatch")]
     return Some(crate::dispatch::API);
@@ -241,55 +421,53 @@ pub struct Giver {
     pub on: News,
 }
 
-/// Who gave the orders of this delivery, by its log: `player`, or a script by
-/// its name.
 #[derive(Default)]
 pub(crate) struct Tellers {
-    /// Who last told each person what to do.
     pub people: BTreeMap<PersonId, String>,
-    /// Who ordered each piece of work, the oldest first.
     pub works: Vec<String>,
-    /// Every gate and road that was closed or opened.
     pub turned: BTreeMap<String, Turned>,
 }
 
 #[derive(Clone, Default)]
 #[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
 pub(crate) struct Turned {
-    /// Who last did, of the orders that no Undo took back.
     pub told_by: Option<String>,
-    /// The valley's time since when it is as it is, if a save kept that.
     pub since: Option<f64>,
 }
 
 impl Tellers {
-    /// The next order, and who gave it.
-    pub fn note(&mut self, order: &Action, by: &str) {
-        for who in order.told() {
+    pub fn note<'a>(
+        &mut self,
+        told: impl IntoIterator<Item = &'a PersonId>,
+        is_work: bool,
+        by: &str,
+    ) {
+        for who in told {
             self.people.insert(who.clone(), by.into());
         }
-        if let Action::OrderWork { .. } = order {
+        if is_work {
             self.works.push(by.into());
         }
     }
 }
 
-/// What a script did on one piece of news.
-#[derive(Default)]
-pub(crate) struct Answered {
-    /// Of each voice that heard it, in turn.
+pub(crate) struct Answered<T> {
     pub orders: Vec<Orders>,
-    /// The delivery and the layout after all that the engine takes of them.
-    pub after: Option<Tried>,
+    pub after: Option<T>,
 }
 
-/// What one voice of a script did on one piece of news.
+impl<T> Default for Answered<T> {
+    fn default() -> Self {
+        Self {
+            orders: Vec::new(),
+            after: None,
+        }
+    }
+}
+
 pub(crate) struct Orders {
-    /// As in `Giver`.
     pub voice: Vec<Kind>,
-    /// What the engine takes of it.
-    pub taken: Vec<Action>,
-    /// What it does not take.
+    pub taken: Vec<ScriptOrder>,
     pub refused: Vec<Untaken>,
 }
 
@@ -298,7 +476,7 @@ pub(crate) struct Orders {
 pub struct Untaken {
     /// None if what the script asked for is no order at all.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub order: Option<Action>,
+    pub order: Option<ScriptOrder>,
     pub reason: String,
 }
 
@@ -342,6 +520,7 @@ pub struct Failure {
 }
 
 crate::state::state!(Failure { kept: name, at, tick, reason; });
+crate::state::state!(plain Giver, Task);
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -352,7 +531,6 @@ pub enum Task {
     News(News),
 }
 
-/// The refusals a delivery keeps.
 const REFUSALS: usize = 16;
 
 /// A script as a save holds it. The built-in rule has none.
@@ -370,7 +548,6 @@ pub struct Text {
 
 crate::state::state!(Text { kept: name, identity, api, source, decided; then: Text::whole; });
 
-/// Whether a script written for this version of the API is one here.
 pub(crate) fn same_api(written: u32) -> Result<(), String> {
     let here = api_version().ok_or(NO_SCRIPTS)?;
     (written == here).then_some(()).ok_or_else(|| {
@@ -384,7 +561,6 @@ impl Text {
         (same.then_some(())).ok_or_else(|| "is not the text it was saved with".into())
     }
 
-    /// The rule it is here, without the strict checker's pass.
     fn prepare(&self) -> Result<Dispatcher, String> {
         same_api(self.api)?;
         #[cfg(feature = "luau-dispatch")]
@@ -527,12 +703,10 @@ impl Slot {
         &self.unfit
     }
 
-    /// Whether the rule wants to hear any news.
     pub fn listens(&self) -> bool {
         self.rule.listens()
     }
 
-    /// Whether the rule wants to hear this news.
     pub fn hears(&self, news: &News) -> bool {
         self.rule.hears(news)
     }
@@ -551,7 +725,6 @@ impl Slot {
         self.refused.as_ref()
     }
 
-    /// Put a rule in force. Whether it is another than the one that was.
     pub fn apply(&mut self, rule: Dispatcher, now: Option<u64>) -> bool {
         self.failed = None;
         self.unfit.clear();
@@ -567,7 +740,6 @@ impl Slot {
         true
     }
 
-    /// The same rules for another thread or session.
     pub fn again(&self) -> Result<Self, String> {
         Ok(Self {
             rule: self.rule.again()?,
@@ -580,7 +752,6 @@ impl Slot {
         })
     }
 
-    /// Play a delivery's tick zero.
     pub fn open(&mut self, t: &mut Traffic) -> Result<(), String> {
         while let Err(why) = t.open(&mut self.rule) {
             self.fall_back(t, 0, Task::Load(why.crew), why.reason)?;
@@ -622,12 +793,12 @@ impl Slot {
     /// Tell the rule what the last tick brought. The delivery takes the
     /// orders it gives on that as `Orders` says. Which it took, and who gave
     /// them. The `first` news of a tick starts a new budget.
-    pub fn hear(
+    pub fn hear<H: Host>(
         &mut self,
-        valley: &mut Valley<'_>,
+        valley: &mut H,
         news: &News,
         mut first: bool,
-    ) -> Result<Vec<(Action, Giver)>, String> {
+    ) -> Result<Vec<(ScriptOrder, Giver)>, String> {
         loop {
             match self.rule.hear(valley, news, first) {
                 Ok(Answered { orders, after }) => {
@@ -652,14 +823,14 @@ impl Slot {
                                 reason: reasons.join(NEXT_REASON),
                                 tried: orders.refused,
                             };
-                            self.refuse(&mut valley.traffic, refused);
+                            self.refuse(valley.traffic_mut(), refused);
                         }
                         given.extend(orders.taken.into_iter().map(|order| (order, by.clone())));
                     }
                     return Ok(given);
                 }
                 Err(why) => {
-                    let t = &mut valley.traffic;
+                    let t = valley.traffic_mut();
                     self.fall_back(t, t.tick, Task::News(news.clone()), why.into())?;
                     first = true;
                 }
@@ -723,11 +894,35 @@ impl From<Option<String>> for Script {
     }
 }
 
+/// A rule lives on its session, never in cloneable traffic or the worker
+/// pool. Only the serial decision loop borrows it.
+#[derive(Default)]
+pub(crate) enum Dispatcher {
+    #[default]
+    Native,
+    #[cfg(feature = "luau-dispatch")]
+    Luau(Box<crate::dispatch::Draft>),
+}
+
+/// A delivery snapshot on which a candidate script can be exercised before
+/// admission, on any thread.
+pub(crate) trait Tryout {
+    #[cfg(feature = "luau-dispatch")]
+    fn ask(self, script: &mut crate::dispatch::Draft) -> Result<(), String>;
+}
+
+impl Tryout for () {
+    #[cfg(feature = "luau-dispatch")]
+    fn ask(self, _: &mut crate::dispatch::Draft) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 impl Script {
     /// Check the script, try it on the jobs of the delivery it is for, and
     /// make its rule. Takes as long as the checker does, and touches no
     /// session.
-    pub(crate) fn admit(self, jobs: Option<Tryout>) -> Result<Dispatcher, String> {
+    pub(crate) fn admit<T: Tryout>(self, jobs: Option<T>) -> Result<Dispatcher, String> {
         let source = match self {
             Self::BuiltIn => return Ok(Dispatcher::Native),
             Self::Named(name) => match LIBRARY.iter().find(|s| s.0 == name) {
@@ -765,15 +960,7 @@ pub(crate) fn api() -> Option<String> {
 #[cfg(feature = "viewer")]
 pub(crate) fn unavailable() -> Option<String> {
     #[cfg(feature = "luau-dispatch")]
-    return crate::dispatch::checker().err().map(|_| {
-        use crate::dispatch::NAMED;
-        match std::env::var_os(NAMED) {
-            Some(path) => format!(
-                "{NAMED} is {path:?}, not the full path of a script checker · Correct it or unset it"
-            ),
-            None => "The script checker is missing · Run cargo build to make it".into(),
-        }
-    });
+    return crate::dispatch::checker().err().map(|no| no.remedy());
     #[cfg(not(feature = "luau-dispatch"))]
     Some("This build runs only the built-in rule".into())
 }
@@ -782,115 +969,100 @@ impl Dispatcher {
     pub(crate) fn built_in(&self) -> bool {
         matches!(self, Self::Native)
     }
+}
 
-    /// The text of a script; the built-in rule has none.
-    fn source(&self) -> Option<&str> {
+#[cfg(feature = "luau-dispatch")]
+impl Dispatcher {
+    fn draft(&self) -> Option<&crate::dispatch::Draft> {
         match self {
             Self::Native => None,
-            #[cfg(feature = "luau-dispatch")]
-            Self::Luau(draft) => Some(draft.source()),
+            Self::Luau(draft) => Some(draft),
         }
     }
 
-    /// Whether there is any news it wants to hear.
-    pub(crate) fn listens(&self) -> bool {
+    fn draft_mut(&mut self) -> Option<&mut crate::dispatch::Draft> {
         match self {
-            Self::Native => false,
-            #[cfg(feature = "luau-dispatch")]
-            Self::Luau(draft) => draft.listens(),
+            Self::Native => None,
+            Self::Luau(draft) => Some(draft),
         }
+    }
+
+    pub(crate) fn source(&self) -> Option<&str> {
+        self.draft().map(|d| d.source())
+    }
+
+    pub(crate) fn begin_loads(&mut self) {
+        if let Some(draft) = self.draft_mut() {
+            draft.begin_loads();
+        }
+    }
+
+    pub(crate) fn load_units(
+        &mut self,
+        job: &crate::traffic::Job<'_>,
+    ) -> Option<Result<u32, Reason>> {
+        let draft = self.draft_mut().filter(|d| d.loads())?;
+        Some(draft.decide(job))
+    }
+
+    pub(crate) fn listens(&self) -> bool {
+        self.draft().is_some_and(|d| d.listens())
     }
 
     fn hears(&self, news: &News) -> bool {
-        match self {
-            Self::Native => {
-                let _ = news;
-                false
-            }
-            #[cfg(feature = "luau-dispatch")]
-            Self::Luau(draft) => draft.hears(news),
-        }
+        self.draft().is_some_and(|d| d.hears(news))
     }
 
     fn every(&self) -> Option<u32> {
-        match self {
-            Self::Native => None,
-            #[cfg(feature = "luau-dispatch")]
-            Self::Luau(draft) => draft.every(),
+        self.draft().and_then(|d| d.every())
+    }
+
+    fn hear<H: Host>(
+        &mut self,
+        valley: &H,
+        news: &News,
+        first: bool,
+    ) -> Result<Answered<H::Tried>, String> {
+        match self.draft_mut() {
+            Some(draft) => draft.hear(valley, news, first),
+            None => Ok(Answered::default()),
         }
     }
 
-    /// What it orders on this news. The built-in rule orders nothing.
-    fn hear(&mut self, valley: &Valley<'_>, news: &News, first: bool) -> Result<Answered, String> {
-        match self {
-            Self::Native => {
-                let _ = (valley, news, first);
-                Ok(Answered::default())
-            }
-            #[cfg(feature = "luau-dispatch")]
-            Self::Luau(draft) => draft.hear(valley, news, first),
-        }
-    }
-
-    /// Whether it has shown that it works.
     fn decided(&self) -> bool {
-        match self {
-            Self::Native => true,
-            #[cfg(feature = "luau-dispatch")]
-            Self::Luau(draft) => draft.decided,
+        self.draft().is_none_or(|d| d.decided)
+    }
+
+    pub(crate) fn mark_decided(&mut self) {
+        if let Some(draft) = self.draft_mut() {
+            draft.decided = true;
         }
     }
 
-    fn mark_decided(&mut self) {
-        match self {
-            Self::Native => {}
-            #[cfg(feature = "luau-dispatch")]
-            Self::Luau(draft) => draft.decided = true,
-        }
-    }
-
-    /// What a save holds of it.
     fn text(&self) -> Option<Text> {
-        match self {
-            Self::Native => None,
-            #[cfg(feature = "luau-dispatch")]
-            Self::Luau(draft) => Some(Text {
-                name: draft.name.clone(),
-                identity: identity(draft.source()),
-                api: crate::dispatch::API,
-                source: draft.source().into(),
-                decided: draft.decided,
-            }),
-        }
+        self.draft().map(|draft| Text {
+            name: draft.name.clone(),
+            identity: identity(draft.source()),
+            api: crate::dispatch::API,
+            source: draft.source().into(),
+            decided: draft.decided,
+        })
     }
 
     fn check_again(&self) -> Result<(), String> {
-        match self {
-            Self::Native => Ok(()),
-            #[cfg(feature = "luau-dispatch")]
-            Self::Luau(draft) => draft.check_again(),
-        }
+        self.draft().map_or(Ok(()), |d| d.check_again())
     }
 
-    /// The same rule for another thread or session. Its text was checked.
     fn again(&self) -> Result<Self, String> {
-        match self {
-            Self::Native => Ok(Self::Native),
-            #[cfg(feature = "luau-dispatch")]
-            Self::Luau(draft) => Ok(Self::Luau(Box::new(draft.again()?))),
+        match self.draft() {
+            Some(draft) => Ok(Self::Luau(Box::new(draft.again()?))),
+            None => Ok(Self::Native),
         }
     }
 
     fn rule(&self, tick: Option<u64>) -> Rule {
-        match self {
-            Self::Native => Rule {
-                name: "built_in".into(),
-                source: None,
-                identity: None,
-                tick,
-            },
-            #[cfg(feature = "luau-dispatch")]
-            Self::Luau(draft) => {
+        match self.draft() {
+            Some(draft) => {
                 let source = draft.source();
                 Rule {
                     name: draft.name.clone(),
@@ -899,6 +1071,64 @@ impl Dispatcher {
                     tick,
                 }
             }
+            None => Rule {
+                name: "built_in".into(),
+                source: None,
+                identity: None,
+                tick,
+            },
+        }
+    }
+}
+
+#[cfg(not(feature = "luau-dispatch"))]
+impl Dispatcher {
+    pub(crate) fn source(&self) -> Option<&str> {
+        None
+    }
+
+    pub(crate) fn begin_loads(&mut self) {}
+
+    pub(crate) fn mark_decided(&mut self) {}
+
+    pub(crate) fn listens(&self) -> bool {
+        false
+    }
+
+    fn hears(&self, _: &News) -> bool {
+        false
+    }
+
+    fn every(&self) -> Option<u32> {
+        None
+    }
+
+    fn hear<H: Host>(&mut self, _: &H, _: &News, _: bool) -> Result<Answered<H::Tried>, String> {
+        Ok(Answered::default())
+    }
+
+    fn decided(&self) -> bool {
+        true
+    }
+
+    fn text(&self) -> Option<Text> {
+        None
+    }
+
+    fn check_again(&self) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn again(&self) -> Result<Self, String> {
+        Ok(Self::Native)
+    }
+
+    fn rule(&self, tick: Option<u64>) -> Rule {
+        Rule {
+            name: "built_in".into(),
+            source: None,
+            identity: None,
+            tick,
         }
     }
 }

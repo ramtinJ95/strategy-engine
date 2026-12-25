@@ -1,6 +1,3 @@
-//! New games in the live valley. Every game starts here: the first one on
-//! the valley that comes with the game, any other on that or on a published
-//! revision. It is made beside the running one, off the frame thread.
 use super::{MUTED, Survey, Ui, controls::Control, hud::Ask, script};
 use crate::{
     regions::{
@@ -26,7 +23,6 @@ pub(in crate::viewer) enum Origin {
 }
 
 impl Origin {
-    /// What the player knows it by, which is also the heading of the game.
     fn name(&self) -> &str {
         let (Self::Revision(name) | Self::Save(name)) = self;
         name
@@ -44,7 +40,6 @@ pub(in crate::viewer) struct Began {
     pub identity: Option<String>,
 }
 
-/// A valley at work on the first tick, without the pages of a renderer.
 pub(super) struct Game {
     live: Live,
     began: Began,
@@ -93,8 +88,6 @@ impl Game {
 }
 
 impl Survey {
-    /// Build a new game off the frame thread. The running one is held until
-    /// it is there, and goes on if it cannot start.
     pub(super) fn new_game(&mut self, revision: Option<String>) -> Result<(), String> {
         self.replaceable()?;
         let place = (self.lease.as_ref().map(Lease::place))
@@ -115,8 +108,6 @@ impl Survey {
         })
     }
 
-    /// Show a new game in the place of this one. Only what belongs to the
-    /// viewer stays: nothing of the game before can.
     pub(super) fn begin(&mut self, mut next: Self) {
         next.hud = std::mem::take(&mut self.hud);
         next.hud.asking = None;
@@ -129,7 +120,6 @@ impl Survey {
         *self = next;
     }
 
-    /// A loaded save is no game on the revision that was played before it.
     pub(super) fn began_from(&mut self, save: String) {
         let rule = self.live.cache.rule();
         let from = Origin::Save(save);
@@ -141,8 +131,6 @@ impl Survey {
         });
     }
 
-    /// What the panel calls a rule. A revision's own script goes by the
-    /// name of the revision, for nobody edited it.
     pub(super) fn rule_name(&self, name: &str, identity: Option<&str>) -> String {
         match &self.began {
             Some(Began {
@@ -159,13 +147,11 @@ impl Survey {
         self.rule_name(&rule.name, rule.identity.as_deref())
     }
 
-    /// Whether the rule in force is the one that this valley began with.
     pub(super) fn on_first_rule(&self) -> bool {
         let running = self.live.cache.rule();
         (self.began.as_ref()).is_some_and(|began| began.identity == running.identity)
     }
 
-    /// Where the rule in force came from, in the panel's words.
     pub(super) fn rule_origin(&self) -> Option<String> {
         let began = self.began.as_ref()?;
         // The save had another, which is said beside it.

@@ -11,6 +11,7 @@
 //!
 //! A field that is dropped is named as `gone` for as long as older saves may
 //! still have it. None of this raises a save's `format`.
+use serde::{Deserialize, de};
 use serde_json::{Map, Value};
 
 pub(crate) trait Saved: Sized {
@@ -263,16 +264,8 @@ pub(crate) use state;
 
 state!(plain u16, u32, u64, usize, bool, f64, String);
 state!(plain [String; 2], [i32; 2], [f64; 2], [glam::DVec2; 2]);
-state!(plain std::collections::BTreeSet<String>);
+state!(plain std::collections::BTreeSet<String>, std::num::NonZeroU32);
 state!(plain glam::DVec2, glam::DVec3, std::time::Duration);
-state!(plain std::num::NonZeroU32, crate::harm::Blow, crate::harm::Condition, crate::harm::Target);
-state!(plain crate::Environment, crate::Kind, crate::PersonId, crate::regions::Action);
-state!(plain crate::script::Giver, crate::script::Task);
-state!(plain crate::sightings::Moment, crate::sightings::Glimpse);
-state!(plain crate::sightings::Account, crate::sightings::Book);
-state!(plain crate::motion::End, crate::motion::MotionStatus, crate::Hit);
-state!(plain crate::routes::Ribbon, crate::Road, crate::Bench);
-state!(plain crate::Side, crate::Role, crate::Site, crate::spatial::Bounds);
 
 /// One value after the other, each by its place.
 fn list<'a, T: Saved + 'a>(all: impl IntoIterator<Item = &'a T>) -> Result<Value, String> {
@@ -389,4 +382,44 @@ impl<K: Saved + Ord, V: Saved> Saved for std::collections::BTreeMap<K, V> {
     fn read(from: Value) -> Result<Self, String> {
         Ok(read_list(from)?.into_iter().collect())
     }
+}
+
+// Don't reserve based on an untrusted count or decode an extra element.
+pub(crate) fn bounded<'de, D, T, const N: usize>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: de::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    bounded_named::<_, _, N>(d, "journal entries")
+}
+
+pub(crate) fn bounded_named<'de, D, T, const N: usize>(
+    d: D,
+    name: &'static str,
+) -> Result<Vec<T>, D::Error>
+where
+    D: de::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct List<T, const N: usize>(&'static str, std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>, const N: usize> de::Visitor<'de> for List<T, N> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            write!(f, "at most {N} {}", self.0)
+        }
+        fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut rows = Vec::new();
+            while rows.len() < N {
+                let Some(row) = seq.next_element()? else {
+                    return Ok(rows);
+                };
+                rows.push(row);
+            }
+            if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                return Err(de::Error::invalid_length(N + 1, &self));
+            }
+            Ok(rows)
+        }
+    }
+    d.deserialize_seq(List::<T, N>(name, std::marker::PhantomData))
 }

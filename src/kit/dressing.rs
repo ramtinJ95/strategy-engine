@@ -1,16 +1,8 @@
-//! Yard dressing in assets/props.json: stalls, trade signs, barrels and
-//! woodpiles set out beside buildings. `crate::dressing` derives where each
-//! stands, so nothing of one is ever kept but its damage.
-//!
-//! Each prop is put together from recipes of assets/parts.json, most from
-//! one. Every use of a recipe is an instance of the same mesh, so a stack of
-//! barrels is drawn with the barrels beside it. Its named parts say what
-//! holds each of them up, as those of a wall or a building do.
 use super::Finish;
 use super::parts::{PartId, parts};
+use super::rubble::{Rubble, check_rubble};
 use crate::{
-    barrier::{Rubble, check_rubble},
-    geometry::{Paint, finish},
+    basis::{Paint, finish},
     support::{Parts, WALL},
 };
 use glam::{Vec2, Vec3};
@@ -21,10 +13,8 @@ use std::{collections::BTreeMap, ops::Range, sync::LazyLock};
 #[serde(deny_unknown_fields)]
 struct Item {
     name: String,
-    /// A recipe that fills the size.
     part: Option<String>,
     size: [f32; 3],
-    /// The paint for its placed slot.
     #[serde(default)]
     placed: [u8; 3],
     #[serde(default)]
@@ -35,77 +25,58 @@ struct Item {
     parts: Parts,
 }
 
-/// A part of a prop that the wind swings about a hinge, all of it as one.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Swings {
     of: String,
-    /// A point of the hinge, in metres from the middle of the prop's foot.
     at: [f32; 3],
-    /// The way the hinge runs, level.
     along: [f32; 2],
 }
 
-/// One more recipe in a prop, between two corners in metres from the middle
-/// of its foot.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Fitted {
     part: String,
     from: [f32; 3],
     to: [f32; 3],
-    /// The part of the prop it belongs to, all of it.
     of: String,
-    /// What its placed slot is of, instead of the prop's own paint.
     finish: Option<Finish>,
 }
 
-/// A shared part in its place in a prop, about the middle of its foot.
 #[derive(Debug)]
 pub(crate) struct Fitting {
     pub part: PartId,
     pub center: Vec3,
     pub half: Vec3,
     pub placed: Paint,
-    /// What the wind swings it about, if it does.
     pub hinge: Option<Hinge>,
 }
 
-/// A level hinge, about the middle of a prop's foot.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Hinge {
     pub at: Vec3,
     pub along: Vec3,
 }
 
-/// The runs of a prop's shapes, by the part of it each belongs to.
 type Runs = Vec<(String, Range<usize>)>;
 
 #[derive(Debug)]
 pub(crate) struct Prop {
-    /// What a player calls it.
     pub name: String,
-    /// What it is put together from, in the order of its shapes.
     pub fittings: Vec<Fitting>,
     pub runs: Runs,
-    /// Width along the wall, height, depth away from it; metres.
     pub size: [f32; 3],
-    /// How high its lowest point hangs over the ground, for one on a wall.
     pub hangs: f32,
-    /// What holds up each of its parts.
     pub parts: Parts,
 }
 
 impl Prop {
-    /// How high it reaches over the ground. Nothing else stands under one
-    /// that hangs: it needs that ground to fall on.
     pub(crate) fn top(&self) -> f64 {
         f64::from(self.hangs + self.size[1])
     }
 }
 
 impl Item {
-    /// Put it together. A shape of no named part belongs to its `only` one.
     fn fit(&self, only: &str) -> Result<(Vec<Fitting>, Runs), String> {
         let find = |part: &str| {
             let id = parts().find(part);
@@ -178,20 +149,15 @@ impl Item {
     }
 }
 
-/// One prop of the kit where it is set out.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct KitProp {
-    /// Its place in the kit.
     place: u16,
-    /// How far past its plot what falls of it may lie, in centimetres: along
-    /// and across from its first corner, then the same from its last. Less
-    /// than none keeps it off a part of the plot.
     room: [i8; 4],
 }
 
 impl KitProp {
     pub(crate) fn find(name: &str) -> Self {
-        let place = DRESSING.props.keys().position(|n| n == name);
+        let place = DRESSING.place(name);
         Self {
             place: place.expect("a prop the kit names") as u16,
             room: [0; 4],
@@ -202,7 +168,6 @@ impl KitProp {
         Self { room, ..self }
     }
 
-    /// The ground it may fall on, about the middle of its plot.
     pub(crate) fn room(self) -> [Vec2; 2] {
         let [w, _, d] = self.kit().size;
         let half = Vec2::new(w, d) * 0.5;
@@ -214,8 +179,7 @@ impl KitProp {
     }
 
     pub(crate) fn kit(self) -> &'static Prop {
-        let mut props = DRESSING.props.values();
-        props.nth(self.place.into()).expect("a prop of the kit")
+        &DRESSING.props[usize::from(self.place)].1
     }
 }
 
@@ -228,12 +192,16 @@ struct Source {
 }
 
 pub(crate) struct DressingKit {
-    pub props: BTreeMap<String, Prop>,
-    /// What a broken part of any prop leaves on the ground.
+    props: Vec<(String, Prop)>,
     pub rubble: BTreeMap<String, Rubble>,
-    /// Props set out on open ground at road junctions, one per junction,
-    /// picked by its seed.
     pub commons: Vec<String>,
+}
+
+impl std::ops::Index<&str> for DressingKit {
+    type Output = Prop;
+    fn index(&self, name: &str) -> &Prop {
+        self.prop(name).expect("a prop the kit names")
+    }
 }
 
 pub(crate) static DRESSING: LazyLock<DressingKit> = LazyLock::new(|| {
@@ -242,11 +210,24 @@ pub(crate) static DRESSING: LazyLock<DressingKit> = LazyLock::new(|| {
 });
 
 impl DressingKit {
+    fn place(&self, name: &str) -> Option<usize> {
+        (self.props)
+            .binary_search_by(|(n, _)| n.as_str().cmp(name))
+            .ok()
+    }
+
+    pub(crate) fn prop(&self, name: &str) -> Option<&Prop> {
+        self.place(name).map(|i| &self.props[i].1)
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.props.iter().map(|(n, _)| n.as_str())
+    }
+
     pub(crate) fn parse(json: &str) -> Result<Self, String> {
         let source: Source = serde_json::from_str(json).map_err(|e| e.to_string())?;
         let mut props = BTreeMap::new();
         for (name, item) in source.props {
-            // It names a site beside its building's.
             crate::validate_id(&name).map_err(|e| format!("{name}: {e}"))?;
             if name.contains('-') {
                 return Err(format!("{name}: a hyphen numbers a prop of a yard"));
@@ -286,7 +267,7 @@ impl DressingKit {
             return Err(format!("the commons list an unknown prop {name}"));
         }
         Ok(Self {
-            props,
+            props: props.into_iter().collect(),
             rubble: source.rubble,
             commons: source.commons,
         })

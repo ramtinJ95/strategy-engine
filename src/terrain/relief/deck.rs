@@ -1,13 +1,6 @@
-//! Road decks: a stretch of a native road carried on a crossing kit, over
-//! water on a span or a masonry arch, or up a steep bank on a flight of
-//! steps. The kit in
-//! `assets/crossings.json` holds every number the design and its refusals
-//! use; the code knows no kit by name.
 use super::Field;
-use crate::{
-    Road,
-    geometry::{Paint, Shape},
-};
+pub(super) use crate::basis::Pigment;
+use crate::{Road, basis::Paint, geometry::Shape};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,7 +9,6 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-/// Spacing of the deck's design samples along the road, in metres.
 const STEP: f64 = 0.25;
 
 /// The authored part of a crossing: the kit that carries a native road
@@ -30,7 +22,6 @@ pub struct DeckPlan {
 }
 
 impl DeckPlan {
-    /// The name of a kit that crosses water, and its longest deck.
     pub(crate) fn span(name: &str) -> Result<(&'static str, f64), String> {
         match &kits()[kit(name)?] {
             (name, kit) if kit.form.bearing().is_some() => Ok((name, kit.max_span)),
@@ -38,8 +29,6 @@ impl DeckPlan {
         }
     }
 
-    /// The kits that can carry a road over water, highest rank first. Where
-    /// the river or its banks refuse one, the next is tried.
     pub(crate) fn over_water(cart: bool) -> Vec<&'static str> {
         let load = if cart { Load::Cart } else { Load::Foot };
         let mut fit: Vec<_> = (kits().iter())
@@ -49,7 +38,6 @@ impl DeckPlan {
         fit.into_iter().map(|(name, _)| name.as_str()).collect()
     }
 
-    /// A stair kit's name and the shape of its flights.
     pub(crate) fn steps(name: &str) -> Result<(&'static str, &'static Steps), String> {
         match &kits()[kit(name)?] {
             (
@@ -63,9 +51,8 @@ impl DeckPlan {
         }
     }
 
-    /// Every kit's name and what the kit states.
     #[cfg(feature = "viewer")]
-    pub(crate) fn variants() -> impl Iterator<Item = (&'static str, crate::showcase::Variant)> {
+    pub(crate) fn variants() -> impl Iterator<Item = (&'static str, crate::basis::Variant)> {
         kits().iter().map(|(name, kit)| {
             let loads: Vec<_> = kit.loads.iter().map(|l| l.label()).collect();
             let steepest = |grade: f64| ("Steepest deck", format!("{:.0}%", grade * 100.));
@@ -88,7 +75,7 @@ impl DeckPlan {
                     ));
                 }
             }
-            let name_of = crate::showcase::Variant {
+            let name_of = crate::basis::Variant {
                 name: kit.label.clone(),
                 facts,
             };
@@ -96,19 +83,15 @@ impl DeckPlan {
         })
     }
 
-    /// What a player calls a kit.
     #[cfg(feature = "viewer")]
     pub(crate) fn label(name: &str) -> &str {
         kit(name).map_or(name, |i| &kits()[i].1.label)
     }
 
-    /// Whether a cart may ride this kit. An unknown kit is refused when it
-    /// is laid, by name.
     pub(crate) fn takes_carts(&self) -> bool {
         kit(&self.kit).map_or(true, |i| kits()[i].1.loads.contains(&Load::Cart))
     }
 
-    /// Half the deck's width over a road of `width`, kerbs included.
     pub(crate) fn half(&self, width: f64) -> f64 {
         let kerb = kit(&self.kit).map_or(0., |i| kits()[i].1.kerb);
         width * 0.5 + kerb
@@ -132,42 +115,21 @@ impl Load {
     }
 }
 
-#[derive(Debug, Deserialize)]
-pub(super) struct Pigment(u8, u8, u8, String);
-
-impl Pigment {
-    pub(super) fn check(&self) -> Result<(), String> {
-        crate::finish_code(&self.3).map(drop)
-    }
-
-    pub(super) fn paint(&self) -> Paint {
-        let Pigment(r, g, b, finish) = self;
-        let code = crate::finish_code(finish).expect("checked when the kits load");
-        [*r, *g, *b, code]
-    }
+pub(super) fn paint(pigment: &Pigment) -> Paint {
+    (pigment.paint(crate::finish_code)).expect("checked when the kits load")
 }
 
-/// A crossing kit.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Kit {
-    /// What a player calls it.
     #[cfg_attr(not(feature = "viewer"), expect(dead_code))]
     pub label: String,
-    /// Longest deck or flight, in metres.
     max_span: f64,
-    /// Deck width beyond the road on each side.
     kerb: f64,
-    /// Highest step between the ground and a deck end that a walker or
-    /// cart takes onto or off the deck.
     landing_step: f64,
-    /// The road kinds this deck may carry.
     loads: Vec<Load>,
-    /// Among kits that would all fit a crossing, the highest is built.
     #[serde(default)]
     rank: u8,
-    /// The prop from assets/props.json that stands on the kerb at each of
-    /// its four corners.
     #[serde(default)]
     pub lamp: Option<String>,
     pub form: Form,
@@ -176,15 +138,11 @@ pub(crate) struct Kit {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Form {
-    /// A deck laid over water between two banks.
     Span(Span),
-    /// Masonry carried over water on arches.
     Arch(Arch),
-    /// A flight of steps laid down a bank.
     Steps(Steps),
 }
 
-/// How a deck over water meets its banks.
 struct Bearing {
     max_grade: f64,
     bank_grade: f64,
@@ -206,38 +164,23 @@ impl Form {
     }
 }
 
-/// A masonry crossing: segmental arches between abutments on the banks and
-/// piers in the bed, filled up to a paved road between parapets.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Arch {
-    /// The retaining kit from assets/terraces.json whose blocks, coping and
-    /// colours it is built in.
     pub wall: super::Masonry,
-    /// As a span's.
     max_grade: f64,
     bank_grade: f64,
     seat: f64,
-    /// Widest clear opening, and the most openings side by side. A wet run
-    /// gets the fewest that carry the road.
     opening: f64,
     openings: usize,
-    /// Rise of an arch per metre of its opening, and the least clear height
-    /// from the water to its crown.
     rise: f64,
     freeboard: f64,
-    /// Height of the springings above the water, and how far each abutment
-    /// stands back from the water's edge.
     spring: f64,
     margin: f64,
-    /// Thickness of the voussoir ring, and of the paving over its crown.
     pub ring: f64,
     pub cover: f64,
-    /// Thickness of a pier along the road, and the least share of the wet
-    /// width that the piers must leave to the river.
     pub pier: f64,
     waterway: f64,
-    /// Height of the parapets above the road, coping included.
     pub parapet: f64,
 }
 
@@ -270,8 +213,6 @@ impl Arch {
         Ok(())
     }
 
-    /// The openings over the wet run between two stations, `n` side by
-    /// side, their springings above `surface`.
     fn span(&self, [from, to]: [f64; 2], surface: f64, n: usize) -> Result<Vec<Opening>, String> {
         let (lo, hi) = (from - self.margin, to + self.margin);
         let piers = (n - 1) as f64 * self.pier;
@@ -300,8 +241,6 @@ impl Arch {
     }
 }
 
-/// One arch of a deck: its clear width from station `from`, the level it
-/// springs at and the rise of its crown.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Opening {
     pub from: f64,
@@ -315,7 +254,6 @@ impl Opening {
         self.from + self.width
     }
 
-    /// The circle its underside lies on: centre (station, level), radius.
     pub(crate) fn circle(&self) -> (DVec2, f64) {
         let half = self.width * 0.5;
         let radius = (half * half + self.rise * self.rise) / (2. * self.rise);
@@ -323,8 +261,6 @@ impl Opening {
         (centre, radius)
     }
 
-    /// The level of a ring `out` metres outside the underside, over station
-    /// `s`; `None` beside it.
     pub(crate) fn over(&self, s: f64, out: f64) -> Option<f64> {
         let (centre, radius) = self.circle();
         let (d, r) = (s - centre.x, radius + out);
@@ -344,22 +280,11 @@ struct SpanPalette {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Span {
-    /// Steepest deck a foot road may climb; a cart road also keeps the
-    /// cart grade limit.
     max_grade: f64,
-    /// Steepest ground, rise per run, under a seat.
     bank_grade: f64,
-    /// Length of the seat centred under each end of the deck.
     pub seat: f64,
-    /// Clear height from the solved water surface to the deck's underside.
     freeboard: f64,
     pub deck_thickness: f64,
-    /// Pitch of the deck boards along the road (0: one slab), height of
-    /// the kerb rail (0: none), the square sections of its posts and rail,
-    /// spacing of its posts, and spacing of the bents that stand on the
-    /// bed under a long deck (0: none). Posts stand flush with the deck's
-    /// edges, inside the kerb, so the clear width between them is at least
-    /// the road's ribbon.
     pub board: f64,
     pub rail_height: f64,
     pub post: f64,
@@ -371,15 +296,15 @@ pub(crate) struct Span {
 
 impl Span {
     pub(crate) fn deck_paint(&self) -> Paint {
-        self.palette.deck.paint()
+        paint(&self.palette.deck)
     }
 
     pub(crate) fn beam_paint(&self) -> Paint {
-        self.palette.beam.paint()
+        paint(&self.palette.beam)
     }
 
     pub(crate) fn seat_paint(&self) -> Paint {
-        self.palette.seat.paint()
+        paint(&self.palette.seat)
     }
 
     fn check(&self, kerb: f64) -> Result<(), String> {
@@ -425,39 +350,32 @@ struct StepsPalette {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Steps {
-    /// Ground steeper than this, rise per run, is climbed on steps.
     from_grade: f64,
-    /// Highest riser and shortest tread.
     riser: f64,
     tread: f64,
-    /// How far each tread's lip stands proud of the riser below it.
     pub nosing: f64,
-    /// Height of the cheek walls above the treads' lips.
     pub cheek: f64,
-    /// Length and width of the paved landing at each end of a flight.
     pub landing: [f64; 2],
     palette: StepsPalette,
 }
 
 impl Steps {
     pub(crate) fn tread_paint(&self) -> Paint {
-        self.palette.tread.paint()
+        paint(&self.palette.tread)
     }
 
     pub(crate) fn riser_paint(&self) -> Paint {
-        self.palette.riser.paint()
+        paint(&self.palette.riser)
     }
 
     pub(crate) fn cheek_paint(&self) -> Paint {
-        self.palette.cheek.paint()
+        paint(&self.palette.cheek)
     }
 
     pub(crate) fn paving_paint(&self) -> Paint {
-        self.palette.paving.paint()
+        paint(&self.palette.paving)
     }
 
-    /// The plan length of a flight that climbs `rise` on a bank steeper
-    /// than its own pitch.
     pub(crate) fn run(&self, rise: f64) -> f64 {
         (rise / self.riser - 1e-6).ceil().max(1.) * self.tread
     }
@@ -505,15 +423,17 @@ impl Kit {
                 vec![&p.tread, &p.riser, &p.cheek, &p.paving]
             }
         };
-        paints.into_iter().try_for_each(Pigment::check)
+        paints
+            .into_iter()
+            .try_for_each(|p| p.paint(crate::finish_code).map(drop))
     }
 }
 
 fn load(text: &str) -> Result<Vec<(String, Kit)>, String> {
     let kits: BTreeMap<String, Kit> = serde_json::from_str(text).map_err(|e| e.to_string())?;
     for (name, kit) in &kits {
-        let props = &crate::kit::dressing::DRESSING.props;
-        let lamp = kit.lamp.as_ref().filter(|l| !props.contains_key(*l));
+        let props = &crate::kit::dressing::DRESSING;
+        let lamp = kit.lamp.as_ref().filter(|l| props.prop(l).is_none());
         kit.check()
             .and(lamp.map_or(Ok(()), |l| Err(format!("unknown prop {l}"))))
             .map_err(|e| format!("crossing kit {name}: {e}"))?;
@@ -528,7 +448,6 @@ pub(crate) fn kits() -> &'static [(String, Kit)] {
     KITS.as_deref().expect("assets/crossings.json")
 }
 
-/// Every crossing kit name, in the order a picker lists them.
 #[cfg(feature = "viewer")]
 pub(crate) fn kit_names() -> impl Iterator<Item = &'static str> {
     kits().iter().map(|(name, _)| name.as_str())
@@ -541,23 +460,17 @@ fn kit(name: &str) -> Result<usize, String> {
         .ok_or_else(|| format!("unknown crossing kit {name}"))
 }
 
-/// A carried stretch of one road segment: a deck laid over water between
-/// two seats on dry ground, or a flight down a bank. Its top is sampled
-/// every `step` metres; a flight's samples are the lips of its treads.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Deck {
     pub a: DVec2,
     pub b: DVec2,
-    /// Half the deck's width, kerbs included.
     pub half: f64,
     step: f64,
     heights: Vec<f64>,
-    /// The arches under a masonry deck, in order from `a`.
     pub arches: Vec<Opening>,
     pub kit: DeckKit,
 }
 
-/// A crossing kit by its place in the data. A save has it by name.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DeckKit(usize);
 
@@ -573,36 +486,23 @@ impl crate::state::Saved for DeckKit {
 crate::state::state!(Deck { kept: a, b, half, step, heights, arches, kit; });
 crate::state::state!(Opening { kept: from, width, spring, rise; });
 
-/// A bent standing under a deck over water: its station along the deck
-/// and, for each of its two posts, the post's footing on the plan and the
-/// level it is founded at, below the lowest bed under that footing.
 pub(crate) struct Bent {
     pub station: f64,
     pub posts: [(DVec2, f64); 2],
 }
 
-/// Half the side of a bent post's square footing.
 pub(crate) const BENT_FOOT: f64 = 0.1;
-/// How far a bent post stands in from the deck's edge.
 pub(crate) const BENT_INSET: f64 = 0.15;
-/// How deep a bent post is sunk into the bed.
 const BURIAL: f64 = 0.2;
-/// The slab over each pier of a parapet.
 pub(crate) const PIER_LID: f64 = 0.1;
 
-/// How far tread `k` of a flight, from the top, stands over its level: the
-/// first is the last course of the landing above it.
 pub(crate) fn lip(k: usize) -> f64 {
     if k == 0 { 0.04 } else { 0. }
 }
 
-/// The bent's cap: its depth, and its drop below the deck's underside.
 pub(crate) const BENT_CAP: f64 = 0.1;
 
 impl Deck {
-    /// The bents under a long deck, `bent_spacing` apart between its seats.
-    /// A bent stands only where water runs under one of its footings, and
-    /// only where its posts are at least half a metre long.
     pub(crate) fn bents(&self, field: &Field) -> Vec<Bent> {
         let Form::Span(kit) = &self.kit().form else {
             return Vec::new();
@@ -637,11 +537,6 @@ impl Deck {
         bents
     }
 
-    /// Where each side of the deck, at `-half` then `half` across its run
-    /// from `a` to `b`, is open: the stations at which a walked leg that this deck
-    /// does not carry, or another deck, meets that side, widened by the
-    /// leg's widest body and `margin`. A rail or post there would stand in
-    /// the way of something admission lets through.
     pub(crate) fn openings(
         &self,
         field: &Field,
@@ -704,8 +599,6 @@ impl Deck {
         open
     }
 
-    /// The stretches of each side, as `openings`, that a rail or parapet
-    /// guards.
     pub(crate) fn guarded(
         &self,
         field: &Field,
@@ -719,11 +612,7 @@ impl Deck {
         })
     }
 
-    /// What of the deck stands in the way of sight: the slab people walk on,
-    /// and for a masonry one its fill down to the arches and its parapets.
-    /// The rails and posts of a timber deck are too thin to hide anyone.
     pub(crate) fn solids(&self, field: &Field, legs: &[([DVec2; 2], f64)]) -> Vec<Shape> {
-        /// Of the steps a flight lays on its bank.
         const TREAD: f64 = 0.3;
         const SLICE: f64 = 0.5;
         let length = self.len();
@@ -776,7 +665,6 @@ impl Deck {
         solids
     }
 
-    /// A flight of steps, not a span over water.
     #[cfg(feature = "viewer")]
     pub(crate) fn is_steps(&self) -> bool {
         matches!(self.kit().form, Form::Steps(_))
@@ -786,9 +674,6 @@ impl Deck {
         &kits()[self.kit.0].1
     }
 
-    /// Where lamps stand on the kerbs, `inset` along the deck from its ends:
-    /// a pair at each, or one at each of a deck too short to need more. Each
-    /// foot is on top of what is built there.
     pub(crate) fn corners(
         &self,
         inset: f64,
@@ -821,8 +706,6 @@ impl Deck {
             .chain(pairs.into_iter().flatten())
     }
 
-    /// The top of the kerb, cheek or parapet `s` metres from the `a` end, on
-    /// a side guarded along `runs`.
     fn kerb_top<'r>(&self, s: f64, mut runs: impl Iterator<Item = &'r [f64; 2]>) -> f64 {
         match &self.kit().form {
             Form::Span(_) => self.top(s),
@@ -845,7 +728,6 @@ impl Deck {
         }
     }
 
-    /// The width of the stone cheeks beside a flight's treads.
     pub(crate) fn cheek(&self) -> f64 {
         self.kerb() * 0.75
     }
@@ -858,7 +740,6 @@ impl Deck {
         self.a.distance(self.b)
     }
 
-    /// The deck's top `s` metres from its `a` end.
     pub(crate) fn top(&self, s: f64) -> f64 {
         let k = (s / self.step).clamp(0., (self.heights.len() - 1) as f64);
         let i = (k.floor() as usize).min(self.heights.len() - 2);
@@ -866,9 +747,6 @@ impl Deck {
         self.heights[i] + (self.heights[i + 1] - self.heights[i]) * t
     }
 
-    /// The treads of a flight from its brow down, each as the stations of
-    /// its high and low edge and its level. The highest is flush with the
-    /// brow, so the bank under a flight never rises through its treads.
     pub(crate) fn treads(&self) -> impl Iterator<Item = ([f64; 2], f64)> + '_ {
         let n = self.heights.len() - 1;
         let falls = self.heights[0] > self.heights[n];
@@ -879,8 +757,6 @@ impl Deck {
         })
     }
 
-    /// Stand a foot that came down at `p` on this deck: on a span's top, or
-    /// on the tread under it, `inset` clear of the risers at either edge.
     fn seat_foot(&self, s: f64, p: &mut DVec3, inset: f64) {
         let Form::Steps(_) = self.kit().form else {
             p.y = self.top(s);
@@ -890,15 +766,12 @@ impl Deck {
             .treads()
             .find(|([a, b], _)| (a.min(*b)..=a.max(*b)).contains(&s))
             .expect("treads cover the flight");
-        let (lo, hi) = (
-            edges[0].min(edges[1]) + inset,
-            edges[0].max(edges[1]) - inset,
-        );
-        let shift = (self.b - self.a) / self.len() * (s.clamp(lo, hi) - s);
+        let span = [edges[0].min(edges[1]), edges[0].max(edges[1])];
+        let on = crate::basis::tread_station(s, span, inset, false);
+        let shift = (self.b - self.a) / self.len() * (on - s);
         *p = DVec3::new(p.x + shift.x, level, p.z + shift.y);
     }
 
-    /// Stations of the deck's own samples strictly between `from` and `to`.
     pub(crate) fn stations(&self, from: f64, to: f64) -> impl Iterator<Item = f64> + '_ {
         let (lo, hi) = (from.min(to), from.max(to));
         let mut inner: Vec<f64> = (1..self.heights.len() - 1)
@@ -911,8 +784,6 @@ impl Deck {
         inner.into_iter()
     }
 
-    /// The station of `p` when it stands on the deck's footprint, strictly
-    /// between its ends.
     pub(crate) fn station(&self, p: DVec2) -> Option<f64> {
         let along = (self.b - self.a) / self.len();
         let s = (p - self.a).dot(along);
@@ -920,21 +791,16 @@ impl Deck {
         (inside && (p - self.a).dot(along.perp()).abs() <= self.half + 1e-9).then_some(s)
     }
 
-    /// The station of `p` along the deck, held to its ends.
     pub(crate) fn station_along(&self, p: DVec2) -> f64 {
         ((p - self.a).dot(self.b - self.a) / self.len()).clamp(0., self.len())
     }
 
-    /// How far a body of footprint `size` on the leg from `a` to `b` reaches
-    /// to each side of it. A standing body has no heading of its own: it
-    /// reaches across this deck.
     fn half_body(&self, a: DVec2, b: DVec2, size: DVec2) -> f64 {
         let heading = (b - a).try_normalize();
         let along = heading.unwrap_or((self.b - self.a) / self.len());
         along.perp().abs().dot(size) * 0.5
     }
 
-    /// Whether anything on `area` would stand over this deck's footprint.
     pub(crate) fn covers(&self, area: crate::spatial::Bounds) -> bool {
         let along = (self.b - self.a) / self.len();
         let off = area.min.midpoint(area.max) - self.a;
@@ -966,20 +832,16 @@ impl Deck {
             })
     }
 
-    /// Whether a leg whose body reaches `reach` to each side meets the deck.
     pub(crate) fn meets(&self, a: DVec2, b: DVec2, reach: f64) -> bool {
         self.overlap(a, b, reach).is_some()
     }
 
-    /// Whether a place is on this deck, or this near to it.
     pub(crate) fn under(&self, p: DVec2, reach: f64) -> bool {
         let along = (self.b - self.a) / self.len();
         let (u, v) = ((p - self.a).dot(along), (p - self.a).dot(along.perp()));
         (-reach..=self.len() + reach).contains(&u) && v.abs() <= self.half + reach
     }
 
-    /// The part of a leg from `a` to `b`, as leg parameters, where a body
-    /// reaching `reach` to each side of it overlaps the deck's footprint.
     fn overlap(&self, a: DVec2, b: DVec2, reach: f64) -> Option<[f64; 2]> {
         let along = (self.b - self.a) / self.len();
         let side = self.half + reach;
@@ -992,19 +854,11 @@ impl Deck {
                 }
                 continue;
             }
-            let [x, y] = [lo, hi].map(|e| (e - u) / (v - u));
-            span = [span[0].max(x.min(y)), span[1].min(x.max(y))];
+            span = crate::spatial::slab(span, u, v, lo, hi);
         }
         (span[1] - span[0] > 1e-9).then_some(span)
     }
 
-    /// Where a leg from `a` to `b` whose body reaches `half_body` to each
-    /// side rides this deck, as leg parameters and deck stations at entry
-    /// and exit. A leg rides the part of it that lies on the deck, within
-    /// the deck's width, and comes on or off only at a leg end on the deck
-    /// (a junction there chains it to the next leg) or across a deck end
-    /// where the ground meets the deck's top. A leg from under or beside the
-    /// deck crosses its side, so it never rides.
     pub(crate) fn carries(
         &self,
         ground: &mut impl Ground,
@@ -1048,7 +902,6 @@ impl Deck {
         Ok(Some(ends.map(|(t, station, _)| (t, station))))
     }
 
-    /// The deck's top along its centre line, one point per sample.
     pub(crate) fn samples(&self) -> impl Iterator<Item = DVec3> + '_ {
         let along = (self.b - self.a) / self.len();
         self.heights.iter().enumerate().map(move |(i, &y)| {
@@ -1057,7 +910,6 @@ impl Deck {
         })
     }
 
-    /// A carried leg's walk over the deck, entry to exit, at the deck's top.
     pub(crate) fn walk(
         &self,
         a: DVec2,
@@ -1081,10 +933,6 @@ impl Deck {
 
 #[cfg(feature = "viewer")]
 impl Field {
-    /// Straight lines across this land over what a kit is for: water
-    /// between two dry banks, or a bank steep enough for its steps. They run
-    /// along x or z every metre and end on either side of it. A road on
-    /// one may still be refused.
     pub(crate) fn crossing_lines(&self, name: &str) -> Result<Vec<[DVec2; 2]>, String> {
         let kit = &kits()[kit(name)?].1;
         // Ground this kit carries a road over.
@@ -1130,9 +978,6 @@ impl Field {
 }
 
 impl Field {
-    /// Lay the deck of every crossing road over this field's water, then
-    /// judge every road on the finished ground and decks. A deck is in
-    /// addition to a native road's own rules, never instead of them.
     pub(crate) fn lay_decks(&mut self, roads: &BTreeMap<String, Road>) -> Result<(), String> {
         self.decks = lay(self, roads)?;
         for (id, road) in roads {
@@ -1149,14 +994,12 @@ impl Field {
         Ok(())
     }
 
-    /// Refuse any of these legs that motion could not walk over the decks,
-    /// for every body traffic sends along it.
     pub(crate) fn check_walks(
         &self,
-        legs: impl IntoIterator<Item = ([DVec2; 2], crate::routes::Ribbon)>,
+        legs: impl IntoIterator<Item = ([DVec2; 2], crate::basis::Ribbon)>,
     ) -> Result<(), String> {
         for ([a, b], ribbon) in legs {
-            for width in crate::traffic::bodies(ribbon) {
+            for width in crate::kit::vehicles::bodies(ribbon) {
                 let near = format!(
                     "the leg [{:.1},{:.1}]-[{:.1},{:.1}] for a {width:.2} m body",
                     a.x, a.y, b.x, b.y
@@ -1201,8 +1044,6 @@ impl Field {
     }
 }
 
-/// What a deck stands on and a walk rests on: the resident field, or the
-/// streamed pages of a baked package. Both answer the same deck rules.
 pub(crate) trait Ground {
     fn height(&mut self, p: DVec2) -> Result<f64, String>;
     fn wet_footprint(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String>;
@@ -1228,18 +1069,12 @@ impl Ground for &super::Lattice {
     }
 }
 
-/// Entry and exit as (fraction of the leg, metres along the deck).
 type Ride<'a> = (&'a Deck, [(f64, f64); 2]);
 
-/// The decks laid on some ground.
 #[derive(Clone, Copy)]
 pub(crate) struct Decks<'d>(pub &'d [Deck]);
 
 impl<'d> Decks<'d> {
-    /// Every deck that carries a leg from `a` to `b` whose footprint is the
-    /// axis-aligned `size`, with its entry and exit, in order along the leg.
-    /// This is the one rule for what rides a deck: walkers, carts and the
-    /// road ribbons all ask it, so a leg under or beside a deck never rides.
     pub(crate) fn rides(
         self,
         ground: &mut impl Ground,
@@ -1270,9 +1105,6 @@ impl<'d> Decks<'d> {
         Ok(rides)
     }
 
-    /// The stretches of a leg that rest on the ground: everything except
-    /// the decks that carry it. Each stretch ends where its footprint
-    /// reaches a deck's end.
     pub(crate) fn grounded(
         self,
         ground: &mut impl Ground,
@@ -1300,13 +1132,6 @@ impl<'d> Decks<'d> {
         Ok(parts)
     }
 
-    /// Whether the footprint of a leg meets water anywhere a deck does not
-    /// carry it. A walker under or beside a deck is still in the water.
-    /// Where the leg rests on dry ground, its footprint may meet a deck it
-    /// does not ride only within the kit's landing step of the deck's top:
-    /// otherwise it would climb onto the deck from beside or pass through
-    /// its structure. Roads are admitted by this same rule, so every
-    /// junction the network makes on a deck is one a walker can take.
     pub(crate) fn wet_uncarried(
         self,
         ground: &mut impl Ground,
@@ -1347,9 +1172,6 @@ impl<'d> Decks<'d> {
         Ok(false)
     }
 
-    /// The height profile of a walk over `ground` by a body of footprint
-    /// `size`: ground where the legs rest on it, the deck's top where a
-    /// deck carries them. `half` bounds the ground's grid.
     pub(crate) fn profile(
         self,
         ground: &mut impl Ground,
@@ -1359,14 +1181,15 @@ impl<'d> Decks<'d> {
         half: i32,
     ) -> Result<Vec<DVec3>, String> {
         if self.0.is_empty() {
-            return Field::profile_with(points, lift, half, |p| ground.height(p));
+            return crate::basis::lattice_profile(points, lift, half, |p| ground.height(p));
         }
         let mut path = vec![points[0]];
         let rest = |ground: &mut _, path: &mut Vec<DVec3>, to: DVec3| -> Result<(), String> {
             let from = *path.last().unwrap();
             if from.xz() != to.xz() {
-                let leg =
-                    Field::profile_with(vec![from, to], lift, half, |p| Ground::height(ground, p))?;
+                let leg = crate::basis::lattice_profile(vec![from, to], lift, half, |p| {
+                    Ground::height(ground, p)
+                })?;
                 path.extend_from_slice(&leg[1..]);
             }
             Ok(())
@@ -1391,9 +1214,6 @@ impl<'d> Decks<'d> {
         Ok(path)
     }
 
-    /// Stand a foot on whatever deck carries the leg `[a, b]` of its body,
-    /// by the rule that carries the body. False where the foot is on the
-    /// ground. Resident and streamed walkers both ask it.
     pub(crate) fn seat_foot(
         self,
         ground: &mut impl Ground,
@@ -1819,7 +1639,7 @@ mod tests {
         let deck = |points: serde_json::Value| json!({"native_width":1.2,"cart":true,"points":points,"deck":{"kit":"timber"}});
         let widest = |w: &World| -> Vec<_> {
             let legs = w.snapshot().walked_legs().unwrap().into_iter();
-            legs.map(|(leg, r)| (leg, crate::traffic::bodies(r).fold(0., f64::max)))
+            legs.map(|(leg, r)| (leg, crate::kit::vehicles::bodies(r).fold(0., f64::max)))
                 .collect()
         };
         // A spur meets the bridge's west side at z = -49; nothing meets
@@ -1831,7 +1651,7 @@ mod tests {
         );
         let (field, legs) = (w.relief.as_ref().unwrap(), widest(&w));
         let [west, east] = [130., 136.].map(|x| field.decks.iter().find(|d| d.a.x == x).unwrap());
-        let cart = crate::traffic::bodies(crate::routes::Ribbon::Cart).fold(0., f64::max);
+        let cart = crate::kit::vehicles::bodies(crate::basis::Ribbon::Cart).fold(0., f64::max);
         let junction = west.station_along(DVec2::new(130., -49.));
         let open = west.openings(field, &legs, 0.06);
         let [lo, hi] = [junction - cart * 0.5, junction + cart * 0.5];

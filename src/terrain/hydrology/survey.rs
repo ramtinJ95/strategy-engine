@@ -799,9 +799,8 @@ pub(super) fn level_components(r: &River) -> HashMap<IVec2, f64> {
         for z in lo.y..=hi.y {
             for x in lo.x..=hi.x {
                 let p = IVec2::new(x, z);
-                let d = b.at - a.at;
-                let t = ((p.as_dvec2() - a.at).dot(d) / d.length_squared()).clamp(0., 1.);
-                if p.as_dvec2().distance(a.at + t * d) <= bank::CORE {
+                let near = crate::basis::segment_project(p.as_dvec2(), a.at, b.at);
+                if p.as_dvec2().distance(near) <= bank::CORE {
                     queue.push_back((p, a.head));
                 }
             }
@@ -1009,53 +1008,6 @@ fn profile_reset_does_not_replenish_the_solve_budget() {
     budget.attempt().unwrap();
     assert_eq!(budget.flood().unwrap_err(), EXHAUSTED);
     assert_eq!(budget.relax().unwrap_err(), EXHAUSTED);
-}
-
-#[cfg(not(debug_assertions))]
-#[test]
-#[ignore = "384 m repeated spills, including slow attempts from the paired sweep"]
-fn benchmark_spills() {
-    for (seed, at) in [
-        (73, [48, -40]),
-        (36, [116, 128]),
-        (19, [116, 128]),
-        (107, [164, -140]),
-        (110, [140, 20]),
-        (123, [-80, 60]),
-        (101, [136, 132]),
-        (103, [104, 100]),
-        (13, [-160, -44]),
-        (36, [-52, -132]),
-        (53, [132, 92]),
-        (23, [156, 48]),
-    ] {
-        let relief = crate::Relief {
-            side: 384,
-            seed,
-            half_pass: 10,
-            peak: 14.,
-            age: 0.,
-        };
-        let land = relief.bake().unwrap();
-        let height = lattice_height(&land);
-        let now = std::time::Instant::now();
-        let graph = relief.drainage(|p| height(p) as f32);
-        let solve = now.elapsed();
-        let mut times = Vec::new();
-        let mut accepted = false;
-        for _ in 0..21 {
-            let begin = std::time::Instant::now();
-            let r = std::hint::black_box(graph.river(plan(at, 1450, 20), seed, height));
-            times.push(begin.elapsed());
-            accepted = r.is_ok();
-        }
-        let cold = solve + times.remove(0);
-        times.sort();
-        println!(
-            "{seed} {at:?} accepted={accepted} cold={cold:?} warm median={:?} p95={:?} max={:?}",
-            times[9], times[18], times[19]
-        );
-    }
 }
 
 pub(super) fn sites(
@@ -1434,7 +1386,7 @@ fn survey_flank(relief: crate::Relief, fixed: Option<[i32; 2]>) {
                     "WIDE {}",
                     serde_json::json!({
                         "key": [side,seed,peak as u8,half_pass,at[0],at[1],q,runoff],
-                        "work": charges(&work), "error": error, "bent": work.bent
+                        "work": charges(&work), "error": error
                     })
                 );
                 assert_ne!(
@@ -1527,7 +1479,7 @@ fn stress_spills() {
                     let reason = result.err();
                     println!(
                         "STRESS {}",
-                        serde_json::json!({"key":[side,seed,q,runoff],"at":at,"us":us,"work":charges(&work),"error":reason,"bent":work.bent})
+                        serde_json::json!({"key":[side,seed,q,runoff],"at":at,"us":us,"work":charges(&work),"error":reason})
                     );
                     assert_ne!(reason.as_deref(), Some(EXHAUSTED), "{relief:?}, {h:?}");
                 }

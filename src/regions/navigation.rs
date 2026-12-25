@@ -19,6 +19,8 @@ use std::{
 };
 
 #[cfg(test)]
+mod inputs;
+#[cfg(test)]
 mod tests;
 
 const VERSION: i64 = 2;
@@ -165,11 +167,11 @@ const REACH: f64 = 3.;
 
 pub struct Navigation {
     pub(super) laid: Arc<Laid>,
-    pub(crate) graph: Network<'static>,
+    pub(in crate::regions) graph: Network<'static>,
     /// Where the streets meet as they are laid. What is closed or barred for
     /// now changes the graph, not these.
     junctions: Vec<DVec2>,
-    pub(crate) inputs: Inputs,
+    inputs: Inputs,
     road_ids: Vec<String>,
     pub(super) bench: Option<crate::Bench>,
     pub(super) closed: Option<String>,
@@ -278,6 +280,21 @@ impl crate::network::Routing<'static> for Navigation {
 }
 
 impl Navigation {
+    /// Every building's door in the order of their numbered names.
+    pub(super) fn buildings(&self) -> Vec<(&str, &Entrance)> {
+        let mut all: Vec<_> = (self.paths.iter())
+            .map(|(id, e)| (id.as_str(), e))
+            .collect();
+        all.sort_by_key(|(id, _)| super::numbered(id));
+        all
+    }
+
+    /// What each building does, in the same order.
+    pub(super) fn roles(&self) -> Vec<(&str, crate::Role)> {
+        let doors = self.buildings().into_iter();
+        doors.map(|(id, door)| (id, door.role)).collect()
+    }
+
     /// Whether a building stands at a site.
     pub(super) fn stands(&self, id: &str) -> bool {
         self.paths.contains_key(id)
@@ -587,7 +604,7 @@ pub(super) fn write(db: &Connection, map: &Snapshot) -> Result<()> {
 // Keep the full projected model, not just its centre or trunk. This also
 // runs in the strip baker before it drops each assembled prop.
 pub(super) fn cover(db: &Connection, side: i32, id: &str, site: &PlacedSite) -> Result<()> {
-    let b = crate::routes::projection(site.model.bounds);
+    let b = crate::spatial::projection(site.model.bounds);
     let [x, z] = owner(side, b.min - DVec2::splat(1e-8));
     let [u, v] = owner(side, b.max + DVec2::splat(1e-8));
     db.prepare_cached("INSERT INTO nav_cover VALUES(?,0,?,?,?,?)")?

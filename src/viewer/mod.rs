@@ -1,10 +1,11 @@
-//! Native placement workbench. egui composites the scene texture on the GPU.
 mod comparison;
 mod controls;
 use controls::Stage;
 pub use controls::{Control, Drawer};
 pub mod drive;
 mod editor;
+mod format;
+mod geometry;
 mod heatmap;
 mod hud;
 mod navigation;
@@ -235,10 +236,7 @@ struct Viewer {
     stats: crate::DrawStats,
     surface: Option<(Target, egui::TextureId)>,
     screenshot: Option<mpsc::Sender<Result<Arc<egui::ColorImage>, String>>>,
-    /// Draw what moves in the scene as a capture of this tick shows it,
-    /// not at the display clock.
     at_tick: bool,
-    /// Lay frames out and draw none, until `present`. Only the driver does.
     holding: bool,
 }
 
@@ -247,41 +245,213 @@ enum Mode {
     Survey(Box<Survey>),
 }
 
-impl Mode {
-    /// The shown scene, as the shared view controls see it.
+trait SceneHost {
+    fn stage(&mut self) -> &mut dyn Stage;
+    fn shown(&self) -> &dyn Stage;
+    fn control(&mut self, control: Control);
+    fn effects(&self) -> crate::render::Effects;
+    fn owed(&self) -> Option<bool>;
+    fn present(
+        &mut self,
+        renderer: &mut Renderer,
+        target: &Target,
+        recording: &mut recording::Recorder,
+    ) -> Option<(crate::DrawStats, bool)>;
+    fn last_frame(&self) -> &crate::render::Frame;
+    fn surface_current(&self) -> f32;
+    fn turning_pieces(&self) -> u32;
+    fn playback(&self) -> &Playback;
+    fn playback_mut(&mut self) -> &mut Playback;
+    fn brush(&self) -> Option<&crate::Stroke>;
+    fn stage_valley(&mut self, draft: valley::Draft) -> Result<(), String>;
+    fn valley_state(&self) -> Option<serde_json::Value>;
+    fn can_switch(&self) -> bool;
+    fn invalidate(&mut self);
+    fn camera(&self) -> Option<Camera>;
+    fn traffic(&self) -> Option<&crate::traffic::Traffic>;
+    fn error(&self) -> Option<&str>;
+}
+
+impl SceneHost for Workbench {
     fn stage(&mut self) -> &mut dyn Stage {
+        &mut self.editor
+    }
+    fn shown(&self) -> &dyn Stage {
+        &self.editor
+    }
+    fn control(&mut self, control: Control) {
+        if let Some(look) = controls::run(&mut self.editor, control) {
+            self.navigation.focus(look.target, look.elevation);
+        }
+    }
+    fn effects(&self) -> crate::render::Effects {
+        self.editor.effects
+    }
+    fn owed(&self) -> Option<bool> {
+        self.owed
+    }
+    fn present(
+        &mut self,
+        renderer: &mut Renderer,
+        target: &Target,
+        recording: &mut recording::Recorder,
+    ) -> Option<(crate::DrawStats, bool)> {
+        Workbench::present(self, renderer, target, recording)
+    }
+    fn last_frame(&self) -> &crate::render::Frame {
+        &self.last_frame
+    }
+    fn surface_current(&self) -> f32 {
+        self.geometry.as_ref().map_or(0., Scene::surface_current)
+    }
+    fn turning_pieces(&self) -> u32 {
+        self.geometry.as_ref().map_or(0, Scene::turning_pieces)
+    }
+    fn playback(&self) -> &Playback {
+        &self.playback
+    }
+    fn playback_mut(&mut self) -> &mut Playback {
+        &mut self.playback
+    }
+    fn brush(&self) -> Option<&crate::Stroke> {
+        self.brush.as_ref()
+    }
+    fn stage_valley(&mut self, draft: valley::Draft) -> Result<(), String> {
+        Workbench::stage_valley(self, draft)
+    }
+    fn valley_state(&self) -> Option<serde_json::Value> {
+        self.editor
+            .valley
+            .as_ref()
+            .map(|valley| serde_json::to_value(valley).expect("valley state serializes"))
+    }
+    fn can_switch(&self) -> bool {
+        !self.editor.dragging()
+    }
+    fn invalidate(&mut self) {
+        self.rendered = None;
+        self.playback.advanced = None;
+    }
+    fn camera(&self) -> Option<Camera> {
+        Some(self.navigation.camera())
+    }
+    fn traffic(&self) -> Option<&crate::traffic::Traffic> {
+        self.editor.session.traffic()
+    }
+    fn error(&self) -> Option<&str> {
+        self.editor.error.as_deref()
+    }
+}
+
+impl SceneHost for Survey {
+    fn stage(&mut self) -> &mut dyn Stage {
+        self
+    }
+    fn shown(&self) -> &dyn Stage {
+        self
+    }
+    fn control(&mut self, control: Control) {
+        Survey::control(self, control);
+    }
+    fn effects(&self) -> crate::render::Effects {
+        self.effects
+    }
+    fn owed(&self) -> Option<bool> {
+        self.owed
+    }
+    fn present(
+        &mut self,
+        renderer: &mut Renderer,
+        target: &Target,
+        recording: &mut recording::Recorder,
+    ) -> Option<(crate::DrawStats, bool)> {
+        Survey::present(self, renderer, target, recording)
+    }
+    fn last_frame(&self) -> &crate::render::Frame {
+        Survey::last_frame(self)
+    }
+    fn surface_current(&self) -> f32 {
+        self.live.cache.scene().surface_current()
+    }
+    fn turning_pieces(&self) -> u32 {
+        self.live.cache.scene().turning_pieces()
+    }
+    fn playback(&self) -> &Playback {
+        &self.playback
+    }
+    fn playback_mut(&mut self) -> &mut Playback {
+        &mut self.playback
+    }
+    fn brush(&self) -> Option<&crate::Stroke> {
+        self.brush.as_ref()
+    }
+    fn stage_valley(&mut self, draft: valley::Draft) -> Result<(), String> {
+        Survey::stage_valley(self, draft)
+    }
+    fn valley_state(&self) -> Option<serde_json::Value> {
+        Survey::valley_state(self)
+    }
+    fn can_switch(&self) -> bool {
+        self.ready()
+    }
+    fn invalidate(&mut self) {
+        self.displayed = None;
+        self.playback.advanced = None;
+    }
+    fn camera(&self) -> Option<Camera> {
+        self.displayed
+    }
+    fn traffic(&self) -> Option<&crate::traffic::Traffic> {
+        self.live.cache.delivery()
+    }
+    fn error(&self) -> Option<&str> {
+        self.live.error.as_deref()
+    }
+}
+
+impl Mode {
+    fn edit(&self) -> Option<&Workbench> {
         match self {
-            Self::Edit(w) => &mut w.editor,
+            Self::Edit(w) => Some(w),
+            Self::Survey(_) => None,
+        }
+    }
+
+    fn survey(&self) -> Option<&Survey> {
+        match self {
+            Self::Survey(s) => Some(s),
+            Self::Edit(_) => None,
+        }
+    }
+
+    fn host(&self) -> &dyn SceneHost {
+        match self {
+            Self::Edit(w) => w.as_ref(),
+            Self::Survey(s) => s.as_ref(),
+        }
+    }
+
+    fn host_mut(&mut self) -> &mut dyn SceneHost {
+        match self {
+            Self::Edit(w) => w.as_mut(),
             Self::Survey(s) => s.as_mut(),
         }
     }
 
-    /// Run a shared control on the shown scene, moving its own camera when
-    /// the control asks.
-    fn control(&mut self, control: Control) {
-        match self {
-            Self::Edit(w) => {
-                if let Some(look) = controls::run(&mut w.editor, control) {
-                    w.navigation.focus(look.target, look.elevation);
-                }
-            }
-            Self::Survey(s) => s.control(control),
-        }
+    fn stage(&mut self) -> &mut dyn Stage {
+        self.host_mut().stage()
     }
 
-    /// Effects the shown scene draws.
+    fn control(&mut self, control: Control) {
+        self.host_mut().control(control);
+    }
+
     fn effects(&self) -> crate::render::Effects {
-        match self {
-            Self::Edit(w) => w.editor.effects,
-            Self::Survey(s) => s.effects,
-        }
+        self.host().effects()
     }
 
     fn shown(&self) -> &dyn Stage {
-        match self {
-            Self::Edit(w) => &w.editor,
-            Self::Survey(s) => s.as_ref(),
-        }
+        self.host().shown()
     }
 }
 
@@ -292,17 +462,12 @@ struct Workbench {
     playback: Playback,
     geometry: Option<Geometry>,
     rendered: Option<(Camera, Option<String>, u16)>,
-    /// A picture laid out and not drawn, and whether by the last frame.
     owed: Option<bool>,
     frame: Frame,
     last_frame: Frame,
-    /// The valley brush while its Paint section is open.
     brush: Option<crate::Stroke>,
 }
 
-/// The resident viewer's tools.
-/// Height the F6 and F8 panels leave a resident scene's own controls, down to
-/// its play buttons.
 const SCENE_CONTROLS: f32 = 230.;
 
 fn sidebar_panel() -> egui::Panel {
@@ -966,20 +1131,14 @@ fn overlay(
     playback: &Playback,
 ) {
     let painter = ui.painter_at(rect);
-    if let Some(id) = &editor.heatmap {
+    if let Some(id) = &editor.heatmap.field {
         editor.land().paint(&painter, rect, camera, id);
     }
     if let Some(brush) = brush {
         editor.land().footprint(&painter, rect, camera, brush);
     }
-    let project = |point| {
-        let p = camera.project(point);
-        rect.min
-            + egui::vec2(
-                p.x * rect.width() / camera.size[0] as f32,
-                p.y * rect.height() / camera.size[1] as f32,
-            )
-    };
+    let projector = geometry::ViewportProjector::new(camera, rect);
+    let project = |point| projector.at(point);
     if let Some(points) = &editor.wall {
         let cursor = ui
             .ctx()
@@ -1131,24 +1290,18 @@ impl Viewer {
         })
     }
 
-    /// Whether the last frame kept a picture that is not drawn yet.
     fn keeps_owed(&self) -> bool {
-        let owed = match &self.mode {
-            Mode::Edit(w) => w.owed,
-            Mode::Survey(s) => s.owed,
-        };
-        owed == Some(false)
+        self.mode.host().owed() == Some(false)
     }
 
-    /// Draw the scene as it was last laid out, if that is still owed.
     fn present(&mut self) {
         let Some((target, _)) = &self.surface else {
             return;
         };
-        let drawn = match &mut self.mode {
-            Mode::Edit(w) => w.present(&mut self.renderer, target, &mut self.recording),
-            Mode::Survey(s) => s.present(&mut self.renderer, target, &mut self.recording),
-        };
+        let drawn = self
+            .mode
+            .host_mut()
+            .present(&mut self.renderer, target, &mut self.recording);
         if let Some((stats, last)) = drawn {
             self.stats = if last {
                 stats
@@ -1163,36 +1316,22 @@ impl Viewer {
         }
     }
 
-    /// Mean resident surface speed in m/s, as uploaded.
     fn surface_current(&self) -> f32 {
-        match &self.mode {
-            Mode::Edit(w) => w.geometry.as_ref().map_or(0., Scene::surface_current),
-            Mode::Survey(s) => s.live.cache.scene().surface_current(),
-        }
+        self.mode.host().surface_current()
     }
 
-    /// Resident rotor pieces that the uploaded water turns.
     fn turning_pieces(&self) -> u32 {
-        match &self.mode {
-            Mode::Edit(w) => w.geometry.as_ref().map_or(0, Scene::turning_pieces),
-            Mode::Survey(s) => s.live.cache.scene().turning_pieces(),
-        }
+        self.mode.host().turning_pieces()
     }
 
     fn last_frame(&self) -> &crate::render::Frame {
-        match &self.mode {
-            Mode::Edit(w) => &w.last_frame,
-            Mode::Survey(s) => s.last_frame(),
-        }
+        self.mode.host().last_frame()
     }
 
-    /// Whether the last drawn view runs the surface clock.
     fn surface_moves(&self) -> bool {
         self.last_frame().surface_moves
     }
 
-    /// Whether water, wind and smoke in the last drawn view, which run on the
-    /// display clock, are not where a capture of its tick shows them.
     fn off_tick(&self) -> bool {
         let trial = self.mode.shown().trial();
         let seconds = trial.map(|t| (t.seconds() % crate::render::MOTION_PERIOD) as f32);
@@ -1254,14 +1393,7 @@ impl Viewer {
             self.renderer.show_passes(self.profiler.enabled());
             self.renderer.settle_passes();
             if std::mem::take(&mut self.rebase) {
-                match &mut self.mode {
-                    Mode::Survey(s) => {
-                        s.playback.hold(ui);
-                    }
-                    Mode::Edit(w) => {
-                        w.playback.hold(ui);
-                    }
-                }
+                self.mode.host_mut().playback_mut().hold(ui);
             }
             match &mut self.mode {
                 Mode::Edit(w) => {
@@ -1358,11 +1490,10 @@ impl Viewer {
         let mut sample = Sample::default();
         let at_tick = self.at_tick || self.screenshot.is_some();
         let trial = self.mode.shown().trial().filter(|_| at_tick);
-        let seconds = match (trial, &self.mode) {
-            (Some(trial), _) => trial.seconds(),
-            (None, Mode::Edit(w)) => w.playback.seconds(ui),
-            (None, Mode::Survey(s)) => s.playback.seconds(ui),
-        };
+        let seconds = trial.map_or_else(
+            || self.mode.host().playback().seconds(ui),
+            crate::Trial::seconds,
+        );
         if let Some(camera) = camera {
             self.set_target(camera);
             let target = &self.surface.as_ref().unwrap().0;
@@ -1455,8 +1586,6 @@ impl Workbench {
         }
     }
 
-    /// Draw the picture that is owed, as it was laid out. Whether the last
-    /// frame laid it out.
     fn present(
         &mut self,
         renderer: &mut Renderer,
@@ -1472,7 +1601,6 @@ impl Workbench {
         Some((stats, last))
     }
 
-    /// Lay the picture out. If it is another one, it is owed until `present`.
     fn lay_out(
         &mut self,
         renderer: &mut Renderer,

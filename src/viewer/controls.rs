@@ -1,6 +1,3 @@
-//! View controls shared by every scene. A control is one typed command,
-//! applied by one handler to whichever stage is shown; the sidebar, keys and
-//! `--drive` all reach it here, so a new control lands in every scene.
 use super::{GOLD, MUTED, Ui, egui};
 use crate::render::{EFFECTS, Effect, Effects, Skips};
 use crate::{Environment, PersonId, Piece, Prop, Quantity, Site, Trial, environment::Key};
@@ -251,108 +248,30 @@ pub enum Control {
     },
 }
 
-/// A wall edit as the scene's own typed command receives it.
-pub(super) enum WallEdit {
-    Lay {
-        points: [[i32; 2]; 3],
-        openings: Vec<[i32; 2]>,
-        kit: Option<String>,
-    },
-    Fit {
-        wall: String,
-        at: [i32; 2],
-    },
-    Remove {
-        id: String,
-        line: bool,
-    },
-    Closure {
-        id: String,
-        action: crate::ClosureAction,
-    },
-    Break {
-        id: String,
-        part: String,
-    },
-}
-
-/// What is said of work that was ordered, or is to be.
-pub(super) enum WorkEdit {
-    As(bool),
-    Order(crate::traffic::build::Job, Option<PersonId>),
-    Cancel(String),
-}
-
-/// A road or building edit as the scene's own typed command receives it.
-pub(super) enum LayoutEdit {
-    Road {
-        points: Vec<[f64; 2]>,
-        width: Option<f64>,
-    },
-    Width {
-        id: String,
-        width: f64,
-    },
-    Closure {
-        id: String,
-        action: crate::ClosureAction,
-    },
-    Pin {
-        id: String,
-        pinned: bool,
-    },
-    Connect {
-        id: String,
-        connected: bool,
-    },
-    Role {
-        id: String,
-        role: crate::Role,
-    },
-    Turn {
-        id: String,
-        turn: Option<f64>,
-    },
-}
-
-/// Only the clock's length can be cleared.
 pub(super) const NO_TIME: &str = "set a minute";
 
-/// A camera move a control asks of the scene that shows it. Each scene
-/// owns its camera, so the caller applies it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Look {
     pub target: [f32; 2],
     pub elevation: f32,
 }
 
-/// What a scene exposes to the shared controls. The resident editor and the
-/// streamed valley each implement it over their own session.
 pub(super) trait Stage {
     fn environment(&self) -> Environment;
-    /// Run the scene's own typed command for one dial of its environment.
     fn dial(&mut self, key: Key, value: Option<u16>) -> Result<(), String>;
-    /// An unfinished edit owns the clock and selection until it ends.
     fn busy(&self) -> bool;
-    /// A placed site, or None when it is unknown or not loaded.
     fn site(&self, id: &str) -> Option<&Site>;
-    /// Where the camera goes to show a site, which need not be loaded yet.
     fn stands_at(&self, id: &str) -> Option<glam::DVec2> {
         self.site(id).map(|site| site.center)
     }
-    /// Height the camera should rest on for a loaded site.
     fn elevation(&self, id: &str) -> f32;
-    /// What can be heard where the camera looks.
     fn levels(&self) -> crate::sound::Levels {
         Default::default()
     }
-    /// The scene's delivery or walk, when one is loaded.
     fn trial(&self) -> Option<&Trial>;
-    /// What a text calls a person. Without a register it is the id.
     fn called(&self, id: &PersonId) -> String {
         id.to_string()
     }
-    /// Whether playing would move the scene's clock on.
     fn advances(&self) -> bool {
         self.trial().is_some()
     }
@@ -360,160 +279,29 @@ pub(super) trait Stage {
         false
     }
     fn selected(&self) -> Option<&str>;
-    /// Whether this is an order for work that is still open.
     fn open_order(&self, _id: &str) -> bool {
         false
     }
-    /// The open drawer.
     fn drawer(&self) -> Option<Drawer>;
     fn set_drawer(&mut self, panel: Option<Drawer>) -> Result<(), String>;
-    fn set_interface(&mut self, _shown: bool) -> Result<(), String> {
-        Err("hiding the interface requires the live valley".into())
-    }
-    fn home(&mut self) -> Result<(), String> {
-        Err("settlement view requires the live valley".into())
-    }
-    fn go_to(&mut self, _place: &str) -> Result<(), String> {
-        Err("places require the live valley".into())
-    }
-    fn select_road(&mut self, _id: String) -> Result<(), String> {
-        Err("road selection requires the live valley".into())
-    }
-    fn layout(&mut self, _edit: LayoutEdit) -> Result<(), String> {
-        Err("layout edits require the live valley".into())
-    }
-    fn wall(&mut self, _edit: WallEdit) -> Result<(), String> {
-        Err("wall edits require the live valley".into())
-    }
-    fn work(&mut self, _edit: WorkEdit) -> Result<(), String> {
-        Err("ordered work requires the live valley".into())
-    }
-    fn save(&mut self, _slot: &str) -> Result<(), String> {
-        Err("saves require the live valley".into())
-    }
-    fn load(&mut self, _slot: &str) -> Result<(), String> {
-        Err("saves require the live valley".into())
-    }
-    fn new_game(&mut self, _revision: Option<String>) -> Result<(), String> {
-        Err("a new game requires the live valley".into())
-    }
-    fn set_speed(&mut self, _rate: u32) -> Result<(), String> {
-        Err("play speed requires the live valley".into())
-    }
-    fn select_carrier(&mut self, _id: PersonId) -> Result<(), String> {
-        Err("picking a person requires the live valley".into())
-    }
-    fn follow(&mut self, _carrier: Option<PersonId>) -> Result<(), String> {
-        Err("following a person requires the live valley".into())
-    }
-    fn start_work(&mut self) -> Result<(), String> {
-        Err("starting the valley's work requires the live valley".into())
-    }
-    fn supply(&mut self, _plan: Option<crate::traffic::SupplyPlan>) -> Result<(), String> {
-        Err("starting or ending a delivery requires the live valley".into())
-    }
-    fn duty(&mut self, _carrier: PersonId, _on: bool) -> Result<(), String> {
-        Err("taking someone off the job requires the live valley".into())
-    }
-    fn employ(
-        &mut self,
-        _carrier: PersonId,
-        _job: (String, Option<String>),
-        _instead_of: Option<PersonId>,
-    ) -> Result<(), String> {
-        Err("giving somebody a job requires the live valley".into())
-    }
-    fn put_person(&mut self, _kind: crate::Kind, _at: [f64; 2]) -> Result<(), String> {
-        Err("putting people on the ground requires the live valley".into())
-    }
-    fn aim_put(&mut self, _kind: crate::Kind, _at: [f64; 2]) -> Result<(), String> {
-        Err("putting people on the ground requires the live valley".into())
-    }
-    fn remove_person(&mut self, _carrier: PersonId) -> Result<(), String> {
-        Err("taking people away requires the live valley".into())
-    }
-    fn strike(
-        &mut self,
-        _carrier: PersonId,
-        _target: Option<crate::harm::Target>,
-    ) -> Result<(), String> {
-        Err("striking requires the live valley".into())
-    }
-    fn take_load(&mut self, _carrier: PersonId, _load: PersonId) -> Result<(), String> {
-        Err("taking up a load requires the live valley".into())
-    }
-    fn set_need(
-        &mut self,
-        _site: String,
-        _good: String,
-        _schedule: Option<crate::traffic::Schedule>,
-    ) -> Result<(), String> {
-        Err("setting what a building uses up requires the live valley".into())
-    }
-    fn order_good(&mut self, _site: String, _good: String, _units: u32) -> Result<(), String> {
-        Err("ordering goods for a building requires the live valley".into())
-    }
-    fn reorder(&mut self, _request: usize, _units: u32) -> Result<(), String> {
-        Err("adding to a request requires the live valley".into())
-    }
-    fn restock(&mut self, _stock: crate::traffic::Stock) -> Result<(), String> {
-        Err("adding to a building's stock requires the live valley".into())
-    }
-    fn send(&mut self, _carrier: PersonId, _to: crate::traffic::walk::Place) -> Result<(), String> {
-        Err("taking someone off the job requires the live valley".into())
-    }
-    fn aim_send(
-        &mut self,
-        _carrier: PersonId,
-        _to: crate::traffic::walk::Place,
-    ) -> Result<(), String> {
-        Err("taking a carrier off the job requires the live valley".into())
-    }
-    fn choose_people(&mut self, _people: Vec<PersonId>) -> Result<(), String> {
-        Err("choosing people requires the live valley".into())
-    }
-    fn order_group(
-        &mut self,
-        _people: Vec<PersonId>,
-        _order: crate::traffic::group::GroupOrder,
-    ) -> Result<(), String> {
-        Err("ordering people requires the live valley".into())
-    }
-    fn aim_group(
-        &mut self,
-        _people: Vec<PersonId>,
-        _order: crate::traffic::group::GroupOrder,
-    ) -> Result<(), String> {
-        Err("ordering people requires the live valley".into())
-    }
-    fn apply_script(&mut self, _script: crate::Script) -> Result<(), String> {
-        Err("scripts during play require the live valley".into())
-    }
     fn site_name(&self, id: &str) -> String {
         id.to_owned()
     }
     fn cutaway(&self) -> Option<&str>;
     fn set_selected(&mut self, id: Option<String>);
     fn set_cutaway(&mut self, id: Option<String>);
-    /// Effects this scene draws. Presentation only.
     fn effects(&mut self) -> &mut Effects;
     fn report(&mut self, error: Option<String>);
-    /// The shown land, the preview's while one is held.
     fn land(&self) -> super::heatmap::Land<'_>;
     fn heatmap(&self) -> Option<&str>;
     fn set_heatmap(&mut self, field: Option<String>);
-    fn set_sight(&mut self, _viewer: Option<crate::regions::Viewer>) -> Result<(), String> {
-        Err("sight requires the live valley".into())
-    }
-    fn read_parted(&mut self) -> Result<(), String> {
-        Err("groups require the live valley".into())
-    }
-    fn set_reports(&mut self, _shown: bool) -> Result<(), String> {
-        Err("reported ground requires the live valley".into())
+    fn restock(&mut self, stock: crate::traffic::Stock) -> Result<(), String>;
+    fn reorder(&mut self, request: usize, units: u32) -> Result<(), String>;
+    fn live(&mut self) -> Option<&mut super::survey::Survey> {
+        None
     }
 }
 
-/// The single handler. A refusal leaves the stage unchanged.
 pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Look>, String> {
     // Effects and the heatmap change only the picture, so an edit in
     // progress can't conflict.
@@ -536,22 +324,9 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
     }
     match control {
         Control::Drawer { panel } => stage.set_drawer(panel)?,
-        Control::Interface { shown } => stage.set_interface(shown)?,
-        Control::Home {} => stage.home()?,
-        Control::GoTo { place } => stage.go_to(&place)?,
         Control::SetTime { minute } => stage.dial(Key::Time, Some(minute))?,
         Control::SetDayLength { minutes } => stage.dial(Key::DayLength, minutes)?,
         Control::Hold { quantity, value } => stage.dial(Key::Quantity(quantity), value)?,
-        Control::SelectRoad { id } => stage.select_road(id)?,
-        Control::LayRoad { points, width } => stage.layout(LayoutEdit::Road { points, width })?,
-        Control::RoadWidth { id, width } => stage.layout(LayoutEdit::Width { id, width })?,
-        Control::CloseRoad { id, action } => stage.layout(LayoutEdit::Closure { id, action })?,
-        Control::PinRoad { id, pinned } => stage.layout(LayoutEdit::Pin { id, pinned })?,
-        Control::ConnectSite { id, connected } => {
-            stage.layout(LayoutEdit::Connect { id, connected })?
-        }
-        Control::SetRole { id, role } => stage.layout(LayoutEdit::Role { id, role })?,
-        Control::TurnSite { id, turn } => stage.layout(LayoutEdit::Turn { id, turn })?,
         Control::Select { id } => {
             if let Some(id) = &id
                 && stage.site(id).is_none()
@@ -565,7 +340,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             if let Some(id) = &id
                 && !stage.tunnel(id)
             {
-                crate::check_roof_lift(id, stage.site(id))?;
+                crate::site::check_roof_lift(id, stage.site(id))?;
             }
             stage.set_cutaway(id);
         }
@@ -583,72 +358,33 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             }
             stage.set_heatmap(field);
         }
-        Control::Sight { viewer } => stage.set_sight(viewer)?,
-        Control::Reports { shown } => stage.set_reports(shown)?,
-        Control::LayWall {
-            points,
-            openings,
-            kit,
-        } => stage.wall(WallEdit::Lay {
-            points,
-            openings,
-            kit,
-        })?,
-        Control::FitGate { wall, at } => stage.wall(WallEdit::Fit { wall, at })?,
-        Control::RemoveWall { id, line } => stage.wall(WallEdit::Remove { id, line })?,
-        Control::Break { id, part } => stage.wall(WallEdit::Break { id, part })?,
-        Control::BuildAs { work } => stage.work(WorkEdit::As(work))?,
-        Control::OrderWork { work, worker } => stage.work(WorkEdit::Order(work, worker))?,
-        Control::CancelWork { order } => stage.work(WorkEdit::Cancel(order))?,
-        Control::Save { slot } => stage.save(&slot)?,
-        Control::Load { slot } => stage.load(&slot)?,
-        Control::NewGame { revision } => stage.new_game(revision)?,
-        Control::ApplyScript { script } => stage.apply_script(script)?,
-        // The viewer takes it while there is a wait, before any stage.
-        Control::CancelWait {} => return Err("nothing is loading or opening".into()),
-        Control::Gate { id, action } => stage.wall(WallEdit::Closure { id, action })?,
-        Control::Speed { rate } => stage.set_speed(rate)?,
-        Control::SelectCarrier { id } => stage.select_carrier(id)?,
-        Control::Follow { carrier } => stage.follow(carrier)?,
-        Control::StartWork {} => stage.start_work()?,
-        Control::Supply { plan } => stage.supply(Some(plan))?,
-        Control::EndDelivery {} => stage.supply(None)?,
-        Control::Duty { carrier, on } => stage.duty(carrier, on)?,
-        Control::Employ {
-            carrier,
-            site,
-            makes,
-            instead_of,
-        } => stage.employ(carrier, (site, makes), instead_of)?,
-        Control::SetNeed {
-            site,
-            good,
-            schedule,
-        } => stage.set_need(site, good, schedule)?,
-        Control::OrderGood { site, good, units } => stage.order_good(site, good, units)?,
-        Control::Reorder { request, units } => stage.reorder(request, units)?,
         Control::Restock { stock } => stage.restock(stock)?,
-        Control::Send { carrier, to } => stage.send(carrier, to)?,
-        Control::AimSend { carrier, to } => stage.aim_send(carrier, to)?,
-        Control::ChoosePeople { people } => stage.choose_people(people)?,
-        Control::Group { people, order } => stage.order_group(people, order)?,
-        Control::AimGroup { people, order } => stage.aim_group(people, order)?,
-        Control::ReadParted {} => stage.read_parted()?,
-        Control::PutPerson { kind, at } => stage.put_person(kind, at)?,
-        Control::AimPut { kind, at } => stage.aim_put(kind, at)?,
-        Control::RemovePerson { carrier } => stage.remove_person(carrier)?,
-        Control::Strike { carrier, target } => stage.strike(carrier, target)?,
-        Control::TakeLoad { carrier, load } => stage.take_load(carrier, load)?,
-        // The viewer owns the sound, whatever scene it shows.
+        Control::Reorder { request, units } => stage.reorder(request, units)?,
+        // The viewer takes these before any stage.
+        Control::CancelWait {} => return Err("nothing is loading or opening".into()),
         Control::Sound { .. } | Control::Volume { .. } => {
             return Err("sound is set on the viewer".into());
         }
+        control => match stage.live() {
+            Some(survey) => survey.live_control(control)?,
+            None => return Err(format!("{} requires the live valley", tag(&control))),
+        },
     }
     Ok(None)
 }
 
-/// Apply from the UI or driver and show the outcome in the scene's error line.
-/// The caller moves its own camera for a returned look.
+fn tag(control: &Control) -> String {
+    let debug = format!("{control:?}");
+    let name = debug.split([' ', '{']).next().unwrap_or_default();
+    name.chars().fold(String::new(), |mut tag, c| {
+        if c.is_uppercase() && !tag.is_empty() {
+            tag.push('_');
+        }
+        tag.push(c.to_ascii_lowercase());
+        tag
+    })
+}
+
 pub(super) fn run(stage: &mut dyn Stage, control: Control) -> Option<Look> {
     let result = apply(stage, control);
     let look = result.as_ref().ok().copied().flatten();
@@ -656,7 +392,6 @@ pub(super) fn run(stage: &mut dyn Stage, control: Control) -> Option<Look> {
     look
 }
 
-/// View-control keys, read once per frame for whichever stage is shown.
 pub(super) fn keys(ui: &Ui, stage: &mut dyn Stage) {
     let typing = ui.ctx().text_edit_focused();
     if !typing && ui.input(|i| super::hud::ROOF.hit(i)) && !stage.busy() {
@@ -666,7 +401,6 @@ pub(super) fn keys(ui: &Ui, stage: &mut dyn Stage) {
     }
 }
 
-/// L: lift the selected building's roof, or lower whatever is lifted.
 pub(super) fn toggle_roof(stage: &dyn Stage) -> Control {
     let id = stage
         .selected()
@@ -677,7 +411,6 @@ pub(super) fn toggle_roof(stage: &dyn Stage) -> Control {
     }
 }
 
-/// Lift or lower one building's roof. Open halls have nothing to lift.
 pub(super) fn roof_button(ui: &mut Ui, stage: &dyn Stage, id: &str) -> Option<Control> {
     let site = stage.site(id).filter(|s| s.supports_cutaway())?;
     if site.open_roof() {
@@ -694,7 +427,6 @@ pub(super) fn roof_button(ui: &mut Ui, stage: &dyn Stage, id: &str) -> Option<Co
         })
 }
 
-/// Choose the land field laid on the ground, or none.
 pub(super) fn heatmap_row(ui: &mut Ui, stage: &dyn Stage) -> Option<Control> {
     let shown = stage.heatmap();
     let mut chosen = shown;
@@ -716,7 +448,6 @@ pub(super) fn heatmap_row(ui: &mut Ui, stage: &dyn Stage) -> Option<Control> {
     })
 }
 
-/// Keep a roof lifted elsewhere visible and reversible.
 pub(super) fn lower_other_roof(ui: &mut Ui, stage: &dyn Stage) -> Option<Control> {
     let id = stage.cutaway()?;
     (stage.selected() != Some(id)
@@ -727,8 +458,6 @@ pub(super) fn lower_other_roof(ui: &mut Ui, stage: &dyn Stage) -> Option<Control
     .then_some(Control::Cutaway { id: None })
 }
 
-/// A selected site's details and work, with the controls every scene
-/// shares. Scene-specific edits follow it in the scene's own sidebar.
 pub(super) fn inspector(ui: &mut Ui, stage: &dyn Stage, id: &str) -> Option<Control> {
     let mut control = None;
     ui.horizontal(|ui| {
@@ -787,7 +516,7 @@ pub(super) fn details(ui: &mut Ui, stage: &dyn Stage, id: &str, site: &Site) {
             rows.push(("Stock", stock.join(" · ")));
         }
         for job in board.production.iter().filter(|j| j.process.site == id) {
-            let state = super::playback::station_state(job, board, t, |id| stage.called(id));
+            let state = super::format::station_state(job, board, t, |id| stage.called(id));
             rows.push(("Makes", state));
         }
     }
@@ -802,14 +531,12 @@ pub(super) fn details(ui: &mut Ui, stage: &dyn Stage, id: &str, site: &Site) {
         });
 }
 
-/// Degrees clockwise from north that a door faces.
 pub(super) fn compass(door: crate::Side, turn: f64) -> f64 {
     let n = door.normal();
     let tenths = (n.x.atan2(-n.y).to_degrees() + turn) * 10.;
     tenths.round().rem_euclid(3600.) / 10.
 }
 
-/// Where a door faces: its side, or the nearest wind and the compass angle.
 pub(super) fn bearing(door: crate::Side, turn: f64) -> String {
     if turn == 0. {
         return format!("{door:?}");
@@ -843,7 +570,6 @@ pub(super) fn kind(site: &Site) -> &'static str {
     }
 }
 
-/// The F8 graphics panel, identical in every scene: one switch per effect.
 pub(super) fn graphics(ui: &mut Ui, stage: &mut dyn Stage) {
     ui.label(super::heading_text("GRAPHICS"));
     ui.add_space(6.);
@@ -886,8 +612,6 @@ fn set(key: Key, value: Option<u16>) -> Control {
     }
 }
 
-/// The F6 time and light panel, identical in every scene: one row for each
-/// dial the environment describes, whatever it is.
 pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui, u16) + use<> {
     let state = stage.environment();
     let advances = stage.advances();
@@ -895,7 +619,6 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
     let mut unread = None;
     let mut clock = None;
     ui.add_enabled_ui(!stage.busy(), |ui| {
-        // One line for each row, or two in a narrow sidebar.
         let width = ui.available_width();
         let gap = ui.spacing().item_spacing.x;
         let [reading, switch] = [66., 48.];

@@ -3,7 +3,7 @@
 use super::{
     Action, Joins, Map, Navigation, Owners, Plot, Plots, Prepared, RefitSite, RoadClosure,
     Simulation, Stage, Store, Trial, Update, household, join, let_go, migrate, owner,
-    plots::keeps_clear,
+    plots::{LayoutGuard, keeps_clear},
 };
 use crate::{regions::Key, state::state, traffic::Denied};
 use std::sync::Arc;
@@ -130,118 +130,104 @@ impl Undo {
                 }
             }
         }
-        // The worker alone sees this candidate. On refusal restore even the
-        // overlay tombstone and keep the inverse available for another try.
         let restored = edit.plots.clone();
-        let previous = store.swap_plots(&restored);
-        sim.pages.retain(|p| !dirty.contains(&p.key));
-        let result = (|| {
-            // A direct change of role answers to the same rule.
-            let taken = changes && !leaves && {
-                let stands = target.paths.contains_key(&id);
-                let_go(&mut prepared, &id, before, stands)?
+        let tx = LayoutGuard::stage_dirty(sim, store, &restored, dirty);
+        let previous = tx.previous().clone();
+        let taken = changes && !leaves && {
+            let stands = target.paths.contains_key(&id);
+            let_go(&mut prepared, &id, before, stands)?
+        };
+        let mut returns = false;
+        if let Some(Prepared {
+            trial: Trial::Traffic(t),
+            ..
+        }) = &mut prepared
+        {
+            if taken {
+                t.forget_release();
+            }
+            returns = t.gives_back(before);
+        }
+        let closed = target.passages.get(&id).map_or_else(
+            || target.closed.as_ref() == Some(&id),
+            |gate| gate.gate_closed(),
+        );
+        let mut report = RoadClosure::new(id.clone(), closed);
+        let owners = (prepared.as_ref()).map_or(Owners([0; 64]), |p| (*p.owners).clone());
+        let mut map = Map::new(tx.sim, tx.store, &target, revision, owners);
+        stage.keeps_orders(&mut map)?;
+        let follows = leaves || !returns && site && join::comes(current, &target, &id);
+        if let Some(Trial::Traffic(t)) = prepared.as_mut().map(|p| &mut p.trial)
+            && !follows
+        {
+            t.rejoin(before)?;
+        }
+        let joins = follows.then_some(Joins {
+            id: &id,
+            people: household(&target, stage.header, &id),
+            returns: returns.then_some(before),
+        });
+        migrate(
+            &mut map,
+            &mut prepared,
+            &mut report,
+            current,
+            Some(&target),
+            joins,
+        )
+        .map_err(|e| format!("cannot undo: {}", e.in_full()))?;
+        if let Some(no) = report.stranded.into_iter().next() {
+            return Err(format!("cannot undo: {}", no.error.in_full()));
+        }
+        if let Some(Prepared {
+            trial: Trial::Traffic(t),
+            ..
+        }) = &prepared
+        {
+            t.check_decks(target.laid.changed(&current.laid))
+                .map_err(Denied::in_full)?;
+            let place = |good: &String| {
+                let had = then.is_some_and(|(role, _)| role.holds(good));
+                had || t.wants(&id, good)
             };
-            let mut returns = false;
-            if let Some(Prepared {
-                trial: Trial::Traffic(t),
-                ..
-            }) = &mut prepared
-            {
-                // An undo has no undo.
-                if taken {
-                    t.forget_release();
-                }
-                // A delivery that began since has nothing to give back.
-                returns = t.gives_back(before);
+            if goes && let Some(bin) = t.lies_at(&id).iter().find(|bin| !place(&bin.good)) {
+                return Err(format!(
+                    "cannot undo: {} {} lies at {id}, which had no place for it",
+                    bin.units, bin.good
+                ));
             }
-            let closed = target.passages.get(&id).map_or_else(
-                || target.closed.as_ref() == Some(&id),
-                |gate| gate.gate_closed(),
-            );
-            let mut report = RoadClosure::new(id.clone(), closed);
-            let owners = (prepared.as_ref()).map_or(Owners([0; 64]), |p| (*p.owners).clone());
-            let mut map = Map::new(sim, store, &target, revision, owners);
-            stage.keeps_orders(&mut map)?;
-            let follows = leaves || !returns && site && join::comes(current, &target, &id);
-            if let Some(Trial::Traffic(t)) = prepared.as_mut().map(|p| &mut p.trial)
-                && !follows
-            {
-                t.rejoin(before)?;
-            }
-            let joins = follows.then_some(Joins {
-                id: &id,
-                people: household(&target, stage.header, &id),
-                returns: returns.then_some(before),
-            });
-            migrate(
-                &mut map,
-                &mut prepared,
-                &mut report,
-                current,
-                Some(&target),
-                joins,
-            )
-            .map_err(|e| format!("cannot undo: {}", e.in_full()))?;
-            if let Some(no) = report.stranded.into_iter().next() {
-                return Err(format!("cannot undo: {}", no.error.in_full()));
-            }
-            if let Some(Prepared {
-                trial: Trial::Traffic(t),
-                ..
-            }) = &prepared
-            {
-                t.check_decks(target.laid.changed(&current.laid))
-                    .map_err(Denied::in_full)?;
-                // What lies there stays, if there is a place for it.
-                let place = |good: &String| {
-                    let had = then.is_some_and(|(role, _)| role.holds(good));
-                    had || t.wants(&id, good)
+        }
+        if let Some(Prepared {
+            trial: Trial::Traffic(t),
+            ..
+        }) = &prepared
+        {
+            for ((piece, plot), (_, was)) in restored.iter().zip(&previous) {
+                let blocked = |e| format!("cannot undo: {e}");
+                let Some(key) = tx.store.site_owner(piece).map_err(|e| e.to_string())? else {
+                    continue;
                 };
-                if goes && let Some(bin) = t.lies_at(&id).iter().find(|bin| !place(&bin.good)) {
-                    return Err(format!(
-                        "cannot undo: {} {} lies at {id}, which had no place for it",
-                        bin.units, bin.good
-                    ));
-                }
-            }
-            // Whatever comes back answers to the rule for putting it up.
-            if let Some(Prepared {
-                trial: Trial::Traffic(t),
-                ..
-            }) = &prepared
-            {
-                for ((piece, plot), (_, was)) in restored.iter().zip(&previous) {
-                    let blocked = |e| format!("cannot undo: {e}");
-                    let Some(key) = store.site_owner(piece).map_err(|e| e.to_string())? else {
-                        continue;
-                    };
-                    let page = map.page(key)?;
-                    let (_, site) = (page.sites.iter())
-                        .find(|(name, _)| name == piece)
-                        .ok_or("Missing restored site")?;
-                    let was = was.as_ref().and_then(Plot::site);
-                    keeps_clear(prepared.as_ref(), &site.plan, was).map_err(blocked)?;
-                    if let Some(Plot::Building {
-                        foundation: Some(base),
-                        ..
-                    }) = plot
-                        && !damage
-                    {
-                        for pad in base.footprints(site.entrance().expect("building")) {
-                            t.check_retained_paths(pad)
-                                .map_err(Denied::in_full)
-                                .map_err(blocked)?;
-                        }
+                let page = map.page(key)?;
+                let (_, site) = (page.sites.iter())
+                    .find(|(name, _)| name == piece)
+                    .ok_or("Missing restored site")?;
+                let was = was.as_ref().and_then(Plot::site);
+                keeps_clear(prepared.as_ref(), &site.plan, was).map_err(blocked)?;
+                if let Some(Plot::Building {
+                    foundation: Some(base),
+                    ..
+                }) = plot
+                    && !damage
+                {
+                    for pad in base.footprints(site.entrance().expect("building")) {
+                        t.check_retained_paths(pad)
+                            .map_err(Denied::in_full)
+                            .map_err(blocked)?;
                     }
                 }
             }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            sim.pages.retain(|p| !dirty.contains(&p.key));
-            store.swap_plots(&previous);
-            return Err(error);
         }
+        let (previous, dirty) = tx.commit();
         store.undo.pop_back();
         store.edits = before;
         let rebuilt = store.rebuilt(&previous)?;

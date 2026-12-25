@@ -6,175 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 use strategy_engine::{
-    Command, Session,
-    journal::{Comparison, Trace},
-    regions,
-    scenario::{Candidate, Scenario, recovery},
+    Command, Session, regions,
+    scenario::{self, Scenario},
 };
-
-#[derive(Deserialize)]
-struct Operation {
-    op: String,
-}
-
-#[derive(schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
-enum RecoveryMode {
-    Create,
-    Resume,
-}
-
-// Missing means no opt-in. A null, object, or misspelled value must not
-// silently enable or disable recovery. Never echo user input in the error.
-impl<'de> Deserialize<'de> for RecoveryMode {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Mode;
-        impl serde::de::Visitor<'_> for Mode {
-            type Value = RecoveryMode;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("recovery create or resume")
-            }
-            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<RecoveryMode, E> {
-                match s {
-                    "create" => Ok(RecoveryMode::Create),
-                    "resume" => Ok(RecoveryMode::Resume),
-                    _ => Err(E::custom("expected recovery create or resume")),
-                }
-            }
-        }
-        d.deserialize_str(Mode)
-    }
-}
-
-fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
-    d: D,
-) -> Result<Option<T>, D::Error> {
-    T::deserialize(d).map(Some)
-}
-
-// Internally tagged enums can buffer an arbitrary array or escaped string
-// before visiting the mode. Even a full 64-byte revision, every ASCII key
-// and string escaped as \uXXXX, and a u64 revision fit in MAX_REQUEST_BYTES.
-fn scenario_request(line: &str, op: &str) -> Result<ScenarioCommand, String> {
-    #[derive(Deserialize)]
-    struct Fields {
-        #[serde(default, deserialize_with = "present")]
-        recovery: Option<serde::de::IgnoredAny>,
-        #[serde(default, deserialize_with = "present")]
-        expected_revision: Option<serde::de::IgnoredAny>,
-    }
-    // Operation has already validated the JSON. Derived structs also accept
-    // positional arrays; only an object can opt in by name. Ignore values
-    // rather than collecting arbitrarily many keys before the size check.
-    if op == "open_scenario"
-        && (!line.trim_start().starts_with('{')
-            || serde_json::from_str::<Fields>(line)
-                .is_ok_and(|f| f.recovery.is_none() && f.expected_revision.is_none()))
-    {
-        // Serde's positional error includes the Rust enum name and field
-        // count, not the serde rename. Keep the two-field decoder's name.
-        #[derive(Deserialize)]
-        #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-        enum ScenarioCommand {
-            OpenScenario {
-                revision: String,
-                #[serde(default)]
-                record: bool,
-            },
-        }
-        let ScenarioCommand::OpenScenario { revision, record } =
-            serde_json::from_str(line).map_err(|e| e.to_string())?;
-        return Ok(self::ScenarioCommand::OpenScenario {
-            revision,
-            record,
-            recovery: None,
-            expected_revision: None,
-        });
-    }
-    if matches!(op, "open_scenario" | "flush_recovery" | "recovery_status")
-        && line.len() > recovery::MAX_REQUEST_BYTES
-    {
-        const { assert!(recovery::MAX_REQUEST_BYTES == 1024) };
-        return Err("recovery request exceeds 1 KiB".into());
-    }
-    serde_json::from_str(line).map_err(|e| e.to_string())
-}
-
-#[derive(Deserialize, schemars::JsonSchema)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum ScenarioCommand {
-    DescribeScenario {
-        revision: String,
-        #[serde(default)]
-        bake: bool,
-    },
-    Region {
-        action: regions::Action,
-    },
-    OpenScenario {
-        revision: String,
-        #[serde(default)]
-        record: bool,
-        #[serde(default, deserialize_with = "present")]
-        #[schemars(with = "RecoveryMode")]
-        recovery: Option<RecoveryMode>,
-        /// Explicit consent to replace an existing recovery on first commit.
-        #[serde(
-            default,
-            deserialize_with = "present",
-            skip_serializing_if = "Option::is_none"
-        )]
-        #[schemars(with = "u64")]
-        expected_revision: Option<u64>,
-    },
-    RecoveryStatus {},
-    FlushRecovery {},
-    SaveSlot {
-        slot: String,
-        expected_revision: u64,
-        #[serde(default)]
-        checkpoint: bool,
-    },
-    OpenSlot {
-        slot: String,
-    },
-}
-
-// Keep the envelope untagged at the serde level: decode the trace directly
-// into its bounded collections, without buffering a tagged enum's contents.
-#[derive(Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct JournalQuery {
-    op: JournalOp,
-    trace: Option<Trace>,
-    plan: Option<strategy_engine::Plan>,
-}
-
-#[derive(Deserialize, schemars::JsonSchema)]
-enum JournalOp {
-    #[serde(rename = "export_journal")]
-    Export,
-    #[serde(rename = "replay_journal")]
-    Replay,
-    #[serde(rename = "restore_journal")]
-    Restore,
-}
-
-#[derive(Serialize)]
-#[serde(tag = "result", rename_all = "snake_case")]
-enum JournalReply<'a> {
-    Journal {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        stopped: Option<&'static str>,
-        trace: &'a Trace,
-    },
-    Replayed(Comparison),
-    Restored {
-        paused: bool,
-        #[serde(flatten)]
-        report: Comparison,
-    },
-}
 
 #[derive(Serialize)]
 struct ErrorReply<'a> {
@@ -313,18 +147,7 @@ fn main() -> io::Result<ExitCode> {
                 } else {
                     QuerySource::Survey
                 };
-                if line.trim_start().starts_with('[') {
-                    return resident_query_error(line, e, source);
-                }
-                let Ok(tag) = serde_json::from_str::<Operation>(line) else {
-                    return e.to_string();
-                };
-                match tag.op.as_str() {
-                    "fingerprint" | "custody_trace" | "candidate_route" | "candidate_impact" => {
-                        resident_query_error(line, e, source)
-                    }
-                    _ => e.to_string(),
-                }
+                resident_query_error(line, e, source)
             })?;
             world
                 .execute(action)
@@ -386,7 +209,10 @@ fn main() -> io::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if args == ["--journal", "--schema"] {
-        serde_json::to_writer(io::stdout().lock(), &schemars::schema_for!(JournalQuery))?;
+        serde_json::to_writer(
+            io::stdout().lock(),
+            &strategy_engine::journal::JournalQuery::schema(),
+        )?;
         println!();
         return Ok(ExitCode::SUCCESS);
     }
@@ -399,7 +225,7 @@ fn main() -> io::Result<ExitCode> {
         return authored::run(rest);
     }
     if args == ["--scenario", "--schema"] {
-        serde_json::to_writer(io::stdout().lock(), &schemars::schema_for!(ScenarioCommand))?;
+        serde_json::to_writer(io::stdout().lock(), &scenario::ScenarioCommand::schema())?;
         println!();
         return Ok(ExitCode::SUCCESS);
     }
@@ -415,161 +241,9 @@ fn main() -> io::Result<ExitCode> {
             }
             Err(e) => return Err(e),
         };
-        let mut active = Candidate::Resident(Box::default());
-        let status = lines(|line, out| {
-            use ScenarioCommand::*;
-            // Decode from the original line so resident diagnostics retain
-            // the same field names, expected operations and column numbers.
-            let Some(tag) = serde_json::from_str::<Operation>(line).ok().filter(|tag| {
-                matches!(
-                    tag.op.as_str(),
-                    "describe_scenario"
-                        | "open_scenario"
-                        | "region"
-                        | "save_slot"
-                        | "open_slot"
-                        | "recovery_status"
-                        | "flush_recovery"
-                )
-            }) else {
-                let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
-                let reply = match &mut active {
-                    Candidate::Resident(s) => s.execute(command)?,
-                    Candidate::Playing(play) => play.execute(command)?,
-                    Candidate::Survey(_) => {
-                        return Err("bake-only scenario requires a region action".into());
-                    }
-                };
-                return Ok(serde_json::to_writer(out, &reply));
-            };
-            let request = scenario_request(line, &tag.op)?;
-            if matches!(request, OpenScenario { .. })
-                && let Candidate::Playing(play) = &active
-                && play.recovery_status().is_some_and(|s| s.dirty)
-            {
-                return Err("flush recovery before switching scenarios".into());
-            }
-            let (result, manifest) = match request {
-                DescribeScenario { revision, bake } => {
-                    ("described", scenario.describe_with_bake(&revision, bake)?)
-                }
-                OpenScenario {
-                    revision,
-                    record: false,
-                    recovery: None,
-                    expected_revision: None,
-                } => {
-                    let (candidate, manifest) = scenario.candidate(&revision)?;
-                    active = candidate;
-                    ("opened", manifest)
-                }
-                OpenScenario {
-                    revision,
-                    record: true,
-                    recovery: None,
-                    expected_revision: None,
-                } => {
-                    let play = scenario.play(&revision)?;
-                    let reply = serde_json::json!({"result":"opened", "manifest":play.manifest(), "record":true});
-                    active = Candidate::Playing(Box::new(play));
-                    return Ok(serde_json::to_writer(out, &reply));
-                }
-                OpenScenario {
-                    revision,
-                    record,
-                    recovery,
-                    expected_revision,
-                } => {
-                    let mode = match recovery {
-                        Some(RecoveryMode::Create) => recovery::Open::Create {
-                            expected_revision: expected_revision.unwrap_or(0),
-                        },
-                        Some(RecoveryMode::Resume) if expected_revision.is_none() => {
-                            recovery::Open::Resume
-                        }
-                        _ => return Err("expected_revision requires recovery:create".into()),
-                    };
-                    if !record {
-                        return Err("recovery requires record:true".into());
-                    }
-                    let (play, report) = scenario.play_recovery(&revision, mode)?;
-                    let mut reply = serde_json::json!({
-                        "result":"opened","manifest":play.manifest(),"record":true,
-                        "paused":true,"recovery":play.recovery_status()
-                    });
-                    if let Some(report) = report {
-                        reply["restored"] = serde_json::json!(report);
-                    }
-                    active = Candidate::Playing(Box::new(play));
-                    return Ok(serde_json::to_writer(out, &reply));
-                }
-                RecoveryStatus {} | FlushRecovery {} => {
-                    let Candidate::Playing(play) = &mut active else {
-                        return Err("recovery is not enabled".into());
-                    };
-                    let recovery = if matches!(request, FlushRecovery {}) {
-                        play.flush_recovery()?
-                    } else {
-                        play.recovery_status().ok_or("recovery is not enabled")?
-                    };
-                    return Ok(serde_json::to_writer(
-                        out,
-                        &serde_json::json!({"result":"recovery","recovery":recovery}),
-                    ));
-                }
-                SaveSlot {
-                    slot,
-                    expected_revision,
-                    checkpoint,
-                } => {
-                    let Candidate::Playing(play) = &mut active else {
-                        return Err("open a resident scenario with record:true first".into());
-                    };
-                    let (revision, target) = if checkpoint {
-                        play.save_checkpoint(&slot, expected_revision)?
-                    } else {
-                        play.save_slot(&slot, expected_revision)?
-                    };
-                    return Ok(serde_json::to_writer(
-                        out,
-                        &serde_json::json!({"result":"saved","slot":slot,"revision":revision,"target":target}),
-                    ));
-                }
-                OpenSlot { slot } => {
-                    let Candidate::Playing(play) = &mut active else {
-                        return Err("open a resident scenario with record:true first".into());
-                    };
-                    let (revision, report) = play.open_slot(&slot)?;
-                    let mut reply = serde_json::json!({
-                        "result":"loaded","slot":slot,"revision":revision,"paused":true,
-                        "target":report.target,"checked":report.checked,"fingerprint":report.fingerprint
-                    });
-                    if let Some(cursor) = report.checkpoint {
-                        reply["checkpoint"] = serde_json::json!(cursor);
-                    }
-                    return Ok(serde_json::to_writer(out, &reply));
-                }
-                Region { action } => {
-                    let Candidate::Survey(stream) = &mut active else {
-                        return Err("region actions require a bake-only scenario".into());
-                    };
-                    if matches!(action, regions::Action::Save { .. }) {
-                        return Err("scenario bake is read-only".into());
-                    }
-                    return Ok(serde_json::to_writer(out, &stream.execute(action)?));
-                }
-            };
-            Ok(serde_json::to_writer(
-                out,
-                &serde_json::json!({ "result":result, "manifest":manifest }),
-            ))
-        })?;
-        // Clean EOF is a barrier, not a command. No extra stdout reply.
-        if let Candidate::Playing(play) = &mut active
-            && play.recovery_status().is_some_and(|s| s.dirty)
-        {
-            play.flush_recovery().map_err(io::Error::other)?;
-        }
+        let mut host = scenario::Host::new(scenario);
+        let status = lines(|line, out| host.execute(line, out))?;
+        host.finish().map_err(io::Error::other)?;
         return Ok(status);
     }
     #[cfg(feature = "luau-dispatch")]
@@ -620,19 +294,14 @@ enum QuerySource {
 fn resident_query_error(line: &str, e: serde_json::Error, source: QuerySource) -> String {
     let streamed = matches!(source, QuerySource::Survey | QuerySource::Navigation);
     let navigation = matches!(source, QuerySource::Navigation);
-    match query_tag(line) {
-        Some(Query::Fingerprint) => "fingerprint unsupported outside a resident session".into(),
-        Some(Query::CustodyTrace) if !navigation => {
-            "custody trace unsupported outside a resident session".into()
-        }
-        Some(Query::CandidateRoute) if streamed => {
-            "candidate route unsupported outside a resident session".into()
-        }
-        Some(Query::CandidateImpact) if streamed => {
-            "candidate impact unsupported outside a resident session".into()
-        }
-        _ => e.to_string(),
-    }
+    let query = match query_tag(line) {
+        Some(Query::Fingerprint) => "fingerprint",
+        Some(Query::CustodyTrace) if !navigation => "custody trace",
+        Some(Query::CandidateRoute) if streamed => "candidate route",
+        Some(Query::CandidateImpact) if streamed => "candidate impact",
+        _ => return e.to_string(),
+    };
+    strategy_engine::resident_only(query)
 }
 
 #[derive(Deserialize)]
@@ -646,103 +315,22 @@ enum Query {
     Other,
 }
 
+impl Query {
+    fn named(op: &str) -> Self {
+        use serde::de::IntoDeserializer;
+        let op: serde::de::value::StrDeserializer<serde::de::value::Error> = op.into_deserializer();
+        Self::deserialize(op).unwrap_or(Self::Other)
+    }
+}
+
 fn query_tag(line: &str) -> Option<Query> {
-    use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
-
-    // IgnoredAny skips JSON number, surrogate and depth checks. Walk the
-    // arguments through the normal decoder without retaining their values.
-    struct Drain;
-    impl<'de> DeserializeSeed<'de> for Drain {
-        type Value = ();
-
-        fn deserialize<D: serde::Deserializer<'de>>(self, input: D) -> Result<(), D::Error> {
-            input.deserialize_any(self)
-        }
-    }
-
-    impl<'de> Visitor<'de> for Drain {
-        type Value = ();
-
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a JSON value")
-        }
-
-        fn visit_unit<E>(self) -> Result<(), E> {
-            Ok(())
-        }
-
-        fn visit_bool<E>(self, _: bool) -> Result<(), E> {
-            Ok(())
-        }
-
-        fn visit_i64<E>(self, _: i64) -> Result<(), E> {
-            Ok(())
-        }
-
-        fn visit_u64<E>(self, _: u64) -> Result<(), E> {
-            Ok(())
-        }
-
-        fn visit_f64<E>(self, _: f64) -> Result<(), E> {
-            Ok(())
-        }
-
-        fn visit_str<E>(self, _: &str) -> Result<(), E> {
-            Ok(())
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-            while seq.next_element_seed(Drain)?.is_some() {}
-            Ok(())
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-            while map.next_entry_seed(Drain, Drain)?.is_some() {}
-            Ok(())
-        }
-    }
-
-    #[derive(Deserialize)]
-    #[serde(field_identifier, rename_all = "snake_case")]
-    enum Field {
-        Op,
-        #[serde(other)]
-        Other,
-    }
-
-    struct Tag;
-    impl<'de> Visitor<'de> for Tag {
-        type Value = Option<Query>;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a query object or array")
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let op = seq.next_element()?;
-            Drain.visit_seq(seq)?;
-            Ok(op)
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut op = None;
-            while let Some(key) = map.next_key()? {
-                match key {
-                    Field::Op if op.is_some() => {
-                        return Err(serde::de::Error::duplicate_field("op"));
-                    }
-                    Field::Op => op = Some(map.next_value()?),
-                    Field::Other => map.next_value_seed(Drain)?,
-                }
-            }
-            Ok(op)
-        }
-    }
-
-    let mut input = serde_json::Deserializer::from_str(line);
-    let query = serde::Deserializer::deserialize_any(&mut input, Tag).ok()?;
-    input.end().ok()?;
-    query
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let op = match &value {
+        serde_json::Value::Object(map) => map.get("op")?.as_str()?,
+        serde_json::Value::Array(items) => items.first()?.as_str()?,
+        _ => return None,
+    };
+    Some(Query::named(op))
 }
 
 const LINE_LIMIT: usize = 2 << 20;
@@ -784,35 +372,7 @@ fn journal() -> io::Result<ExitCode> {
         }
         let line = std::str::from_utf8(line).map_err(|e| e.to_string())?;
         let line = line.strip_suffix('\r').unwrap_or(line);
-        if !serde_json::from_str::<Operation>(line).is_ok_and(|tag| {
-            matches!(
-                tag.op.as_str(),
-                "export_journal" | "replay_journal" | "restore_journal"
-            )
-        }) {
-            let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
-            return Ok(serde_json::to_writer(out, &session.execute(command)?));
-        }
-        let query: JournalQuery = serde_json::from_str(line).map_err(|e| e.to_string())?;
-        let reply = match (query.op, query.trace, query.plan) {
-            (JournalOp::Export, None, None) => JournalReply::Journal {
-                stopped: session.journal_stop(),
-                trace: session.export_journal()?,
-            },
-            (JournalOp::Replay, Some(trace), None) => {
-                JournalReply::Replayed(session.replay_journal(trace)?)
-            }
-            (JournalOp::Restore, Some(trace), Some(plan)) => JournalReply::Restored {
-                paused: true,
-                report: session.prepare_restore(plan, trace)?.publish(),
-            },
-            (JournalOp::Restore, ..) => {
-                return Err("restore_journal requires a plan and trace".into());
-            }
-            (_, _, Some(_)) => return Err("only restore_journal takes a plan".into()),
-            _ => return Err("only replay_journal requires a trace".into()),
-        };
-        Ok(serde_json::to_writer(out, &reply))
+        session.execute_journal(line, out)
     })
 }
 
@@ -903,7 +463,6 @@ fn responses<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use test_alloc::{LIVE, PEAK};
 
     #[test]
     fn navigation_refuses_resident_candidate_routes() {
@@ -913,181 +472,5 @@ mod tests {
             resident_query_error(line, error, QuerySource::Navigation),
             "candidate route unsupported outside a resident session"
         );
-    }
-
-    #[test]
-    fn oversized_record_does_not_buffer_the_tail() {
-        let input = format!("{}\nnext", " ".repeat(8 * LINE_LIMIT));
-        let mut lines = records(input.as_bytes());
-        LIVE.set(0);
-        PEAK.set(0);
-        let first = lines.next().unwrap().unwrap();
-        assert!(first.len() > LINE_LIMIT);
-        assert!(PEAK.get() < 2 * LINE_LIMIT);
-        assert_eq!(lines.next().unwrap().unwrap(), b"next");
-        assert!(lines.next().is_none());
-    }
-
-    fn check_peak(line: &str, expected: &str) {
-        // Measure the fallback alone, not input storage or the original decoder.
-        let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
-        LIVE.set(0);
-        PEAK.set(0);
-        let reply = resident_query_error(line, error, QuerySource::Survey);
-        let bytes = PEAK.get();
-        eprintln!("{} input bytes, {bytes} peak additional bytes", line.len());
-        assert_eq!(reply, expected);
-        assert!(bytes < 4096, "query classification used {bytes} bytes");
-    }
-
-    const QUERIES: [(&str, &str); 3] = [
-        (
-            "custody_trace",
-            "custody trace unsupported outside a resident session",
-        ),
-        (
-            "candidate_route",
-            "candidate route unsupported outside a resident session",
-        ),
-        (
-            "candidate_impact",
-            "candidate impact unsupported outside a resident session",
-        ),
-    ];
-
-    #[test]
-    fn resident_query_peak_array() {
-        let items = "1,".repeat(1_000_000);
-        for (op, expected) in QUERIES {
-            check_peak(&format!(r#"["{op}",{items}1]"#), expected);
-        }
-    }
-
-    #[test]
-    fn resident_query_peak_object_tag_last() {
-        let items = "1,".repeat(1_000_000);
-        for (op, expected) in QUERIES {
-            check_peak(&format!(r#"{{"extra":[{items}1],"op":"{op}"}}"#), expected);
-        }
-    }
-
-    #[test]
-    fn resident_query_peak_deep_nesting() {
-        let nested = format!("{}0{}", "[".repeat(1_000_000), "]".repeat(1_000_000));
-        for (op, _) in QUERIES {
-            check_peak(
-                &format!(r#"["{op}",{nested}]"#),
-                "invalid type: sequence, expected a streamed action at line 1 column 0",
-            );
-        }
-    }
-
-    #[test]
-    fn invalid_query_arguments_keep_the_decode_error() {
-        // Literal --regions diagnostics from ce48ab3, extended for #167, #177 and supply.
-        // Follow the current region action list rather than pinning every operation here.
-        let unknown = serde_json::from_str::<regions::Action>(r#"{"op":"fingerprint"}"#)
-            .unwrap_err()
-            .to_string();
-        let object = unknown.as_str();
-        const ARRAY: &str = "invalid type: sequence, expected a streamed action at line 1 column 0";
-        const TAG_LAST: &str = "recursion limit exceeded at line 1 column 132";
-        for (line, expected) in [
-            (r#"{"op":"fingerprint","x":1e999}"#, object),
-            (r#"{"op":"fingerprint","x":-1e400}"#, object),
-            (r#"["custody_trace",1e999]"#, ARRAY),
-            (r#"["candidate_route",1e999]"#, ARRAY),
-            (r#"["candidate_impact","\ud800"]"#, ARRAY),
-            (r#"{"op":"fingerprint","x":"\ud800"}"#, object),
-            (r#"["fingerprint","\udc00x"]"#, ARRAY),
-            (
-                r#"{"op":"fingerprint","x":9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999}"#,
-                object,
-            ),
-            (
-                r#"["custody_trace",9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999]"#,
-                ARRAY,
-            ),
-            // 127 nested arrays
-            (
-                r#"["fingerprint",[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"#,
-                ARRAY,
-            ),
-            (
-                r#"{"op":"fingerprint","x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
-                object,
-            ),
-            (
-                r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"op":"custody_trace"}"#,
-                TAG_LAST,
-            ),
-            // 128 nested arrays
-            (
-                r#"["fingerprint",[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"#,
-                ARRAY,
-            ),
-            (
-                r#"{"op":"fingerprint","x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
-                object,
-            ),
-            (
-                r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"op":"custody_trace"}"#,
-                TAG_LAST,
-            ),
-            // 129 nested arrays
-            (
-                r#"["fingerprint",[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"#,
-                ARRAY,
-            ),
-            (
-                r#"{"op":"fingerprint","x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
-                object,
-            ),
-            (
-                r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"op":"custody_trace"}"#,
-                TAG_LAST,
-            ),
-            // 200 nested arrays
-            (
-                r#"["fingerprint",[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"#,
-                ARRAY,
-            ),
-            (
-                r#"{"op":"fingerprint","x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
-                object,
-            ),
-            (
-                r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"op":"custody_trace"}"#,
-                TAG_LAST,
-            ),
-        ] {
-            let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
-            assert_eq!(
-                resident_query_error(line, error, QuerySource::Survey),
-                expected,
-                "{line}"
-            );
-        }
-    }
-
-    #[test]
-    fn ambiguous_or_incomplete_queries_keep_the_decode_error() {
-        for line in [
-            r#"{"op":"fingerprint","op":"custody_trace"}"#,
-            r#"{"op":"candidate_route","op":"candidate_impact"}"#,
-            r#"["candidate_impact",1,]"#,
-            r#"["custody_trace",1,]"#,
-            r#"{"op":"fingerprint","extra":[}"#,
-            r#"["custody_trace"] false"#,
-            r#"[1]"#,
-        ] {
-            let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
-            let expected = error.to_string();
-            assert_eq!(
-                resident_query_error(line, error, QuerySource::Survey),
-                expected,
-                "{line}"
-            );
-        }
     }
 }

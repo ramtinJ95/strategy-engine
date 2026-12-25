@@ -7,11 +7,9 @@ use super::{
         Agent, Lane, MAX_AGENTS, MAX_FLOWS, Traffic, TrafficStatus, priority, space::Districts,
     },
     Demand, Request, Station, Supply, SupplyMap, SupplyPlan, needs,
+    plan::{Left, Share},
 };
-use crate::{
-    Role,
-    roles::{Left, Share},
-};
+use crate::Role;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The work that a layout has.
@@ -52,11 +50,8 @@ type Orders = BTreeMap<Share, BTreeMap<[String; 2], u32>>;
 
 impl Layout {
     fn share(&self, d: &Demand) -> Share {
-        let keeps = |role: &Role| role.entry().keeps.contains(&d.good);
-        match self.roles.get(&d.to).is_some_and(keeps) {
-            true => Share::Made(d.from.clone(), d.good.clone()),
-            false => Share::Needed(d.to.clone(), d.good.clone()),
-        }
+        let to_keeps = self.roles.get(&d.to).is_some_and(|r| r.keeps(&d.good));
+        Share::for_demand(d, to_keeps)
     }
 
     fn orders(&self) -> Orders {
@@ -91,9 +86,7 @@ impl Supply {
         }
         let mut other = BTreeMap::<(&str, &str), u32>::new();
         for (share, rows) in open {
-            let site = match &share {
-                Share::Made(site, _) | Share::Needed(site, _) => site.as_str(),
-            };
+            let site = share.site();
             // What came back is as it was, but not what it did meanwhile.
             let same = was.get(&share) == now.get(&share)
                 || back == Some(site) && now.contains_key(&share);
@@ -114,11 +107,10 @@ impl Supply {
                     *other.entry((&r.demand.from, &r.demand.good)).or_default() += r.unclaimed;
                 }
             }
-            let end = |r: &&Request| match &share {
-                Share::Made(..) => (r.demand.to.clone(), r.unclaimed),
-                Share::Needed(..) => (r.demand.from.clone(), r.unclaimed),
-            };
-            let ends = rows.iter().map(end).collect();
+            let ends = rows
+                .iter()
+                .map(|r| (share.counterpart(&r.demand).to_owned(), r.unclaimed))
+                .collect();
             left.stays.insert(share, ends);
         }
         for r in self.works.iter().flat_map(|b| &b.requests) {
@@ -134,13 +126,11 @@ impl Supply {
             let has = has.saturating_sub(other(&bin.site, &bin.good));
             left.has.insert(at, has);
         }
-        // A process works for as long as it is asked to. What it gives where
-        // nobody keeps its good is what lies there and the batches of its role.
         for job in &self.production {
             let (site, good) = (&job.process.site, &job.process.output.good);
             let share = Share::Made(site.clone(), good.clone());
             let role = after.roles.get(site);
-            if role.is_some_and(|role| !role.entry().keeps.contains(good)) {
+            if role.is_some_and(|role| !role.keeps(good)) {
                 let lies = self.stock[job.output].units;
                 let made = (job.process.batches * job.process.output.units).saturating_add(lies);
                 let made = made.saturating_sub(other(site, good));
@@ -150,7 +140,6 @@ impl Supply {
         left
     }
 
-    /// Order what is left by the plan made of it.
     fn order_again(
         &mut self,
         lanes: &[Lane],
@@ -164,8 +153,7 @@ impl Supply {
         };
         let again: Vec<_> = self.trade().filter_map(again).collect();
         for i in again {
-            let r = &mut self.requests[i];
-            r.demand.units -= std::mem::take(&mut r.unclaimed);
+            self.requests[i].drop_unclaimed();
         }
         // Every order of the plan is open, also with nothing to bring by it
         // yet: units go over to it once its source has some.
@@ -194,15 +182,10 @@ impl Supply {
         Ok(())
     }
 
-    /// A building does what it did no more. Nobody has claimed anything to it
-    /// or from it, and if it goes nothing lies there. Returns what was still
-    /// to come to it.
     fn drop_site(&mut self, id: &str, tick: u64, people: &[Agent]) -> Vec<Demand> {
         let mut to_come = Vec::new();
         for r in (self.requests.iter_mut()).filter(|r| r.demand.to == id) {
-            let units = std::mem::take(&mut r.unclaimed);
-            r.demand.units -= units;
-            r.closed = true;
+            let units = r.close();
             to_come.push(Demand {
                 units,
                 ..r.demand.clone()

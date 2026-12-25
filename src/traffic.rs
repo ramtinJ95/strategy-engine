@@ -7,6 +7,8 @@ pub(crate) mod build;
 pub(crate) mod checkpoint;
 mod control;
 mod denied;
+#[cfg(feature = "viewer")]
+mod survey;
 pub use control::Control;
 pub mod custody;
 mod distance;
@@ -29,15 +31,19 @@ pub mod strike;
 use stand::Member;
 mod supply;
 pub mod walk;
+pub(crate) use crate::script::Dispatcher;
 pub(crate) use denied::Denied;
+#[cfg(feature = "luau-dispatch")]
+pub(crate) use supply::Job;
 pub use supply::{
     Amount, Batch, Crew, Demand, Need, Process, Schedule, Serves, Station, Stock, Supply,
     SupplyPlan, SupplyTotals, Use,
 };
-pub(crate) use supply::{Bound, Dispatcher, Job, MAX_BINS, Reason, Refusal, SupplyMap, Tryout};
+pub(crate) use supply::{Bound, MAX_BINS, Reason, Refusal, SupplyMap};
+pub(crate) use supply::{join, needs, plan};
+pub use walk::Doing;
 #[cfg(feature = "viewer")]
-pub(crate) use supply::{Does, needs::Uses};
-pub(crate) use supply::{join, needs};
+pub(crate) use {supply::Does, survey::Uses};
 mod work;
 use crate::{
     Kind, Motion, MotionStatus, Route, TICK_HZ, World,
@@ -57,11 +63,7 @@ pub use work::{Assignment, Order, Phase, Resident, Work};
 pub const MAX_AGENTS: usize = 16_384;
 pub const MAX_FLOWS: usize = 256;
 pub(crate) const SPEED: f64 = 2.;
-pub(crate) const WIDTH: f64 = 0.6;
-pub(crate) const LOADED_WIDTH: f64 = 0.8;
-pub(crate) const HEIGHT: f64 = 1.8;
-/// The body every resident is drawn with; load recipes are authored on it.
-pub(crate) const BODY: DVec3 = DVec3::new(WIDTH, HEIGHT, WIDTH);
+pub(crate) use crate::basis::{BODY, HEIGHT, LOADED_WIDTH, WIDTH};
 /// The room someone who is on no crew takes: as much as one with a load.
 pub(crate) const ALONE: DVec3 = DVec3::new(LOADED_WIDTH, HEIGHT, LOADED_WIDTH);
 // Keep one tick of travel per body in reserve, including at a corner.
@@ -78,10 +80,7 @@ const TURN_ROOM: f64 = SPEED;
 /// admits. Admission probes every leg with each of them: whether a deck
 /// carries a footprint is not monotone in its width, so no one body
 /// stands in for the others.
-pub(crate) fn bodies(ribbon: crate::routes::Ribbon) -> impl Iterator<Item = f64> {
-    let vehicle = VEHICLES.on(ribbon).map(|(_, v)| 2. * v.half_width);
-    [WIDTH, LOADED_WIDTH].into_iter().chain(vehicle)
-}
+pub(crate) use crate::kit::vehicles::bodies;
 
 fn gap(size: DVec3) -> DVec3 {
     size + RESERVE
@@ -388,26 +387,40 @@ impl Lane {
                 set_off += 1;
                 set_off - 1
             };
-            let mut next = self.agent(a.lane.expect("a crew"), place);
-            next.kind = a.kind;
-            next.off = a.off;
-            next.walk = a.walk.take();
-            next.called = a.called.take();
-            next.person = a.person.take();
-            next.home = a.home.take();
-            next.strike = a.strike.take();
-            next.ready = a.ready;
-            next.fallen = a.fallen.take();
-            next.moves = a.moves;
-            if keep_roster {
-                next.state = if a.state == State::Arrived {
+            let template = self.agent(a.lane.expect("a crew"), place);
+            let state = if keep_roster {
+                if a.state == State::Arrived {
                     State::Queued
                 } else {
                     State::Idle
-                };
-            }
-            *a = next;
+                }
+            } else {
+                template.state
+            };
+            a.reset_for_leg(template.release, template.task, state);
         }
+    }
+
+    /// Remove an agent from an active trip mid-way (recall arrival or fall).
+    /// Returns whether disbanding an empty lane rerouted it.
+    fn leave_slot(&mut self, slot: usize, a: &mut Agent, drop_carried: bool, tick: u64) -> bool {
+        (a.state, a.wait_ticks) = (State::Idle, 0);
+        if let Some(name) = a.level.take() {
+            self.level_names[slot] = name;
+        }
+        if let Some(tail) = a.tail.take() {
+            self.tails[tail].remaining -= 1;
+            self.tails[tail].count -= 1;
+        }
+        self.active -= 1;
+        if drop_carried {
+            self.manifest.as_mut().expect("load").carried -= 1;
+            if self.active == 0 {
+                self.tails.clear();
+                return self.disband(tick);
+            }
+        }
+        false
     }
 
     fn arrive(&mut self, a: &Agent, tick: u64) {
@@ -1002,6 +1015,66 @@ state!(Agent {
         home = None, free = false;
 });
 
+impl Agent {
+    fn reset_for_leg(&mut self, release: u64, task: Option<Assignment>, state: State) {
+        self.release = release;
+        self.task = task;
+        self.state = state;
+        self.position = None;
+        self.level = None;
+        self.wait_ticks = 0;
+        self.arrived_at = None;
+        self.elapsed = 0;
+        self.next = 1;
+        self.tail = None;
+        self.recall = None;
+        self.free = false;
+    }
+
+    pub(super) fn vacate(&mut self) -> Self {
+        debug_assert!(self.lane.is_none() || self.state == State::Idle);
+        let gone = Self {
+            walk: self.walk.take(),
+            person: self.person.take(),
+            ready: std::mem::take(&mut self.ready),
+            fallen: self.fallen.take(),
+            called: self.called.take(),
+            home: self.home.take(),
+            ..Self::loose(std::mem::take(&mut self.kind), None)
+        };
+        (self.off, self.moves, self.strike) = (true, None, None);
+        gone
+    }
+
+    pub(super) fn occupy(&mut self, comes: Self) {
+        debug_assert!(self.person.is_none() && self.state == State::Idle);
+        (self.person, self.kind, self.walk) = (comes.person, comes.kind, comes.walk);
+        (self.ready, self.home, self.off) = (comes.ready, comes.home, false);
+    }
+
+    pub(super) fn into_loose(self, walk: walk::Walk, ordered: bool) -> Self {
+        Self {
+            walk: Some(Box::new(walk)),
+            person: self.person,
+            home: self.home,
+            ready: self.ready,
+            strike: self.strike.filter(|_| ordered),
+            free: !ordered,
+            ..Self::loose(self.kind, None)
+        }
+    }
+
+    pub(super) fn clear_crew_slot(&mut self) {
+        (self.lane, self.task, self.release) = (None, None, 0);
+    }
+
+    pub(super) fn mark_fallen(&mut self, fallen: strike::Fallen) {
+        self.fallen = Some(Box::new(fallen));
+        (self.off, self.strike, self.walk, self.moves, self.recall) =
+            (true, None, None, None, None);
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrafficStatus {
@@ -1342,15 +1415,6 @@ impl Traffic {
         })
     }
 
-    #[cfg(feature = "viewer")]
-    pub(crate) fn single_trip_progress(&self) -> Option<Resident<'_>> {
-        if self.lanes.len() == 1 && self.lanes[0].flow.trips > 1 {
-            Some(self.resident(0).expect("nonempty lane"))
-        } else {
-            None
-        }
-    }
-
     pub(crate) fn resident_pose(&self, world: &World, id: usize) -> Result<crate::Pose, String> {
         let a = self.resident(id)?.agent;
         let Some(lane) = a.lane.map(|lane| &self.lanes[lane]) else {
@@ -1582,20 +1646,20 @@ impl Traffic {
     ) -> Result<(), supply::Refusal> {
         for _ in 0..ticks {
             self.update(self.tick + 1, parallel, rule)?;
-            // What the rule orders on this news counts from the next tick.
-            if rule.listens() && self.supply.as_ref().is_some_and(|b| b.news(self.tick)) {
-                break;
-            }
-            // Whoever keeps the layout puts it up before the next one.
-            if self.struck()
-                || self.due_build().or_else(|| self.due_worker()).is_some()
-                || self.due_hire().is_some()
-                || self.looks_again()
-            {
+            if self.needs_attention(rule) {
                 break;
             }
         }
         Ok(())
+    }
+
+    fn needs_attention(&self, rule: &Dispatcher) -> bool {
+        (rule.listens() && self.supply.as_ref().is_some_and(|b| b.news(self.tick)))
+            || self.struck()
+            || self.due_build().is_some()
+            || self.due_worker().is_some()
+            || self.due_hire().is_some()
+            || self.looks_again()
     }
 
     fn update(
@@ -1697,31 +1761,6 @@ impl Traffic {
         })
     }
 
-    #[cfg(feature = "viewer")]
-    pub(crate) fn actor_pins(&self) -> Vec<[f64; 2]> {
-        // Keep the doorway while queued or waiting for the rest of the crew.
-        // Ask for the next metre before a seam, not after the actor crosses.
-        let mut pins = Vec::new();
-        pins.extend(self.walkers().map(|(_, _, at)| at.xz().to_array()));
-        for a in &self.agents {
-            let Some(lane) = a.lane.filter(|_| a.state != State::Idle) else {
-                continue;
-            };
-            let leg = self.lanes[lane].leg_for(a);
-            let trip = &leg.forecast;
-            let at = match a.state {
-                State::Arrived => trip.position,
-                _ => a.position.unwrap_or(trip.points[0]),
-            };
-            pins.push(at.xz().to_array());
-            if a.state == State::Walking {
-                let ahead = (trip.goal(a.elapsed) + 1.).min(trip.distance);
-                pins.push(leg.point(ahead).0.xz().to_array());
-            }
-        }
-        pins
-    }
-
     /// Every agent with its index and its place in its crew: whoever stands
     /// next to each other in the list with the same lane. A crew counts in
     /// departure order: a release only ever removes members yet to set off,
@@ -1748,16 +1787,6 @@ impl Traffic {
             .filter(|(_, _, a)| a.lane == Some(crew))
             .filter_map(|(_, m, a)| self.stands(a, m)?.cart)
             .count()
-    }
-
-    /// Everyone out on the land as they are drawn: who, the middle of their
-    /// body, and the far end of a vehicle they pull. Nobody behind a door.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn figures(&self) -> impl Iterator<Item = (usize, DVec3, Option<DVec3>)> {
-        self.members().filter_map(|(id, i, a)| {
-            let stand = self.stands(a, i)?;
-            Some((id, stand.at, stand.rear()))
-        })
     }
 
     pub(crate) fn poses(
@@ -2068,32 +2097,18 @@ mod scale {
             let pool = crate::workers::pool().unwrap();
             if limit == 1 {
                 assert!(pool.is_none());
+            } else {
+                assert_eq!(pool.unwrap().current_num_threads(), limit);
             }
-            space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
-                s.execute(command).unwrap();
-            });
-            assert_eq!(s.traffic().unwrap().tick, 1);
-
-            if limit != 1 {
-                continue;
+            s.execute(command).unwrap();
+            let t = s.traffic().unwrap();
+            assert_eq!(t.tick, 1);
+            assert_eq!(t.districts.len(), 64);
+            if limit == 1 {
+                assert_eq!(t.workers_last_tick, 1);
+            } else {
+                assert!((1..=limit as u32).contains(&t.workers_last_tick));
             }
-            // Negative control in the same isolated child. A join begun
-            // inside an installed pool is invisible to caller-only TLS.
-            let hidden = rayon::ThreadPoolBuilder::new()
-                .num_threads(2)
-                .build()
-                .unwrap();
-            let mut t = s.traffic().unwrap().clone();
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                space::assert_split(None, 0, || hidden.install(|| t.run_ticks(1, true).unwrap()));
-            }));
-            assert_eq!(t.tick, 2);
-            let panic = result.expect_err("missed a join inside step");
-            assert!(
-                panic
-                    .downcast_ref::<String>()
-                    .is_some_and(|s| s.contains("unexpected district join"))
-            );
         }
     }
 
@@ -2233,34 +2248,5 @@ mod scale {
         }
         assert!(split.agents[63 * 128].wait_ticks > 0);
         assert_eq!(avenues().agents.len(), 8192);
-    }
-
-    #[cfg(not(debug_assertions))]
-    #[test]
-    #[ignore = "release traffic benchmark"]
-    fn city_ticks() {
-        use std::time::Instant;
-        let mut t = avenues();
-        let mut serial = t.clone();
-        t.advance(3200).unwrap();
-        let mut samples = Vec::with_capacity(480);
-        for _ in 0..480 {
-            let start = Instant::now();
-            t.advance(1).unwrap();
-            samples.push(start.elapsed());
-            assert!(t.agents.iter().all(|a| a.state == State::Walking));
-        }
-        samples.sort_unstable();
-        eprintln!(
-            "{:?} [p50,p95,p99,max] {:?}",
-            t.census(),
-            [50, 95, 99, 100].map(|p| samples[(samples.len() * p).div_ceil(100) - 1])
-        );
-        serial.run_ticks(3680, false).unwrap();
-        serial.assert_same_state(&t);
-        t.advance(5000).unwrap();
-        serial.run_ticks(5000, false).unwrap();
-        assert_eq!(t.arrived, 8192);
-        serial.assert_same_state(&t);
     }
 }

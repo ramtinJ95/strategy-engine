@@ -11,57 +11,51 @@ use super::{
     recall::{self, SIDESTEP},
     stand::Stand,
 };
-use crate::{Kind, motion::End, people::PersonId, regions::Doing, state::state};
+pub use crate::people::Place;
+use crate::{Kind, motion::End, people::PersonId, state::state};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, sync::Arc};
 
-/// How far apart to look for somewhere to stand along a road.
 pub(crate) const STATION: f64 = 0.5;
-/// How far apart to look for room to step aside, in ticks of walking.
 const STRIDE: usize = 30;
-/// How long someone takes to step off the road.
 const OUT: u16 = (SIDESTEP / super::SPEED * crate::TICK_HZ as f64) as u16 + 1;
-/// How far someone keeps from whoever comes at them, beyond what both walk.
 const MARGIN: f64 = 2.;
-/// How far behind someone else to come onto a road.
 const BEHIND: f64 = 1.;
-/// Two people closer than this on both axes are in each other's way.
 const ABREAST: f64 = 1.;
-/// How many ticks someone stands before a person in their way until they go
-/// back to where there is room.
 const PATIENCE: u16 = 60;
-/// Neither they nor whoever stands before them can make way.
-const LOST: u16 = u16::MAX;
+/// Sentinel indicating neither walker can make way.
+pub(super) const LOST: u16 = u16::MAX;
 
-/// A place as the player names it.
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+/// What someone is about, as their card says it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Place {
-    /// By the door of a building.
-    Site(String),
-    /// A point of the ground, [x,z]: beside the road if there is one.
-    #[serde(alias = "road")]
-    Ground([f64; 2]),
+pub enum Doing {
+    /// They have no part in the delivery.
+    Home,
+    /// Indoors with nothing to carry or make.
+    Idle,
+    /// Out with the crew without a load, or making or building something.
+    Working,
+    Carrying,
+    /// Out alone, or about to be.
+    Walking,
+    /// Where they were sent.
+    Waiting,
+    /// No way led on to where they were sent.
+    Stopped,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
-    /// Still on the way home with the crew. They set out from there.
     Pending,
-    /// Off the road until those who asked for it before them are through.
     Waits,
     Walks,
-    /// There, or as far as they can go: see `Walk::barred`.
     Stands,
 }
 
-/// A way along the roads and over open ground, where on it those start and
-/// end (before and after that they are on a door path or step aside), and
-/// where along it there is room to step aside, by the tick they get there.
-/// Who stood about when it was looked for says whether an edit changed it.
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug)]
 pub(crate) struct Way {
@@ -69,12 +63,9 @@ pub(crate) struct Way {
     road: (f64, f64),
     room: Arc<[(u64, DVec3)]>,
     past: Arc<[DVec2]>,
-    /// Where it turns, how far along that is, and whether they come there
-    /// over open ground.
     turns: Arc<[(f64, DVec2, bool)]>,
 }
 
-/// Off the road beside their way, or stepping off it or back.
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug)]
 pub(super) struct Aside {
@@ -89,13 +80,10 @@ pub(super) struct Next {
     to: Option<Place>,
     pub(super) goal: End,
     way: Way,
-    /// Where on the way before this one it starts, by the tick.
     at: u64,
     then: Option<Box<Next>>,
 }
 
-/// The way someone was on when they turned off it in the middle of a stretch.
-/// The place with room they passed last, or came to next, is on it.
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug)]
 pub(super) struct Former {
@@ -110,13 +98,10 @@ pub(super) struct Former {
 #[derive(Clone, Debug, Serialize)]
 pub struct Walk {
     pub phase: Phase,
-    /// Where they were sent. None on the way home.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<Place>,
-    /// Whom they let by first.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits_for: Option<usize>,
-    /// None behind a door.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub position: Option<DVec3>,
     #[serde(skip)]
@@ -129,31 +114,23 @@ pub struct Walk {
     pub(super) elapsed: u64,
     #[serde(skip)]
     pub(super) next: usize,
-    /// The end of the stretch they have taken.
     #[serde(skip)]
     pub(super) until: u64,
     #[serde(skip)]
     pub(super) aside: Option<Aside>,
-    /// When they were sent: of two who meet, the later one steps aside.
     #[serde(skip)]
     pub(super) asked: u64,
-    /// Sent elsewhere on the way: where they go from the end of the stretch.
     #[serde(skip)]
     pub(super) then: Option<Box<Next>>,
-    /// How many ticks someone has stood in their way, or that nobody can get
-    /// out of it.
     #[serde(skip)]
     pub(super) stuck: u16,
-    /// Until they come to a place with room on this way.
     #[serde(skip)]
     pub(super) former: Option<Box<Former>>,
-    /// An edit left them no way to where they were sent. They stop where they
-    /// are, and go on once another edit opens one.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub barred: bool,
 }
 
-state!(plain Place, Phase);
+state!(plain Phase);
 state!(Way { kept: leg, road, room, past, turns; });
 state!(Aside { kept: side, stepped, back; });
 state!(Next { kept: to, goal, way, at, then; });
@@ -209,24 +186,16 @@ pub struct Landing {
     pub refusal: Option<String>,
 }
 
-/// How near someone's middle comes to another's as they pass where that one
-/// stands.
 pub(crate) const PAST: f64 = super::LOADED_WIDTH + super::RESERVE;
 
-/// The ground others stand on or are to stand on, and the ways they have yet
-/// to go. Nobody is to stand on the one or walk over the other: off the roads
-/// nothing else keeps them apart.
 #[derive(Default)]
 pub(crate) struct Claims {
     pub spots: Vec<DVec2>,
     ways: Vec<Ahead>,
-    /// Where crews leave the roads, now or on a later trip.
     crews: Vec<[DVec2; 2]>,
-    /// Who is not to be walked into by somebody who asks for no way.
     pub bodies: Vec<DVec2>,
 }
 
-/// The way someone has yet to go, and the box round it.
 struct Ahead {
     line: Vec<DVec2>,
     bounds: (DVec2, DVec2),
@@ -243,7 +212,6 @@ impl Ahead {
         }
     }
 
-    /// Whether whoever goes this way runs into someone who stands here.
     fn meets(&self, p: DVec2) -> bool {
         let (lo, hi) = self.bounds;
         (p - lo).min_element() > -PAST
@@ -252,23 +220,18 @@ impl Ahead {
     }
 }
 
-/// What one person needs of the ground, see [`Claims`].
 struct Need {
     spots: Vec<DVec2>,
     way: Ahead,
 }
 
 impl Claims {
-    /// Whether someone can stand here for as long as they like, this far from
-    /// anyone else who stands.
     pub fn leave(&self, p: DVec2, room: f64) -> bool {
         apart(&self.spots, p, room)
             && !self.ways.iter().any(|way| way.meets(p))
             && !crossed(&self.crews, p)
     }
 
-    /// Whether someone who goes straight from here to there runs into
-    /// somebody. Away from whom they stand close to they do not.
     pub fn bumps(&self, from: DVec2, to: DVec2) -> bool {
         let nearer = |p: DVec2| {
             let along = (p - from).dot(to - from) / from.distance_squared(to).max(1e-9);
@@ -279,19 +242,15 @@ impl Claims {
             .any(|&p| passes([from, to], p, PAST) && nearer(p))
     }
 
-    /// The same for someone who steps aside to here from their way at `road`.
     pub fn aside(&self, road: DVec3, side: DVec3) -> bool {
         self.leave(side.xz(), SIDESTEP) && steps_to(&self.spots, road.xz(), side.xz())
     }
 }
 
-/// Whether someone on their way at `road` can step aside to here and back
-/// past everybody who stands.
 fn steps_to(spots: &[DVec2], road: DVec2, side: DVec2) -> bool {
     apart(spots, side, SIDESTEP) && !spots.iter().any(|&p| passes([road, side], p, PAST))
 }
 
-/// Whether a crew on one of these ways runs into whoever stands here.
 fn crossed(crews: &[[DVec2; 2]], p: DVec2) -> bool {
     crews.iter().any(|&leg| passes(leg, p, PAST))
 }
@@ -300,8 +259,6 @@ fn apart(spots: &[DVec2], p: DVec2, room: f64) -> bool {
     (spots.iter()).all(|q| (p - q).abs().max_element() >= room)
 }
 
-/// Whether someone who walks from `a` to `b` comes nearer than this to whoever
-/// stands at `p`.
 pub(crate) fn passes([a, b]: [DVec2; 2], p: DVec2, room: f64) -> bool {
     let (from, line) = (a - p, b - a);
     let mut t = (0_f64, 1_f64);
@@ -421,7 +378,6 @@ impl Way {
         part
     }
 
-    /// Where there is room to step aside at this tick.
     fn room_at(&self, tick: u64) -> Option<DVec3> {
         self.room.iter().find(|r| r.0 == tick).map(|r| r.1)
     }
@@ -430,7 +386,6 @@ impl Way {
         self.leg.forecast.distance
     }
 
-    /// Of someone who stands here and came from nowhere.
     fn none(at: DVec3) -> Self {
         Self {
             leg: Leg::compiled(crate::Motion::standing(at, super::SPEED, super::BODY)),
@@ -441,7 +396,6 @@ impl Way {
         }
     }
 
-    /// Straight from here to there, whatever stands between.
     pub(super) fn straight(ends: [DVec3; 2]) -> Self {
         let leg = Leg::compiled(crate::Motion::straight(ends, super::SPEED, super::BODY));
         let far = leg.forecast.distance;
@@ -454,7 +408,6 @@ impl Way {
         }
     }
 
-    /// A crew's, of which nobody has asked yet where there is room by it.
     fn unknown(leg: Arc<Leg>) -> Self {
         Self {
             leg,
@@ -465,7 +418,6 @@ impl Way {
         }
     }
 
-    /// The way of someone who is to go where they are.
     pub(crate) fn here(at: DVec3) -> Self {
         Self {
             turns: Arc::new([(0., at.xz(), true)]),
@@ -474,7 +426,6 @@ impl Way {
     }
 }
 
-/// Whether someone who stands here still can.
 pub(crate) fn holds(kind: Kind, at: &End, ways: &mut impl Ways) -> bool {
     match at {
         End::Beside { road, side } => ways.holds(kind, *road, *side),
@@ -483,8 +434,6 @@ pub(crate) fn holds(kind: Kind, at: &End, ways: &mut impl Ways) -> bool {
     }
 }
 
-/// Why an edit waits for someone whose stretch runs through it, however far
-/// off they are.
 fn on_the_way(who: &str) -> String {
     format!("{who} is still on the old route there")
 }
@@ -496,7 +445,6 @@ impl End {
 }
 
 impl Walk {
-    /// Someone who stands on the ground and was sent nowhere yet.
     pub(super) fn standing(at: DVec3, end: End, asked: u64) -> Self {
         let way = Way::none(at);
         let there = way.leg.forecast.tick;
@@ -508,7 +456,6 @@ impl Walk {
         }
     }
 
-    /// Someone about to set out.
     pub(super) fn new(phase: Phase, [from, goal]: [End; 2], way: Way, asked: u64) -> Self {
         Self {
             phase,
@@ -639,7 +586,6 @@ impl Walk {
         true
     }
 
-    /// Whether they go back to where there is room.
     fn backs(&self) -> bool {
         self.until < self.elapsed
     }
@@ -698,7 +644,6 @@ impl Walk {
         true
     }
 
-    /// Take the next way from here on.
     fn turn_off(&mut self, next: Next) {
         let from = self.stretch_end();
         let way = std::mem::replace(&mut self.way, next.way);
@@ -713,7 +658,6 @@ impl Walk {
         (self.elapsed, self.next) = (0, 1);
     }
 
-    /// Where they go in the end.
     pub(super) fn last_goal(&self) -> &End {
         let mut goal = &self.goal;
         let mut then = &self.then;
@@ -723,7 +667,6 @@ impl Walk {
         goal
     }
 
-    /// Where the next step takes them, and which way they walk there.
     fn next_step(&self) -> Option<(DVec3, DVec3)> {
         if self.phase != Phase::Walks {
             return None;
@@ -750,7 +693,6 @@ impl Walk {
         Some((at, if self.backs() { -facing } else { facing }))
     }
 
-    /// Where the stretch they have taken ends.
     fn stretch_end(&self) -> End {
         if self.until >= self.way.leg.forecast.tick {
             self.goal.clone()
@@ -759,7 +701,6 @@ impl Walk {
         }
     }
 
-    /// Whether they are on the road or have stepped aside from it.
     pub(super) fn on_road(&self) -> bool {
         let (on, off) = self.way.road;
         self.aside.is_some()
@@ -768,7 +709,6 @@ impl Walk {
                 && (on..=off).contains(&self.travelled())
     }
 
-    /// Whether they are on the path between a road and a door.
     pub(super) fn by_door(&self) -> bool {
         let end = match self.travelled() < self.way.road.0 {
             true => &self.from,
@@ -777,8 +717,6 @@ impl Walk {
         self.phase == Phase::Walks && !self.on_road() && matches!(end, End::Door(_))
     }
 
-    /// What they walk from where they are to this tick of their way, onwards
-    /// or back.
     fn stretch(&self, until: u64) -> Stretch<'_> {
         let leg = &*self.way.leg;
         let from = self.travelled();
@@ -900,74 +838,56 @@ impl Agent {
             .chain(stopped.map(|p| p.xz()))
     }
 
-    /// Where they stand off their way to let someone by.
     fn waits_aside(&self) -> Option<DVec2> {
         let walk = (self.walk.as_deref()).filter(|w| w.phase == Phase::Waits)?;
         Some(walk.aside.as_ref()?.side.xz())
     }
 
-    /// Whether they are out alone and not there yet.
     pub(super) fn under_way(&self) -> bool {
         (self.walk.as_ref()).is_some_and(|w| matches!(w.phase, Phase::Waits | Phase::Walks))
     }
 
-    /// Whether they stand before someone and there may still be a way out.
     pub(super) fn hesitates(&self) -> bool {
         (self.walk.as_ref()).is_some_and(|w| w.phase == Phase::Walks && w.stuck != LOST)
     }
 
-    /// Whether their crew has to do without them.
     pub(super) fn away(&self) -> bool {
         self.off || self.walk.is_some()
     }
 
-    /// What a refusal calls them: who they are, or else their seat.
     pub(crate) fn who(&self, seat: usize) -> String {
         (self.person.as_ref()).map_or_else(|| format!("resident {seat}"), ToString::to_string)
     }
 
-    /// Where someone's body is, whatever they are out for.
     pub(crate) fn at(&self) -> Option<DVec3> {
         (self.walk.as_ref()).map_or(self.position, |w| w.position.or(self.position))
     }
 }
 
-/// Someone else on a road, as whoever wants to walk there sees them.
 struct Other<'a> {
     who: usize,
     leg: &'a Leg,
-    /// How far along it they are: less than nothing behind their door.
     at: f64,
-    /// Whether they walk it back to its start.
     back: bool,
-    /// How far what they pull reaches behind them.
     rear: f64,
-    /// The end of the stretch they have, if they walk alone, and whether they
-    /// go first where two meet.
     alone: Option<(f64, bool)>,
 }
 
-/// A stretch someone wants to take: points of it, each with how far it is for
-/// them and where they face there.
 struct Stretch<'a> {
     leg: &'a Leg,
     back: bool,
     points: Vec<(f64, DVec3, DVec3)>,
     bounds: (DVec3, DVec3),
-    /// If they are not on the road yet.
     enters: bool,
 }
 
-/// A straight piece of a leg: how far along it starts, and its ends.
 type Piece = (f64, DVec3, DVec3);
 
-/// Which way a piece goes on the map. A riser goes nowhere.
 fn heading(a: DVec3, b: DVec3) -> DVec3 {
     let line = b - a;
     DVec3::new(line.x, 0., line.z).normalize_or_zero()
 }
 
-/// Whether a point is within this of the box round a piece.
 fn by(p: DVec3, a: DVec3, b: DVec3, reach: DVec3) -> bool {
     p.cmpge(a.min(b) - reach).all() && p.cmple(a.max(b) + reach).all()
 }
@@ -977,13 +897,10 @@ impl Leg {
         (self.forecast.points.windows(2).zip(&self.offsets)).map(|(s, &start)| (start, s[0], s[1]))
     }
 
-    /// How far along this leg a point of a road is, if it is on it.
     fn locate(&self, p: DVec3) -> Option<f64> {
         self.on_line(p, |_| true)
     }
 
-    /// Whether this leg goes through here the way they face: whoever walks
-    /// it is in one file with them.
     fn in_file(&self, p: DVec3, facing: DVec3, back: bool) -> bool {
         let facing = if back { -facing } else { facing };
         self.on_line(p, |f| f.dot(facing) > 0.99).is_some()
@@ -1752,7 +1669,7 @@ impl Traffic {
     }
 
     /// Who stands where someone's next step would take them.
-    fn before(&self, id: usize) -> Option<usize> {
+    pub(super) fn before(&self, id: usize) -> Option<usize> {
         let a = &self.agents[id];
         let at = match a.walk.as_deref().filter(|w| w.position.is_some()) {
             Some(walk) => walk.next_step()?.0,
@@ -2464,31 +2381,8 @@ impl Traffic {
         })
     }
 
-    /// Who stands in someone's way for good, or until the player acts: when
-    /// nobody can move, or when they are shut in by somebody who has arrived.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn held_up_by(&self, id: usize) -> Option<usize> {
-        let stalled = self.status == TrafficStatus::Stalled;
-        (stalled || self.lost(id))
-            .then(|| self.before(id))?
-            .filter(|&who| stalled || self.stays(who))
-    }
-
-    /// Someone off the job whom others hold up like that.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn holds_up(&self) -> Option<usize> {
-        let stalled = self.status == TrafficStatus::Stalled;
-        (0..self.agents.len())
-            .find(|&id| self.lost(id) && (stalled || self.held_up_by(id).is_some()))
-    }
-
-    #[cfg(feature = "viewer")]
-    fn lost(&self, id: usize) -> bool {
-        (self.agents[id].walk.as_ref()).is_some_and(|w| w.stuck == LOST)
-    }
-
     /// Whether they have arrived and only stand there.
-    fn stays(&self, id: usize) -> bool {
+    pub(super) fn stays(&self, id: usize) -> bool {
         (self.agents[id].walk.as_ref()).is_some_and(|w| w.phase == Phase::Stands)
     }
 

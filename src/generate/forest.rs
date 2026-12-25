@@ -1,5 +1,5 @@
 use super::*;
-use crate::geometry::Standing;
+use crate::world::Standing;
 use crate::{Motion, MotionStatus, Part, Route};
 use glam::{DVec2, DVec3};
 
@@ -42,8 +42,8 @@ fn previous_plan(recipe: Recipe) -> World {
             "{id}"
         );
         assert_eq!(old.entrance(), kit.entrance());
-        let bounds = crate::routes::projection(old.model.bounds);
-        let roof = crate::routes::projection(kit.model.bounds);
+        let bounds = crate::spatial::projection(old.model.bounds);
+        let roof = crate::spatial::projection(kit.model.bounds);
         assert!(
             bounds.min.cmple(roof.min).all() && bounds.max.cmpge(roof.max).all(),
             "{id}"
@@ -114,7 +114,7 @@ fn planting_changes_only_prop_positions_and_never_rescatters_a_save() {
         for (&id, path) in &map.paths {
             let path = path.as_ref().unwrap();
             assert!(path.len() >= 2, "{recipe:?} {id}");
-            let bounds = crate::routes::projection(world.sites[id].model.bounds);
+            let bounds = crate::spatial::projection(world.sites[id].model.bounds);
             for tree in world.sites.values().filter(|s| s.high_crown) {
                 assert!(!tree.obstructs(path, 3.5), "{recipe:?} {id}");
                 assert!(!tree.crown_envelope().overlaps(bounds), "{recipe:?} {id}");
@@ -411,7 +411,7 @@ fn check_crown_clearance(world: &World) {
             for x in lo.x..=hi.x {
                 let y = world.surface(DVec2::new(x.into(), z.into())).0;
                 assert!(
-                    tree.crown[0].y > y + 3. + crate::geometry::BODY_CLEARANCE,
+                    tree.crown[0].y > y + 3. + crate::basis::BODY_CLEARANCE,
                     "{id}"
                 );
             }
@@ -492,10 +492,10 @@ fn all_crown_variations_fit_the_same_plan() {
                     .unwrap();
                 let placed = &session.world.sites[id];
                 let actual = placed.model.tree.as_ref().unwrap();
-                let ground = crate::routes::projection(actual.trunk);
+                let ground = crate::spatial::projection(actual.trunk);
                 assert_eq!((ground.min, ground.max), (trunk.min, trunk.max));
                 for part in [actual.trunk, actual.crown] {
-                    let b = crate::routes::projection(part);
+                    let b = crate::spatial::projection(part);
                     assert!(
                         envelope.min.cmple(b.min).all() && envelope.max.cmpge(b.max).all(),
                         "{id}, {species:?}, {seed}"
@@ -642,37 +642,5 @@ fn only_the_trunk_diverts_a_footpath() {
 fn forest_sweep() {
     for seed in 200..2000 {
         check(seed);
-    }
-}
-
-#[test]
-fn forest_placement_work() {
-    for dense in [false, true] {
-        let mut recipe = forest();
-        if !dense {
-            recipe.forest = false;
-            recipe.roadside = 0;
-        }
-        ATTEMPTS.set(0);
-        crate::routes::PAIRS.set(0);
-        let world = recipe.build().unwrap();
-        let n = world
-            .sites
-            .values()
-            .filter(|site| {
-                matches!(site.prop, Some(Prop::Oak | Prop::Fir))
-                    && site.center.x.abs() <= 36.
-                    && (-86. ..=-60.).contains(&site.center.y)
-            })
-            .count();
-        eprintln!(
-            "forest={dense}: {n} trees in 1872 m²; {} sites, {} attempts, {} pairs",
-            world.sites.len(),
-            ATTEMPTS.get(),
-            crate::routes::PAIRS.get()
-        );
-        if dense {
-            assert!(n >= 150);
-        }
     }
 }

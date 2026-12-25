@@ -4,7 +4,8 @@
 #[cfg(test)]
 mod assembly;
 mod curtain;
-pub(crate) mod finish;
+pub(crate) use crate::basis::finish;
+pub(crate) use crate::kit::parts::Placement;
 mod foundation;
 mod gatehouse;
 mod house;
@@ -22,26 +23,31 @@ use crate::{
 };
 pub(crate) use finish::Veil;
 pub(crate) use foundation::Foundation;
-pub(crate) use gatehouse::{PASSAGE_MARGIN, blocked_passage, leaf_sweep};
+#[cfg(test)]
+pub(crate) use gatehouse::drawn::check_drawn;
 use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
+#[cfg(test)]
+pub(crate) use house::bays;
 pub(crate) use house::wall_facing;
-pub(crate) use house::{FLOOR, RoomWall, bays, building_parts, wing_clears, wing_room};
-pub(crate) use probe::{Cast, Standing, contact_order};
+pub(crate) use house::{FLOOR, RoomWall};
+pub(crate) use probe::{Cast, contact_order, point};
 pub use probe::{Doorway, Hit};
 pub(crate) use rubble::Bulk;
-pub(crate) use rubble::drawn_parts;
+#[cfg(test)]
+use rubble::drawn_parts;
 use std::ops::Range;
 
 // sRGB pigments; fourth byte selects the surface pattern in settlement.wgsl.
-pub(crate) type Paint = [u8; 4];
+pub(crate) use crate::basis::Paint;
 const STONE: Paint = [154, 147, 132, finish::STONE];
 pub(crate) const TIMBER: Paint = [91, 56, 42, finish::TIMBER];
+const OAK: Paint = [151, 87, 47, finish::TIMBER];
+const IRON: Paint = [54, 46, 45, finish::PLAIN];
+const ASHLAR: Paint = [155, 140, 123, finish::STONE];
 pub(crate) const LANTERN_CAP: Paint = [236, 171, 48, finish::PLAIN];
 pub(crate) const GLASS: Paint = [75, 105, 117, finish::GLOW];
 pub(crate) const PANE_DEPTH: f32 = 0.04;
 
-// A kit choice pairs a pigment with a named atlas surface. In
-// particular, glass, canvas and metal use the untextured plain layer.
 fn painted(surface: &str, [r, g, b]: [u8; 3]) -> Paint {
     [
         r,
@@ -72,8 +78,6 @@ impl Finish {
     }
 }
 
-// A lantern that belongs to the building's shape is tiled as its roof is.
-// One added in the editor has a separately painted cap.
 fn lantern_tile(kit: &crate::kit::BuildingKit, site: &Site, tile: Paint) -> Paint {
     let own = |c: crate::Construction| kit.building(c.archetype).landmark;
     if site.construction.and_then(own) == Some(Landmark::Lantern) {
@@ -103,8 +107,6 @@ fn pigments(id: &str, site: &Site) -> (Paint, Paint) {
     (walls[seed.unwrap_or_default() % walls.len()].paint(), tile)
 }
 
-/// The paint of a part surface: a kit role, a fixed finish, or one of the
-/// placement's two slots.
 pub(crate) fn surface_paint(
     kit: &crate::kit::BuildingKit,
     surface: crate::kit::parts::Surface,
@@ -128,11 +130,8 @@ fn turned(frame: Frame, v: Vec3) -> Vec3 {
     ground(frame.turn(v.as_dvec3().xz()), v.y)
 }
 
-pub(crate) const BODY_CLEARANCE: f64 = house::FLOOR as f64 + 0.04;
-pub(crate) const MAX_BODY_HEIGHT: f64 = 3.;
+pub(crate) use crate::basis::{BODY_CLEARANCE, MAX_BODY_HEIGHT};
 
-/// Clearance relative to the local terrain. Allow 4 cm above the raised
-/// floor for the rug. Both the probe and the moving body use this height.
 pub(crate) fn body(width: f64, height: f64) -> Result<(DVec3, f64), String> {
     if !(0.1..=2.).contains(&width) || !(0.5..=MAX_BODY_HEIGHT).contains(&height) {
         return Err("body width must be 0.1..2 m and height 0.5..3 m".into());
@@ -155,65 +154,60 @@ pub(crate) struct Section {
     pub range: Range<usize>,
 }
 
-/// Pieces of one section that draw one part of its kit, the unit a break
-/// takes out. Pieces under no name belong to the ground floor and stay.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Span {
     pub name: &'static str,
     pub range: Range<usize>,
 }
 
-/// A rigid set of pieces that turns about a horizontal axle, driven by
-/// the water its lowest point stands in.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Rotor {
     pub hub: Vec3,
-    /// Unit and horizontal. Positive rates turn right-handed about it.
     pub axle: Vec3,
     pub radius: f32,
-    /// Immersion in metres at which the buckets take the full current.
     pub dip: f32,
-    /// Rim speed as a fraction of the current across the wheel.
     pub rim_ratio: f32,
-    /// Pieces that carry the rotor without turning; seated with it.
     pub frame: Range<usize>,
-    /// Hub height as built, before any seat on a race.
     pub rest: f32,
     pub pieces: Range<usize>,
-    /// The channel that brings water under the rotor, if it has one.
     pub race: Option<crate::kit::Race>,
 }
 
-/// One placement of a shared kit part (assets/parts.json). Its pieces
-/// are the part expanded in this frame, so picking, probes, shelter and
-/// support read the same record that the renderer instances.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Placement {
-    pub part: PartId,
-    pub center: Vec3,
-    /// Unit axes. Recipe anchors scale with `half` along each.
-    pub units: [Vec3; 3],
-    pub half: Vec3,
-    /// Paints for the recipe's placed and wall slots.
-    pub slots: [Paint; 2],
-    pub pieces: Range<usize>,
+impl Rotor {
+    pub(crate) fn bottom(&self) -> glam::DVec2 {
+        glam::DVec2::new(self.hub.x.into(), self.hub.z.into())
+    }
+
+    pub(crate) fn rate(&self, water: impl Fn(glam::DVec2) -> Option<crate::Water>) -> f32 {
+        let bottom = self.hub - glam::Vec3::Y * self.radius;
+        let Some(water) = water(self.bottom()) else {
+            return 0.;
+        };
+        let Some(surface) = water.surface_elevation else {
+            return 0.;
+        };
+        let immersion = (surface as f32 - bottom.y).clamp(0., self.dip) / self.dip;
+        // At the bottom the rim moves along UP x axle for a positive rate.
+        let across = glam::Vec3::Y.cross(self.axle);
+        let current = water
+            .current
+            .as_vec2()
+            .dot(glam::Vec2::new(across.x, across.z));
+        self.rim_ratio * current * immersion / self.radius
+    }
 }
 
 pub(crate) fn in_units(units: [Vec3; 3], v: Vec3) -> Vec3 {
     units[0] * v.x + units[1] * v.y + units[2] * v.z
 }
 
-/// A placement's centre, unit axes and half size.
 pub(crate) type PartFrame = (Vec3, [Vec3; 3], Vec3);
 
-/// A spot of a part in the world, and what sets it apart from the like of it
-/// on other parts, in 0..1.
 pub(crate) fn socket(
     (center, units, half): PartFrame,
     c: crate::kit::parts::Corner,
 ) -> (Vec3, f32) {
     let at = center + in_units(units, c.anchor * half + c.offset);
-    // Any even spread over the lamps of a street will do.
     (
         at,
         (at.x * 0.377 + at.z * 0.619 + at.y * 0.23).rem_euclid(1.),
@@ -221,11 +215,6 @@ pub(crate) fn socket(
 }
 
 impl Rotor {
-    /// Ray parameter where a cast from `start` along `step` first meets
-    /// the volume this rotor sweeps as it turns: the union of what each
-    /// piece sweeps, a cylinder about the axle spanning that piece's own
-    /// reach and length. Picking reads this volume, so a click lands on
-    /// the rotor at whatever angle it is shown and nowhere else.
     pub(crate) fn swept(
         &self,
         pieces: &[(Shape, Paint)],
@@ -283,13 +272,11 @@ impl Rotor {
 pub(crate) struct Model {
     pub pieces: Vec<(Shape, Paint)>,
     pub sections: Vec<Section>,
-    /// In order, each within one section and none within another.
     pub spans: Vec<Span>,
     pub bounds: [DVec3; 2],
     pub tree: Option<TreeBounds>,
     pub form: Option<Box<nature::Tree>>,
     pub rotors: Vec<Rotor>,
-    /// Ordered by piece range; each lies within one section.
     pub placements: Vec<Placement>,
     #[cfg(test)]
     shell_end: usize,
@@ -316,8 +303,6 @@ impl Model {
         Self::on_land(id, site, elevation, crown_rise, &|_| elevation)
     }
 
-    /// A site whose rubble lies on the `land` around it, given as the height
-    /// of any place there.
     pub(crate) fn on_land(
         id: &str,
         site: &Site,
@@ -325,7 +310,6 @@ impl Model {
         crown_rise: f32,
         land: &dyn Fn(DVec2) -> f32,
     ) -> Self {
-        // Every kit is assembled upright; the finished building turns.
         if site.turn != 0. {
             let turned = |p| land(site.frame().world(p));
             let upright = site.upright();
@@ -367,7 +351,6 @@ impl Model {
         model
     }
 
-    /// Turn the finished assembly, with every rotor and placement.
     fn turn(&mut self, frame: Frame) {
         let at = |p: Vec3| ground(frame.world(p.as_dvec3().xz()), p.y);
         let along = |v: Vec3| turned(frame, v);
@@ -391,8 +374,6 @@ impl Model {
         self.bounds = Self::extent(self.pieces.iter().map(|&(s, _)| s));
     }
 
-    /// A barrier piece on the ground of its seat, without what is broken of
-    /// it and all that rested on that, which lies there as rubble.
     pub(crate) fn barrier(site: &Site, barrier: &crate::Barrier, seat: &Seat) -> Self {
         let kit = barrier.kit.kit();
         let mut model = Self::whole(site, kit, barrier, seat);
@@ -404,8 +385,6 @@ impl Model {
         model
     }
 
-    /// A prop of a yard on the ground at the middle of its plot, without
-    /// what is broken of it, which lies there.
     fn prop(
         &mut self,
         site: &Site,
@@ -421,7 +400,6 @@ impl Model {
                 m.place(kit, f.part, frame, [f.placed, [0; 4]]);
             }
         });
-        // Each shape of a recipe is one piece.
         self.spans = (prop.runs.iter())
             .map(|(name, range)| Span {
                 name,
@@ -444,7 +422,6 @@ impl Model {
         self.translate(ground(site.center, 0.));
     }
 
-    // The piece as built, about the middle of its plot.
     fn whole(
         site: &Site,
         kit: &'static crate::barrier::Kit,
@@ -473,15 +450,10 @@ impl Model {
         self.shift(0, offset);
     }
 
-    // Move the pieces from `start` on, with any rotor or placement built
-    // from them.
     fn shift(&mut self, start: usize, offset: Vec3) {
         self.offset(start..self.pieces.len(), offset);
     }
 
-    /// Set rotor `index` with its frame so that its hub stands at height
-    /// `hub`, or at the height it was built at for None. Returns whether
-    /// anything moved.
     pub(crate) fn seat(&mut self, index: usize, hub: Option<f32>) -> bool {
         let rotor = &self.rotors[index];
         let (rest, rise) = (rotor.rest, hub.unwrap_or(rotor.rest) - rotor.hub.y);
@@ -496,7 +468,6 @@ impl Model {
         true
     }
 
-    // Move a run of pieces, with any rotor or placement built from them.
     fn offset(&mut self, range: Range<usize>, offset: Vec3) {
         for rotor in &mut self.rotors {
             if range.contains(&rotor.pieces.start) {
@@ -521,7 +492,6 @@ impl Model {
         }
     }
 
-    // Probes and the CPU picker always traverse the full shared shape.
     pub fn parts(&self) -> impl Iterator<Item = (Part, impl Iterator<Item = (Shape, Paint)>)> {
         let sections = self
             .sections
@@ -550,16 +520,12 @@ impl Model {
         })
     }
 
-    /// The same shapes as [`Model::parts`], grouped by what they do to sight.
-    /// Those it thins in come as closed bodies: a block alone, a layer of a
-    /// crown together.
     pub(crate) fn bodies(&self) -> impl Iterator<Item = (Part, Veil, Vec<Shape>)> {
         let crowns = self.form.iter().flat_map(|t| t.crown_layers());
         let crowns = crowns.map(|(shapes, code)| (Part::Foliage, finish::veil(code), shapes));
-        let rest = self.parts().filter(|(part, _)| {
-            // Drawn from the tree's own form above.
-            self.form.is_none() || *part != Part::Foliage
-        });
+        let rest = self
+            .parts()
+            .filter(|(part, _)| self.form.is_none() || *part != Part::Foliage);
         let rest = rest.flat_map(|(part, pieces)| {
             let mut bodies: Vec<(Part, Veil, Vec<Shape>)> = Vec::new();
             for (shape, paint) in pieces {
@@ -574,8 +540,6 @@ impl Model {
         rest.chain(crowns)
     }
 
-    /// The extent of every piece that reaches out of the plan `skin`, in
-    /// its frame, leaving out the sections in `skip`.
     pub(crate) fn outside(
         &self,
         Rect { frame, local: skin }: Rect,
@@ -593,8 +557,6 @@ impl Model {
             })
     }
 
-    // Include roof overhangs, open leaves and attachments outside
-    // the parcel. Use the same double precision as the sweep.
     pub(crate) fn extent(pieces: impl Iterator<Item = Shape>) -> [DVec3; 2] {
         Self::extent_in(Frame::UPRIGHT, pieces)
     }
@@ -633,19 +595,16 @@ impl Model {
         });
     }
 
-    /// A section that draws the kit part `name`.
     fn named(&mut self, part: Part, name: &'static str, emit: impl FnOnce(&mut Self)) {
         self.section(part, |m| m.span(name, emit));
     }
 
-    /// Pieces of a section that draw the kit part `name`.
     fn span(&mut self, name: &'static str, emit: impl FnOnce(&mut Self)) {
         let start = self.pieces.len();
         emit(self);
         self.mark(name, start);
     }
 
-    /// Name the pieces emitted since `start`.
     fn mark(&mut self, name: &'static str, start: usize) {
         if self.pieces.len() > start {
             self.spans.push(Span {
@@ -655,8 +614,6 @@ impl Model {
         }
     }
 
-    /// Expand one shared part into pieces and record the placement.
-    /// Place what the kit names for a spot, if it names anything.
     fn carry(
         &mut self,
         kit: &crate::kit::BuildingKit,
@@ -665,7 +622,14 @@ impl Model {
     ) -> bool {
         if let Some(c) = carried {
             let part = crate::kit::parts::parts().id(&c.part);
-            self.place(kit, part, frame, c.paints.each_ref().map(|p| p.paint()));
+            self.place(
+                kit,
+                part,
+                frame,
+                c.paints.each_ref().map(|p| {
+                    (p.paint(crate::finish_code)).expect("finish checked when the kit loads")
+                }),
+            );
         }
         carried.is_some()
     }
@@ -736,6 +700,12 @@ impl Model {
             },
             paint,
         ));
+    }
+
+    fn brace(&mut self, a: Vec3, b: Vec3, n: Vec3, thickness: f32, paint: Paint) {
+        let half = (b - a) * 0.5;
+        let edge = n * (thickness * 0.5);
+        self.oriented_block(a + half, half, edge, half.normalize().cross(edge), paint);
     }
 
     fn basin(&mut self, site: &Site) {

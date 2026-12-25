@@ -456,9 +456,10 @@ mod tests {
 
     #[test]
     fn identity_covers_scene_road_names() {
-        let (recipe, roads) =
-            crate::regions::scene_source(include_str!("../../../scenes/riverside-cart-road.jsonl"))
-                .unwrap();
+        let (recipe, roads) = crate::regions::bake::scene_source(include_str!(
+            "../../../scenes/riverside-cart-road.jsonl"
+        ))
+        .unwrap();
         let (db, _) = write_package(recipe, &roads, None, true).unwrap();
         let (store, header) = Store::read(db).unwrap();
         let walk = || Bake::walk(&store, &header).unwrap();

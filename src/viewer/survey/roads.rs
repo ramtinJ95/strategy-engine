@@ -1,13 +1,10 @@
-//! Draw on the displayed ground plane, then submit the same region actions
-//! as the headless client. A draft can outlive a camera jump.
 use super::{
     Action, GOLD, INK, MUTED, Rect, Survey, Ui,
     controls::Stage,
     egui,
     map::{Place, Thing},
-    placement::plural,
-    works::NOT_BUILT,
 };
+use crate::viewer::format::plural;
 use crate::viewer::hud::{self, APPLY, BACK, CANCEL, ROTATE, TURN, UNDO};
 use crate::{
     ClosureAction, PersonId, Role,
@@ -17,10 +14,8 @@ use crate::{
     },
 };
 
-/// Road widths by name, in metres. Lane is the least a cart needs.
 const WIDTHS: [(&str, f64); 3] = [("Lane", 1.2), ("Road", 2.), ("High road", 3.)];
 
-/// What the dock's build bar has in hand.
 #[derive(Clone, Copy, PartialEq)]
 enum Dock {
     None,
@@ -36,7 +31,6 @@ impl Survey {
         self.road_under(glam::dvec2(ground.x, ground.z))
     }
 
-    /// The road this point is on.
     pub(super) fn road_under(&self, at: glam::DVec2) -> Option<String> {
         self.live
             .roads
@@ -55,7 +49,6 @@ impl Survey {
         if self.live.roads.gates.contains_key(id) {
             return self.barrier_name(id);
         }
-        // A road with one crossing goes by its name, as on the map.
         let crossings = self.crossings();
         let crossing = |id: &str| {
             let on = |p: &&Place| matches!(&p.thing, Thing::Road(road) if road == id);
@@ -76,8 +69,6 @@ impl Survey {
         }
     }
 
-    /// The widths to choose from: for the road being drawn, or a preview on
-    /// a standing one.
     pub(super) fn width_choices(&mut self, ui: &mut Ui, id: Option<&str>) {
         let roads = &self.live.roads;
         let aimed = roads.width_preview.as_ref().map(|p| p.width);
@@ -162,7 +153,6 @@ impl Survey {
         }
         let closed = self.live.roads.closed_road.as_deref();
         let reopen = closed == Some(id);
-        // The ground of a closed road can still be walked on, water cannot.
         let crosses = (self.live.roads.lines.get(id)).is_some_and(|l| crossing_label(l).is_some());
         let label = match (reopen, crosses) {
             (true, _) => "Reopen road",
@@ -268,8 +258,6 @@ impl Survey {
                 ui.close_kind(egui::UiKind::Menu);
             }
         };
-        // At most seven choices: a use with several buildings opens a menu, one
-        // with a single building is its own button.
         let mut groups: Vec<&str> = Vec::new();
         for role in Role::all() {
             let group = role.entry().group.as_str();
@@ -327,7 +315,6 @@ impl Survey {
         }
     }
 
-    /// What carries the road being drawn where it meets water.
     pub(super) fn crossing_choices(&mut self, ui: &mut Ui) {
         if self.live.roads.draft.is_none() || self.live.cache.land.is_none() {
             return;
@@ -349,9 +336,6 @@ impl Survey {
         });
     }
 
-    /// Take back the last point of the road or wall being drawn, or a wall
-    /// click still being checked. False when there is none: only undo may
-    /// go on to the layout.
     pub(super) fn point_back(&mut self) -> bool {
         let roads = &mut self.live.roads;
         let back = match (&mut roads.draft, &mut roads.tool) {
@@ -368,20 +352,17 @@ impl Survey {
         back
     }
 
-    /// Undo edits the stroke until it is finished. In the scene, it always
-    /// means the most recent accepted layout change.
     pub(super) fn undo_action(&mut self) {
         if self.point_back() {
             return;
         }
-        self.refitting = false;
+        self.set_refitting(false);
         self.live.roads.tool = None;
         self.live.error = self.live.after_preview(Action::UndoLayout {}).err();
     }
 
     pub(super) fn outcome_toast(&mut self, ui: &Ui, rect: Rect) {
         let roads = &self.live.roads;
-        // An order is called off, not undone.
         let mut offer_undo = roads.undo_depth > 0 && roads.last_order.is_none();
         let note = if let Some(error) = &self.live.error {
             offer_undo = false;
@@ -465,20 +446,29 @@ impl Survey {
                 "Building vacated · Plot kept".into()
             }
         } else {
+            self.toast = None;
             return self.delivery_notice(ui, rect);
         };
-        // One actionable notice, always for the top of the undo stack. Use
-        // display time, not simulation ticks: Pause must not pin it forever.
-        let now = ui.input(|i| i.time);
-        let start = *self.live.roads.toast_start.get_or_insert(now);
-        let left = 6. - (now - start);
-        if left <= 0. {
-            return self.delivery_notice(ui, rect);
+        let depth = self.live.roads.undo_depth;
+        if self
+            .toast
+            .as_ref()
+            .is_none_or(|t| t.note != note || t.depth != depth)
+        {
+            self.toast = Some(super::Toast {
+                note: note.clone(),
+                depth,
+                start: None,
+            });
         }
+        let toast = self.toast.as_mut().unwrap();
+        let Some(fade) = super::hud::Fade::of(ui, &mut toast.start, 6.) else {
+            return self.delivery_notice(ui, rect);
+        };
         let mut undo = false;
         let pressing = self.pressing();
         self.notice_panel(ui, "layout outcome", rect, pressing, |s, ui| {
-            ui.set_opacity((left * 3.).min(1.) as f32);
+            ui.set_opacity(fade.opacity());
             ui.horizontal(|ui| {
                 ui.set_max_width(if offer_undo { 254. } else { 360. });
                 ui.add(
@@ -504,167 +494,9 @@ impl Survey {
         if undo {
             self.undo_action();
         }
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f64((left - 0.35).max(0.)));
+        fade.repaint(ui);
     }
 
-    pub(in crate::viewer) fn blocker(&self, reason: &str) -> String {
-        if let Some(why) = reason.strip_prefix("cannot undo: ") {
-            return format!("Not undone · {}", self.blocker(why));
-        }
-        if reason.contains(crate::traffic::group::CANNOT) {
-            return self.group_blocker(reason);
-        }
-        let edit = (reason.strip_prefix("cannot edit ")).and_then(|rest| rest.split_once(": "));
-        let new = |id| {
-            self.live.cache.loaded_site(id).is_none() && !self.live.roads.lines.contains_key(id)
-        };
-        if let Some((_, why)) = edit.filter(|e| new(e.0)) {
-            return format!("{NOT_BUILT} · {}", self.blocker(why));
-        }
-        let reason = self.with_names(reason);
-        let reason = reason.as_str();
-        let named = (reason.strip_prefix("road ")).and_then(|r| r.split_once(": "));
-        let reason = named.map_or(reason, |(_, why)| why);
-        let name = |id: &str| match id {
-            // Walls, gates and people have their names by now.
-            _ if id.contains(' ') => id.into(),
-            // Or lie where nothing is loaded.
-            _ if crate::wall::line_of(id).1.is_some() => self.barrier_name(id),
-            _ if self.live.roads.lines.contains_key(id) => self.road_name(id),
-            _ => self.site_name(id),
-        };
-        if let Some(words) = super::barriers::refusal(reason, &name, &|id| self.goods_come(id)) {
-            return words;
-        }
-        if let Some(id) = reason.strip_prefix("road would cross site ") {
-            return format!("Road overlaps the {}", self.site_name(id));
-        }
-        if let Some(id) = reason
-            .strip_prefix("new approach would disconnect ")
-            .and_then(|s| s.strip_suffix(" from its road"))
-        {
-            return format!("Would cut off the {}", self.site_name(id));
-        }
-        if let Some((what, id)) = reason.split_once(crate::regions::SHUT_BY) {
-            return format!("{what}{} is in the way", name(id));
-        }
-        if let Some(id) = reason.strip_prefix("sites require 1.5 m of clearance from ") {
-            return format!("Too close to {} · 1.5\u{a0}m gap", self.site_name(id));
-        }
-        if let Some(id) = reason.strip_prefix("building would block the approach to ") {
-            return format!("Blocks the path to the {}", self.site_name(id));
-        }
-        for (prefix, words) in [
-            ("building would cover the end of road ", "Covers the end of"),
-            (
-                "building would cover a junction of road ",
-                "Covers a junction of",
-            ),
-            ("no way round the building for road ", "No room to bend"),
-        ] {
-            if let Some(id) = reason.strip_prefix(prefix) {
-                return format!("{words} {}", self.road_name(id));
-            }
-        }
-        if let Some((from, to)) = reason
-            .strip_prefix("no road connection from ")
-            .or_else(|| reason.strip_prefix("no open way from "))
-            .and_then(|route| route.split_once(" to "))
-        {
-            return format!(
-                "No way from the {} to the {}",
-                self.site_name(from),
-                self.site_name(to)
-            );
-        }
-        match reason {
-            _ if reason.starts_with("gate ") && reason.ends_with("up to 2 m wide") => {
-                "Too wide for the gate · 2\u{a0}m at most"
-            }
-            _ if reason.ends_with("out of its gate") => "The road must stay in its gate",
-            _ if reason.ends_with("is still part of the current trial") => {
-                "Still assigned to a delivery"
-            }
-            _ if named.is_some() && reason.contains("too steep") => "Too steep for a road",
-            _ if reason.contains("would not meet the bank before the road turns") => {
-                "Bridge needs a longer run · Click farther from the water"
-            }
-            _ if reason.contains("deck would stand in the deck of road") => {
-                "A bridge stands here · Join its road past either end"
-            }
-            _ if reason.contains("deck would span") || reason.contains("wider than its kit's") => {
-                "Too wide to bridge here"
-            }
-            _ if reason.contains("too much of the river with its piers") => {
-                "Piers would block the river · Try timber"
-            }
-            _ if reason.contains("too narrow a stream for an arch") => {
-                "Too narrow for an arch · Try timber"
-            }
-            _ if reason.contains("seat would rest on") => "Bank too steep for a bridge",
-            _ if reason.contains("has no water to cross") => "Too close to the water",
-            _ if reason.contains("walking footprint meets a deck") => {
-                "Meets the bridge off its ends"
-            }
-            _ if reason.contains("cart road exceeds 10% grade") => "Too steep for carts",
-            "door steps overlap the road" => "Steps on the road · Move back",
-            _ if reason.contains("the race of site") => "Too close to the millrace",
-            "site too steep for a level foundation" => "Too steep · Find gentler ground",
-            "door needs too many steps" => {
-                return format!("Too steep at the door · Try {} to turn it", ROTATE.name());
-            }
-            "path would cross water" | "walking footprint crosses water; no bridge or ford" => {
-                "Path crosses water · Move inland"
-            }
-            "path to the road is too steep"
-            | "native road too steep for full-width foot clearance" => {
-                return format!("Path too steep · Try {} to turn the door", ROTATE.name());
-            }
-            _ if reason.starts_with("tree would intersect")
-                || reason.ends_with("would intersect a tree") =>
-            {
-                "Too close to a tree"
-            }
-            "road would enter an ungraded relief band" => "Too steep for a road",
-            "road would intersect a site or its setback" => "Road too close to a building or tree",
-            "road would cross water" => "Road crosses water",
-            "a road can cross a wall only straight through a gate" => {
-                "Go straight through the gate"
-            }
-            "road segments must be at least 0.01 m long" => "Move farther from the last point",
-            "a streamed road needs 2..32 points" => {
-                return format!("Road full · Finish with {}", APPLY.name());
-            }
-            "at most 16 streamed roads" => "No more roads fit in the valley",
-            "at most 16 streamed buildings" => "Town full · Vacate a building first",
-            _ if reason.starts_with("at most 16 streamed buildings,") => {
-                "Town full with what is ordered · Call a building off or vacate one first"
-            }
-            "site footprint would enter the river" => "In the water · Move inland",
-            "building would stand on a retaining wall" => "On the terrace wall · Move clear",
-            "the path to the road would cross a retaining wall" => {
-                return format!("Door path meets a wall · Try {}", ROTATE.name());
-            }
-            "no road approach for this building" => {
-                return format!(
-                    "No path to the road · Try {} to turn the door",
-                    ROTATE.name()
-                );
-            }
-            "building needs a nearby road" => "Too far from a road",
-            "point outside baked terrain" => "Outside the valley",
-            _ if reason.starts_with("site would overlap a road") => "Too close to the road",
-            _ if reason.starts_with("loaded approach") => "Not enough space for a delivery",
-            _ => return self.with_sites(reason),
-        }
-        .to_owned()
-    }
-
-    /// Returns what the player is working on, on screen: the building being
-    /// placed or moved, or the selected one.
-    /// Returns what the player is working on and the caption for what is
-    /// under the pointer, which goes over everything in the scene.
     pub(super) fn road_overlay(
         &self,
         p: &egui::Painter,
@@ -677,9 +509,9 @@ impl Survey {
         let mut anchor = None;
         let mut subject = Rect::NOTHING;
         let send = (self.sending().map(|id| self.carrier_name(id)))
-            .or_else(|| (self.group.sending).then(|| self.chosen_called()))
+            .or_else(|| (self.sending_group()).then(|| self.chosen_called()))
             .map(|who| {
-                if self.striking {
+                if self.striking() {
                     format!("Click what {who} is to strike")
                 } else {
                     format!("Click to send {who} here")
@@ -702,10 +534,7 @@ impl Survey {
             } else if self.barrier_tool() {
                 return (self.barrier_overlay(p, rect, card, camera), None);
             } else if roads.draft.is_none() && roads.tool.is_none() {
-                if let Some(id) = self
-                    .selected
-                    .as_ref()
-                    .filter(|id| Some(*id) != self.hovered.as_ref())
+                if let Some(id) = (self.selected_site()).filter(|id| Some(*id) != self.hovered())
                     && let Some(model) = self.live.cache.visible_model(id)
                 {
                     subject = super::preview::outline(
@@ -725,7 +554,7 @@ impl Survey {
                         }
                     }
                 }
-                if let Some(id) = &self.hovered
+                if let Some(id) = self.hovered()
                     && let Some(model) = self.live.cache.visible_model(id)
                 {
                     let bounds = super::preview::outline(
@@ -734,9 +563,9 @@ impl Survey {
                         camera,
                         model,
                         self.cutaway.as_ref() == Some(id),
-                        self.selected.as_ref() == Some(id),
+                        self.selected_site() == Some(id),
                     );
-                    if self.selected.as_ref() == Some(id) {
+                    if self.selected_site() == Some(id) {
                         subject = bounds;
                     }
                     let name = self.site_name(id);
@@ -756,11 +585,10 @@ impl Survey {
                     };
                     let board = delivery.and_then(|t| t.supply.as_ref());
                     let doing = delivery.and_then(|t| {
-                        let job = super::super::playback::station_at(id, t)?;
+                        let job = crate::viewer::format::station_at(id, t)?;
                         let who = |id: &PersonId| self.person_name(id);
-                        let mut says = super::super::playback::activity(job, board?, t, who);
-                        says[..1].make_ascii_uppercase();
-                        Some(says)
+                        let says = crate::viewer::format::activity(job, board?, t, who);
+                        Some(crate::viewer::format::capital(&says))
                     });
                     let short = (self.short_of(id)).map(|good| format!("Needs {good}"));
                     let short = short.filter(|says| doing.as_ref() != Some(says));
@@ -777,14 +605,8 @@ impl Survey {
                     hint = Some((bounds, text, egui::Color32::WHITE));
                 }
             }
-            let pixel = |v: glam::DVec3| {
-                let v = camera.project(v.as_vec3());
-                rect.min
-                    + egui::vec2(
-                        v.x * rect.width() / camera.size[0] as f32,
-                        v.y * rect.height() / camera.size[1] as f32,
-                    )
-            };
+            let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
+            let pixel = |v: glam::DVec3| projector.at_d(v);
             let at =
                 |(p, y): (glam::DVec2, Option<f64>)| y.map(|y| pixel(glam::dvec3(p.x, y, p.y)));
             // Anything drawn on a road sits on the ground its ribbon is
@@ -824,7 +646,7 @@ impl Survey {
                     };
                     hint = Some((at, text, egui::Color32::WHITE));
                 }
-                if let Some(id) = self.hovered_carrier
+                if let super::Hover::Carrier(id) = self.hover
                     && let Some(pos) = p.ctx().pointer_hover_pos()
                 {
                     let at = Rect::from_center_size(pos, egui::Vec2::ZERO);
@@ -833,7 +655,6 @@ impl Survey {
                     hint = Some((at, text, egui::Color32::WHITE));
                 }
             }
-            // A road as wide as it is paved, seen from this camera.
             let paved = |width: f64| width as f32 * rect.width() / camera.span;
             if let Some(aim) = &roads.width_preview
                 && let Some(line) = roads.lines.get(&aim.id)
@@ -863,7 +684,6 @@ impl Survey {
                         APPLY.name()
                     )
                 };
-                // Beside the shown part of the road, never off screen.
                 let shown = profile.iter().filter_map(|&v| at(v));
                 let near = shown.filter(|p| rect.contains(*p)).min_by(|a, b| {
                     let d = |p: &egui::Pos2| p.distance_sq(rect.center());
@@ -880,7 +700,6 @@ impl Survey {
                 let raised = |p: &glam::DVec3| (glam::dvec2(p.x, p.z), Some(p.y + 0.1));
                 way.iter().map(raised).collect()
             };
-            // The rest of the way of whoever is picked.
             if roads.send_preview.is_none()
                 && let Some(id) = self.carrier()
                 && let Some(t) = self.live.cache.delivery()
@@ -901,7 +720,6 @@ impl Survey {
                     (_, false) => GOLD,
                     _ => super::preview::CLEAR,
                 };
-                // The way as it lies on the ground, then where it ends.
                 let line = profile(&aim.way.points);
                 if !refused {
                     stroke(&line, egui::Stroke::new(7., INK));
@@ -923,12 +741,10 @@ impl Survey {
                         p.circle_stroke(center, 9., egui::Stroke::new(3., color));
                     }
                     let bounds = Rect::from_center_size(center, egui::Vec2::splat(24.));
-                    // In place of the card of what is under the pointer.
                     hint = Some((bounds, self.send_text(aim), color));
                 }
             }
             if let Some(aim) = self.group_overlay(p, camera, &pixel, &stroke) {
-                // The card keeps off the places the click is about.
                 if aim.0.intersects(rect) {
                     subject = aim.0;
                 }
@@ -966,13 +782,14 @@ impl Survey {
                 for edge in roads.lines[id].windows(2) {
                     let profile = on_ground(edge);
                     stroke(&profile, egui::Stroke::new(2., INK));
-                    // Space the markers by the edge's length on screen.
                     let [a, b] = [edge[0], edge[1]].map(|p| pixel(glam::dvec3(p.x, 0., p.y)));
                     let count = (a.distance(b) / 110.).ceil().max(1.) as usize;
                     for i in 0..count {
-                        let Some(center) =
-                            along(&profile, (i as f64 + 0.5) / count as f64).and_then(at)
-                        else {
+                        let Some(center) = crate::viewer::geometry::along(
+                            &profile,
+                            (i as f64 + 0.5) / count as f64,
+                        )
+                        .and_then(at) else {
                             continue;
                         };
                         if !rect.contains(center) {
@@ -1009,7 +826,6 @@ impl Survey {
                         stroke(&profile, egui::Stroke::new(3., color));
                         profile.first().copied().and_then(at)
                     });
-                    // The crossing's own top, over the bed it clears.
                     for deck in aim.crossing.iter().flat_map(|c| &c.decks) {
                         let line: Vec<_> = deck.iter().map(|&v| pixel(v)).collect();
                         p.add(egui::Shape::line(line.clone(), egui::Stroke::new(9., INK)));
@@ -1022,8 +838,6 @@ impl Survey {
                             p.circle_filled(center, 7., INK);
                             p.circle_stroke(center, 5., egui::Stroke::new(2., color));
                         }
-                        // Keep the hint off the last stretch, even for
-                        // a short stroke whose start is near the cursor.
                         let mut bounds = Rect::from_center_size(center, egui::Vec2::ZERO);
                         if let Some(origin) = origin {
                             let delta = origin - center;
@@ -1042,7 +856,6 @@ impl Survey {
                         let text = match &aim.crossing {
                             Some(c) => {
                                 let kit = crate::DeckPlan::label(&c.kit);
-                                // The cart road's width, not the chosen one.
                                 let width = crate::routes::CART_WIDTH;
                                 let length = length(&c.decks);
                                 format!("{kit} · {length:.0}\u{a0}m · {width}\u{a0}m wide\n{text}")
@@ -1138,7 +951,7 @@ impl Survey {
                     )
                 }
             }
-        } else if let Some(error) = self.valley.as_ref().and_then(|v| v.error.as_ref()) {
+        } else if let Some(error) = &self.valley_error {
             error.clone()
         } else {
             return (subject, hint);
@@ -1178,24 +991,6 @@ impl Survey {
     }
 }
 
-// The point a fraction `t` of the way along a profile, by ground distance.
-// It has a height only where both ends of its piece have one.
-fn along(profile: &[(glam::DVec2, Option<f64>)], t: f64) -> Option<(glam::DVec2, Option<f64>)> {
-    let total: f64 = profile.windows(2).map(|w| w[0].0.distance(w[1].0)).sum();
-    let mut left = total * t;
-    for w in profile.windows(2) {
-        let ((a, ya), (b, yb)) = (w[0], w[1]);
-        let step = a.distance(b);
-        if left <= step && step > 0. {
-            let f = left / step;
-            return Some((a.lerp(b, f), ya.zip(yb).map(|(ya, yb)| ya + (yb - ya) * f)));
-        }
-        left -= step;
-    }
-    profile.last().copied()
-}
-
-/// The kit that carries a road, as the player reads it.
 fn crossing_label(road: &crate::Road) -> Option<&str> {
     match road {
         crate::Road::Native {
@@ -1205,13 +1000,11 @@ fn crossing_label(road: &crate::Road) -> Option<&str> {
     }
 }
 
-/// The longest deck of a crossing.
 fn length(decks: &[Vec<glam::DVec3>]) -> f64 {
     let ends = decks.iter().filter_map(|d| Some((d.first()?, d.last()?)));
     ends.map(|(a, b)| a.distance(*b)).fold(0., f64::max)
 }
 
-/// A wheel's reason to stand still, appended to a site edit's line.
 fn still(dry: &Option<String>) -> &'static str {
     if dry.is_some() {
         "\nWheel idle · No water here"

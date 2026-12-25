@@ -10,6 +10,7 @@ use super::{
     supply::Supply,
     walk::{Outcome, Phase, Place, Ways},
 };
+pub use crate::people::{Bound, Known};
 use crate::{people::PersonId, state::state};
 use glam::{DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
@@ -19,25 +20,6 @@ use serde::{Deserialize, Serialize};
 const BESIDE: f64 = 4.;
 /// How long after a search that found no way with it the next one is made.
 const RETRY: u64 = 60;
-
-/// Where a load came from, and where it was to go.
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Bound {
-    pub from: String,
-    pub to: String,
-}
-
-/// What there is to know of a load wherever it lies, in any delivery.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Known {
-    /// Whom it fell from first, which is its name.
-    pub load: PersonId,
-    pub bound: Option<Bound>,
-    /// Where somebody set it down. None if it lies beside this body.
-    pub at: Option<DVec3>,
-}
 
 /// A load on its way that ended where its carrier fell.
 #[cfg_attr(test, derive(PartialEq))]
@@ -87,13 +69,13 @@ pub enum Now {
     },
 }
 
-state!(plain Now, Bound);
+state!(plain Now);
 state!(Loss {
     kept: tick, ticket, good, at, by, bound = None, now = Now::Lies, look = 0, frees = false;
 });
 
 impl Now {
-    fn taker(&self) -> Option<&PersonId> {
+    pub(super) fn taker(&self) -> Option<&PersonId> {
         match self {
             Self::Awaits { taker } | Self::Carried { taker, .. } => Some(taker),
             Self::Lies | Self::Brought { .. } => None,
@@ -102,29 +84,17 @@ impl Now {
 }
 
 impl Loss {
-    /// Whether it is in no stock yet.
     pub(super) fn out(&self) -> bool {
         !matches!(self.now, Now::Brought { .. })
     }
 
-    /// Whether somebody has it in hand.
     pub(super) fn carried(&self) -> bool {
         matches!(self.now, Now::Carried { .. })
     }
 
-    /// The order somebody brings it for.
     pub(super) fn counts_for(&self) -> Option<usize> {
         match self.now {
             Now::Carried { request, .. } => request,
-            _ => None,
-        }
-    }
-
-    /// Where whoever has it in hand brings it.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn goes_to(&self) -> Option<&str> {
-        match &self.now {
-            Now::Carried { to, .. } => Some(to),
             _ => None,
         }
     }
@@ -280,31 +250,6 @@ impl Traffic {
         self.hands_full(seat).or(lies)
     }
 
-    /// Who comes for the load beside somebody who fell.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn awaited_by(&self, seat: usize) -> Option<&PersonId> {
-        let load = self.agents[seat].lies_with()?;
-        let its = |l: &&Loss| l.out() && l.by.as_ref() == Some(load);
-        self.losses().iter().find(its)?.now.taker()
-    }
-
-    /// The nearest load that somebody could be told to take up: its name, the
-    /// good, and how far off it lies.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn nearest_load(&self, seat: usize) -> Option<(PersonId, String, f64)> {
-        let a = &self.agents[seat];
-        if !a.kind.carries() || self.hauls(seat).is_some() {
-            return None;
-        }
-        // Indoors it is as far as from the door.
-        let from = (self.body(seat)).or_else(|| Some(a.walk.as_deref()?.door()));
-        let from = from.unwrap_or_default();
-        (self.losses().iter())
-            .filter(|l| l.now == Now::Lies)
-            .filter_map(|l| Some((l.by.clone()?, l.good.clone(), l.at.distance(from))))
-            .min_by(|a, b| a.2.total_cmp(&b.2))
-    }
-
     /// Whether somebody is on the way there with such a load.
     pub(super) fn hauled_to(&self, site: &str) -> bool {
         let there = |l: &Loss| matches!(&l.now, Now::Carried { to, .. } if to == site);
@@ -439,36 +384,48 @@ impl Traffic {
         };
         let taker = taker.expect("whoever takes it is somebody");
         loss.now = Now::Carried { taker, to, request };
-        let load = loss.by.clone();
         board.find(request);
-        let mut agents = self.agents.iter_mut();
-        let beside = agents.find(|a| a.lies_with().is_some() && a.lies_with() == load.as_ref());
-        if let Some(fallen) = beside.and_then(|a| a.fallen.as_deref_mut()) {
-            (fallen.load, fallen.known) = (None, None);
-        }
+        self.sync_fallen_load(row, None);
     }
 
-    /// Somebody leaves a load where they stand, and goes nowhere any more.
-    /// Whoever it fell from first has it on record, as nobody lies there.
+    /// Keep the persisted `Fallen` mirror aligned with `Supply::lost`.
+    /// When `beside` is `Some(seat)`, the load lies directly beside that fallen body;
+    /// otherwise a standing carrier set it down at `loss.at` (tracked on the origin body).
+    fn sync_fallen_load(&mut self, row: usize, beside: Option<usize>) {
+        let loss = &self.supply.as_ref().expect("a load is on record").lost[row];
+        let (good, by, at, carried) = (loss.good.clone(), loss.by.clone(), loss.at, loss.carried());
+        let known = loss.known(beside.is_none().then_some(at));
+        if carried {
+            if let Some(load) = by.as_ref()
+                && let Some(fallen) = self
+                    .agents
+                    .iter_mut()
+                    .find(|a| a.lies_with() == Some(load))
+                    .and_then(|a| a.fallen.as_deref_mut())
+            {
+                (fallen.load, fallen.known) = (None, None);
+            }
+            return;
+        }
+        let target = match beside {
+            Some(seat) => self.agents[seat].fallen.as_deref_mut(),
+            None => self
+                .agents
+                .iter_mut()
+                .find(|a| a.person == by)
+                .and_then(|a| a.fallen.as_deref_mut()),
+        };
+        let fallen = target.expect("fallen body on record for dropped load");
+        (fallen.load, fallen.known) = (Some(good), known);
+    }
+
     fn set_down(&mut self, seat: usize, row: usize) {
         let a = &mut self.agents[seat];
         let at = a.at().expect("they stand there");
         let walk = a.walk.as_mut().expect("they stand there");
         (walk.to, walk.barred) = (None, false);
-        let loss = &mut self.supply.as_mut().expect("a load is on record").lost[row];
-        loss.at = at;
-        let first = self.agents.iter_mut().find(|a| a.person == loss.by);
-        let fallen = first.and_then(|a| a.fallen.as_deref_mut());
-        let fallen = fallen.expect("nobody leaves whose load is about");
-        (fallen.load, fallen.known) = (Some(loss.good.clone()), loss.known(Some(at)));
-    }
-
-    /// The load somebody set down where they stand still.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn has_set_down(&self, seat: usize) -> Option<&Loss> {
-        let at = self.agents[seat].at()?;
-        let lies = |l: &&Loss| l.now == Now::Lies && l.at == at;
-        self.losses().iter().find(lies)
+        self.supply.as_mut().expect("a load is on record").lost[row].at = at;
+        self.sync_fallen_load(row, None);
     }
 
     /// After a tick: loads that are where they were to go, and whoever has
@@ -520,21 +477,48 @@ impl Traffic {
         }
     }
 
-    /// Whoever falls lets go of what they have in hand. It lies there under
-    /// the name it had.
-    pub(super) fn let_fall(&mut self, seat: usize, at: DVec3) -> Option<(String, Option<Known>)> {
-        let who = self.agents[seat].person.clone()?;
-        let board = self.supply.as_mut()?;
-        let row = (board.lost.iter()).position(|l| l.now.taker() == Some(&who))?;
+    pub(super) fn let_fall(&mut self, seat: usize, at: DVec3) {
+        let Some(who) = self.agents[seat].person.clone() else {
+            return;
+        };
+        let Some(board) = self.supply.as_mut() else {
+            return;
+        };
+        let Some(row) = board.lost.iter().position(|l| l.now.taker() == Some(&who)) else {
+            return;
+        };
         let loss = &mut board.lost[row];
-        let was = std::mem::take(&mut loss.now);
-        let Now::Carried { request, .. } = was else {
-            return None;
+        let Now::Carried { request, .. } = std::mem::take(&mut loss.now) else {
+            return;
         };
         loss.at = at;
-        let load = (loss.good.clone(), loss.known(None));
         board.lose(request);
-        Some(load)
+        self.sync_fallen_load(row, Some(seat));
+    }
+
+    pub(super) fn drop_crew_load(
+        &mut self,
+        seat: usize,
+        ticket: Ticket,
+        good: String,
+        at: DVec3,
+        bound: Bound,
+    ) {
+        let by = self.agents[seat].person.clone();
+        let board = self.supply.as_mut().expect("supply trial");
+        let row = board.lost.len();
+        board.lost.push(Loss {
+            tick: self.tick,
+            ticket: Some(ticket),
+            good,
+            at,
+            by,
+            bound: Some(bound),
+            now: Now::Lies,
+            look: 0,
+            frees: false,
+        });
+        self.sync_fallen_load(row, Some(seat));
     }
 
     /// The load beside somebody who fell in an earlier delivery can be taken
@@ -571,7 +555,7 @@ impl Fallen {
 impl Agent {
     /// The name of the load on record with them, which lies beside them or
     /// where somebody set it down.
-    fn lies_with(&self) -> Option<&PersonId> {
+    pub(super) fn lies_with(&self) -> Option<&PersonId> {
         let Fallen { load, known, .. } = self.fallen.as_deref()?;
         load.as_ref()?;
         // One from before loads had names is their own.

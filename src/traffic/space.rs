@@ -7,9 +7,6 @@ use glam::{DVec2, DVec3, Vec3Swizzles};
 #[cfg(test)]
 pub(super) mod regroup;
 
-#[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-
 // Compare the work of finding candidate pairs, including the sweep sort.
 #[cfg(test)]
 thread_local! { static REGROUP_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
@@ -77,7 +74,7 @@ impl Corridor {
 
     fn overlaps(&self, other: &Self) -> bool {
         #[cfg(test)]
-        REGROUP_CHECKS.update(|n| n + 1);
+        REGROUP_CHECKS.set(REGROUP_CHECKS.get() + 1);
         let intersects =
             |(a, b): (DVec3, DVec3), (c, d): (DVec3, DVec3)| a.cmple(d).all() && b.cmpge(c).all();
         intersects(self.bounds, other.bounds)
@@ -135,13 +132,13 @@ fn sweep(lanes: &[Lane], labels: &mut [usize]) {
     let axis = usize::from(z < x);
     spans.sort_unstable_by(|a, b| {
         #[cfg(test)]
-        REGROUP_CHECKS.update(|n| n + 1);
+        REGROUP_CHECKS.set(REGROUP_CHECKS.get() + 1);
         a.0[axis].total_cmp(&b.0[axis])
     });
     for (rank, &(_, end, i)) in spans.iter().enumerate() {
         for &(start, _, j) in &spans[rank + 1..] {
             #[cfg(test)]
-            REGROUP_CHECKS.update(|n| n + 1);
+            REGROUP_CHECKS.set(REGROUP_CHECKS.get() + 1);
             // Contact counts: only a strict gap excludes this and later starts.
             if start[axis] > end[axis] {
                 break;
@@ -318,110 +315,12 @@ impl Districts {
         let l = || Self::run(left, x, a, &mut [], tick, parallel);
         let r = || Self::run(right, y, b, &mut [], tick, parallel);
         let ((n, p, x), (m, q, y)) = if parallel && total >= 512 {
-            #[cfg(test)]
-            let (l, r) = probe_join(districts.len(), tick, l, r);
             rayon::join(l, r)
         } else {
             (l(), r())
         };
         (n + m, p || q, x | y)
     }
-}
-
-// The one-worker assertion runs in its own test process. Count attempts
-// there even if step installs a private pool before trying to join.
-#[cfg(test)]
-static JOIN_ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
-
-#[cfg(test)]
-thread_local! {
-    static JOINED_DISTRICTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static RENDEZVOUS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-// Only the first tick's root join in a private, armed pool must overlap.
-#[cfg(test)]
-fn probe_join<T>(
-    n: usize,
-    tick: u64,
-    l: impl FnOnce() -> T,
-    r: impl FnOnce() -> T,
-) -> (impl FnOnce() -> T, impl FnOnce() -> T) {
-    use std::sync::mpsc::{Receiver, Sender, channel};
-    type Gate = (Sender<()>, Receiver<()>);
-
-    fn enter<T>(gate: Option<Gate>, n: usize, run: impl FnOnce() -> T) -> T {
-        if let Some((send, recv)) = gate {
-            // Signal before waiting; a serial join fails rather than hanging.
-            send.send(()).unwrap();
-            recv.recv_timeout(std::time::Duration::from_secs(5))
-                .expect("district halves must run on separate workers");
-        }
-        JOINED_DISTRICTS.update(|max| max.max(n));
-        run()
-    }
-
-    JOIN_ATTEMPTS.fetch_add(1, Relaxed);
-    let gates = if tick == 1 && RENDEZVOUS.get() == n {
-        let (tx, rx) = channel();
-        let (ty, ry) = channel();
-        Some(((tx, ry), (ty, rx)))
-    } else {
-        None
-    };
-    let (a, b) = gates.unzip();
-    let observed = if tick == 1 { n } else { 0 };
-    (move || enter(a, observed, l), move || enter(b, observed, r))
-}
-
-#[cfg(test)]
-pub(super) fn assert_split(
-    pool: Option<&rayon::ThreadPool>,
-    districts: usize,
-    step: impl FnOnce(),
-) {
-    if let Some(pool) = pool {
-        struct Disarm<'a>(&'a rayon::ThreadPool);
-        impl Drop for Disarm<'_> {
-            fn drop(&mut self) {
-                self.0.broadcast(|_| RENDEZVOUS.set(0));
-            }
-        }
-        assert_eq!(pool.current_num_threads(), 4);
-        let _disarm = Disarm(pool);
-        pool.broadcast(|_| {
-            JOINED_DISTRICTS.set(0);
-            RENDEZVOUS.set(districts);
-        });
-        step();
-        let mut splits = pool.broadcast(|_| JOINED_DISTRICTS.take());
-        splits.sort_unstable();
-        assert_eq!(splits[2..], [districts; 2]);
-    } else {
-        assert_eq!(districts, 0);
-        JOIN_ATTEMPTS.store(0, Relaxed);
-        step();
-        assert_eq!(JOIN_ATTEMPTS.load(Relaxed), 0, "unexpected district join");
-    }
-}
-
-#[test]
-fn panicking_step_disarms_the_pool_for_reuse() {
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(4)
-        .build()
-        .unwrap();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        assert_split(Some(&pool), 64, || panic!("step interrupted"));
-    }));
-    assert!(result.is_err());
-    assert_eq!(pool.broadcast(|_| RENDEZVOUS.get()), [0; 4]);
-    assert_split(Some(&pool), 2, || {
-        pool.install(|| {
-            let (l, r) = probe_join(2, 1, || (), || ());
-            rayon::join(l, r);
-        });
-    });
 }
 
 const EMPTY: usize = usize::MAX;

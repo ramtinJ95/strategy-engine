@@ -1,7 +1,3 @@
-//! The sound device of a window. A thread of its own opens it, holds it and
-//! lets it go, so the window never waits for one and runs on without. The
-//! device asks for samples when it needs them, and the mix makes them there
-//! from the levels the window last sent.
 use crate::sound::{Levels, Mix};
 use cpal::{
     ErrorKind, FromSample, SampleFormat, SizedSample,
@@ -13,9 +9,7 @@ use std::sync::{
     mpsc::{self, Sender},
 };
 
-/// What the panel and a reply say where nothing can play.
 pub(super) const NO_OUTPUT: &str = "No sound output";
-/// The words for each state of a speaker, by its number.
 const SAYS: [&str; 3] = [
     NO_OUTPUT,
     "Opening the sound output",
@@ -25,13 +19,10 @@ const LOST: u8 = 0;
 const OPENING: u8 = 1;
 const PLAYS: u8 = 2;
 
-/// What to play, and the share of it that is let through.
 type Heard = (Levels, f32);
 
-/// What the window and the device tell each other.
 #[derive(Default)]
 struct Shared {
-    /// Only the latest, so nothing piles up while a device sleeps.
     next: Mutex<Option<Heard>>,
     state: AtomicU8,
     faults: AtomicU32,
@@ -44,13 +35,10 @@ pub(super) struct Speaker {
 }
 
 impl Speaker {
-    /// The device the system plays on by default.
     pub fn open() -> Self {
         Self::with(stream)
     }
 
-    /// Hold what `open` returns until this speaker goes or it is lost, which
-    /// it says by the sender it is given.
     fn with<S>(
         open: impl FnOnce(Arc<Shared>, Sender<()>) -> Result<S, cpal::Error> + Send + 'static,
     ) -> Self {
@@ -93,7 +81,6 @@ impl Speaker {
         }
     }
 
-    /// Whether it plays, or may yet.
     pub fn sounds(&self) -> bool {
         self.shared.state.load(Relaxed) != LOST
     }

@@ -2,7 +2,7 @@
 //! representative houses. Include attachments in contact and clearance
 //! checks; only the chimney or landmark may break the tile envelope.
 use super::*;
-use crate::{Command, Motion, MotionStatus, Recipe, Route, routes::projection};
+use crate::{Command, Motion, MotionStatus, Recipe, Route, spatial::projection};
 
 fn building(id: &str, placed: &crate::PlacedSite, seed: u32) {
     let c = placed.construction.unwrap();

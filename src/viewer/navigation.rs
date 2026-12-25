@@ -6,24 +6,16 @@ use crate::{
 use eframe::egui;
 use glam::Vec2;
 
-/// Tilt of the streamed camera once a view spans the whole land.
 const FAR_TILT: f32 = 74.;
-/// The widest view a camera takes.
 const MAX_SPAN: f32 = 512.;
-/// The widest land the streamed camera pulls back over. Larger packages
-/// keep the near limit, which bounds the regions they hold.
 const WHOLE_SIDE: i32 = 384;
 
-/// A steady tilt near the ground, then steeper as the view widens, so the
-/// far view reads like a map.
 fn survey_tilt(span: f32, side: i32) -> f32 {
     let far = (span / SURVEY_NEAR_SPAN).ln() / (side as f32 / SURVEY_NEAR_SPAN).ln();
     let t = far.clamp(0., 1.);
     SURVEY_TILT + (FAR_TILT - SURVEY_TILT) * t * t * (3. - 2. * t)
 }
 
-/// The span that shows `size` metres of ground from any height the far
-/// tilt reaches, at this heading and window shape.
 fn fit_span(size: Vec2, yaw: f32, [w, h]: [u32; 2]) -> f32 {
     let (sin, cos) = yaw.to_radians().sin_cos();
     let (sin, cos) = (sin.abs(), cos.abs());
@@ -32,51 +24,36 @@ fn fit_span(size: Vec2, yaw: f32, [w, h]: [u32; 2]) -> f32 {
     wide.max(deep * FAR_TILT.to_radians().sin() * w as f32 / h as f32)
 }
 
-/// Keep an unwrapped heading so a smooth orbit across north is a short turn.
-/// The camera given to the renderer is resolved only after interpolation.
 #[derive(Default)]
 pub(super) struct Navigation {
     current: Camera,
     goal: Camera,
     zoom_anchor: Option<(Vec2, f32)>,
-    /// Side of the streamed land, whose camera tilts with its span.
     land: Option<i32>,
-    /// The ground a streamed view of the present span may centre on.
     reach: Option<[Vec2; 2]>,
-    /// Where whom the view follows was last, until the player moves it.
     lead: Option<Vec2>,
     pub wheel: Wheel,
 }
 
-/// How far someone followed gets in a frame. Farther is a glide.
 const STRIDE: f32 = 3.;
 
-/// What a turn of the wheel can act on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Over {
     Scene,
     Map,
-    /// Any other panel, which scrolls itself.
     Panel,
-    /// Dropped by a click: the rest of the turn does nothing.
     Nothing,
 }
 
-/// The owner of a turn of the wheel: whatever it began over, until it stops
-/// or times out. It acts only there, and what is left never spills over.
 #[derive(Default)]
 pub(super) struct Wheel {
     turning: bool,
-    /// Time of the latest wheel event.
     last: f64,
     over: Option<Over>,
-    /// This frame's turn, kept from panels it does not belong to.
     held: f32,
 }
 
 impl Wheel {
-    /// Before anything reads the wheel: see whether a new turn began, and
-    /// keep one that belongs to the scene or map from scrolling a panel.
     pub fn begin(&mut self, ctx: &egui::Context) {
         ctx.input_mut(|i| {
             let source = i.scroll_source();
@@ -101,9 +78,6 @@ impl Wheel {
         });
     }
 
-    /// How far this frame's turn or pinch over `response` zooms it. The
-    /// first to ask with the pointer on it owns a new turn. The scene lies
-    /// under everything and asks last.
     pub fn zoom(&mut self, over: Over, response: &egui::Response) -> f32 {
         let hovered = response.hovered();
         if self.turning && self.over.is_none() {
@@ -123,7 +97,6 @@ impl Wheel {
         })
     }
 
-    /// Ignore the rest of a turn that began before a click.
     pub fn drop(&mut self) {
         self.over = Some(Over::Nothing);
     }
@@ -155,7 +128,6 @@ impl Navigation {
         self.resolved(self.current)
     }
 
-    /// Where the camera is going.
     pub fn goal(&self) -> Camera {
         self.resolved(self.goal)
     }
@@ -236,9 +208,6 @@ impl Navigation {
         self.lead = None;
     }
 
-    /// Keep the view's centre on someone who walks. The first call glides
-    /// to them; the next ones move both poses along, so the view is settled
-    /// while they walk.
     pub fn lead(&mut self, at: Vec2) {
         if let Some(last) = self.lead {
             if at.distance(last) < STRIDE {
@@ -281,8 +250,6 @@ impl Navigation {
         self.zoom_anchor = (self.lead.is_none()).then_some((pixel, elevation));
     }
 
-    /// `rest` gives the ground a streamed view centres on, and `widen` lets
-    /// it pull back further.
     fn advance(&mut self, dt: f32, rest: &dyn Fn([f32; 2]) -> Option<f32>, widen: bool) -> bool {
         let t = 1. - (-14. * dt).exp();
         let follow = |x: f32, y: f32| {
@@ -440,7 +407,6 @@ impl Navigation {
         }
     }
 
-    /// Give up a pose that cannot be shown for the one on screen.
     pub fn restore(&mut self, shown: Camera) {
         let target_y = self.goal.target_y;
         self.current = Camera { target_y, ..shown };
@@ -449,14 +415,11 @@ impl Navigation {
         self.lead = None;
     }
 
-    /// Go to another pose. Glide there when either view shows the other's
-    /// centre; cut to it otherwise, as nothing in between is loaded.
     pub fn travel(&mut self, to: Camera) {
         self.wheel.drop();
         self.lead = None;
         let size = self.current.size;
         self.goal = Camera { size, ..to };
-        // Turn the short way, and end on the exact heading asked for.
         let turn = (self.current.yaw - self.goal.yaw + 180.).rem_euclid(360.) - 180.;
         self.current.yaw = self.goal.yaw + turn;
         let apart = Vec2::from(self.current.target).distance(self.goal.target.into());
@@ -466,7 +429,6 @@ impl Navigation {
         self.zoom_anchor = None;
     }
 
-    /// Travel to a point at a span, keeping the heading.
     pub fn visit(&mut self, target: [f32; 2], span: f32) {
         self.travel(Camera {
             target,
@@ -475,12 +437,10 @@ impl Navigation {
         });
     }
 
-    /// Travel out until this rectangle of ground is in view.
     pub fn frame(&mut self, ground: [Vec2; 2]) {
         self.frame_from(ground, self.goal.yaw);
     }
 
-    /// The same from another heading.
     pub fn frame_from(&mut self, [min, max]: [Vec2; 2], yaw: f32) {
         let span = fit_span(max - min, yaw, self.current.size) * 1.12;
         self.travel(Camera {
@@ -491,7 +451,6 @@ impl Navigation {
         });
     }
 
-    /// Cut to a point, or as near it as a view this wide may centre.
     pub fn jump(&mut self, target: [f32; 2]) {
         let at = Vec2::from(target);
         let at = self.reach.map_or(at, |[min, max]| at.clamp(min, max));
@@ -499,8 +458,6 @@ impl Navigation {
         self.current.target = self.goal.target;
     }
 
-    /// `shown` is the picture on screen, which a zoom holds still under the
-    /// pointer. Until the ground of this view is loaded it widens no more.
     pub fn survey_input(
         &mut self,
         response: &egui::Response,

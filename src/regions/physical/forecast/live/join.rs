@@ -1,12 +1,11 @@
 //! The delivery that runs follows an edit of the layout: what came to stand
 //! has its part in it, and what an undo takes away has it no more.
-use super::{Map, Navigation, Profiles};
+use super::{Map, Navigation};
 use crate::{
     people::{Job, PersonId},
-    regions::numbered,
     roles,
     traffic::{
-        SupplyPlan, Traffic,
+        SupplyMap, SupplyPlan, Traffic,
         join::{Joins, Layout, Unjoined},
     },
 };
@@ -25,17 +24,16 @@ pub(super) fn comes(was: &Navigation, now: &Navigation, id: &str) -> bool {
     now.is_some_and(|(role, road)| was.is_none_or(|w| w.0 != role || road && !w.1))
 }
 
-/// Bring the delivery in line with the layout that comes after `was`.
 pub(super) fn follow(
-    ways: &mut Profiles<'_, Map<'_>>,
+    ways: &mut impl SupplyMap,
     t: &mut Traffic,
     was: &Navigation,
+    nav: &Navigation,
     joins: Joins<'_>,
 ) -> Result<(), String> {
     if !t.has_work() {
         return Ok(());
     }
-    let nav = ways.map.nav;
     // Who lives where is settled once the edit stands. Whoever moves in asks
     // from the start.
     let live = t.asked();
@@ -54,15 +52,17 @@ pub(super) fn follow(
             joined.then(|| nav.far(from, to)).flatten()
         };
         let layout = |nav: &Navigation, people: &roles::Asked| {
-            let all = roles(nav);
-            let plan = roles::plan(&all, people, |from, to| far(nav, from, to));
+            let all = nav.roles();
+            let plan = crate::traffic::plan::plan(&all, people, |from, to| far(nav, from, to));
             Layout {
                 // Nobody here has anything for another.
                 plan: plan.unwrap_or_else(|_| SupplyPlan::nobody()),
                 roles: all.iter().map(|&(id, role)| (id.into(), role)).collect(),
             }
         };
-        let share = |left: &_| roles::orders(&roles(nav), &lives, |a, b| far(nav, a, b), left);
+        let share = |left: &_| {
+            crate::traffic::plan::orders(&nav.roles(), &lives, |a, b| far(nav, a, b), left)
+        };
         let mut next = t.clone();
         match next.follow_layout(
             &layout(was, &live),
@@ -81,14 +81,6 @@ pub(super) fn follow(
             Err(why) => return Err(why.to_string()),
         }
     }
-}
-
-/// What each building does, in the order that work starts by.
-fn roles(nav: &Navigation) -> Vec<(&str, crate::Role)> {
-    let doors = nav.paths.iter();
-    let mut all: Vec<_> = doors.map(|(id, door)| (id.as_str(), door.role)).collect();
-    all.sort_by_key(|(id, _)| numbered(id));
-    all
 }
 
 impl Map<'_> {

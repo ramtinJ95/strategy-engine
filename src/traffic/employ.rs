@@ -156,18 +156,6 @@ impl Traffic {
         (self.held(seat)).or_else(|| (self.job(seat).as_ref() == Some(job)).then(has))
     }
 
-    /// How many carriers a site is short of.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn carriers_short(&self, site: &str) -> usize {
-        let here = |a: &Agent| {
-            a.lane
-                .is_some_and(|lane| self.lanes[lane].flow.from == site)
-        };
-        (self.agents.iter().enumerate())
-            .filter(|(seat, a)| here(a) && self.works_on(*seat).is_none() && self.free(*seat))
-            .count()
-    }
-
     /// Whether a place is nobody's, or of somebody who fell.
     pub(super) fn free(&self, seat: usize) -> bool {
         let a = &self.agents[seat];
@@ -356,26 +344,15 @@ impl Traffic {
         self.head_for(seat, None, door, ways)
     }
 
-    /// Whoever has this seat gets up from it, as one who is on no crew.
     fn rise(&mut self, seat: usize, until: u64) -> Agent {
-        let a = &mut self.agents[seat];
-        debug_assert!(a.lane.is_none() || a.state == State::Idle);
-        let mut gone = Agent {
-            walk: a.walk.take(),
-            person: a.person.take(),
-            ready: std::mem::take(&mut a.ready),
-            fallen: a.fallen.take(),
-            called: a.called.take(),
-            home: a.home.take(),
-            ..Agent::loose(std::mem::take(&mut a.kind), None)
-        };
-        (a.off, a.moves, a.strike) = (true, None, None);
+        let lane = self.agents[seat].lane;
+        let mut gone = self.agents[seat].vacate();
         if let Some(walk) = &mut gone.walk
             && walk.phase == Phase::Pending
         {
             walk.phase = Phase::Waits;
         }
-        if let (Some(_), Some(who)) = (a.lane, &gone.person) {
+        if let (Some(_), Some(who)) = (lane, &gone.person) {
             self.handed.note(Handed {
                 tick: until,
                 seat,
@@ -386,10 +363,7 @@ impl Traffic {
     }
 
     fn sit(&mut self, seat: usize, comes: Agent) {
-        let a = &mut self.agents[seat];
-        debug_assert!(a.person.is_none() && a.state == State::Idle);
-        (a.person, a.kind, a.walk) = (comes.person, comes.kind, comes.walk);
-        (a.ready, a.home, a.off) = (comes.ready, comes.home, false);
+        self.agents[seat].occupy(comes);
     }
 
     fn stand_loose(&mut self, seat: usize, gone: Agent) -> usize {
@@ -470,21 +444,6 @@ impl Traffic {
         left.map(|h| &h.who).or(self.agents[seat].person.as_ref())
     }
 
-    /// Who left which work in this delivery, the latest first. Nobody is in
-    /// it twice, nor whoever has that work again.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn left_jobs(&self) -> Vec<(u64, PersonId, Job)> {
-        let mut left: Vec<(u64, PersonId, Job)> = Vec::new();
-        for h in self.handed.kept.iter().rev() {
-            let job = self.job(h.seat).expect("a place at a job");
-            let again = (self.seat(&h.who)).is_some_and(|now| self.job(now).as_ref() == Some(&job));
-            if !again && !left.iter().any(|(_, who, _)| *who == h.who) {
-                left.push((h.tick, h.who.clone(), job));
-            }
-        }
-        left
-    }
-
     /// Every place at a job here, in the order of the seats.
     pub(crate) fn openings(&self) -> Vec<Opening> {
         let mut comers = vec![None; self.agents.len()];
@@ -507,11 +466,5 @@ impl Traffic {
             })
         };
         (0..self.agents.len()).filter_map(one).collect()
-    }
-
-    /// The work somebody takes up once they are home.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn next_job(&self, seat: usize) -> Option<Job> {
-        self.job(self.agents[seat].moves?)
     }
 }

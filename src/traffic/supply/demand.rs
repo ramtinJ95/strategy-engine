@@ -10,14 +10,24 @@ use crate::traffic::{Traffic, TrafficStatus};
 use arrayvec::ArrayVec;
 use std::collections::BTreeMap;
 
-/// Most lots that one shortfall is dealt out in.
 const LOTS: u32 = 1024;
 
+fn deal_orders(
+    orders: &[usize],
+    units: u32,
+    lot: u32,
+    mut has: BTreeMap<usize, u32>,
+) -> Vec<(usize, u32)> {
+    if orders.is_empty() || units == 0 {
+        return Vec::new();
+    }
+    let lot = lot.saturating_mul(units / lot.saturating_mul(LOTS) + 1);
+    crate::roles::deal(units, lot, orders, &mut has)
+}
+
 impl Candidate {
-    /// What is ordered follows the goods. Units that nobody has claimed and
-    /// their source cannot cover go over to the other orders for that place
-    /// whose source has some to spare. With none to spare nothing moves, and
-    /// what has moved is covered, so that it does not move back.
+    /// Shift unclaimed units whose source cannot cover them onto other orders
+    /// for the same target whose source has spare stock.
     pub(super) fn follow_stock(&mut self, board: &Supply) {
         let mut spare: ArrayVec<i64, MAX_BINS> = self.free.iter().map(|&n| n.into()).collect();
         for (r, &n) in board.requests.iter().zip(&self.unclaimed) {
@@ -25,7 +35,6 @@ impl Candidate {
         }
         for from in 0..board.requests.len() {
             let Request { source, target, .. } = board.requests[from];
-            // No more than the order has, so it fits.
             let lacks = (-spare[source]).clamp(0, self.unclaimed[from].into()) as u32;
             if lacks == 0 || !board.takes_more(from) {
                 continue;
@@ -36,11 +45,11 @@ impl Candidate {
                 let n = n.min(u32::MAX - self.units[id]);
                 (spare[r.source] > 0 && n != 0 && !r.route.barred).then_some((id, n))
             });
-            let mut has: BTreeMap<usize, u32> = has.collect();
+            let has: BTreeMap<usize, u32> = has.collect();
             let all = has.values().fold(0, |all: u32, &n| all.saturating_add(n));
             let units = lacks.min(all);
             let to = self.least_first(board, has.keys().copied());
-            for (to, n) in crate::roles::deal(units, units / LOTS + 1, &to, &mut has) {
+            for (to, n) in deal_orders(&to, units, 1, has) {
                 self.moves.push((from, to, n));
                 self.units[from] -= n;
                 self.unclaimed[from] -= n;
@@ -154,14 +163,13 @@ impl Candidate {
             taken.chain(out.then_some(job.process.output.units))
         });
         let lot = made.max().unwrap_or(1);
-        let lot = lot.saturating_mul(units / lot.saturating_mul(LOTS) + 1);
-        let mut has: BTreeMap<usize, u32> = (from.iter())
+        let has: BTreeMap<usize, u32> = (from.iter())
             .map(|&id| (id, short[board.requests[id].source]))
             .filter(|&(id, n)| n < 0 && !board.requests[id].route.barred)
             .map(|(id, n)| (id, u32::try_from(-n).unwrap_or(u32::MAX)))
             .collect();
         let mut more = false;
-        for (id, n) in crate::roles::deal(units, lot, &from, &mut has) {
+        for (id, n) in deal_orders(&from, units, lot, has) {
             let n = n.min(u32::MAX - self.units[id]);
             self.more[id] += n;
             self.units[id] += n;

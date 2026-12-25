@@ -1,0 +1,398 @@
+//! Reference the original Snapshot traversal, not Inputs or Snapshot::roads.
+//! Both paths feed the same intersection builder and search.
+use super::Navigation;
+use crate::{
+    Command, Road, Session, Snapshot, World,
+    basis::GROUND,
+    network::{Inputs, Network, RoutePoint, Routing, Segment, scene},
+};
+use glam::DVec2;
+use serde_json::json;
+
+fn original<'a>(map: &Snapshot<'a>) -> Result<Network<'a>, String> {
+    let mut pairs = Vec::new();
+    let pinned = map
+        .world
+        .roads
+        .iter()
+        .filter(|(id, _)| Some(id.as_str()) != map.avoid_road)
+        .map(|(_, road)| road);
+    for road in pinned.chain(&map.generated_roads) {
+        let level = road.owner(map.world);
+        for p in road.windows(2) {
+            if p[0] != p[1] {
+                pairs.push(([p[0], p[1]], [level; 2], false));
+            }
+        }
+    }
+    if let Some(stairs) = map.stair_link {
+        pairs.push((stairs, [GROUND; 2], false));
+    }
+    for (&level, c) in &map.crossings {
+        pairs.push((c.ground, [GROUND; 2], false));
+        pairs.push((c.upper, [level; 2], false));
+        pairs.extend(c.grades().map(|pair| (pair, [GROUND, level], false)));
+        if let Some(stairs) = c.stairs {
+            pairs.push((stairs, [level, GROUND], false));
+        }
+    }
+    Network::from_pairs_for_test(pairs, 0)
+}
+
+type Itinerary<'a> = (u64, Vec<([u64; 2], &'a str)>);
+
+fn bits<'a>(via: &[RoutePoint<'a>]) -> Itinerary<'a> {
+    let cost = via
+        .windows(2)
+        .fold(0., |d, p| d + p[0].at.distance(p[1].at));
+    (
+        cost.to_bits(),
+        via.iter()
+            .map(|p| (p.at.to_array().map(f64::to_bits), p.level))
+            .collect(),
+    )
+}
+
+fn compare(world: &World, avoid: Option<&str>) {
+    compare_with(world, avoid, None);
+}
+
+pub(super) fn compare_with(world: &World, avoid: Option<&str>, mut package: Option<Navigation>) {
+    let mut reference = world.snapshot();
+    let mut actual = world.snapshot();
+    reference.avoid_road = avoid;
+    actual.avoid_road = avoid;
+    let old = original(&reference).unwrap();
+    let input;
+    let graph;
+    let detached = if let Some(nav) = &package {
+        assert_eq!(
+            nav.inputs.roads,
+            reference.roads().cloned().collect::<Vec<_>>()
+        );
+        assert!(
+            nav.paths().map(|(id, _, _, path)| (id, path)).eq(reference
+                .paths
+                .iter()
+                .map(|(&id, path)| (id, path.as_ref())))
+        );
+        &nav.graph
+    } else {
+        input = Inputs::from(&actual);
+        graph = Network::build(&input, |id| id).unwrap();
+        &graph
+    };
+    // Node order is observable even when no door happens to use a link.
+    assert_eq!(bits(&old.nodes).1, bits(&detached.nodes).1);
+    assert_eq!(old.edges, detached.edges);
+    for &a in &old.nodes {
+        for &b in &old.nodes {
+            let expected = old.shortest(a, b);
+            let got = detached.shortest(a, b);
+            assert_eq!(
+                expected.as_deref().map(bits),
+                got.as_deref().map(bits),
+                "{a:?} -> {b:?}"
+            );
+        }
+    }
+    reference.network.set(Ok(old)).unwrap();
+    if let Some(nav) = &mut package {
+        // The pass ends are not buildings. Bind test-only, zero-length
+        // approaches to the original and reopened road ends respectively.
+        let pass = &world.roads["pass"];
+        let road = nav.roads().find(|(id, _)| *id == "pass").unwrap().1;
+        let last = pass.len() - 1;
+        let ends = [
+            ("pass_start", pass[0], road[0]),
+            ("pass_end", pass[last], road[last]),
+        ];
+        for (id, original, stored) in ends {
+            reference
+                .paths
+                .insert(id, Some(Road::Plain(vec![original])));
+            nav.bind_pass_end(id, stored);
+        }
+    }
+    let mut session = Session {
+        world: world.clone(),
+        ..Session::default()
+    };
+    let ids: Vec<_> = reference.paths.keys().copied().chain(["missing"]).collect();
+    for &from in &ids {
+        for &to in &ids {
+            let expected = reference.between(from, to);
+            let got = if let Some(nav) = &package {
+                let route = nav.route(from, to);
+                assert_eq!(
+                    serde_json::to_vec(&expected).unwrap(),
+                    serde_json::to_vec(&route).unwrap()
+                );
+                route
+            } else if avoid.is_some() {
+                actual.between(from, to)
+            } else {
+                session
+                    .execute(Command::Route {
+                        from: from.into(),
+                        to: to.into(),
+                    })
+                    .map(|reply| match reply {
+                        crate::Reply::Route { via } => via,
+                        _ => unreachable!(),
+                    })
+            };
+            assert_eq!(
+                expected.as_deref().map(bits),
+                got.as_deref().map(bits),
+                "{from} -> {to}"
+            );
+        }
+    }
+}
+
+#[test]
+fn detached_landings_still_connect_only_the_declared_owners() {
+    let ridge = include_str!("../../../scenes/ridge.jsonl");
+    let grade = include_str!("../../../scenes/grade.jsonl");
+    let turned = include_str!("../../../scenes/turned-grade.jsonl");
+    let rim = include_str!("../../../scenes/terrace-rim.jsonl");
+    for (scene_text, id, foot, top) in [
+        (ridge, "ridge", [-7., 21.], [-7., 5.]),
+        (grade, "pass", [-9., 0.], [-7., 0.]),
+        (turned, "pass", [0., -9.], [0., -7.]),
+        (rim, "pass", [1., -9.], [1., -7.]),
+    ] {
+        let world = scene(scene_text);
+        let input = Inputs::from(&world.snapshot());
+        drop(world);
+        let graph = Network::build(&input, |id| id).unwrap();
+        let [a, b] = [(foot, GROUND), (top, id)].map(|(p, level)| RoutePoint {
+            at: p.into(),
+            level,
+        });
+        for (start, end) in [(a, b), (b, a)] {
+            let mut path = graph.shortest(start, end).unwrap();
+            path.dedup_by(|p, q| p.at == q.at && p.level == q.level);
+            assert_eq!(bits(&path), bits(&[start, end]));
+            let wrong = RoutePoint {
+                level: start.level,
+                ..end
+            };
+            assert!(graph.shortest(start, wrong).is_none());
+        }
+    }
+}
+
+#[test]
+fn north_grade_precedes_south() {
+    let world = scene(include_str!("../../../scenes/terrace-rim.jsonl"));
+    let links = world.spans.links("pass");
+    assert!(
+        links
+            .grades()
+            .eq([links.north.unwrap(), links.south.unwrap()])
+    );
+}
+
+#[test]
+fn skew_road_joins_the_north_grade_only_at_its_end() {
+    let mut s = Session {
+        world: scene(include_str!("../../../scenes/terrace-rim.jsonl")),
+        ..Session::default()
+    };
+    let road = |z: f64| {
+        serde_json::from_value(json!({"op":"road","id":"north_lane",
+        "level":"ground","points":[[-7,z],[1,-9]]}))
+        .unwrap()
+    };
+    assert!(
+        s.execute(road(-9.))
+            .unwrap_err()
+            .contains("north terrace landing")
+    );
+    assert!(
+        s.execute(road(-9. - 1e-12))
+            .unwrap_err()
+            .contains("north terrace landing")
+    );
+    s.execute(road(-9. - 1e-6)).unwrap();
+    let input = Inputs::from(&s.world.snapshot());
+    let graph = Network::build(&input, |id| id).unwrap();
+    let landing = DVec2::new(1., -9.);
+    let lane = graph.segments.iter().find(|p| p.b == landing).unwrap();
+    let grade = graph.segments.iter().find(|p| p.a == landing).unwrap();
+    assert_eq!(grade.levels, [GROUND, "pass"]);
+    assert_eq!(lane.a, DVec2::new(-7., -9. - 1e-6));
+    let cuts = |s: &Segment| {
+        s.cuts
+            .iter()
+            .map(|&i| graph.nodes[i].at)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(cuts(lane), [lane.a, landing, landing]);
+    // Both the skew lane and the existing deck road share their endpoints.
+    let deck = DVec2::new(1., -7.);
+    assert_eq!(cuts(grade), [landing, landing, deck, deck]);
+    assert!(lane.cuts.iter().any(|i| grade.cuts.contains(i)));
+}
+
+#[test]
+fn span_endpoints_and_landing_routes_match() {
+    compare(&scene(include_str!("../../../scenes/grade.jsonl")), None);
+    compare(
+        &scene(include_str!("../../../scenes/turned-grade.jsonl")),
+        None,
+    );
+    compare(
+        &scene(include_str!("../../../scenes/terrace-rim.jsonl")),
+        None,
+    );
+    compare(
+        &scene(include_str!("../../../scenes/turned-ridge.jsonl")),
+        None,
+    );
+    compare(&layered(), None);
+}
+
+fn layered() -> World {
+    scene(&format!(
+        "{}\n{}",
+        include_str!("../../../scenes/ridge.jsonl")
+            .lines()
+            .next()
+            .unwrap(),
+        include_str!("../../../tests/terrain/layered-roads.jsonl")
+    ))
+}
+
+#[test]
+fn pinned_generated_terrace_then_span() {
+    let mut plan: serde_json::Value =
+        serde_json::from_str(include_str!("../../../scenes/hillside.json")).unwrap();
+    plan["spans"] = json!({"chalk":{"center":[40,40],"size":[16,8],"height":4,"clear_height":3.4,"opening_width":3}});
+    plan["roads"] = json!({"lane":[[32,20],[37,20]]});
+    let world = scene(&json!({"op":"map","plan":plan}).to_string());
+    assert!(!world.snapshot().generated_roads.is_empty());
+    compare(&world, None);
+}
+
+#[test]
+fn start_path_keeps_its_own_level_before_the_stairs() {
+    let world = layered();
+    let snapshot = world.snapshot();
+    // Both doors are 13.5 - 2 m from the centre. Leave by 0.75 m,
+    // then join the authored deck or tunnel at its 9.25 m endpoint.
+    let east = ("east", "ridge", [[11.5, 0.], [10.75, 0.], [9.25, 0.]]);
+    let north = ("north", GROUND, [[0., -11.5], [0., -10.75], [0., -9.25]]);
+    for ((from, start, first), (to, end, last)) in [(east, north), (north, east)] {
+        let via = snapshot.between(from, to).unwrap();
+        for (p, at) in via[..3].iter().zip(first) {
+            assert_eq!((p.at.to_array(), p.level), (at, start));
+        }
+        for (p, at) in via[via.len() - 3..].iter().rev().zip(last) {
+            assert_eq!((p.at.to_array(), p.level), (at, end));
+        }
+    }
+}
+
+#[test]
+fn equal_forks_overlap_opt_out_and_avoidance() {
+    let world = scene(
+        &json!({"op":"map","plan":{"sites":{
+            "a":{"center":[-14,0],"size":[6,6],"door":"east"},
+            "b":{"center":[14,0],"size":[6,6],"door":"west"},
+            "c":{"center":[0,12],"size":[4,4],"door":"north","disconnected":true}
+        },"roads":{
+            "north":[[-4,0],[-4,-4],[4,-4],[4,0]],
+            "south":[[-4,0],[-4,4],[4,4],[4,0]],
+            "west":[[-9,0],[-6,0]],"overlap":[[-4,0],[-7,0]],"east":[[4,0],[9,0]]
+        }}})
+        .to_string(),
+    );
+    compare(&world, None);
+    // Both forks cost 30 m door to door. The tied route goes south.
+    let map = world.snapshot();
+    let route = map.between("a", "b").unwrap();
+    assert_eq!(bits(&route).0, 30f64.to_bits());
+    assert!(route.iter().any(|p| p.at == DVec2::new(-4., 4.)));
+    assert_eq!(
+        map.between("a", "c").unwrap_err(),
+        "c disconnected from roads"
+    );
+    compare(&world, Some("south"));
+    compare(&world, Some("overlap"));
+}
+
+#[test]
+fn duplicate_consecutive_point_adds_no_segment() {
+    let input = |points| Inputs {
+        roads: vec![Road::Plain(points)],
+        terrace: None,
+        spans: vec![],
+    };
+    let [a, b, c] = [DVec2::ZERO, DVec2::X, DVec2::ONE];
+    let clean = input(vec![a, b, c]);
+    let repeated = input(vec![a, b, b, c]);
+    let original = Network::build(&clean, |id| id).unwrap();
+    let graph = Network::build(&repeated, |id| id).unwrap();
+    let counts = |g: &Network| (g.nodes.len(), g.edges.iter().map(Vec::len).sum::<usize>());
+    assert_eq!(counts(&original), (4, 8));
+    assert_eq!(counts(&graph), counts(&original));
+    let [start, end] = [a.midpoint(b), b.midpoint(c)].map(|at| RoutePoint { at, level: GROUND });
+    assert_eq!(
+        bits(&graph.shortest(start, end).unwrap()),
+        bits(&original.shortest(start, end).unwrap())
+    );
+    // The raw graph keeps two coincident nodes, but takes this corner once.
+    let via = graph.shortest(start, end).unwrap();
+    assert_eq!(
+        via.iter()
+            .map(|p| (p.at.to_array(), p.level))
+            .collect::<Vec<_>>(),
+        [
+            ([0.5, 0.], "ground"),
+            ([1., 0.], "ground"),
+            ([1., 0.5], "ground")
+        ]
+    );
+}
+
+#[test]
+fn dense_input_still_rejects_a_million_and_one_overlaps() {
+    // 1415 * 1414 / 2 = 1,000,405 candidate pairs.
+    let points: Vec<_> = (0..=1415).map(|i| [i % 2, 0]).collect();
+    let world = scene(&json!({"op":"road","id":"dense","points":points}).to_string());
+    let map = world.snapshot();
+    let input = Inputs::from(&map);
+    let expected = "road graph exceeds one million overlapping segment pairs";
+    assert_eq!(original(&map).unwrap_err(), expected);
+    assert_eq!(Network::build(&input, |id| id).unwrap_err(), expected);
+}
+
+#[test]
+fn measured_raw_nodes_and_directed_arcs() {
+    for (world, counts) in [
+        (
+            scene(include_str!("../../../scenes/highlands.jsonl")),
+            (10, 26),
+        ),
+        (scene(include_str!("../../../scenes/town.jsonl")), (26, 86)),
+        (
+            scene(include_str!("../../../scenes/avenues.jsonl")),
+            (128, 128),
+        ),
+        (layered(), (24, 84)),
+    ] {
+        let input = Inputs::from(&world.snapshot());
+        drop(world);
+        let graph = Network::build(&input, |id| id).unwrap();
+        assert_eq!(
+            (
+                graph.nodes.len(),
+                graph.edges.iter().map(Vec::len).sum::<usize>()
+            ),
+            counts
+        );
+    }
+}

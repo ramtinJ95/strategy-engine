@@ -1,13 +1,16 @@
 //! Plan geometry: upright boxes, the same boxes turned with a plot or a
 //! deck, and an immutable 2D broad phase. Leaves retain original IDs; callers
 //! own the exact geometric predicate and any ordering used for tie breaks.
-use glam::DVec2;
+use glam::{DVec2, DVec3, Vec3Swizzles};
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(crate) struct Bounds {
     pub min: DVec2,
     pub max: DVec2,
 }
+
+crate::state::state!(plain Bounds);
+crate::fingerprint::record!(Bounds: min, max);
 
 impl Bounds {
     pub fn segment(a: DVec2, b: DVec2) -> Self {
@@ -22,6 +25,59 @@ impl Bounds {
     pub fn overlaps(self, other: Self) -> bool {
         self.min.cmple(other.max).all() && self.max.cmpge(other.min).all()
     }
+    pub(crate) fn expanded(self, margin: f64) -> Self {
+        Self {
+            min: self.min - margin,
+            max: self.max + margin,
+        }
+    }
+    pub(crate) fn crowds(self, other: Self) -> bool {
+        self.min.cmplt(other.max).all() && other.min.cmplt(self.max).all()
+    }
+    // Clip a segment to the open interior. Touching a padded edge is legal:
+    // that's precisely where a detour follows the side of a building.
+    pub(crate) fn cuts(&self, a: DVec2, b: DVec2) -> bool {
+        self.clip(a, b).is_some()
+    }
+    pub(crate) fn corners(&self) -> [DVec2; 4] {
+        [
+            self.min,
+            DVec2::new(self.max.x, self.min.y),
+            self.max,
+            DVec2::new(self.min.x, self.max.y),
+        ]
+    }
+    /// The parameters along `a` to `b` strictly inside the box. A segment
+    /// running along an edge stays outside.
+    pub fn clip(self, a: DVec2, b: DVec2) -> Option<[f64; 2]> {
+        let mut span = [0., 1.];
+        for axis in 0..2 {
+            if a[axis] == b[axis] {
+                if a[axis] <= self.min[axis] || a[axis] >= self.max[axis] {
+                    return None;
+                }
+                continue;
+            }
+            span = slab(span, a[axis], b[axis], self.min[axis], self.max[axis]);
+        }
+        (span[0] < span[1]).then_some(span)
+    }
+}
+
+/// The plan of a box from its lowest to its highest corner.
+pub(crate) fn projection([lo, hi]: [DVec3; 2]) -> Bounds {
+    Bounds {
+        min: lo.xz(),
+        max: hi.xz(),
+    }
+}
+
+/// Narrows `span`, parameters along a segment whose ends sit at `u` and `v`
+/// on one axis, to where it lies between `lo` and `hi` there. The ends must
+/// differ on that axis.
+pub(crate) fn slab([t0, t1]: [f64; 2], u: f64, v: f64, lo: f64, hi: f64) -> [f64; 2] {
+    let [x, y] = [lo, hi].map(|e| (e - u) / (v - u));
+    [t0.max(x.min(y)), t1.min(x.max(y))]
 }
 
 /// A plan turned about a pivot. Local points keep world units and the

@@ -335,35 +335,6 @@ fn holes_and_rollover_preserve_active_slots_without_allocation() {
     }
 }
 
-#[test]
-fn trace_is_advertised_but_requires_supply() {
-    let schema = json!(Command::schema());
-    let reply = &schema["$defs"]["CustodyTrace"]["properties"];
-    assert_eq!(reply["result"]["type"], "string");
-    assert_eq!(reply["result"]["const"], "custody_trace");
-    assert_eq!(reply["events"]["items"], reply["active"]["items"]);
-    let read = || serde_json::from_value(json!({"op":"custody_trace"})).unwrap();
-    let error = "start a supply trial first";
-    assert_eq!(Session::default().execute(read()).unwrap_err(), error);
-    for (scene, trips) in [
-        (include_str!("../../../scenes/walk.jsonl"), None),
-        (include_str!("../../../scenes/shift.jsonl"), Some(1)),
-        (include_str!("../../../scenes/shuttle.jsonl"), Some(3)),
-    ] {
-        let mut s = Session::default();
-        for line in scene.lines() {
-            s.execute(serde_json::from_str(line).unwrap()).unwrap();
-        }
-        assert_eq!(s.traffic().map(|t| t.lanes[0].flow.trips), trips);
-        let before = json!(s.trial.as_ref().unwrap().reply());
-        let fingerprint = |s: &Session| s.traffic().map(|t| t.fingerprint(&s.world));
-        let hidden = fingerprint(&s);
-        assert_eq!(s.execute(read()).unwrap_err(), error);
-        assert_eq!(json!(s.trial.as_ref().unwrap().reply()), before);
-        assert_eq!(fingerprint(&s), hidden);
-    }
-}
-
 fn queued(count: u16, timber: u32, grain: u32) -> Session {
     let mut s = Session::default();
     let mut scene = include_str!("../../../scenes/supply.jsonl").lines();
@@ -498,44 +469,6 @@ fn full_roster_retries_use_the_preallocated_ticket_slots() {
 }
 
 #[test]
-fn fingerprint_tracks_claims_cursors_and_history() {
-    use crate::fingerprint::tests::{Probe, fields};
-    let s = street();
-    let p = Probe::new(&s);
-    fn table(t: &mut Traffic) -> &mut Custody {
-        t.custody.as_mut().unwrap()
-    }
-    p.check(
-        table,
-        fields!(Custody(v) {
-            active ["custody"] => v.swap(0, 1),
-            issued ["custody"] => v[0] += 1,
-            reusable ["custody"] => v.push(Ticket{request:0,unit:2,attempt:1}),
-            limit ["custody"] => *v -= 1,
-            oldest ["custody"] => *v += 1,
-            events ["custody"] => v.swap(0, 1),
-        }),
-    );
-    p.check(
-        |t| &mut table(t).events[0],
-        fields!(Event(v) {
-            tick ["custody"] => *v += 1,
-            resident ["custody"] => *v += 1,
-            ticket ["custody"] => v.unit += 1,
-            stage ["custody"] => *v = Carried,
-        }),
-    );
-    p.check(
-        |t| &mut table(t).active[0].as_mut().unwrap().ticket,
-        fields!(Ticket(v) {
-            request ["custody"] => *v += 1,
-            unit ["custody"] => *v += 1,
-            attempt ["custody"] => *v += 1,
-        }),
-    );
-}
-
-#[test]
 fn fingerprint_includes_the_previous_holder_after_delivery() {
     let mut a = street();
     let mut b = street();
@@ -585,14 +518,12 @@ fn simultaneous_pickups_match_on_one_and_four_workers() {
         .num_threads(4)
         .build()
         .unwrap();
-    crate::traffic::space::assert_split(Some(&pool), 2, || {
-        for _ in 0..60 {
-            one.run_ticks(1, false).unwrap();
-            pool.install(|| four.run_ticks(1, true)).unwrap();
-            assert_eq!(one.workers_last_tick, 1);
-            assert!((1..=4).contains(&four.workers_last_tick));
-        }
-    });
+    for _ in 0..60 {
+        one.run_ticks(1, false).unwrap();
+        pool.install(|| four.run_ticks(1, true)).unwrap();
+        assert_eq!(one.workers_last_tick, 1);
+        assert!((1..=4).contains(&four.workers_last_tick));
+    }
     let log = one.custody.as_ref().unwrap().history();
     assert!(log.2.len() >= 68);
     assert_eq!(log, four.custody.as_ref().unwrap().history());

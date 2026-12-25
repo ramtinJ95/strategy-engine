@@ -2,7 +2,7 @@
 //! follows from the plot, the kit and the finished land alone, so every
 //! consumer that loads a piece finds the same one.
 use super::{Piece, Seating};
-use crate::{Site, spatial::Bounds, terrain::Field};
+use crate::{Site, basis::lattice_profile, spatial::Bounds};
 use glam::{DVec2, DVec3};
 
 /// Ground a piece meets, in metres from the height its courses start at.
@@ -151,7 +151,7 @@ pub(crate) fn under(
         .map(|p| Ok(DVec3::new(p.x, height(p)?, p.y)))
         .collect::<Result<_, String>>()?;
     // The whole map and any window onto it share one lattice of metres.
-    let mut points = Field::profile_with(line, 0., i32::MAX / 4, &mut height)?;
+    let mut points = lattice_profile(line, 0., i32::MAX / 4, &mut height)?;
     for x in a.x.ceil() as i32..=c.x.floor() as i32 {
         for z in a.y.ceil() as i32..=c.y.floor() as i32 {
             let p = DVec2::new(x.into(), z.into());

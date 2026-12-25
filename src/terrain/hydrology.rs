@@ -4,6 +4,7 @@ mod bank;
 mod current;
 mod paint;
 use super::relief::{noise, smooth};
+use crate::basis::segment_fraction;
 use bank::neighbours;
 use glam::{DVec2, IVec2, Vec2};
 pub use paint::{INPUTS as PAINTABLE, Paint, Stroke};
@@ -206,8 +207,6 @@ struct Work {
     // Soft limits charge optional geometry to the same counters but
     // reserve a full edit profile in both whole-solve budgets.
     refining: bool,
-    #[cfg(test)]
-    bent: bool,
 }
 
 const EXHAUSTED: &str = "spillway cannot sustain a descending channel: fit work limit exceeded";
@@ -225,8 +224,6 @@ impl Work {
             samples: 0,
             side: 2 * half as usize,
             refining: false,
-            #[cfg(test)]
-            bent: false,
         }
     }
 
@@ -692,10 +689,6 @@ impl Drainage {
                     let Some(low) = endpoint(MIN_LPS) else {
                         continue;
                     };
-                    #[cfg(test)]
-                    {
-                        work.bent = true;
-                    }
                     if matches!(release, MIN_LPS | MAX_LPS) {
                         work.refining = false;
                         work.attempt()?;
@@ -1426,13 +1419,12 @@ impl River {
         let mut nearest = HashMap::new();
         for i in 0..self.path.len() - 1 {
             let (a, b) = (self.path[i], self.path[i + 1]);
-            let delta = b.at - a.at;
             let min = a.at.min(b.at) - DVec2::splat(MARGIN);
             let max = a.at.max(b.at) + DVec2::splat(MARGIN);
             for z in min.y.ceil() as i32..=max.y.floor() as i32 {
                 for x in min.x.ceil() as i32..=max.x.floor() as i32 {
                     let at = DVec2::new(x.into(), z.into());
-                    let t = ((at - a.at).dot(delta) / delta.length_squared()).clamp(0., 1.);
+                    let t = segment_fraction(at, a.at, b.at);
                     let d = a.at.lerp(b.at, t).distance(at);
                     if d < MARGIN {
                         let old = nearest.entry(IVec2::new(x, z)).or_insert((d, i, t));

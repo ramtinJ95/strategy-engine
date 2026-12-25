@@ -133,20 +133,6 @@ impl Agent {
         self.2 = true;
         line
     }
-
-    fn reject(&mut self, control: &mut Session, cmd: Value, reason: &str) -> String {
-        let line = self.refusal(cmd, reason);
-        for query in [
-            json!({"op":"inspect"}),
-            json!({"op":"step","ticks":0}),
-            json!({"op":"fingerprint"}),
-            json!({"op":"reorder","request":0,"units":1}),
-            json!({"op":"step","ticks":1}),
-        ] {
-            self.same(control, query);
-        }
-        line
-    }
 }
 
 impl Drop for Agent {

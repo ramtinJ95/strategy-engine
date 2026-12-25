@@ -78,7 +78,7 @@ fn reopened_graph_matches_resident_endpoint_pairs() {
         drop(stream);
         std::fs::remove_file(path).unwrap();
         let nav = std::sync::Arc::into_inner(nav).expect("only the test owns the graph");
-        crate::network::inputs::compare_with(&recipe.build().unwrap(), None, Some(nav));
+        super::inputs::compare_with(&recipe.build().unwrap(), None, Some(nav));
     }
 }
 

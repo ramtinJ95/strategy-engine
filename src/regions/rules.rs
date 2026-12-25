@@ -3,19 +3,84 @@
 //! takes its orders on the delivery by the handlers that take the player's;
 //! they go into the same log here with the name of who gave them. A replay
 //! takes them from there and must not run a handler for them again.
-use super::{Action, Cache, Reply, physical, worker};
+use super::{Action, Cache, Ordered, Reply, physical, worker};
 use crate::{
     Trial,
     script::{Giver, News, Report, Struck, Tellers, Tick, Turned},
-    traffic::custody::{Ordered, Trace},
+    traffic::custody::Trace,
 };
+#[cfg(feature = "viewer")]
+use std::time::Instant;
 use std::{
     sync::mpsc::{Receiver, RecvTimeoutError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-/// The answer, if it comes in time. Without a limit it is waited for.
-fn within<T>(
+/// A delivery as it stood at one tick, and whose it is. A rule can be tried
+/// on it on any thread; nothing is loaded or ordered.
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) struct Tryout {
+    pub traffic: Box<crate::traffic::Traffic>,
+    pub people: crate::people::People,
+    /// What was told of anybody by then.
+    pub book: crate::sightings::Book,
+    pub navigation: std::sync::Arc<super::Navigation>,
+    /// Metres across the land.
+    pub side: i32,
+}
+
+impl crate::script::Tryout for Tryout {
+    /// Ask a script what each crew would take now, busy or not, by the
+    /// checks a decision makes. A job still waiting for its goods is offered
+    /// as if they had come. Then tell it of a unit come in for each request,
+    /// of someone seen, and of a tick. One of every kind that has to be told
+    /// of is there for that.
+    #[cfg(feature = "luau-dispatch")]
+    fn ask(mut self, script: &mut crate::dispatch::Draft) -> Result<(), String> {
+        for kind in crate::Kind::all().filter(|kind| !kind.tells()) {
+            let who = self.people.imagine(kind);
+            (self.book.known.people).insert(who, crate::sightings::Sighted::imagined());
+        }
+        let book = self.book;
+        let (people, nav) = (&self.people, &self.navigation);
+        let valley = super::Valley::imagined(*self.traffic, people, nav, self.side, &book);
+        let t = &valley.traffic;
+        if t.supply.is_none() {
+            return Ok(());
+        }
+        if script.loads() {
+            t.try_loads(|job| match job {
+                None => {
+                    script.begin_loads();
+                    Ok(0)
+                }
+                Some(job) => script.decide(job),
+            })?;
+        }
+        let tick = News::Tick(Tick {
+            tick: 0,
+            minute: 0,
+            time: 0.,
+        });
+        let told = Report::imagined(people, &book).map(News::Sighting);
+        let struck = Struck::imagined(people).into_iter().map(News::Strike);
+        for news in t
+            .try_news()
+            .into_iter()
+            .chain(struck)
+            .chain(told)
+            .chain([tick])
+        {
+            // Only whether the script fails counts here, and a refused order
+            // is no failure.
+            let _refused = script.hear(&valley, &news, true)?;
+        }
+        script.decided = false;
+        Ok(())
+    }
+}
+
+pub(super) fn within<T>(
     answer: &Receiver<Result<T, String>>,
     patience: Option<Duration>,
 ) -> Option<Result<T, String>> {
@@ -25,31 +90,29 @@ fn within<T>(
     };
     match answer {
         Err(RecvTimeoutError::Timeout) => None,
-        Err(RecvTimeoutError::Disconnected) => Some(Err("the region worker stopped".into())),
+        Err(RecvTimeoutError::Disconnected) => Some(Err(super::WORKER_STOPPED.into())),
         Ok(answer) => Some(answer),
     }
 }
 
-/// What the delivery stands still for at its tick.
+pub(super) fn recv<T>(answer: &Receiver<Result<T, String>>) -> Result<T, String> {
+    within(answer, None).expect("blocking wait")
+}
+
 pub(super) struct Awaited {
+    #[cfg(feature = "viewer")]
     since: Instant,
-    /// Frames that began since.
     frames: u32,
     what: What,
 }
 
 enum What {
-    /// The rule hears the news.
     Heard(Receiver<worker::Heard>),
-    /// A piece of work that is done is put up, or finds its people. The edit
-    /// that it ends in.
-    Stood(Action, Receiver<worker::LiveResult>),
+    Stood(Receiver<worker::LiveResult>),
+    Staffed(Receiver<worker::FollowResult>),
 }
 
 impl Cache {
-    /// Whatever has to be over before the delivery goes on from its tick, or
-    /// takes an order. The order is the same in a replay, which has what a
-    /// rule ordered in its log.
     fn next_awaited(&mut self) -> Result<Option<Awaited>, String> {
         let Some(Trial::Traffic(t)) = self.prepared.as_ref().map(|p| &p.trial) else {
             // With no delivery there is still somebody to tell.
@@ -66,12 +129,9 @@ impl Cache {
             }
             let mut prepared = self.prepared.clone().expect("a delivery");
             prepared.hired = Some(Box::new(self.everyone()));
-            What::Stood(edit, self.worker.stand(self.revision, build, prepared)?)
+            What::Stood(self.worker.stand(self.revision, build, prepared, edit)?)
         } else if t.due_hire().is_some() {
-            let edit = Action::Staff {};
-            let prepared = self.prepared.as_ref();
-            let staffed = (self.worker).follow_up(self.revision, edit.clone(), prepared)?;
-            What::Stood(edit, staffed)
+            What::Staffed(self.ask_follow(physical::FollowUp::Staff)?)
         } else if std::mem::take(&mut self.untold) {
             let told = self.tell()?;
             let Some(hearing) = self.hearing(told)? else {
@@ -82,14 +142,13 @@ impl Cache {
             return Ok(None);
         };
         Ok(Some(Awaited {
+            #[cfg(feature = "viewer")]
             since: Instant::now(),
             frames: 0,
             what,
         }))
     }
 
-    /// What the rule is to hear: what this tick brought and what was told on
-    /// it. What it orders holds from the next tick on.
     fn hearing(&self, told: Vec<Report>) -> Result<Option<worker::Hearing>, String> {
         let Some(Trial::Traffic(t)) = self.prepared.as_ref().map(|p| &p.trial) else {
             return Ok(None);
@@ -136,10 +195,6 @@ impl Cache {
         }))
     }
 
-    /// Go on from what the delivery stands still for, if that is through: a
-    /// way for whoever follows somebody first.
-    /// Whether nothing is left of it. Each part of it is waited for this long
-    /// at most, or until it is there.
     pub(crate) fn hear_out(&mut self, patience: Option<Duration>) -> Result<bool, String> {
         // A hold that is counted in frames is as long on any machine: what a
         // rule says is left alone until they are over, and all else is waited
@@ -192,23 +247,30 @@ impl Cache {
                     self.giver = None;
                 }
                 Some(Awaited {
-                    what: What::Stood(edit, stood),
+                    what: What::Stood(stood),
                     ..
                 }) => {
                     let Some(stood) = within(stood, patience) else {
                         return Ok(false);
                     };
-                    let edit = edit.clone();
                     self.awaited = None;
-                    let stood = self.follow_from(edit, stood)?;
+                    let stood = self.follow_from(stood)?;
                     self.stood.extend(stood);
+                }
+                Some(Awaited {
+                    what: What::Staffed(staffed),
+                    ..
+                }) => {
+                    let Some(staffed) = within(staffed, patience) else {
+                        return Ok(false);
+                    };
+                    self.awaited = None;
+                    self.followed(staffed)?;
                 }
             }
         }
     }
 
-    /// Take a road or a gate that a rule closed or opened, as the player's.
-    /// The delivery has gone round it already.
     fn close(
         &mut self,
         order: Action,
@@ -228,20 +290,21 @@ impl Cache {
             dirty: dirty.clone(),
         };
         self.worker.publish(closure)?;
-        self.apply_as(order, Ok(made))
+        self.apply(Ok(physical::Answer {
+            action: order,
+            update: made,
+        }))
     }
 
-    /// Whether the delivery stands still at its tick for something.
+    #[cfg(feature = "viewer")]
     pub(crate) fn waits(&self) -> bool {
         self.awaited.is_some() || self.untold || self.follows()
     }
 
-    /// Leave nothing half done on the land: a part that is being put up
-    /// stands first.
     pub(super) fn let_stand(&mut self) -> Result<(), String> {
         self.follow_out(None)?;
         let due = match (&self.awaited, self.prepared.as_ref().map(|p| &p.trial)) {
-            (Some(a), _) => matches!(a.what, What::Stood(..)),
+            (Some(a), _) => matches!(a.what, What::Stood(_) | What::Staffed(_)),
             (None, Some(Trial::Traffic(t))) => self.untold && t.due_build().is_some(),
             _ => false,
         };
@@ -251,7 +314,6 @@ impl Cache {
         Ok(())
     }
 
-    /// A frame begins, for a hold that is counted in frames.
     #[cfg(feature = "viewer")]
     pub(crate) fn frame(&mut self) {
         if let Some(awaited) = &mut self.awaited {
@@ -259,56 +321,34 @@ impl Cache {
         }
     }
 
-    /// How long the rule has been hearing the news of this tick.
+    #[cfg(feature = "viewer")]
     pub(crate) fn hearing_for(&self) -> Option<Duration> {
         let heard = |a: &&Awaited| matches!(a.what, What::Heard(_));
         (self.awaited.as_ref().filter(heard)).map(|a| a.since.elapsed())
     }
 
-    /// Every order this delivery took, oldest first. The log holds the
-    /// layout edits made under it as well.
     pub(crate) fn orders(&self) -> impl DoubleEndedIterator<Item = Ordered<'_>> {
         let log = self.played.iter().flat_map(|played| played.orders());
-        log.filter(|o| {
-            matches!(
-                o.order,
-                Action::Restock { .. }
-                    | Action::Reorder { .. }
-                    | Action::OrderGood { .. }
-                    | Action::SetNeed { .. }
-                    | Action::Convoy { .. }
-                    | Action::Duty { .. }
-                    | Action::Employ { .. }
-                    | Action::Send { .. }
-                    | Action::OrderWork { .. }
-                    | Action::CancelWork { .. }
-                    | Action::Group { .. }
-                    | Action::GateClosure { .. }
-                    | Action::RoadClosure { .. }
-                    | Action::PutPerson { .. }
-                    | Action::RemovePerson { .. }
-                    | Action::Strike { .. }
-                    | Action::TakeLoad { .. }
-            )
-        })
+        log.filter(|o| o.order.logged())
     }
 
-    /// Who last closed or opened a gate or a road, of the orders that no Undo
-    /// took back, or None if nobody did. In a save from before that was kept
-    /// it was the player, as no script could.
+    /// Who last closed or opened a gate or a road (None if never turned;
+    /// `Some(None)` for the player, including pre-script saves).
     pub(crate) fn turned_by(&self, id: &str) -> Option<Option<&Giver>> {
         let last = self.turned.get(id).and_then(|turned| turned.by.last());
         let edited = |(edit, _): &(Action, _)| edit.closes().is_some_and(|gate| gate == id);
         (last.map(Option::as_ref)).or_else(|| self.edits.iter().any(edited).then_some(None))
     }
 
-    /// Who gave everyone the last order they had, as their card says it, and
-    /// every order for work or for a gate or a road.
     fn tellers(&self) -> Tellers {
         let named = |by: Option<&Giver>| by.map_or("player", |by| &by.script).to_owned();
         let mut tellers = Tellers::default();
         for o in self.orders() {
-            tellers.note(o.order, &named(o.by));
+            tellers.note(
+                o.order.told(),
+                matches!(o.order, Action::OrderWork { .. }),
+                &named(o.by),
+            );
         }
         let edited = self.edits.iter().filter_map(|(edit, _)| edit.closes());
         for id in edited.chain(self.turned.keys()) {
@@ -325,11 +365,11 @@ impl Cache {
         &self,
         since: Option<u64>,
         limit: Option<usize>,
-    ) -> Result<Trace<'_>, String> {
+    ) -> Result<Trace<'_, Action>, String> {
         let Some(Trial::Traffic(t)) = self.prepared.as_ref().map(|p| &p.trial) else {
             return Err("start a supply trial first".into());
         };
-        let mut trace = t.custody_trace(since, limit)?;
+        let mut trace = t.custody_trace_for(since, limit)?;
         for row in trace.active.iter_mut().chain(&mut trace.events) {
             row.name = row.person.and_then(|id| self.name(id));
         }

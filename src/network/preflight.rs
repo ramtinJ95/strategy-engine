@@ -94,7 +94,7 @@ fn measure<'a, I: Iterator<Item = Pair<'a>>>(
     counts.check(limit)?;
     for (i, pair) in pairs().enumerate() {
         let current = Segment::bare(pair);
-        let area = Bounds::segment(current.a, current.b).padded();
+        let area = Bounds::segment(current.a, current.b).expanded(super::EPS);
         for earlier in pairs().take(i) {
             let other = Segment::bare(earlier);
             if !area.overlaps(Bounds::segment(other.a, other.b)) {
@@ -130,10 +130,9 @@ impl<'a> Network<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::scene, *};
     use crate::{
         Road,
-        network::inputs::scene,
         test_alloc::{ALLOCATIONS, LIVE, PEAK, REQUESTED},
     };
     use glam::DVec2;

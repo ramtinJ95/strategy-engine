@@ -60,6 +60,144 @@ pub struct Terrace {
     pub steps: u32,
 }
 
+crate::state::state!(plain Bench);
+
+impl crate::fingerprint::Canonical for Bench {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        "bench.v1".feed(out);
+        self.min.feed(out);
+        self.max.feed(out);
+        if let Some(r) = self.incline {
+            "incline.v1".feed(out);
+            r.inland.feed(out);
+            r.ends.feed(out);
+            r.heights.feed(out);
+            if let Some(s) = r.step {
+                "step.v1".feed(out);
+                s.foot.feed(out);
+                s.brow.feed(out);
+                s.wall.name().feed(out);
+            }
+        }
+        if let Some([min, max]) = self.landing {
+            "landing.v1".feed(out);
+            min.feed(out);
+            max.feed(out);
+        }
+    }
+}
+
+impl crate::fingerprint::Canonical for Relief {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        let Relief {
+            seed,
+            peak,
+            half_pass,
+            side,
+            age,
+        } = self;
+        seed.feed(out);
+        peak.feed(out);
+        half_pass.feed(out);
+        side.feed(out);
+        // Young land keeps the hash it had before age was an input.
+        if *age != 0. {
+            age.feed(out);
+        }
+    }
+}
+
+crate::fingerprint::record!(Fill: toe, end, top);
+crate::fingerprint::record!(Earthwork: max_grade, max_cut, max_fill, cut_slope, fill_slope, shoulder);
+
+impl crate::fingerprint::Canonical for Vec<Fill> {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        // Old plans go straight to hydrology's option tag (0 or 1).
+        if !self.is_empty() {
+            // Restore hashes the input before validation. Apply the
+            // same zero rule, without changing the order in inspect.
+            let mut fills = self.clone();
+            for fill in &mut fills {
+                fill.normalize_top();
+            }
+            fills.sort_unstable_by_key(|f| (f.toe, f.end, f.top.to_bits()));
+            255u8.feed(out);
+            fills.as_slice().feed(out);
+        }
+    }
+}
+
+impl crate::fingerprint::Canonical for Hydrology {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        let Hydrology {
+            spillway,
+            water,
+            paint,
+        } = self;
+        spillway.feed(out);
+        match *water {
+            // Direct runoff keeps the hash it had before rainfall existed.
+            WaterInput::Runoff(mm) => mm.feed(out),
+            // No legal runoff is u16::MAX, so this prefix is rainfall's own.
+            WaterInput::Rainfall(mm) => {
+                u16::MAX.feed(out);
+                mm.feed(out);
+            }
+        }
+        // An unpainted plan keeps the hash it had before paint existed.
+        if !paint.is_blank() {
+            254u8.feed(out);
+            for layer in paint.layers() {
+                layer.as_slice().feed(out);
+            }
+        }
+    }
+}
+
+crate::fingerprint::record!(Spillway: id, at, release_lps);
+crate::fingerprint::record!(Terrace: edge_z, stair_x, steps);
+
+impl crate::fingerprint::Canonical for Span {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        let Self {
+            center,
+            size,
+            height,
+            clear_height,
+            opening_width,
+            stair_x,
+            west_bank,
+            east_bank,
+            orientation,
+            north_bank,
+            south_bank,
+            north_terrace_x,
+            resolved_north_z: _, // Derived from center, size and the plan terrace.
+        } = self;
+        center.feed(out);
+        size.feed(out);
+        height.feed(out);
+        clear_height.feed(out);
+        opening_width.feed(out);
+        stair_x.feed(out);
+        west_bank.feed(out);
+        east_bank.feed(out);
+        // 0 and 1 already begin the two plain orientations. Prefix the
+        // attached variant only, preserving every legacy v1 plan byte.
+        if let Some(x) = north_terrace_x {
+            2u8.feed(out);
+            x.feed(out);
+        }
+        orientation.feed(out);
+        north_bank.feed(out);
+        south_bank.feed(out);
+    }
+}
+
+crate::fingerprint::record!(Bank: length, height, link_z);
+crate::fingerprint::record!(NorthSouthBank: length, height, link_x);
+crate::fingerprint::tags!(SpanOrientation { EastWest = 0, NorthSouth = 1 });
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Role {
     Shelf,
@@ -173,12 +311,9 @@ impl Flight {
                 .treads()
                 .find(|s| s.contains(p.xz()))
                 .expect("contiguous treads cover [edge_z, toe) across the full stair width");
-            let top = if slab.min.z == self.edge_z {
-                self.edge_z // Flush with the deck or shelf.
-            } else {
-                slab.min.z + inset
-            };
-            p.z = p.z.clamp(top, slab.max.z - inset);
+            // The first tread is flush with the deck or shelf.
+            let flush = slab.min.z == self.edge_z;
+            p.z = crate::basis::tread_station(p.z, [slab.min.z, slab.max.z], inset, flush);
             p.y = slab.max.y;
         }
         true
@@ -231,7 +366,7 @@ fn stair_treads_partition_every_flight_up_to_the_toe() {
 
 impl Slab {
     fn footprint(&self) -> Bounds {
-        crate::routes::projection([self.min, self.max])
+        crate::spatial::projection([self.min, self.max])
     }
 
     fn part(&self) -> Part {
@@ -262,36 +397,6 @@ impl Support<'static> {
             level: GROUND,
             part: (elevation != 0.).then_some(Part::Relief),
         }
-    }
-}
-
-impl crate::geometry::Rotor {
-    /// Plan position of the rotor's lowest point, where it meets water.
-    pub(crate) fn bottom(&self) -> DVec2 {
-        DVec2::new(self.hub.x.into(), self.hub.z.into())
-    }
-
-    /// Turning rate in rad/s from the water at the rotor's lowest point:
-    /// the rim runs at a fixed fraction of the current across the wheel,
-    /// in proportion to the paddles' immersion up to full dip. Positive
-    /// turns right-handed about the axle. A query with no data at the
-    /// paddles (outside a region's lattice) is no water.
-    pub(crate) fn rate(&self, water: impl Fn(DVec2) -> Option<Water>) -> f32 {
-        let bottom = self.hub - glam::Vec3::Y * self.radius;
-        let Some(water) = water(self.bottom()) else {
-            return 0.;
-        };
-        let Some(surface) = water.surface_elevation else {
-            return 0.;
-        };
-        let immersion = (surface as f32 - bottom.y).clamp(0., self.dip) / self.dip;
-        // At the bottom the rim moves along UP x axle for a positive rate.
-        let across = glam::Vec3::Y.cross(self.axle);
-        let current = water
-            .current
-            .as_vec2()
-            .dot(glam::Vec2::new(across.x, across.z));
-        self.rim_ratio * current * immersion / self.radius
     }
 }
 

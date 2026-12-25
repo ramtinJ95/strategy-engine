@@ -3,11 +3,13 @@
 //! until they are ordered alone, stand down or are gone. An order that one
 //! of them cannot follow is given to nobody: whoever gives it does so on a
 //! copy of the delivery, and drops the copy on a refusal.
+use super::Doing;
 use super::{
     Agent, Denied, Traffic,
     walk::{Claims, PAST, Phase, Place, Ways, holds},
 };
-use crate::{Kind, motion::End, people::PersonId, regions::Doing};
+pub(crate) use crate::people::Called;
+use crate::{Kind, people::PersonId};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -23,21 +25,6 @@ pub enum GroupOrder {
     /// Back to the work or the place they left.
     StandDown,
 }
-
-/// What makes someone one of a group.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub(crate) struct Called {
-    pub group: u16,
-    /// Where someone was before the group's first order who has neither work
-    /// nor a place of their own to go to after it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub left: Option<End>,
-    /// They were off the job before it.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub was_off: bool,
-}
-
-crate::state::state!(Called { kept: group, left, was_off; });
 
 /// Somebody who cannot follow an order, and why.
 #[derive(Clone, Debug, JsonSchema, PartialEq, Serialize)]

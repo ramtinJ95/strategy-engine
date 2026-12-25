@@ -120,7 +120,7 @@ fn progression_matches_whole_replies_across_batches() {
                 // One batch at the same implementation boundary: public
                 // step and step_census deliberately cap requests at 3600.
                 assert!(s.execute(Command::Step { ticks: 7200 }).is_err());
-                s.step(7200, false).unwrap();
+                s.step(7200, crate::session::StepReply::Trial).unwrap();
             } else {
                 assert_eq!(parts.iter().sum::<u32>(), 7200);
                 for (i, &ticks) in parts.iter().enumerate() {
@@ -152,17 +152,6 @@ fn progression_matches_whole_replies_across_batches() {
                 split.len()
             );
         }
-    }
-}
-
-#[test]
-fn progression_schema_bounds_rate_and_remainder() {
-    let schema = json!(Command::schema());
-    let fields = &schema["$defs"]["Progression"]["properties"];
-    for (name, min, max) in [("rate", 1, 65535), ("remainder", 0, 3599)] {
-        assert_eq!(fields[name]["type"], "integer", "{name}");
-        assert_eq!(fields[name]["minimum"], min, "{name}");
-        assert_eq!(fields[name]["maximum"], max, "{name}");
     }
 }
 

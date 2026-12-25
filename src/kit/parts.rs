@@ -1,14 +1,4 @@
-//! Shared parts in assets/parts.json: one recipe, many placements.
-//!
-//! A placement gives a part a frame: a centre, three unit axes and a
-//! half-extent along each. Every corner of a recipe is an anchor, as a
-//! fraction of those half-extents, plus an offset in metres along the
-//! same axes. An opening can then stretch a window part while its frame
-//! timbers keep their size. The geometry expands each placement into
-//! pieces for picking, probes, shelter and support; the renderer draws
-//! the same recipe once per placement from one shared mesh.
 use super::Finish;
-use crate::geometry::Placement;
 use glam::Vec3;
 use serde::Deserialize;
 use std::{
@@ -18,7 +8,6 @@ use std::{
     sync::LazyLock,
 };
 
-/// Where a recipe face takes its paint from.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(untagged)]
 pub(crate) enum Surface {
@@ -26,8 +15,6 @@ pub(crate) enum Surface {
     Finish(Finish),
 }
 
-/// Kit roles resolve through assets/buildings.json; placement slots come
-/// from each placement, such as the glazing or the wall it sits in.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Slot {
@@ -37,7 +24,6 @@ pub(crate) enum Slot {
     Wall,
 }
 
-/// One coordinate along a frame axis: anchor × half-extent + metres.
 type Coordinate = [f32; 2];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,22 +41,17 @@ impl Corner {
     }
 }
 
-/// A round head over an opening. The spring line lies `rise` metres
-/// below the top of the frame; the arch spans the frame's full width.
-/// Radii are measured outward from the opening in metres.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arch {
     rise: f32,
     segments: u8,
-    /// Without an inner radius the arch is a filled half disc.
     #[serde(default)]
     inner: Option<f32>,
     outer: f32,
     depth: f32,
 }
 
-/// Fill between an arch and the square corners above its spring line.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Spandrel {
@@ -81,19 +62,12 @@ struct Spandrel {
     depth: f32,
 }
 
-/// A body turned about the frame's vertical axis, such as staves or a
-/// hoop. Each ring is (height anchor, radius anchor, radius offset in
-/// metres).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Drum {
     segments: u8,
     rings: Vec<[f32; 3]>,
-    /// Close the bottom and top rings.
     caps: bool,
-    /// Turn every ring by this fraction of a segment, at least none and
-    /// less than a whole one: a half turn sets a four-sided drum square
-    /// to its frame, as a hipped roof.
     #[serde(default)]
     turn: f32,
 }
@@ -107,38 +81,27 @@ enum Shape {
     Drum(Drum),
 }
 
-/// A light a part carries, such as the candle behind a pane or the flame
-/// in a lantern. Wherever the part is placed, the renderer lights the scene
-/// around it.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Light {
     at: [Coordinate; 3],
-    /// sRGB.
     color: [u8; 3],
-    /// Linear light a metre away.
     pub strength: f32,
-    /// Metres at which nothing of it is left.
     pub reach: f32,
-    /// The frame axis it shines along; all around when absent.
     #[serde(default)]
     pub out: Option<[f32; 3]>,
-    /// Civil minutes it burns from and until.
     pub hours: [u16; 2],
-    /// The part of a prop it goes out with, as an element's `of`.
     #[serde(default)]
     pub of: Option<String>,
 }
 
 impl Light {
-    /// The farthest a light may reach, which bounds how many share a spot.
     const FARTHEST: f32 = 16.;
 
     pub(crate) fn corner(&self) -> Corner {
         Corner::new(self.at)
     }
 
-    /// Its colour in linear light.
     pub(crate) fn color(&self) -> Vec3 {
         let linear = |c: u8| {
             let c = f32::from(c) / 255.;
@@ -165,20 +128,14 @@ impl Light {
     }
 }
 
-/// Smoke a part lets out, such as a chimney's, while the fire it serves
-/// burns.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Smoke {
     at: [Coordinate; 3],
-    /// Metres across the flue.
     pub width: f32,
-    /// The part whose light is that fire. Once it is broken on its site,
-    /// there is no smoke.
     of: String,
     #[serde(skip)]
     pub fire: PartId,
-    /// When that burns.
     #[serde(skip)]
     pub hours: [u16; 2],
 }
@@ -226,16 +183,11 @@ struct Element {
     #[serde(flatten)]
     shape: Shape,
     finish: Surface,
-    /// The height cloth hangs from: what is below flutters in the wind, the
-    /// more the lower.
     #[serde(default)]
     hangs: Option<Coordinate>,
-    /// The part of a prop it belongs to, by the name assets/props.json gives
-    /// it; a prop of one part needs none.
     of: Option<String>,
 }
 
-/// Solid boxes stay boxes for collision; curved work becomes triangles.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Prim {
     Box([Corner; 2], Surface),
@@ -248,9 +200,7 @@ pub(crate) struct PartId(pub u16);
 pub(crate) struct Parts {
     names: Vec<String>,
     prims: Vec<Vec<Prim>>,
-    /// For each of those, the height it hangs from as cloth, if it does.
     hangs: Vec<Vec<Option<Coordinate>>>,
-    /// The runs of each recipe that draw one named part, in order.
     runs: Vec<Vec<(Option<String>, Range<usize>)>>,
     lights: Vec<Vec<Light>>,
     smokes: Vec<Vec<Smoke>>,
@@ -363,12 +313,10 @@ impl Parts {
         &self.prims[usize::from(id.0)]
     }
 
-    /// The height each of its prims hangs from as cloth, if it does.
     pub(crate) fn hangs(&self, id: PartId) -> &[Option<Coordinate>] {
         &self.hangs[usize::from(id.0)]
     }
 
-    /// The runs of its shapes that draw one named part each.
     pub(crate) fn runs(&self, id: PartId) -> &[(Option<String>, Range<usize>)] {
         &self.runs[usize::from(id.0)]
     }
@@ -377,9 +325,6 @@ impl Parts {
         &self.lights[usize::from(id.0)]
     }
 
-    /// The smoke of a part placed beside these, each with its fire among
-    /// them, or none if the part holds that itself. Only fires that stand
-    /// smoke.
     pub(crate) fn smokes<'a, 'b>(
         &'a self,
         id: PartId,
@@ -391,7 +336,6 @@ impl Parts {
         })
     }
 
-    /// Every light a part carries, once each.
     pub(crate) fn kinds_of_light(&self) -> impl Iterator<Item = &Light> {
         self.lights.iter().flatten()
     }
@@ -400,10 +344,6 @@ impl Parts {
         self.prims.len()
     }
 
-    /// Whether the part fits an opening of these half-extents: every box
-    /// keeps a positive extent, and no corner tied to one edge of the frame
-    /// crosses the opposite edge. So an arch springs above the sill and a
-    /// crossbar under it stays inside the opening.
     pub(crate) fn fits(&self, id: PartId, half: Vec3) -> bool {
         let boxes = self.prims(id).iter().all(|p| match p {
             Prim::Box([lo, hi], _) => (hi.anchor * half + hi.offset)
@@ -422,7 +362,6 @@ impl Parts {
         boxes && tied
     }
 
-    /// The largest offset in metres along each axis, over every corner.
     pub(crate) fn reach(&self, id: PartId) -> Vec3 {
         self.prims(id)
             .iter()
@@ -430,8 +369,6 @@ impl Parts {
             .fold(Vec3::ZERO, |m, c| m.max(c.offset.abs()))
     }
 
-    /// How far the cloth of a part hangs below its edge at most, `half` its half
-    /// height. No wind moves any of it farther than that.
     pub(crate) fn drop(&self, id: PartId, half: f32) -> f32 {
         let hanging = self.prims(id).iter().zip(self.hangs(id));
         hanging
@@ -482,7 +419,6 @@ impl Shape {
                             tri(out, [centre(a.rise, z), o0, o1]);
                         }
                     }
-                    // Close the soffit and the extrados across the depth.
                     for r in a.inner.into_iter().chain([a.outer]) {
                         quad(
                             out,
@@ -501,8 +437,6 @@ impl Shape {
                 if s.segments < 2 || s.rise <= 0. {
                     return Err("a spandrel needs at least two segments and a rise".into());
                 }
-                // Each half fans from its square corner over a quarter of
-                // the arch, closed by the jamb below and the head above.
                 let half = s.segments / 2;
                 let point = |anchor: [f32; 2], offset: [f32; 2], z| Corner {
                     anchor: Vec3::new(anchor[0], anchor[1], 0.),
@@ -581,14 +515,22 @@ fn centre(rise: f32, z: f32) -> Corner {
     }
 }
 
-// The arch follows the frame's width and the recipe's rise. With a rise
-// equal to the half-width it is a semicircle.
 fn arc(rise: f32, segments: u8, k: u8, radius: f32, z: f32) -> Corner {
     let (sin, cos) = (PI * f32::from(k) / f32::from(segments)).sin_cos();
     Corner {
         anchor: Vec3::new(cos, 1., 0.),
         offset: Vec3::new(cos * radius, sin * (rise + radius) - rise, z),
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Placement {
+    pub part: PartId,
+    pub center: Vec3,
+    pub units: [Vec3; 3],
+    pub half: Vec3,
+    pub slots: [crate::basis::Paint; 2],
+    pub pieces: Range<usize>,
 }
 
 #[cfg(test)]

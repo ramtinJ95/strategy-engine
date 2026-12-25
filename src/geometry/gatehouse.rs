@@ -1,57 +1,14 @@
 //! An opening bay. The long axis follows the line; the short axis is the
 //! road. Both leaf poses stay inside the reserved bay.
 use super::curtain::Lie;
-use super::{Cast, Model, Part, Site, TIMBER, Vec3, painted};
+use super::{Model, Part, Site, TIMBER, Vec3, painted};
 use crate::barrier::{Kit, Layer, OpeningForm, OpeningFrame, Role, seat::Seat};
-use glam::DVec3;
 use std::f32::consts::PI;
 
 const UP: Vec3 = Vec3::Y;
 const R: f32 = 1.32;
 const SPRING: f32 = 3.08;
 const IRON: [u8; 3] = [58, 51, 43];
-
-// A kit's opening, open, on a plot whose line runs along x.
-fn open(kit: &Kit) -> Model {
-    let size = [kit.opening.width, kit.opening.depth];
-    let mut model = Model::default();
-    let site = Site::new([0., 0.], size, None);
-    model.gatehouse(&site, kit, false, &Seat::level(0.));
-    model
-}
-
-/// How far the open leaves of a kit's opening reach along the road from
-/// the line, measured on the geometry the opening draws.
-pub(crate) fn leaf_sweep(kit: &Kit) -> f32 {
-    let model = open(kit);
-    let [lo, hi] = Model::extent(model.leaves());
-    lo.z.abs().max(hi.z.abs()) as f32
-}
-
-/// How far every part of an open opening keeps clear of the passage, so
-/// the check made at the origin holds once the gate stands at any height
-/// and its single-precision geometry is moved there.
-pub(crate) const PASSAGE_MARGIN: f64 = 0.02;
-
-/// The first part of a kit's open opening standing in the passage the
-/// router assumes: a road's width, a resident's height above the ground
-/// clearance every moving body keeps, through the whole depth, grown by
-/// the margin on every side.
-pub(crate) fn blocked_passage(kit: &Kit) -> Option<Part> {
-    let height = crate::traffic::BODY.y;
-    let y = super::BODY_CLEARANCE + height * 0.5;
-    let reach = kit.opening.depth * 0.5;
-    let passage = Cast::segment(
-        DVec3::new(0., y, -reach),
-        DVec3::new(0., y, reach),
-        DVec3::new(2. * crate::routes::ROAD_RADIUS, height, 0.) + 2. * PASSAGE_MARGIN,
-    );
-    open(kit).parts().find_map(|(part, mut shapes)| {
-        shapes
-            .any(|(shape, _)| passage.contact(shape).is_some())
-            .then_some(part)
-    })
-}
 
 impl Model {
     /// Every piece of its door leaves.
@@ -327,6 +284,96 @@ impl Leaves {
             rails: [0.46, height * 0.5, height - 0.4],
             brace: [width * 0.42, 0.6, height - 0.6],
             handle: [width * 0.35, 1.54],
+        }
+    }
+}
+
+/// What a kit's pieces draw, held to the kit. Kits are bundled data, so a
+/// test holds every one to it rather than the kit loader, which the
+/// geometry is built on.
+#[cfg(test)]
+pub(crate) mod drawn {
+    use super::super::Cast;
+    use super::{Kit, Model, Part, Seat, Site};
+    use crate::basis::{BODY, ROAD_RADIUS};
+    use glam::DVec3;
+
+    /// How far every part of an open opening keeps clear of the passage, so
+    /// the check made at the origin holds once the gate stands at any height
+    /// and its single-precision geometry is moved there.
+    const PASSAGE_MARGIN: f64 = 0.02;
+
+    // A kit's opening, open, on a plot whose line runs along x.
+    fn open(kit: &Kit) -> Model {
+        let size = [kit.opening.width, kit.opening.depth];
+        let mut model = Model::default();
+        let site = Site::new([0., 0.], size, None);
+        model.gatehouse(&site, kit, false, &Seat::level(0.));
+        model
+    }
+
+    /// Whether what a kit's pieces draw keeps to the kit: every drawn part says
+    /// what holds it up, and the open leaves keep out of the passage and inside
+    /// the depth the opening reserves. The bundled kits are held to it by test.
+    pub(crate) fn check_drawn(kit: &Kit) -> Result<(), String> {
+        for (piece, draws) in super::super::drawn_parts(kit) {
+            kit.parts(piece)
+                .check(&draws)
+                .map_err(|e| format!("{piece:?}: {e}"))?;
+        }
+        if let Some(part) = blocked_passage(kit) {
+            return Err(format!(
+                "the open opening's {part:?} stands within {} m of the {} m wide, {:.2} m high passage a road needs",
+                PASSAGE_MARGIN,
+                2. * ROAD_RADIUS,
+                super::super::BODY_CLEARANCE + BODY.y
+            ));
+        }
+        // The reserved depth holds the leaves the geometry swings open.
+        let sweep = f64::from(leaf_sweep(kit));
+        if sweep > kit.opening.depth * 0.5 {
+            return Err(format!(
+                "open leaves reach {sweep:.2} m along the road but the opening reserves only {} m each side of the line",
+                kit.opening.depth * 0.5
+            ));
+        }
+        Ok(())
+    }
+
+    /// How far the open leaves of a kit's opening reach along the road from
+    /// the line, measured on the geometry the opening draws.
+    fn leaf_sweep(kit: &Kit) -> f32 {
+        let model = open(kit);
+        let [lo, hi] = Model::extent(model.leaves());
+        lo.z.abs().max(hi.z.abs()) as f32
+    }
+
+    /// The first part of a kit's open opening standing in the passage the
+    /// router assumes: a road's width, a resident's height above the ground
+    /// clearance every moving body keeps, through the whole depth, grown by
+    /// the margin on every side.
+    fn blocked_passage(kit: &Kit) -> Option<Part> {
+        let height = BODY.y;
+        let y = super::super::BODY_CLEARANCE + height * 0.5;
+        let reach = kit.opening.depth * 0.5;
+        let passage = Cast::segment(
+            DVec3::new(0., y, -reach),
+            DVec3::new(0., y, reach),
+            DVec3::new(2. * ROAD_RADIUS, height, 0.) + 2. * PASSAGE_MARGIN,
+        );
+        open(kit).parts().find_map(|(part, mut shapes)| {
+            shapes
+                .any(|(shape, _)| passage.contact(shape).is_some())
+                .then_some(part)
+        })
+    }
+
+    #[test]
+    fn every_bundled_barrier_kit_draws_what_it_names() {
+        let kits = crate::barrier::load(include_str!("../../assets/barriers.json")).unwrap();
+        assert!(!kits.is_empty());
+        for (name, kit) in &kits {
+            check_drawn(kit).unwrap_or_else(|e| panic!("kit {name}: {e}"));
         }
     }
 }

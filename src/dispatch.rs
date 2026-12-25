@@ -8,12 +8,11 @@
 //! engine. Its own handlers speak for the valley, and each of its `voices` for
 //! people of other kinds: what one is told the others never hear. A valley's published revision has a script (`scenario::Start`), and
 //! a save has the one in force (`script::Slot`); journals do not yet.
+#[cfg(test)]
+use crate::script::Dispatcher;
 use crate::{
-    Session,
-    regions::{Asker, Valley, Voice},
-    scenario::read_regular,
-    script::{Answered, LIBRARY, MAX_SOURCE, News, Orders, Untaken},
-    traffic::{Denied, Dispatcher, Job, Reason, group},
+    script::{Answered, Ask, Host, LIBRARY, MAX_SOURCE, News, Orders, Untaken, Voice},
+    traffic::{Denied, Job, Reason, group},
 };
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
@@ -23,20 +22,18 @@ use std::time::Duration;
 mod api;
 mod check;
 mod vm;
+use check::abi;
 
-/// The version of the API that a script is written for.
 pub(crate) const API: u32 = api::VERSION;
 #[cfg(feature = "viewer")]
 pub(crate) use api::definitions;
 
-/// Luau instructions for all loads of one tick, and as many again for all
-/// news of one tick. `api` says what a host function costs.
 const STEPS_PER_TICK: u64 = 32_768;
 const CAP: usize = 1 << 20;
 
-/// The script as the checker sees it: a function that returns `Rules`. The
-/// VM compiled the script on its own first, so it cannot end this function
-/// early, and every line keeps its number.
+/// Wrap source in a function returning `Rules` for type checking while
+/// preserving line numbers. The VM compiled the script first so it cannot
+/// end this function early.
 fn typed(source: &str) -> Result<String, &'static str> {
     let body = (source.strip_prefix("--!strict"))
         .and_then(|rest| rest.strip_prefix("\r\n").or(rest.strip_prefix('\n')))
@@ -46,12 +43,11 @@ fn typed(source: &str) -> Result<String, &'static str> {
     ))
 }
 
-/// The same for a text that may be a script here.
 fn module(source: &str) -> Result<String, String> {
     if source.len() > MAX_SOURCE {
         return Err(format!("longer than {MAX_SOURCE} bytes"));
     }
-    if vm::version() != Some("0.748") {
+    if vm::version() != Some(abi::LUAU) {
         return Err("VM version mismatch".into());
     }
     Ok(typed(source)?)
@@ -60,45 +56,69 @@ fn module(source: &str) -> Result<String, String> {
 fn strict(module: &str) -> Result<(), String> {
     let input = format!("{}\0{module}", api::definitions());
     check::check(
-        &mut Command::new(checker()?),
+        &mut Command::new(checker().map_err(|e| e.reason())?),
         &input,
         Duration::from_secs(10),
     )
 }
 
 /// Names a checker to use instead of the one beside the engine.
-pub(crate) const NAMED: &str = "STRATEGY_DISPATCH_CHECK";
+const NAMED: &str = "STRATEGY_DISPATCH_CHECK";
+
+/// Why there is no strict checker to run.
+pub(crate) enum NoChecker {
+    /// The environment names a path that is not an absolute path to a file.
+    Named { path: PathBuf },
+    /// None is named, and none stands beside the engine.
+    Missing,
+}
+
+impl NoChecker {
+    fn reason(&self) -> &'static str {
+        match self {
+            Self::Named { path } if !path.is_absolute() => {
+                "STRATEGY_DISPATCH_CHECK must be an absolute path"
+            }
+            _ => "checker unavailable",
+        }
+    }
+
+    /// What a player is told to do about it.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn remedy(&self) -> String {
+        match self {
+            Self::Named { path } => format!(
+                "{NAMED} is {path:?}, not the full path of a script checker · Correct it or unset it"
+            ),
+            Self::Missing => "The script checker is missing · Run cargo build to make it".into(),
+        }
+    }
+}
 
 /// The strict checker: a program of its own, named by the environment or
 /// found beside this one.
-pub(crate) fn checker() -> Result<PathBuf, &'static str> {
+pub(crate) fn checker() -> Result<PathBuf, NoChecker> {
     if let Some(named) = std::env::var_os(NAMED) {
-        let named = PathBuf::from(named);
-        if !named.is_absolute() {
-            return Err("STRATEGY_DISPATCH_CHECK must be an absolute path");
-        }
-        return (named.is_file().then_some(named)).ok_or("checker unavailable");
+        let path = PathBuf::from(named);
+        return match path.is_absolute() && path.is_file() {
+            true => Ok(path),
+            false => Err(NoChecker::Named { path }),
+        };
     }
     let name = format!("dispatch-check{}", std::env::consts::EXE_SUFFIX);
     std::env::current_exe()
         .ok()
         .map(|exe| exe.with_file_name(name))
         .filter(|beside| beside.is_file())
-        .ok_or("checker unavailable")
+        .ok_or(NoChecker::Missing)
 }
 
-/// The most often that a script can hear the time: once a second of play.
 const EVERY: u32 = crate::TICK_HZ;
-
-/// The most voices of a module. They share its steps.
 const VOICES: usize = 4;
 
-/// The handlers of a module, or of one of its voices, and for whom they
-/// speak.
 struct Speaker {
     voice: Voice,
     handlers: Vec<&'static CStr>,
-    /// What they took of the steps of this tick.
     spent: u64,
 }
 
@@ -130,21 +150,15 @@ impl Speaker {
 }
 
 pub(crate) struct Draft {
-    /// The file a draft session rereads.
-    path: Option<PathBuf>,
-    /// As in `Rule`. A save keeps it: a script that comes with the game may
-    /// have another text by the time it is loaded.
+    pub(crate) path: Option<PathBuf>,
     pub(crate) name: String,
     source: String,
     vm: vm::Vm,
-    /// The module's own handlers, then those of its voices.
     speakers: Vec<Speaker>,
-    /// How many ticks of a delivery lie between two that it hears of.
     every: Option<u32>,
     loads: vm::Budget,
     news: vm::Budget,
     pub(crate) rejected: Option<String>,
-    /// Whether it has made a decision, or heard news without a mistake.
     pub(crate) decided: bool,
     #[cfg(test)]
     pub(crate) attempts: usize,
@@ -187,7 +201,7 @@ impl Draft {
         strict(&module(&self.source)?)
     }
 
-    fn stage(path: &Path, text: &str) -> Result<Self, String> {
+    pub(crate) fn stage(path: &Path, text: &str) -> Result<Self, String> {
         let draft = Self::admit(text.to_owned())?;
         // A resident scene has no command log to put a script's orders in.
         if draft.listens() {
@@ -323,23 +337,19 @@ impl Draft {
         &self.source
     }
 
-    /// Whether it decides loads. Without, the built-in rule does.
     pub(crate) fn loads(&self) -> bool {
         self.speakers[0].handlers.contains(&api::LOAD)
     }
 
-    /// Whether there is any news it wants to hear.
     pub(crate) fn listens(&self) -> bool {
         let mut handlers = self.speakers.iter().flat_map(|s| &s.handlers);
         handlers.any(|h| *h != api::LOAD)
     }
 
-    /// How many ticks lie between two that it wants to hear of, if any.
     pub(crate) fn every(&self) -> Option<u32> {
         self.every
     }
 
-    /// Whether it wants to hear this.
     pub(crate) fn hears(&self, news: &News) -> bool {
         let due = match news {
             News::Tick(now) => (self.every).is_some_and(|n| now.tick.is_multiple_of(n.into())),
@@ -349,7 +359,6 @@ impl Draft {
         due && self.speakers.iter().any(|s| s.handlers.contains(&handler))
     }
 
-    /// Start a tick's loads on a full budget.
     pub(crate) fn begin_loads(&mut self) {
         self.loads = full();
     }
@@ -384,12 +393,12 @@ impl Draft {
     /// the script's own: it stopped, or ran over its budget. The `first` news
     /// of a tick starts that tick's budget, whether or not it wants to hear it.
     /// All voices spend that one.
-    pub(crate) fn hear(
+    pub(crate) fn hear<H: Host>(
         &mut self,
-        valley: &Valley<'_>,
+        valley: &H,
         news: &News,
         first: bool,
-    ) -> Result<Answered, String> {
+    ) -> Result<Answered<H::Tried>, String> {
         if first {
             self.news = full();
             self.speakers.iter_mut().for_each(|s| s.spent = 0);
@@ -403,7 +412,7 @@ impl Draft {
         let mut all = Answered::default();
         for voice in 0..self.speakers.len() {
             let speaker = &self.speakers[voice];
-            let asker = Asker::new(valley, &speaker.voice);
+            let asker = valley.ask(&speaker.voice);
             if !speaker.handlers.contains(&handler) || !asker.hears(news) {
                 continue;
             }
@@ -461,7 +470,7 @@ impl Draft {
                     let copy = copy.get_or_insert_with(|| {
                         (all.after.clone()).unwrap_or_else(|| valley.copy())
                     });
-                    match asker.take(copy, &mut order) {
+                    match valley.take(&speaker.voice, copy, &mut order) {
                         Ok(cannot) if cannot.is_empty() => orders.push(order),
                         Ok(cannot) => {
                             let each = |say: &dyn Fn(Denied) -> String| -> Vec<_> {
@@ -509,56 +518,12 @@ impl Draft {
                 taken,
                 refused: refusals,
             });
+            drop(asker);
             self.speakers[voice].spent += had - self.news.steps;
         }
         self.decided = true;
         Ok(all)
     }
-}
-
-impl Session {
-    /// Explicitly select a trusted local draft, with no recording or save path.
-    /// The caller replays the adjacent .jsonl in this fresh session.
-    pub fn dispatch_draft(path: &Path) -> Result<Self, String> {
-        if path.extension().is_none_or(|s| s != "luau") {
-            return Err("select a .luau draft beside its .jsonl scene".into());
-        }
-        let source = read_regular(path, "dispatch script", MAX_SOURCE as u64)?;
-        let draft = Draft::stage(path, &source).map_err(|why| rejected(path, &why, &source))?;
-        Ok(Self {
-            dispatcher: Dispatcher::Luau(Box::new(draft)),
-            ..Self::default()
-        })
-    }
-
-    /// The only reread. At this command boundary no tick or VM call is active.
-    pub fn reapply_dispatch(&mut self) -> Result<(), String> {
-        let Dispatcher::Luau(current) = &mut self.dispatcher else {
-            return Err("no dispatch draft".into());
-        };
-        let path = current.path.clone().ok_or("no dispatch draft")?;
-        current.rejected = None;
-        let source = read_regular(&path, "dispatch script", MAX_SOURCE as u64)?;
-        match Draft::stage(&path, &source) {
-            Ok(next) => {
-                **current = next;
-                Ok(())
-            }
-            Err(why) => {
-                let error = rejected(&path, &why, &source);
-                current.rejected = Some(source);
-                Err(error)
-            }
-        }
-    }
-}
-
-fn rejected(path: &Path, reason: &str, source: &str) -> String {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    format!(
-        "{} rejected: {reason}: {source:?}",
-        name.chars().take(64).collect::<String>()
-    )
 }
 
 #[test]

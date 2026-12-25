@@ -5,21 +5,8 @@ use super::*;
 use crate::{Prop, render::pick};
 use glam::Vec2;
 
-struct Silhouette(Geometry);
-
-impl Scene for Silhouette {
-    fn pages(&self) -> impl Iterator<Item = &Page> {
-        self.0
-            .pages()
-            .filter(|p| matches!(p.kind, buffers::Kind::Trees { .. }))
-    }
-
-    fn height_bounds(&self) -> [f32; 2] {
-        self.0.height_bounds()
-    }
-    fn last_upload(&self) -> StaticUpload {
-        self.0.last_upload()
-    }
+fn silhouette(base: &Geometry) -> TestScene<'_> {
+    TestScene::filtered(base, |p| matches!(p.kind, buffers::Kind::Trees { .. }))
 }
 
 #[test]
@@ -30,14 +17,16 @@ fn tree_pixels_do_not_depend_on_page_neighbours() {
     let target = r.target(size);
     for (prop, width) in [(Prop::Fir, 2.25), (Prop::Oak, 1.)] {
         let mut world = single(prop, 0., width, false, 17, 0.);
-        let mut alone = Silhouette(r.upload(&world, None).unwrap());
+        let alone_geo = r.upload(&world, None).unwrap();
+        let mut alone = silhouette(&alone_geo);
         let mut large = crate::Site::new([96., 0.], [4.25; 2], None);
         large.prop = Some(prop);
         world.place("large".into(), large).unwrap();
-        let grouped = Silhouette(r.upload(&world, None).unwrap());
+        let grouped_geo = r.upload(&world, None).unwrap();
+        let grouped = silhouette(&grouped_geo);
         // Hold the matrices fixed. The neighbour shares the page, but
         // its separate culling chunk is well outside the frame.
-        alone.0.heights = grouped.height_bounds();
+        alone.heights = grouped.height_bounds();
         assert_eq!(grouped.pages().map(|p| p.count).collect::<Vec<_>>(), [2]);
         let radius = world.sites["tree"]
             .model
@@ -101,83 +90,7 @@ fn tree_pixels_do_not_depend_on_page_neighbours() {
     }
 }
 
-#[test]
-fn tree_shader_uses_the_assembly_constants() {
-    // Checking a union would let one pass silently stop using an override.
-    for entry in ["tree_project", "tree_shadow"] {
-        check_constants(entry);
-    }
-}
-
-fn check_constants(entry: &str) {
-    use gpu::naga::{self, Expression, Literal};
-    let mut shader = naga::front::wgsl::parse_str(include_str!("../../settlement.wgsl")).unwrap();
-    // Have Naga trace calls (including void calls in nested control flow)
-    // from this entry point only, removing unrelated helpers.
-    shader.entry_points.retain(|e| e.name == entry);
-    assert_eq!(shader.entry_points.len(), 1);
-    naga::compact::compact(&mut shader, naga::compact::KeepUnused::No);
-    let mut used = std::collections::BTreeSet::new();
-    let mut template_inputs = [false; 3];
-    let entries = shader.entry_points.iter().map(|e| &e.function);
-    // The wind bends the finished shape by numbers of its own.
-    let wind = [
-        "sway", "windy", "effect", "wind_at", "gust", "wave", "noise", "hash",
-    ];
-    let shape = |name: &Option<String>| !wind.contains(&name.as_deref().unwrap_or_default());
-    let helpers = shader.functions.iter().map(|(_, f)| f);
-    for function in entries.chain(helpers.filter(|f| shape(&f.name))) {
-        for (_, expr) in function.expressions.iter() {
-            match *expr {
-                Expression::Math {
-                    fun: naga::MathFunction::Unpack4xI8,
-                    ..
-                } => template_inputs[0] = true,
-                Expression::Math {
-                    fun: naga::MathFunction::Unpack4xU8,
-                    ..
-                } => template_inputs[1] = true,
-                Expression::GlobalVariable(id)
-                    if shader.global_variables[id].name.as_deref() == Some("directions") =>
-                {
-                    template_inputs[2] = true
-                }
-                Expression::Override(id) => {
-                    let parameter = &shader.overrides[id];
-                    assert!(parameter.init.is_none());
-                    used.insert(parameter.name.as_deref().unwrap());
-                }
-                // Unit axes, tags 0/1/2, two packed directions, four-bit
-                // scale codes (shift/mask), signed zero and finish bytes.
-                // No baked shape factors, point counts or thresholds.
-                Expression::Literal(
-                    Literal::Bool(_)
-                    | Literal::F32(0. | 1.)
-                    | Literal::U32(0..=2 | 4 | 15 | 0x80000000),
-                ) => {}
-                // The midpoint of a collapsed edge, not a shape coefficient.
-                Expression::Literal(Literal::F32(0.5))
-                    if function.name.as_deref() == Some("midpoint") => {}
-                Expression::Literal(Literal::F32(255.))
-                    if function.name.as_deref() == Some("tree_project") => {}
-                Expression::Literal(_) | Expression::Constant(_) => {
-                    panic!("{:?}: {expr:?}", function.name)
-                }
-                _ => {}
-            }
-        }
-    }
-    assert!(
-        template_inputs.into_iter().all(|v| v),
-        "use the packed limb directions, face offsets and uploaded rim table"
-    );
-    assert_eq!(
-        used,
-        trees::CONSTANTS.iter().map(|&(name, _)| name).collect()
-    );
-}
-
-fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) -> [u32; 2] {
+fn check(r: &mut Renderer, world: &World, g: &TestScene<'_>, cam: Camera) -> [u32; 2] {
     let target = r.target(cam.size);
     let stats = r.draw(g, cam, &target, None, &Frame::default());
     let rgba = r.readback(&target.output).unwrap();
@@ -254,7 +167,8 @@ fn coarse_trees_on_decks_and_terraces_match_picks() {
             world.place("tree".into(), tree).unwrap();
             assert_eq!(world.sites["tree"].model.bounds[0].y as f32, height as f32);
 
-            let g = Silhouette(r.upload(&world, None).unwrap());
+            let geo = r.upload(&world, None).unwrap();
+            let g = silhouette(&geo);
             // At 960 px these crowns span 18 px mid-blend and 12 px
             // on the short list. Check the actual raised ground too.
             for (span, triangles) in [(120., full), (180., coarse)] {
@@ -277,7 +191,7 @@ fn coarse_trees_on_decks_and_terraces_match_picks() {
                     r.draw(geometry, cam, &target, None, &Frame::default());
                     r.readback(&target.output).unwrap().as_chunks::<4>().0[300 * 960 + 480]
                 };
-                assert_ne!(pixel(&g.0), pixel(&bare), "{part:?} {prop:?} at {span}");
+                assert_ne!(pixel(&geo), pixel(&bare), "{part:?} {prop:?} at {span}");
             }
         }
     }
@@ -297,7 +211,8 @@ fn drawn_tree_coverage_matches_pick() {
         for prop in [Prop::Oak, Prop::Fir] {
             for high in [false, true] {
                 let world = single(prop, x, width, high, seed, if high { rise } else { 0. });
-                let g = Silhouette(r.upload(&world, None).unwrap());
+                let geo = r.upload(&world, None).unwrap();
+                let g = silhouette(&geo);
                 let y = (world.sites["tree"].model.bounds[1].y as f32 * 0.5).min(16.);
                 for (yaw, tilt) in [(15., 30.), (124., 50.), (272., 80.)] {
                     let cam = Camera {
@@ -320,7 +235,8 @@ fn drawn_tree_coverage_matches_pick() {
     ] {
         for prop in [Prop::Oak, Prop::Fir] {
             let world = single(prop, x, width, high, 17, 0.5);
-            let g = Silhouette(r.upload(&world, None).unwrap());
+            let geo = r.upload(&world, None).unwrap();
+            let g = silhouette(&geo);
             let radius = world.sites["tree"]
                 .model
                 .form

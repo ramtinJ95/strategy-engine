@@ -25,10 +25,14 @@ pub use crossing::{CrossingStream, import_crossing};
 mod forecast;
 mod ground;
 pub use forecast::Forecast;
-pub(crate) use forecast::live::{Asker, Doing, Known, Tried, Valley, Voice, Whereabouts};
+#[cfg(feature = "luau-dispatch")]
+pub(crate) use forecast::live::Valley;
 pub(super) use forecast::live::{
-    Broken, Closure, Heard, RoadChange, SiteChange, Stood, Town, Undo, Update, hear, prepare, stand,
+    Answer, Broken, Closure, FollowUp, Followed, Heard, RoadChange, SiteChange, Stood, Town, Undo,
+    Update, follow_up, hear, prepare, stand,
 };
+#[cfg(feature = "viewer")]
+pub(super) use forecast::live::{DraftSite, draft_sites};
 pub(super) use forecast::{Folk, Request, Walks, probe_props, settle_in};
 #[cfg(test)]
 mod tests;
@@ -301,7 +305,9 @@ impl Query {
                 });
                 // All relief tiles are one obstacle in the resident world.
                 let mut terrain = false;
-                hits.retain(|i| i.hit.site != "$terrain" || !std::mem::replace(&mut terrain, true));
+                hits.retain(|i| {
+                    i.hit.site != crate::basis::TERRAIN || !std::mem::replace(&mut terrain, true)
+                });
                 Ok(Some(Reading::Sweep {
                     impacts: std::mem::take(hits),
                 }))

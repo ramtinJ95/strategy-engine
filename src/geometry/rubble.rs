@@ -1,46 +1,31 @@
-//! What comes down when a part breaks. The loss follows the kit's support
-//! links; what fell lies on the ground as chunks of the lost pieces. Both
-//! follow from the plan and its land, so nothing about them is ever saved.
 use super::{BODY_CLEARANCE, FLOOR, Model, Paint, Placement, Rotor, Section, Shape, Span, ground};
 use crate::{
     Part, Site,
-    barrier::{Kit, Piece, Rubble, seat::Seat},
+    barrier::{Kit, Piece, seat::Seat},
+    basis::Stream,
+    kit::rubble::{Rubble, Takes},
     spatial::{Bounds, Frame, Rect},
     support::Parts,
 };
 use glam::{DVec2, DVec3, Vec2, Vec3, Vec3Swizzles};
 use std::{collections::BTreeMap, ops::Range};
 
-/// Chunks this low stop nobody. Every moving body clears them, also on a
-/// slope, where the ground ahead of a body is higher than under it.
 const LOW: f32 = BODY_CLEARANCE as f32 - 0.1;
-/// How far past the plot rubble may lie higher than that. A road beside the
-/// plot keeps its centre line farther off than this and half a cart.
 const VERGE: f32 = 0.4;
-/// The same beside a building, where a lane may pass closer: its centre line
-/// keeps this and half a loaded carrier off the plot.
 const EAVES: f32 = 0.2;
-/// The middle of a way through, where bodies and carts pass, stays bare.
 const TRACK: f32 = 1.3;
-/// The steepest a heap of broken stone stands, as rise over run.
 const REPOSE: f32 = 1.2;
-/// Heights of a heap are kept on a grid this fine, in metres.
 const CELL: f32 = 0.15;
-/// What a sheet of a piece, such as its tiles, counts as thick.
 const SHEET: f32 = 0.08;
 
-/// What falls this far or farther onto something broad stays lying on it.
 const DROP: f32 = 0.3;
-/// How narrow such a thing may be, and how far in from its edge a fragment's
-/// middle lies on it: this far, or an eighth of what is narrow.
 const LEDGE: f64 = 0.25;
 const RIM: f64 = 0.08;
 
 type Drawn = (Shape, Paint);
-/// The plan of something that stands, and the heights it reaches between.
 type Standing = (Bounds, [f32; 2]);
 
-/// The part names each piece of a kit draws, with every option fitted.
+#[cfg(test)]
 pub(crate) fn drawn_parts(kit: &Kit) -> [(Piece, Vec<&str>); 3] {
     let level = Seat::level(0.);
     let plot = |size: [f64; 2]| Site::new([0.; 2], size, None);
@@ -69,37 +54,7 @@ pub(crate) fn drawn_parts(kit: &Kit) -> [(Piece, Vec<&str>); 3] {
     ]
 }
 
-/// A repeatable stream of fractions in 0..1.
-struct Dice(u64);
-
-impl Dice {
-    fn new(name: &str, at: DVec2) -> Self {
-        let seed = at.to_array().map(f64::to_bits);
-        let bytes = name
-            .bytes()
-            .chain(seed.into_iter().flat_map(u64::to_le_bytes));
-        Self(bytes.fold(0xcbf2_9ce4_8422_2325, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        }))
-    }
-
-    fn roll(&mut self) -> f32 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
-    }
-
-    fn within(&mut self, reach: f32) -> f32 {
-        (self.roll() * 2. - 1.) * reach
-    }
-}
-
-/// The heaped rubble of one piece: how high it lies over the ground, on a
-/// grid about the middle of the plot.
 struct Heap {
-    /// Half the ground it covers.
     reach: Vec2,
     count: [usize; 2],
     top: Vec<f32>,
@@ -132,10 +87,6 @@ impl Heap {
         self.top[cell.y as usize * nx + cell.x as usize]
     }
 
-    /// Pour `volume` on, as steep as it takes and no steeper than loose
-    /// pieces lie. `room` is how far a place is from the edge of the ground
-    /// the heap may cover. Returns the ground it now covers and how much of
-    /// the volume found no place on it.
     fn pour(&mut self, volume: f32, most: f32, room: impl Fn(Vec2) -> f32) -> [f32; 2] {
         let rooms: Vec<f32> = self.cells().map(|(_, p)| room(p).max(0.)).collect();
         let raised = |slope: f32| {
@@ -164,7 +115,6 @@ impl Heap {
     }
 }
 
-/// What fell of one part: how much, and of which paints.
 struct Fallen {
     volume: f32,
     paints: Vec<(f32, Paint)>,
@@ -189,8 +139,7 @@ impl Fallen {
         }
     }
 
-    /// Big pieces leave most of the chunks.
-    fn paint(&self, dice: &mut Dice) -> Paint {
+    fn paint(&self, dice: &mut Stream) -> Paint {
         let mut pick = dice.roll() * self.volume;
         let found = self.paints.iter().find(|(volume, _)| {
             pick -= volume;
@@ -201,12 +150,10 @@ impl Fallen {
 }
 
 fn standing(ends: [DVec3; 2]) -> Standing {
-    let plan = crate::routes::projection(ends);
+    let plan = crate::spatial::projection(ends);
     (plan, ends.map(|end| end.y as f32))
 }
 
-/// Every place in `area` where a fragment turned one of these ways comes to
-/// rest, with where its middle then is.
 fn free_places(
     [from, to]: [Vec2; 2],
     turns: [[Vec3; 3]; 2],
@@ -223,32 +170,21 @@ fn free_places(
         .collect()
 }
 
-/// The ground a wreck lies on, about the middle of its plot.
 pub(super) struct Lot<'a> {
     parts: &'a Parts,
     rubble: &'a BTreeMap<String, Rubble>,
-    /// Half the plot.
     half: Vec2,
-    /// The height of the ground a chunk comes to rest on.
     ground: Box<dyn Fn(Vec2) -> f32 + 'a>,
-    /// The axis a way through is as wide along, where its middle is, and
-    /// the only side of the plot it is kept on, if not on both.
     axis: usize,
     at: f32,
     open: Option<f32>,
-    /// Whether neighbours may stand on every side, not only at the ends.
     ringed: bool,
-    /// Whether a part comes down where it stood, not all over the plot.
     local: bool,
-    /// How far past the plot what fell may lie too high to walk over.
     verge: f32,
-    /// The ground that everything that falls must lie on, about the middle
-    /// of the plot, where other things may stand close by.
     room: Option<[Vec2; 2]>,
 }
 
 impl<'a> Lot<'a> {
-    /// A piece of a defensive line.
     pub fn line(site: &'a Site, kit: &'a Kit, piece: Piece, seat: &'a Seat) -> Self {
         Self {
             parts: kit.parts(piece),
@@ -265,8 +201,6 @@ impl<'a> Lot<'a> {
         }
     }
 
-    /// An upright building: what falls inside lies on its floor, and the
-    /// way in through its door stays open.
     fn building(
         site: &Site,
         kit: &'a crate::kit::BuildingKit,
@@ -295,7 +229,6 @@ impl<'a> Lot<'a> {
         }
     }
 
-    /// A prop, whose fragments stay in the room it was set out with.
     pub fn prop(
         site: &Site,
         prop: crate::kit::dressing::KitProp,
@@ -316,7 +249,6 @@ impl<'a> Lot<'a> {
         }
     }
 
-    /// Half the ground rubble may heap up on, about the middle of the plot.
     fn reach(&self) -> Vec2 {
         match self.room {
             Some([lo, hi]) => lo.abs().max(hi.abs()),
@@ -324,7 +256,6 @@ impl<'a> Lot<'a> {
         }
     }
 
-    /// How far a place is from the middle of the way kept open.
     fn aside(&self, p: Vec2) -> f32 {
         match self.open {
             Some(side) if p[1 - self.axis] * side < 0. => f32::INFINITY,
@@ -332,7 +263,6 @@ impl<'a> Lot<'a> {
         }
     }
 
-    /// Where the pieces of a fallen part come to lie.
     fn fall(&self, pieces: &[Drawn]) -> [Vec2; 2] {
         if !self.local {
             return [-self.half, self.half];
@@ -346,10 +276,6 @@ impl<'a> Lot<'a> {
         ]
     }
 
-    /// Where the middle of a fragment with this turned half size comes to
-    /// rest at a place of its room, over whatever `still` stands there, when
-    /// it falls from `base`. None where it would lie inside something or
-    /// reach out of the room.
     fn rest(
         &self,
         [from, to]: [Vec2; 2],
@@ -388,8 +314,6 @@ impl<'a> Lot<'a> {
 }
 
 impl Model {
-    /// Drop what a building no longer holds up, on its floor and beside it.
-    /// `land` is how high the ground lies about its middle, from its floor.
     pub(super) fn ruin(
         &mut self,
         site: &Site,
@@ -402,7 +326,6 @@ impl Model {
         self.translate(origin);
     }
 
-    /// Take over a run of another model's pieces, with what it carries.
     fn keep(&mut self, whole: &Self, run: Range<usize>) {
         let to = self.pieces.len();
         let moved = |r: &Range<usize>| r.start - run.start + to..r.end - run.start + to;
@@ -421,7 +344,6 @@ impl Model {
         self.pieces.extend_from_slice(&whole.pieces[run]);
     }
 
-    /// Drop every part of this piece that `site` no longer holds up.
     pub(super) fn wreck(&mut self, site: &Site, lot: &Lot) {
         let whole = std::mem::take(self);
         let mut fallen: Vec<(Part, &str, Vec<Drawn>, &Rubble)> = Vec::new();
@@ -470,22 +392,20 @@ impl Model {
         };
         for (part, name, pieces, rubble) in &fallen {
             if rubble.ragged > 0. && lot.parts.founded(name) {
-                let mut dice = Dice::new(name, site.center);
+                let mut dice = Stream::at(name, site.center);
                 self.section(*part, |m| m.stumps(lot, rubble, pieces, &mut dice));
             }
         }
         let mut heap = Heap::new(lot.reach());
         for (_, name, pieces, rubble) in fallen {
-            let mut dice = Dice::new(name, site.center);
+            let mut dice = Stream::at(name, site.center);
             self.section(Part::Rubble, |m| {
                 m.drop_part(lot, rubble, &pieces, &still, &mut heap, &mut dice);
             });
         }
     }
 
-    /// The torn ends of a founded part, still bonded to whatever stands
-    /// beside the plot: courses that reach less far in the higher they are.
-    fn stumps(&mut self, lot: &Lot, rubble: &Rubble, fallen: &[Drawn], dice: &mut Dice) {
+    fn stumps(&mut self, lot: &Lot, rubble: &Rubble, fallen: &[Drawn], dice: &mut Stream) {
         const COURSE: f32 = 0.36;
         const STONE: f32 = 0.58;
         let blocks: Vec<([Vec3; 2], Paint)> = (fallen.iter())
@@ -571,7 +491,7 @@ impl Model {
         pieces: &[Drawn],
         still: &[Standing],
         heap: &mut Heap,
-        dice: &mut Dice,
+        dice: &mut Stream,
     ) {
         let fallen = Fallen::of(pieces);
         if fallen.volume == 0. {
@@ -611,7 +531,7 @@ impl Model {
         // Under the loose pieces the heap is solid.
         let step = 3. * CELL;
         let core = (heap.reach * 2. / step).ceil().as_ivec2();
-        let mut settle = Dice::new("core", from.as_dvec2());
+        let mut settle = Stream::at("core", from.as_dvec2());
         for i in 0..core.x * core.y {
             let at =
                 (Vec2::new((i % core.x) as f32, (i / core.x) as f32) + 0.5) * step - heap.reach;
@@ -745,15 +665,13 @@ impl Model {
         }
     }
 
-    /// The plan of every piece that a body walking on the `ground` meets.
     fn ground_blocks(&self, ground: impl Fn(DVec2) -> f32) -> Vec<Bounds> {
         let blocks = self.standing_blocks(ground).into_iter();
         blocks.map(|(plan, _)| plan).collect()
     }
 
-    /// The same, each with the heights it reaches between.
     fn standing_blocks(&self, ground: impl Fn(DVec2) -> f32) -> Vec<Standing> {
-        let head = BODY_CLEARANCE + crate::traffic::BODY.y;
+        let head = BODY_CLEARANCE + crate::basis::BODY.y;
         (self.pieces.iter())
             .map(|&(shape, _)| Self::extent(std::iter::once(shape)))
             .filter(|[lo, hi]| {
@@ -766,7 +684,6 @@ impl Model {
 }
 
 impl Seat {
-    /// The ground at a point of the plot or just off it, from its middle.
     fn ground(&self, site: &Site, at: DVec2) -> f32 {
         let t = (at / site.size + 0.5)
             .clamp(DVec2::ZERO, DVec2::ONE)
@@ -777,8 +694,6 @@ impl Seat {
     }
 }
 
-/// What there is of a part, as a box round each of its pieces in the frame of
-/// its plot.
 #[derive(Clone)]
 pub(crate) struct Bulk {
     frame: Frame,
@@ -786,7 +701,6 @@ pub(crate) struct Bulk {
 }
 
 impl Bulk {
-    /// Nothing but these points.
     pub(crate) fn points(at: impl IntoIterator<Item = DVec3>) -> Self {
         Self {
             frame: Frame::UPRIGHT,
@@ -794,7 +708,6 @@ impl Bulk {
         }
     }
 
-    /// The nearest of it to a point.
     pub(crate) fn nearest(&self, p: DVec3) -> Option<DVec3> {
         let flat = |v: DVec2| DVec3::new(v.x, p.y, v.y);
         let local = flat(self.frame.local(p.xz()));
@@ -804,7 +717,6 @@ impl Bulk {
         Some(DVec3::new(at.x, near.y, at.y))
     }
 
-    /// The ground all of it is over.
     pub(crate) fn over(&self) -> Option<Bounds> {
         let first = self.boxes.first()?;
         let whole = (self.boxes.iter()).fold(*first, |[lo, hi], b| [lo.min(b[0]), hi.max(b[1])]);
@@ -816,8 +728,6 @@ impl Bulk {
         Some(Rect { frame, local }.bounds())
     }
 
-    /// So many places all over it, each on the faces to both sides, with the
-    /// way that face looks.
     #[cfg(feature = "viewer")]
     pub(crate) fn faces(&self, count: usize) -> Vec<(DVec3, DVec3)> {
         // Spread evenly however many there are, and the same every time.
@@ -850,7 +760,6 @@ impl Bulk {
 }
 
 impl Site {
-    /// What its kit says holds up each of its parts, if it has any.
     fn held(&self) -> Option<&'static Parts> {
         match &self.barrier {
             Some(barrier) => Some(barrier.kit.kit().parts(barrier.piece)),
@@ -860,15 +769,12 @@ impl Site {
         }
     }
 
-    /// This site as it stood before anything of it broke.
     pub(crate) fn mended(&self) -> Self {
         let mut whole = self.clone();
         whole.broken.clear();
         whole
     }
 
-    /// Whether it is the same building or piece, however broken it is: a gate
-    /// may be open or shut, and a building turned, moved or without a road.
     pub(crate) fn built_as(&self, other: &Self) -> bool {
         let bare = |site: &Self| {
             let mut site = site.mended();
@@ -882,8 +788,6 @@ impl Site {
         bare(self) == bare(other)
     }
 
-    /// Every part this site has when whole, and whether it still stands, but
-    /// for those that would leave nothing: they are no part to a player.
     pub(crate) fn parts(&self) -> Vec<(Part, &'static str, bool)> {
         let Some(held) = self.held() else {
             return Vec::new();
@@ -904,7 +808,6 @@ impl Site {
         parts
     }
 
-    /// The kit entry of a prop set out beside a building or a street.
     pub(crate) fn dressing(&self) -> Option<&'static crate::kit::dressing::Prop> {
         match self.prop {
             Some(crate::Prop::Kit(prop)) => Some(prop.kit()),
@@ -912,7 +815,6 @@ impl Site {
         }
     }
 
-    /// How much harm a part takes that stands.
     pub(crate) fn takes(&self, part: &str) -> Option<std::num::NonZeroU32> {
         if !self.standing_parts().contains(&part) {
             return None;
@@ -920,9 +822,7 @@ impl Site {
         Some(self.made_of(part)?.takes)
     }
 
-    /// What its own kit says of the material of a part. None for one that
-    /// falls as nothing.
-    fn made_of(&self, part: &str) -> Option<&'static crate::barrier::Rubble> {
+    fn made_of(&self, part: &str) -> Option<&'static Rubble> {
         let rubble = match &self.barrier {
             Some(barrier) => &barrier.kit.kit().rubble,
             None if self.dressing().is_some() => &crate::kit::dressing::DRESSING.rubble,
@@ -931,7 +831,6 @@ impl Site {
         Some(&rubble[self.held()?.falls(part)?])
     }
 
-    /// All that is drawn of a part, on ground this high.
     pub(crate) fn bulk(&self, part: &str, elevation: f32) -> Bulk {
         let model = Model::build("", &self.mended(), elevation, 0.);
         let frame = self.frame();
@@ -943,19 +842,16 @@ impl Site {
         Bulk { frame, boxes }
     }
 
-    /// Whether a part stands on the ground by itself.
     #[cfg(feature = "viewer")]
     pub(crate) fn founded(&self, part: &str) -> bool {
         self.held().is_some_and(|held| held.founded(part))
     }
 
-    /// Whether a part its kit names is up, for whatever rests on it.
     pub(crate) fn holds(&self, part: &str) -> bool {
         self.held()
             .is_some_and(|held| held.stands(part, &self.broken))
     }
 
-    /// The parts of this site that stand, by the names its kit gives them.
     pub(crate) fn standing_parts(&self) -> Vec<&'static str> {
         let parts = self.parts().into_iter();
         parts
@@ -963,8 +859,6 @@ impl Site {
             .collect()
     }
 
-    /// Break one standing part. Returns what comes down with it. Leaves
-    /// that lose one of their number hang open and close no more.
     pub(crate) fn break_part(&mut self, part: &str) -> Result<Vec<String>, String> {
         let before = self.standing_parts();
         if !before.contains(&part) {
@@ -989,7 +883,6 @@ impl Site {
             .collect())
     }
 
-    /// Put a broken part up again. Returns what comes up with it.
     pub(crate) fn mend_part(&mut self, part: &str) -> Result<Vec<String>, String> {
         let before = self.standing_parts();
         let Some(i) = self.broken.iter().position(|name| name == part) else {
@@ -1010,20 +903,18 @@ impl Site {
         Ok(up.into_iter().map(str::to_owned).collect())
     }
 
-    /// What it takes to put up these parts, by what they are made of.
     pub(crate) fn costs<'p>(
         &self,
         parts: impl IntoIterator<Item = &'p str>,
-    ) -> Result<crate::barrier::Takes, String> {
+    ) -> Result<Takes, String> {
         self.held().ok_or("its kit names no parts to build")?;
-        let mut all = crate::barrier::Takes::default();
+        let mut all = Takes::default();
         for made in parts.into_iter().filter_map(|part| self.made_of(part)) {
             all.add(&made.costs)?;
         }
         Ok(all)
     }
 
-    /// What a player calls one of this site's parts.
     #[cfg(feature = "viewer")]
     pub(crate) fn part_called(&self, part: &str) -> String {
         use crate::support::End;
@@ -1038,7 +929,6 @@ impl Site {
         }
     }
 
-    /// Every standing part, with what would come down if it broke.
     #[cfg(feature = "viewer")]
     pub(crate) fn breakable(&self) -> Vec<(&'static str, Vec<String>)> {
         let Some(held) = self.held() else {
@@ -1053,15 +943,11 @@ impl Site {
         up.iter().map(|part| (*part, falls(part))).collect()
     }
 
-    /// Whether every leaf of a gate still hangs.
     pub(crate) fn can_close(&self) -> bool {
         let mut parts = self.parts().into_iter();
         self.gate() && parts.all(|(part, _, up)| up || part != Part::Door)
     }
 
-    /// Where a damaged piece still stops a body on the ground: what stands
-    /// of it and the rubble too high to walk over. None while it is whole, and
-    /// for a building, whose rubble stays on its own plot.
     pub(crate) fn wreckage(&self) -> Option<Vec<Bounds>> {
         if self.broken.is_empty() || self.barrier.is_none() {
             return None;
@@ -1069,7 +955,6 @@ impl Site {
         Some(Model::build("", self, 0., 0.).ground_blocks(|_| 0.))
     }
 
-    /// The first of these parts that its kit does not name.
     pub(crate) fn unknown_part<'a>(&self, parts: &'a [String]) -> Option<&'a String> {
         if parts.is_empty() {
             return None;
@@ -1078,7 +963,6 @@ impl Site {
         parts.iter().find(|n| !known.contains(&n.as_str()))
     }
 
-    /// Check the damage of a plan against the parts its kit names.
     pub(crate) fn validate_damage(&self) -> Result<(), String> {
         if self.broken.is_empty() {
             return Ok(());
@@ -1148,7 +1032,7 @@ fn every_kit_drops_what_it_carried_and_leaves_the_way_its_rubble_says() {
 #[test]
 fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
     let kit = crate::kit::kit().unwrap();
-    let known = super::building_parts();
+    let known = crate::kit::building_parts();
     let bodies = crate::Archetype::all().flat_map(|a| kit.variants(a, crate::Side::East).unwrap());
     for (variant, site) in bodies {
         let name = variant.name;
@@ -1257,7 +1141,7 @@ fn rubble(model: &Model) -> Vec<[DVec3; 2]> {
 #[test]
 fn every_part_of_a_prop_comes_to_lie_in_its_room_and_in_nothing_that_stands() {
     use crate::kit::dressing::{DRESSING, KitProp};
-    for name in DRESSING.props.keys() {
+    for name in DRESSING.names() {
         // Hardly any room, and all a prop may take.
         for room in [[0, 0, 0, 10], [50; 4]] {
             let prop = KitProp::find(name).with_room(room);

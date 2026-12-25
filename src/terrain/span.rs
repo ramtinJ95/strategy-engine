@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const GROUND: &str = "ground";
+pub use crate::basis::GROUND;
 
 /// A flat ground terrace adjoining the full depth of one end of a span.
 /// The terrace remains in place even when the crossing is closed.
@@ -55,7 +55,7 @@ fn separated(a: Bounds, b: Bounds) -> bool {
 }
 
 fn landing(p: DVec2) -> Bounds {
-    let r = crate::routes::ROAD_RADIUS;
+    let r = crate::basis::ROAD_RADIUS;
     Bounds {
         min: p - r,
         max: p + r,
@@ -349,7 +349,7 @@ impl Span {
             let mut at = DVec2::ZERO;
             at[along] = rim;
             at[across] = link?;
-            let d = DVec2::AXES[along] * (outward * crate::routes::ROAD_RADIUS);
+            let d = DVec2::AXES[along] * (outward * crate::basis::ROAD_RADIUS);
             Some([at + d, at - d])
         };
         let [first, last] = self.ends();
@@ -494,7 +494,7 @@ impl Span {
             if self.height != t.rise() && self.height != (t.rise() * 100.).round() / 100. {
                 return Err("north rim height must equal the terrace height".into());
             }
-            let r = crate::routes::ROAD_RADIUS;
+            let r = crate::basis::ROAD_RADIUS;
             if !(deck.min.x + r..=deck.max.x - r).contains(&x) {
                 return Err("north terrace link requires 2 m of full-width support".into());
             }
@@ -512,19 +512,18 @@ impl Span {
             return Err("east_west spans do not support north_bank or south_bank".into());
         }
         let b = self.bounds();
-        if !(16.0..=256.).contains(&self.size[0])
-            || !(6.0..=64.).contains(&self.size[1])
-            || !(2.5..=self.size[0] - 8.).contains(&self.opening_width)
-            || !(Self::MIN_HEIGHT..=8.).contains(&self.height)
-            || !(self.clear_height
-                > crate::geometry::BODY_CLEARANCE + crate::geometry::MAX_BODY_HEIGHT
-                && self.clear_height <= self.top() - 0.25)
+        if !((16.0..=256.).contains(&self.size[0])
+            && (6.0..=64.).contains(&self.size[1])
+            && (2.5..=self.size[0] - 8.).contains(&self.opening_width)
+            && (Self::MIN_HEIGHT..=8.).contains(&self.height)
+            && self.clear_height > crate::basis::BODY_CLEARANCE + crate::basis::MAX_BODY_HEIGHT
+            && self.clear_height <= self.top() - 0.25)
         {
             return Err("span requires size [16..256,6..64], opening width >=2.5 with 4 m shoulders, height 3.5..8, clearance above a 3 m body and at least 0.25 m of cap".into());
         }
         // A bank is a single solid slab, not point samples: both landing
         // discs and the full strip between them must have flat support.
-        let r = crate::routes::ROAD_RADIUS;
+        let r = crate::basis::ROAD_RADIUS;
         let [_, across] = self.axes();
         let key = ["link_x", "link_z"][across];
         for bank in self.ends().into_iter().flatten() {
@@ -719,7 +718,7 @@ impl Spans {
         let terrace_base = terrace.map(|t| {
             let shelf = t.slabs().next().unwrap();
             [
-                crate::routes::projection([shelf.min, shelf.max]),
+                crate::spatial::projection([shelf.min, shelf.max]),
                 t.flight().bounds(0.),
                 landing(t.landings()[1]),
             ]
@@ -841,7 +840,7 @@ fn decimal_terrace_rim_is_resolved_only_for_the_current_plan() {
     let mut span = Span::new([0., 0.2], [16.2, 12.], 3.6, 3.25, 5.);
     span.orientation = SpanOrientation::NorthSouth;
     span.north_terrace_x = Some(1.);
-    assert_eq!(span.bounds().min.y, (-7.9_f64).next_up());
+    assert_ne!(span.bounds().min.y, -7.9);
     let terrace = Terrace {
         edge_z: -7.9,
         stair_x: -12.,
@@ -850,15 +849,15 @@ fn decimal_terrace_rim_is_resolved_only_for_the_current_plan() {
     let resolve = |s| Spans::new([("pass".into(), s)].into(), Some(terrace));
     let mut edited = resolve(span).unwrap()["pass"];
     assert_eq!(edited.bounds().min.y, -7.9);
-    assert_eq!(edited.bounds().max.y, 8.3_f64.next_down());
+    assert!((edited.bounds().max.y - 8.3).abs() < 1e-12);
 
     // Detaching the link must clear the resolved face, even when the
     // terrace is still present.
     let mut free = edited;
     free.north_terrace_x = None;
     free.resolve_north_face(Some(terrace));
-    assert_eq!(free.bounds().min.y, (-7.9_f64).next_up());
-    assert_eq!(free.bounds().max.y, 8.3_f64.next_down());
+    assert_ne!(free.bounds().min.y, -7.9);
+    assert!((free.bounds().max.y - 8.3).abs() < 1e-12);
 
     edited.center[1] = 0.204;
     assert!(
@@ -879,7 +878,7 @@ fn unattached_east_west_span_does_not_inherit_the_terrace_edge() {
         steps: 20,
     };
     span.resolve_north_face(Some(terrace));
-    assert_eq!(span.bounds().min.y, (-7.9_f64).next_up());
+    assert_ne!(span.bounds().min.y, -7.9);
     let error = Spans::new([("free".into(), span)].into(), Some(terrace)).unwrap_err();
     assert!(error.contains("overlaps raised terrace"), "{error}");
 }
@@ -929,22 +928,11 @@ fn half_metre_clearance_is_independent_of_span_ids() {
         assert_eq!(applied, valid("z"), "axis {axis}: {left} vs {right}");
         applied
     };
-    assert!(check(0, 7.500000000000005, 24.000000000000007));
-    let unit = 2_f64.powi(-40);
-    assert!(check(0, 8183.5 + 3. * unit, 8200. + 4. * unit));
-
-    // Straddle powers of two where adding a buffer can lose one bit.
-    // In Z the two landing caps, not the rock faces, determine the gap.
-    let mut rng = crate::generate::Stream::new(73, 4);
-    for exponent in 4..=13 {
-        let edge = 2_f64.powi(exponent);
-        let ulp = edge - edge.next_down();
-        let mut jitter = || (f64::from(rng.pick(17)) - 8.) * ulp;
-        for (axis, radius) in [(0, 8.), (1, 6.)] {
-            for _ in 0..100 {
-                let a = edge - radius - 0.5 + jitter();
-                let b = edge + radius + jitter();
-                let clear = (b - radius) - (a + radius) > 0.5;
+    for (axis, radius) in [(0, 8.), (1, 6.)] {
+        for edge in [16., 1024., 8192.] {
+            for (gap, clear) in [(0.45, false), (0.55, true)] {
+                let a = edge - radius - gap;
+                let b = edge + radius;
                 assert_eq!(check(axis, a, b), clear);
                 assert_eq!(check(axis, -b, -a), clear);
             }

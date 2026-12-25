@@ -1,5 +1,3 @@
-//! Resident river plans. A seed edits the land under the current layout:
-//! authored sites and roads stay and must fit, generated cover follows.
 use super::{Editor, GOLD, MUTED, Ui, Workbench, egui};
 use crate::{Command, Hydrology, PAINTABLE, Relief, Session, Stroke, WaterInput, World};
 use serde::Serialize;
@@ -23,7 +21,6 @@ impl Inputs {
         Self { relief, hydrology }
     }
 
-    /// A draft within the panel's control ranges.
     pub(super) fn check(self) -> Result<Self, String> {
         if !(1.0..=16.).contains(&self.relief.peak)
             || !(4..=18).contains(&self.relief.half_pass)
@@ -44,18 +41,15 @@ fn water_name(water: WaterInput) -> &'static str {
     }
 }
 
-/// Valley controls set by value; omitted values keep the draft.
 #[derive(Clone, Default)]
 pub(super) struct Draft {
     pub seed: Option<u32>,
     pub peak: Option<f32>,
     pub half_pass: Option<u8>,
     pub age: Option<f32>,
-    /// Direct runoff, or rain on soil; at most one.
     pub runoff_mm_day: Option<u16>,
     pub rainfall_mm_day: Option<u16>,
     pub release_lps: Option<u32>,
-    /// A brush stroke painted on the draft's water plan.
     pub paint: Option<Stroke>,
 }
 
@@ -98,22 +92,28 @@ pub(super) enum Edit {
 }
 
 #[derive(Serialize)]
-#[serde(tag = "phase", rename_all = "snake_case")]
-enum State {
+#[serde(
+    tag = "phase",
+    rename_all = "snake_case",
+    bound(serialize = "P: Serialize")
+)]
+pub(super) enum State<T, P> {
     Idle,
     Solving {
         action: Solve,
         #[serde(skip)]
-        result: mpsc::Receiver<Result<Box<Session>, String>>,
+        result: mpsc::Receiver<Result<T, String>>,
     },
-    Preview {
-        #[serde(skip)]
-        candidate: Box<Session>,
-        cover: Follow,
-    },
+    Preview(P),
 }
 
-/// How the generated cover of a preview differs from the committed map.
+#[derive(Serialize)]
+pub(super) struct Held {
+    #[serde(skip)]
+    candidate: Box<Session>,
+    cover: Follow,
+}
+
 #[derive(Clone, Copy, Serialize)]
 pub(super) struct Follow {
     generated: usize,
@@ -136,24 +136,98 @@ impl Follow {
 }
 
 #[derive(Serialize)]
-pub(super) struct Valley {
+#[serde(bound(serialize = "P: Serialize"))]
+pub(super) struct Machine<T, P> {
     #[serde(skip)]
-    original: Inputs,
-    draft: Inputs,
-    undo: Option<Inputs>,
+    pub original: Inputs,
+    pub draft: Inputs,
+    pub undo: Option<Inputs>,
     #[serde(flatten)]
-    state: State,
+    pub state: State<T, P>,
 }
 
-impl Valley {
-    pub fn new(world: &World) -> Option<Self> {
-        let original = Inputs::read(world)?;
-        Some(Self {
+pub(super) type Valley = Machine<Box<Session>, Held>;
+
+pub(super) fn resident(world: &World) -> Option<Valley> {
+    Inputs::read(world).map(Machine::new)
+}
+
+impl<T: Send + 'static, P> Machine<T, P> {
+    pub fn new(original: Inputs) -> Self {
+        Self {
             original,
             draft: original,
             undo: None,
             state: State::Idle,
+        }
+    }
+
+    pub fn solving(&self) -> bool {
+        matches!(self.state, State::Solving { .. })
+    }
+
+    pub fn busy(&self) -> bool {
+        !matches!(self.state, State::Idle)
+    }
+
+    pub fn previewing(&self) -> bool {
+        matches!(self.state, State::Preview(_))
+    }
+
+    pub fn inputs(&self, action: Solve) -> Result<Inputs, String> {
+        Ok(match action {
+            Solve::Preview => self.draft,
+            Solve::Undo => self.undo.ok_or("No valley edit to undo")?,
+            Solve::Reset => self.original,
         })
+    }
+
+    pub fn spawn(
+        &mut self,
+        action: Solve,
+        job: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<(), String> {
+        let (tx, result) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("valley".into())
+            .spawn(move || {
+                let _ = tx.send(job());
+            })
+            .map_err(|e| format!("Cannot start valley solve: {e}"))?;
+        self.state = State::Solving { action, result };
+        Ok(())
+    }
+
+    pub fn answer(&mut self, wait: Duration) -> Option<(Solve, Result<T, String>)> {
+        let State::Solving { action, result } = &self.state else {
+            return None;
+        };
+        let action = *action;
+        let answer = match result.recv_timeout(wait) {
+            Ok(answer) => answer,
+            Err(mpsc::RecvTimeoutError::Timeout) => return None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err("Valley worker stopped".into()),
+        };
+        self.state = State::Idle;
+        Some((action, answer))
+    }
+
+    pub fn take_preview(&mut self) -> Option<P> {
+        match std::mem::replace(&mut self.state, State::Idle) {
+            State::Preview(held) => Some(held),
+            other => {
+                self.state = other;
+                None
+            }
+        }
+    }
+
+    pub fn phase(&self, cover: impl FnOnce(&P) -> Option<Follow>) -> Phase {
+        match &self.state {
+            State::Idle => Phase::Idle,
+            State::Solving { .. } => Phase::Solving,
+            State::Preview(held) => Phase::Preview(cover(held)),
+        }
     }
 }
 
@@ -175,11 +249,6 @@ pub(super) fn aim(brush: &mut Option<Stroke>, camera: crate::Camera) {
     }
 }
 
-/// The Paint section: an input, radius, strength or erase, painted at the
-/// view's centre into the draft. While it is open and enabled the brush is
-/// returned, so the scene can draw its footprint; a disabled panel cannot
-/// paint, so it shows none. A stroke that cannot apply is disabled with the
-/// reason.
 fn brush(ui: &mut Ui, inputs: &mut Inputs, centre: [f64; 2]) -> Option<Stroke> {
     let id = ui.make_persistent_id("valley brush");
     let mut stroke = ui.data_mut(|d| {
@@ -251,7 +320,6 @@ fn brush(ui: &mut Ui, inputs: &mut Inputs, centre: [f64; 2]) -> Option<Stroke> {
     (open && ui.is_enabled()).then_some(stroke)
 }
 
-/// Where a valley edit stands, as the shared panel shows it.
 #[derive(Clone, Copy)]
 pub(super) enum Phase {
     Idle,
@@ -259,8 +327,6 @@ pub(super) enum Phase {
     Preview(Option<Follow>),
 }
 
-/// The valley controls a resident plan and the streamed valley share. Each
-/// scene solves the edit its own way; the inputs and actions are the same.
 pub(super) struct Panel {
     pub draft: Inputs,
     pub current: Inputs,
@@ -269,13 +335,10 @@ pub(super) struct Panel {
     pub phase: Phase,
     pub trial: bool,
     pub locked: bool,
-    /// Where the brush paints: the view's centre on the ground.
     pub centre: [f64; 2],
 }
 
 impl Panel {
-    /// Draw the inputs and actions: a changed draft, the action asked for,
-    /// and the brush while its section is open.
     pub fn show(self, ui: &mut Ui) -> (Option<Inputs>, Option<Edit>, Option<Stroke>) {
         let mut inputs = self.draft;
         let mut command = None;
@@ -335,7 +398,6 @@ impl Panel {
                             "Hillslope creep in m². Older land has rounder crests and softer ledges.",
                         )
                     });
-                    // Direct runoff, or rain that the soil partly soaks up.
                     let mm = h.water.mm_day();
                     row(ui, "Water", |ui| {
                         egui::ComboBox::from_id_salt("water")
@@ -444,14 +506,12 @@ impl Panel {
 
 impl Editor {
     pub fn valley_busy(&self) -> bool {
-        self.valley
-            .as_ref()
-            .is_some_and(|v| !matches!(v.state, State::Idle))
+        self.valley.as_ref().is_some_and(Machine::busy)
     }
 
     pub fn candidate(&self) -> Option<&World> {
         match &self.valley.as_ref()?.state {
-            State::Preview { candidate, .. } => Some(&candidate.world),
+            State::Preview(held) => Some(&held.candidate.world),
             _ => None,
         }
     }
@@ -495,11 +555,7 @@ impl Workbench {
                 valley.draft = inputs.check()?;
             }
             (State::Idle, Edit::Solve(action)) => {
-                let inputs = match action {
-                    Solve::Preview => valley.draft,
-                    Solve::Undo => valley.undo.ok_or("No valley edit to undo")?,
-                    Solve::Reset => valley.original,
-                };
+                let inputs = valley.inputs(action)?;
                 // Validate both changes together: neither intermediate river
                 // has to fit. Recheck even undo against today's sites and roads.
                 let command = Command::Terrain {
@@ -515,27 +571,17 @@ impl Workbench {
                     trial: editor.session.trial.clone(),
                     ..Session::default()
                 });
-                let (tx, result) = mpsc::channel();
-                std::thread::Builder::new()
-                    .name("valley".into())
-                    .spawn(move || {
-                        let solved = candidate.execute(command).map(|_| ()).map(|()| candidate);
-                        let _ = tx.send(solved);
-                    })
-                    .map_err(|e| format!("Cannot start valley preview: {e}"))?;
+                valley.spawn(action, move || {
+                    candidate.execute(command).map(|_| ()).map(|()| candidate)
+                })?;
                 self.playback.pause();
-                valley.state = State::Solving { action, result };
             }
-            (State::Preview { .. }, Edit::Commit) => {
-                let State::Preview { candidate, .. } =
-                    std::mem::replace(&mut valley.state, State::Idle)
-                else {
-                    unreachable!()
-                };
-                self.publish_valley(*candidate, Solve::Preview);
+            (State::Preview(_), Edit::Commit) => {
+                let held = valley.take_preview().expect("a preview is held");
+                self.publish_valley(*held.candidate, Solve::Preview);
             }
-            (State::Idle | State::Preview { .. }, Edit::Cancel) => {
-                editor.dirty |= matches!(valley.state, State::Preview { .. });
+            (State::Idle | State::Preview(_), Edit::Cancel) => {
+                editor.dirty |= valley.previewing();
                 valley.draft = Inputs::read(world).unwrap();
                 valley.state = State::Idle;
             }
@@ -566,21 +612,16 @@ impl Workbench {
         let Some(valley) = &mut self.editor.valley else {
             return Ok(());
         };
-        let State::Solving { action, result } = &valley.state else {
+        let Some((action, solved)) = valley.answer(wait) else {
+            if valley.solving() && !wait.is_zero() {
+                return Err("Valley solve timed out".into());
+            }
             return Ok(());
         };
-        let action = *action;
-        let solved = match result.recv_timeout(wait) {
-            Ok(solved) => solved,
-            Err(mpsc::RecvTimeoutError::Timeout) if wait.is_zero() => return Ok(()),
-            Err(mpsc::RecvTimeoutError::Timeout) => return Err("Valley solve timed out".into()),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err("Valley worker stopped".into()),
-        };
-        valley.state = State::Idle;
         match solved {
             Ok(candidate) if matches!(action, Solve::Preview) => {
                 let cover = Follow::new(&self.editor.session.world, &candidate.world);
-                valley.state = State::Preview { candidate, cover };
+                valley.state = State::Preview(Held { candidate, cover });
                 self.editor.dirty = true;
             }
             Ok(candidate) => self.publish_valley(*candidate, action),
@@ -622,11 +663,7 @@ impl Workbench {
             current: Inputs::read(&self.editor.session.world).unwrap(),
             original: valley.original,
             undo: valley.undo.is_some(),
-            phase: match &valley.state {
-                State::Idle => Phase::Idle,
-                State::Solving { .. } => Phase::Solving,
-                State::Preview { cover, .. } => Phase::Preview(Some(*cover)),
-            },
+            phase: valley.phase(|held| Some(held.cover)),
             trial: self.editor.session.trial.is_some(),
             locked: self.editor.dragging(),
             centre: self.navigation.camera().target.map(f64::from),

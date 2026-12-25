@@ -1,4 +1,4 @@
-// Appended to settlement.wgsl (see render::rain::shader).
+// Streaks of rain, over common.wgsl (see render::shaders::rain).
 
 struct Streak {
     @builtin(position) clip: vec4f,
@@ -10,18 +10,16 @@ struct Streak {
 // What the lamps in the open add to a drop.
 fn drop_light(p: vec3f) -> vec3f {
     var sum = vec3f(0.);
-    if !effect(128u) {
+    if !effect(EFFECT_LAMPS) {
         return sum;
     }
-    let spot = (p.xz - lamps.low) / lamps.side;
-    if any(spot < vec2f(0.)) || any(spot >= vec2f(f32(LAMP_GRID))) {
+    let cell = lamp_cell(p);
+    if cell == LAMP_OFF_GRID {
         return sum;
     }
-    let cell = vec2u(spot);
-    let place = cell.y * LAMP_GRID + cell.x;
     for (var i = 0u; i < LAMP_CELL; i++) {
-        let index = (lamps.cells[place][i / 16u][i / 4u % 4u] >> (8u * (i % 4u))) & 255u;
-        if index == 255u {
+        let index = listed(cell, i);
+        if index == LAMP_NONE {
             break;
         }
         let lamp = lamps.lights[index];
@@ -37,19 +35,17 @@ fn drop_light(p: vec3f) -> vec3f {
 
 @vertex fn streak(@builtin(vertex_index) corner: u32,
                   @builtin(instance_index) drop: u32) -> Streak {
-    // Metres a second (environment::RAIN_FALL). A drop crosses the air in a
-    // time that divides
-    // render::MOTION_PERIOD, as the square's side is a power of two.
-    const SPEED = 16.;
+    // A drop crosses the air in a time that divides MOTION_PERIOD, as the
+    // square's side is a power of two.
     let rows = transpose(scene.view.columns);
     let across = rows[0].xyz;
     let span = 2. / length(across);
     // Mirror render::rain::square.
-    let square = exp2(ceil(log2(max(span * 2., 16.)) - 1e-4));
+    let square = exp2(ceil(log2(max(span * 2., RAIN_MIN_SQUARE)) - 1e-4));
     let high = square * 0.25;
-    let turn = high / SPEED;
+    let turn = high / RAIN_FALL;
     let clock = scene.seconds / turn + hash(vec2f(f32(drop) * 0.731, 3.7));
-    let fall = floor(clock) % (1024. / turn);
+    let fall = floor(clock) % (MOTION_PERIOD / turn);
     let seed = vec2f(f32(drop) * 0.317 + 0.5, fall * 1.13 + 0.7);
     let spot = vec2f(hash(seed), hash(seed.yx + 17.3));
     // The camera target, then the middle of the air the view looks through.

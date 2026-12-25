@@ -1,27 +1,19 @@
-//! Who has which work, and giving it to somebody else: from the card of the
-//! person, and from the card of the building that is short of a hand. Who
-//! takes over is for the player to say.
 use super::{
     GOLD, MUTED, Survey, Ui,
     controls::{Control, Stage},
     egui,
 };
-use crate::{Listed, PersonId, people::Job, regions::Doing, traffic::employ::Opening};
+use crate::{Listed, PersonId, people::Job, traffic::Doing, traffic::employ::Opening};
 use serde::Serialize;
 
-/// Work at a building that can be given to somebody now.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(in crate::viewer) struct Vacancy {
     pub site: String,
-    /// The good they make there. None for whoever carries.
     pub makes: Option<String>,
-    /// How many places are nobody's. None are if somebody has to lose it.
     pub free: usize,
-    /// Who is off this job and loses it to whoever is given it.
     pub instead_of: Option<PersonId>,
 }
 
-/// Somebody who left their work, as the list has it.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(in crate::viewer) struct LeftWork {
     pub tick: u64,
@@ -47,13 +39,11 @@ impl Survey {
             .map_or_else(Vec::new, |t| t.openings())
     }
 
-    /// Every job that can be given to somebody, with the free ones of a kind
-    /// as one.
     pub fn vacancies(&self) -> Vec<Vacancy> {
         let mut all: Vec<Vacancy> = Vec::new();
         for o in self.openings() {
             let free = o.free;
-            if !free && !(o.yields && o.holder.is_some()) {
+            if !(free || (o.yields && o.holder.is_some())) {
                 continue;
             }
             let one = Vacancy {
@@ -79,13 +69,10 @@ impl Survey {
         }
     }
 
-    /// Why somebody cannot be given this work, as the order itself would say.
     fn bars(&self, p: &Listed, job: &Job) -> Option<String> {
         self.live.cache.delivery()?.bars(&p.id, p.kind, job)
     }
 
-    /// Whether somebody still has the place at their work. Nobody who fell
-    /// does once it was given on.
     pub(super) fn has_place(&self, p: &Listed) -> bool {
         let t = self.live.cache.delivery();
         let seat = t.and_then(|t| Some(&t.agents[t.seat(&p.id)?]));
@@ -100,8 +87,6 @@ impl Survey {
         }
     }
 
-    /// Everyone who can be given this work now, whoever has none first, and
-    /// then whoever could if they were not under an order, with why.
     fn candidates(&self, job: &Vacancy) -> Vec<(Listed, Option<String>)> {
         let people = self.live.cache.listing().unwrap_or_default();
         let t = self.live.cache.delivery();
@@ -125,8 +110,6 @@ impl Survey {
         }
     }
 
-    /// The work that somebody can be given, for their card and their line in
-    /// the house they live in.
     pub(super) fn work_menu(&self, ui: &mut Ui, who: &Listed) -> Option<Control> {
         let mut jobs = self.vacancies();
         jobs.retain(|job| self.bars(who, &job.job()).is_none());
@@ -134,8 +117,9 @@ impl Survey {
         ui.add_enabled_ui(!jobs.is_empty(), |ui| {
             let menu = ui.menu_button("Give work…", |ui| {
                 for job in jobs {
-                    let mut text =
-                        super::carriers::capital(&self.job_words(&job.site, job.makes.as_deref()));
+                    let mut text = crate::viewer::format::capital(
+                        &self.job_words(&job.site, job.makes.as_deref()),
+                    );
                     if let Some(old) = &job.instead_of {
                         text += &format!(" · instead of {}", self.person_name(old));
                     }
@@ -159,7 +143,6 @@ impl Survey {
         control
     }
 
-    /// The work at a building that waits for somebody, and who could do it.
     pub(super) fn vacancy_lines(&self, ui: &mut Ui, site: &str) -> Option<Control> {
         let mut control = None;
         let openings = self.openings();
@@ -218,7 +201,6 @@ impl Survey {
         control
     }
 
-    /// Everyone who left their work in this delivery, the latest first.
     fn left_work(&self) -> Vec<LeftWork> {
         let left = (self.live.cache.delivery()).map_or_else(Vec::new, |t| t.left_jobs());
         (left.into_iter())
@@ -231,7 +213,6 @@ impl Survey {
             .collect()
     }
 
-    /// Those of them the player has not read of.
     pub fn left_unread(&self) -> Vec<LeftWork> {
         let mut left = self.left_work();
         left.retain(|l| !self.group.left.contains(l));
@@ -242,7 +223,6 @@ impl Survey {
         self.group.left = self.left_work();
     }
 
-    /// Who left which work and has which now, a line for each.
     pub(super) fn left_line(&self, left: &LeftWork) -> String {
         let now = match self.live.cache.person(&left.resident) {
             Ok(p) if p.fallen() => "fell".into(),
@@ -257,7 +237,6 @@ impl Survey {
         format!("{who} left {old} · {now}")
     }
 
-    /// Whoever takes up other work once they are home from their trip.
     pub(super) fn coming_lines(&self) -> Vec<String> {
         let comes = self.openings().into_iter().filter_map(|o| {
             let work = self.job_words(&o.job.site, o.job.makes.as_deref());
@@ -269,15 +248,13 @@ impl Survey {
         comes.collect()
     }
 
-    /// The work somebody on a trip takes up after it.
     pub(super) fn next_work(&self, seat: usize) -> Option<String> {
         let job = self.live.cache.delivery()?.next_job(seat)?;
-        Some(super::carriers::capital(
+        Some(crate::viewer::format::capital(
             &self.job_words(&job.site, job.makes.as_deref()),
         ))
     }
 
-    /// Where someone without work here goes: to their house.
     pub(super) fn goes_home(&self, seat: usize) -> Option<String> {
         let t = self.live.cache.delivery()?;
         let a = &t.agents[seat];

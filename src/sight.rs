@@ -44,7 +44,7 @@ fn near([lo, hi]: [DVec3; 2]) -> [DVec3; 2] {
 }
 
 /// Cells to a side of a tile, each a metre square.
-pub(crate) const SIDE: usize = crate::regions::SIDE as usize;
+pub(crate) const SIDE: usize = crate::basis::REGION_SIDE as usize;
 
 struct Solid {
     shape: Shape,
@@ -683,7 +683,7 @@ impl Stands {
                 part: m.part,
             },
             None => Blocker {
-                id: "$terrain".into(),
+                id: crate::basis::TERRAIN.into(),
                 part: Part::Relief,
             },
         });

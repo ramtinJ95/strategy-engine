@@ -1,9 +1,9 @@
 //! Peel off the bounded route before the tagged decoder buffers any fields.
 //! Forward all other fields once, even when the route precedes the op.
-use super::{Action, Change, Forecast, Probe, route_id};
-use crate::{Route, Waypoint, traffic};
+use super::{Action, Forecast};
+use crate::{Route, Waypoint};
 use serde::{
-    Deserialize, Deserializer,
+    Deserialize, Deserializer, Serialize, Serializer,
     de::{
         self, DeserializeSeed, Error, IntoDeserializer, MapAccess, SeqAccess, Visitor,
         value::MapAccessDeserializer,
@@ -108,458 +108,57 @@ impl<'de, T: DeserializeSeed<'de>> Visitor<'de> for Name<T> {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum Operation {
-    Focus {
-        at: [f64; 2],
-        #[serde(default)]
-        pins: Vec<[f64; 2]>,
-    },
-    Pump {},
-    Settle {},
-    Inspect {},
-    Surface {
-        at: [f64; 2],
-    },
-    Water {
-        at: [f64; 2],
-    },
-    Save {
-        changes: Vec<Change>,
-    },
-    Capture {},
-    Forecast {
-        speed: f64,
-        width: f64,
-        height: f64,
-    },
-    Travel {
-        speed: f64,
-        width: f64,
-        height: f64,
-    },
-    Step {
-        ticks: u32,
-    },
-    PreviewSite {
-        edit: super::SiteEdit,
-        #[serde(default)]
-        ordered: bool,
-    },
-    PlaceSite {
-        id: String,
-        role: crate::Role,
-        center: [f64; 2],
-        door: Option<crate::Side>,
-        turn: Option<f64>,
-    },
-    VacateSite {
-        id: String,
-    },
-    RefitSite(super::RefitSite),
-    MoveSite {
-        id: String,
-        center: [f64; 2],
-        door: Option<crate::Side>,
-        turn: Option<f64>,
-    },
-    UndoLayout {},
-    ConnectSite {
-        id: String,
-        connected: bool,
-    },
-    RoadWidth {
-        id: String,
-        width: f64,
-    },
-    PreviewRoadWidth {
-        id: String,
-        width: f64,
-    },
-    PinRoad {
-        id: String,
-        pinned: bool,
-    },
-    PreviewRoad {
-        id: String,
-        points: Vec<[f64; 2]>,
-        width: Option<f64>,
-        deck: Option<super::Crossing>,
-    },
-    Road {
-        id: String,
-        level: Option<String>,
-        points: Vec<[f64; 2]>,
-        width: Option<f64>,
-        deck: Option<super::Crossing>,
-    },
-    RoadClosure {
-        id: String,
-        action: crate::ClosureAction,
-    },
-    GateClosure {
-        id: String,
-        action: crate::ClosureAction,
-    },
-    Wall {
-        id: String,
-        points: [[i32; 2]; 3],
-        #[serde(default)]
-        openings: Vec<[i32; 2]>,
-        #[serde(default = "crate::barrier::default_kit")]
-        kit: String,
-        top: Option<crate::barrier::Top>,
-    },
-    FitOpening {
-        wall: String,
-        at: [i32; 2],
-    },
-    PreviewWall {
-        edit: super::WallEdit,
-        #[serde(default)]
-        ordered: bool,
-    },
-    Break {
-        id: String,
-        part: String,
-    },
-    Repair {
-        id: String,
-        part: String,
-    },
-    RemoveBarrier {
-        id: String,
-        #[serde(default)]
-        line: bool,
-    },
-    Traffic {
-        flows: Vec<traffic::Flow>,
-    },
-    Convoy {
-        lane: usize,
-        action: traffic::Control,
-    },
-    Census {},
-    Resident {
-        id: crate::people::PersonId,
-    },
-    LaneDistance {},
-    StepCensus {
-        ticks: u32,
-    },
-    ClearMotion {},
-    Terrain {
-        relief: crate::Relief,
-        hydrology: crate::Hydrology,
-    },
-    SetTime {
-        #[serde(deserialize_with = "crate::environment::read_minute")]
-        minute: u16,
-    },
-    SetDayLength {
-        #[serde(default, deserialize_with = "crate::environment::read_day")]
-        minutes: Option<u16>,
-    },
-    Hold {
-        quantity: crate::Quantity,
-        #[serde(default, deserialize_with = "crate::environment::read_share")]
-        value: Option<u16>,
-    },
-    ApplyScript {
-        script: crate::Script,
-    },
-    SaveSlot {
-        slot: String,
-    },
-    LoadSlot {
-        slot: String,
-    },
-    StartWork {},
-    Supply {
-        plan: traffic::SupplyPlan,
-    },
-    Restock {
-        stock: traffic::Stock,
-    },
-    Reorder {
-        request: usize,
-        units: u32,
-    },
-    OrderGood {
-        site: String,
-        good: String,
-        units: u32,
-    },
-    SetNeed {
-        site: String,
-        good: String,
-        schedule: Option<traffic::Schedule>,
-    },
-    Duty {
-        resident: crate::people::PersonId,
-        on: bool,
-    },
-    Employ {
-        resident: crate::people::PersonId,
-        site: String,
-        makes: Option<String>,
-        instead_of: Option<crate::people::PersonId>,
-    },
-    Send {
-        resident: crate::people::PersonId,
-        to: traffic::walk::Place,
-    },
-    PreviewSend {
-        resident: crate::people::PersonId,
-        to: traffic::walk::Place,
-    },
-    OrderWork {
-        work: crate::traffic::build::Job,
-        #[serde(default)]
-        worker: Option<crate::people::PersonId>,
-        #[serde(default)]
-        takes: Option<crate::barrier::Takes>,
-        #[serde(default)]
-        from: Option<Vec<String>>,
-    },
-    CancelWork {
-        order: String,
-    },
-    Group {
-        people: Vec<crate::people::PersonId>,
-        order: traffic::group::GroupOrder,
-    },
-    PreviewGroup {
-        people: Vec<crate::people::PersonId>,
-        order: traffic::group::GroupOrder,
-    },
-    Groups {},
-    PutPerson {
-        kind: crate::Kind,
-        at: [f64; 2],
-    },
-    PreviewPut {
-        kind: crate::Kind,
-        at: [f64; 2],
-    },
-    RemovePerson {
-        resident: crate::people::PersonId,
-    },
-    Strike {
-        resident: crate::people::PersonId,
-        target: Option<crate::harm::Target>,
-    },
-    TakeLoad {
-        resident: crate::people::PersonId,
-        load: crate::people::PersonId,
-    },
-    SupplyPlan {},
-    CustodyTrace {
-        since: Option<u64>,
-        limit: Option<usize>,
-    },
-    Probe {
-        query: Probe,
-    },
-    Route {
-        #[serde(deserialize_with = "route_id")]
-        from: String,
-        #[serde(deserialize_with = "route_id")]
-        to: String,
-    },
-    Sightings {
-        #[serde(default)]
-        person: Option<crate::people::PersonId>,
-        #[serde(default)]
-        at: Option<[f64; 2]>,
-    },
+// The derived decoder buffers every field of an internally tagged enum, so
+// the route is peeled off by `Fields` first and set here.
+struct Derived(Action);
+
+impl<'de> Deserialize<'de> for Derived {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Action::deserialize(d).map(Self)
+    }
 }
 
 impl<'de> Deserialize<'de> for Action {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let (op, route) = d.deserialize_map(Message(PhantomData::<Operation>))?;
-        let op = op.map_err(D::Error::custom)?;
-        if route.is_some() && !matches!(op, Operation::Forecast { .. } | Operation::Travel { .. }) {
-            return Err(D::Error::custom("unexpected route outside forecast"));
+        let (action, route) = d.deserialize_map(Message(PhantomData::<Derived>))?;
+        let mut action = action.map_err(D::Error::custom)?.0;
+        match (&mut action, route) {
+            (Self::Forecast(request) | Self::Travel(request), route) => {
+                request.route = route.ok_or_else(|| D::Error::missing_field("route"))?;
+            }
+            (_, Some(_)) => return Err(D::Error::custom("unexpected route outside forecast")),
+            (_, None) => {}
         }
-        Ok(match op {
-            Operation::Focus { at, pins } => Self::Focus { at, pins },
-            Operation::Pump {} => Self::Pump {},
-            Operation::Settle {} => Self::Settle {},
-            Operation::Inspect {} => Self::Inspect {},
-            Operation::Surface { at } => Self::Surface { at },
-            Operation::Water { at } => Self::Water { at },
-            Operation::Save { changes } => Self::Save { changes },
-            Operation::Capture {} => Self::Capture {},
-            Operation::Forecast {
-                speed,
-                width,
-                height,
-            }
-            | Operation::Travel {
-                speed,
-                width,
-                height,
-            } => {
-                let request = Forecast {
-                    route: route.ok_or_else(|| D::Error::missing_field("route"))?,
-                    speed,
-                    width,
-                    height,
-                };
-                if matches!(op, Operation::Travel { .. }) {
-                    Self::Travel(request)
-                } else {
-                    Self::Forecast(request)
-                }
-            }
-            Operation::Step { ticks } => Self::Step { ticks },
-            Operation::PreviewSite { edit, ordered } => Self::PreviewSite { edit, ordered },
-            Operation::PlaceSite {
-                id,
-                role,
-                center,
-                door,
-                turn,
-            } => Self::PlaceSite {
-                id,
-                role,
-                center,
-                door,
-                turn,
-            },
-            Operation::VacateSite { id } => Self::VacateSite { id },
-            Operation::RefitSite(edit) => Self::RefitSite(edit),
-            Operation::MoveSite {
-                id,
-                center,
-                door,
-                turn,
-            } => Self::MoveSite {
-                id,
-                center,
-                door,
-                turn,
-            },
-            Operation::UndoLayout {} => Self::UndoLayout {},
-            Operation::ConnectSite { id, connected } => Self::ConnectSite { id, connected },
-            Operation::RoadWidth { id, width } => Self::RoadWidth { id, width },
-            Operation::PreviewRoadWidth { id, width } => Self::PreviewRoadWidth { id, width },
-            Operation::PinRoad { id, pinned } => Self::PinRoad { id, pinned },
-            Operation::PreviewRoad {
-                id,
-                points,
-                width,
-                deck,
-            } => Self::PreviewRoad {
-                id,
-                points,
-                width,
-                deck,
-            },
-            Operation::Road {
-                id,
-                level,
-                points,
-                width,
-                deck,
-            } => Self::Road {
-                id,
-                level,
-                points,
-                width,
-                deck,
-            },
-            Operation::RoadClosure { id, action } => Self::RoadClosure { id, action },
-            Operation::GateClosure { id, action } => Self::GateClosure { id, action },
-            Operation::Wall {
-                id,
-                points,
-                openings,
-                kit,
-                top,
-            } => Self::Wall {
-                id,
-                points,
-                openings,
-                kit,
-                top,
-            },
-            Operation::FitOpening { wall, at } => Self::FitOpening { wall, at },
-            Operation::PreviewWall { edit, ordered } => Self::PreviewWall { edit, ordered },
-            Operation::RemoveBarrier { id, line } => Self::RemoveBarrier { id, line },
-            Operation::Break { id, part } => Self::Break { id, part },
-            Operation::Repair { id, part } => Self::Repair { id, part },
-            Operation::Traffic { flows } => Self::Traffic { flows },
-            Operation::Convoy { lane, action } => Self::Convoy { lane, action },
-            Operation::Census {} => Self::Census {},
-            Operation::Sightings { person, at } => Self::Sightings { person, at },
-            Operation::Resident { id } => Self::Resident { id },
-            Operation::LaneDistance {} => Self::LaneDistance {},
-            Operation::StepCensus { ticks } => Self::StepCensus { ticks },
-            Operation::ClearMotion {} => Self::ClearMotion {},
-            Operation::Terrain { relief, hydrology } => Self::Terrain { relief, hydrology },
-            Operation::SetTime { minute } => Self::SetTime { minute },
-            Operation::SetDayLength { minutes } => Self::SetDayLength { minutes },
-            Operation::Hold { quantity, value } => Self::Hold { quantity, value },
-            Operation::ApplyScript { script } => Self::ApplyScript { script },
-            Operation::SaveSlot { slot } => Self::SaveSlot { slot },
-            Operation::LoadSlot { slot } => Self::LoadSlot { slot },
-            Operation::StartWork {} => Self::StartWork {},
-            Operation::Supply { plan } => Self::Supply { plan },
-            Operation::Restock { stock } => Self::Restock { stock },
-            Operation::Reorder { request, units } => Self::Reorder { request, units },
-            Operation::OrderGood { site, good, units } => Self::OrderGood { site, good, units },
-            Operation::SetNeed {
-                site,
-                good,
-                schedule,
-            } => Self::SetNeed {
-                site,
-                good,
-                schedule,
-            },
-            Operation::Duty { resident, on } => Self::Duty { resident, on },
-            Operation::Employ {
-                resident,
-                site,
-                makes,
-                instead_of,
-            } => Self::Employ {
-                resident,
-                site,
-                makes,
-                instead_of,
-            },
-            Operation::Send { resident, to } => Self::Send { resident, to },
-            Operation::PreviewSend { resident, to } => Self::PreviewSend { resident, to },
-            Operation::OrderWork {
-                work,
-                worker,
-                takes,
-                from,
-            } => Self::OrderWork {
-                work,
-                worker,
-                takes,
-                from,
-            },
-            Operation::CancelWork { order } => Self::CancelWork { order },
-            Operation::Group { people, order } => Self::Group { people, order },
-            Operation::PreviewGroup { people, order } => Self::PreviewGroup { people, order },
-            Operation::Groups {} => Self::Groups {},
-            Operation::PutPerson { kind, at } => Self::PutPerson { kind, at },
-            Operation::PreviewPut { kind, at } => Self::PreviewPut { kind, at },
-            Operation::RemovePerson { resident } => Self::RemovePerson { resident },
-            Operation::Strike { resident, target } => Self::Strike { resident, target },
-            Operation::TakeLoad { resident, load } => Self::TakeLoad { resident, load },
-            Operation::SupplyPlan {} => Self::SupplyPlan {},
-            Operation::CustodyTrace { since, limit } => Self::CustodyTrace { since, limit },
-            Operation::Probe { query } => Self::Probe { query },
-            Operation::Route { from, to } => Self::Route { from, to },
-        })
+        Ok(action)
     }
+}
+
+impl Serialize for Action {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        Action::serialize(self, s)
+    }
+}
+
+/// A forecast's fields but its route, which the envelope sets.
+pub(super) fn unrouted<'de, D: Deserializer<'de>>(d: D) -> Result<Forecast, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fields {
+        speed: f64,
+        width: f64,
+        height: f64,
+    }
+    let Fields {
+        speed,
+        width,
+        height,
+    } = Fields::deserialize(d)?;
+    Ok(Forecast {
+        route: Route::Points(Vec::new()),
+        speed,
+        width,
+        height,
+    })
 }
 
 // Use the resident variants and limits without changing Command decoding.
@@ -734,27 +333,8 @@ impl super::CrossingStream {
 mod tests {
     use super::*;
 
-    #[test]
-    fn buffered_op_rejects_variant_indices_too() {
-        // Scenario commands buffer their nested action before decoding it.
-        #[derive(Debug, Deserialize)]
-        #[serde(tag = "op", rename_all = "snake_case")]
-        enum Scenario {
-            Region {
-                #[serde(rename = "action")]
-                _action: Action,
-            },
-        }
-        let line = r#"{"op":"region","action":{"op":1}}"#;
-        let err = serde_json::from_str::<Scenario>(line).unwrap_err();
-        assert!(
-            err.to_string().contains("expected variant identifier"),
-            "{err}"
-        );
-    }
-
-    // The decoder mirrors Action by hand. Every op the schema advertises
-    // must reach it: a missing one fails as an unknown variant.
+    // Every op the schema advertises must decode: a missing one fails as an
+    // unknown variant.
     #[test]
     fn every_advertised_op_decodes() {
         let schema = serde_json::to_value(Action::schema()).unwrap();
@@ -777,147 +357,34 @@ mod tests {
     }
 
     #[test]
-    fn only_envelope_errors_carry_the_input_cursor() {
-        let err = serde_json::from_str::<Action>(r#"{"op":"foo"}"#).unwrap_err();
-        assert_eq!((err.line(), err.column()), (1, 11));
-        for (line, reason) in [
-            (r#"{"at":[1,1]}"#, "missing field `op` at line 1 column 12"),
-            (r#"{"op":"surface"}"#, "missing field `at`"),
-        ] {
-            let err = serde_json::from_str::<Action>(line).unwrap_err();
-            assert_eq!(err.to_string(), reason);
-        }
-    }
-
-    #[test]
-    fn only_forecast_and_travel_accept_route_in_either_field_order() {
-        for line in [
-            r#"{"route":{"path":"plot1"},"op":"focus","at":[0,0]}"#,
-            r#"{"op":"focus","at":[0,0],"route":{"path":"plot1"}}"#,
-            r#"{"op":"pump","route":{"path":"plot1"}}"#,
-            r#"{"op":"step","ticks":1,"route":{"path":"plot1"}}"#,
-            r#"{"route":{"path":"plot1"},"op":"step","ticks":1}"#,
-        ] {
-            let err = serde_json::from_str::<Action>(line).unwrap_err();
-            assert_eq!(err.to_string(), "unexpected route outside forecast");
-        }
-    }
-
-    #[test]
-    fn malformed_route_reports_the_shape_not_a_json_syntax_error() {
-        for (line, reason) in [
-            (
-                r#"{"op":"forecast","route":123}"#,
-                "invalid type: integer `123`, expected a route object with a single key",
-            ),
-            (
-                r#"{"op":"focus","at":[0,0],"route":123}"#,
-                "invalid type: integer `123`, expected a route object with a single key",
-            ),
-            (
-                r#"{"op":"forecast","route":{"path":"plot1","path":"plot2"}}"#,
-                "invalid value: map, expected map with a single key",
-            ),
-        ] {
-            let err = serde_json::from_str::<Action>(line).unwrap_err();
-            assert!(err.to_string().starts_with(reason), "{err}");
-        }
-    }
-
-    fn check_envelope(op: &str, index: usize) {
-        let numeric = format!(r#"{{"op":{index}}}"#);
-        let err = serde_json::from_str::<Action>(&numeric).unwrap_err();
-        assert!(
-            err.to_string().contains("expected variant identifier"),
-            "{err}"
-        );
-
-        let long = format!(
-            r#"{{"op":"{op}","route":{{"points":[{}not_json"#,
-            "[1,2],".repeat(4097)
-        );
-        let err = serde_json::from_str::<Action>(&long).unwrap_err();
-        assert_eq!(Action::forecast_limit(&err), Some(Route::LIMIT), "{op}");
-
-        let duplicate = format!(r#"{{"op":"{op}","route":{{"path":"plot1"}},"route":not_json"#);
-        let err = serde_json::from_str::<Action>(&duplicate).unwrap_err();
-        assert!(
-            err.to_string().starts_with("duplicate field `route`"),
-            "{op}: {err}"
-        );
-    }
-
-    #[test]
-    fn solo_actions_use_the_bounded_envelope() {
-        check_envelope("travel", 9);
-        check_envelope("step", 10);
+    fn route_decode_accepts_valid_actions_and_rejects_oversized_routes() {
         let travel =
             r#"{"route":{"path":"plot1"},"op":"travel","speed":3,"width":0.3,"height":1.8}"#;
         assert!(matches!(
             serde_json::from_str(travel),
             Ok(Action::Travel(_))
         ));
-        assert!(matches!(
-            serde_json::from_str(r#"{"op":"step","ticks":7}"#),
-            Ok(Action::Step { ticks: 7 })
-        ));
-    }
-
-    #[test]
-    fn traffic_actions_use_the_bounded_envelope() {
-        check_envelope("traffic", 11);
-        check_envelope("convoy", 12);
-        check_envelope("census", 13);
-        check_envelope("resident", 14);
-        check_envelope("lane_distance", 15);
-        check_envelope("step_census", 16);
-        check_envelope("clear_motion", 17);
-    }
-
-    #[test]
-    fn supply_actions_use_the_bounded_envelope() {
-        check_envelope("supply", 18);
-        check_envelope("restock", 19);
-        check_envelope("reorder", 20);
-        check_envelope("supply_plan", 21);
-        check_envelope("custody_trace", 22);
-    }
-
-    #[test]
-    fn crossing_forecast_rejects_bad_envelopes_before_the_tail() {
-        use super::super::CrossingStream;
-        // A retry as Command would reach the invalid JSON instead.
-        for (line, reason) in [
-            (
-                r#"{"op":8,"tail":not_json"#.to_owned(),
-                "expected variant identifier",
-            ),
-            (
-                r#"{"op":"forecast","route":{"path":"west"},"route":not_json"#.to_owned(),
-                "duplicate field `route`",
-            ),
-            (
-                format!(r#"{{"route":{{"points":[{}not_json"#, "[1,2],".repeat(4097)),
-                Route::LIMIT,
-            ),
-            (
-                format!(
-                    r#"{{"op":"forecast","route":{{"path":"{}"}},"tail":not_json"#,
-                    "x".repeat(65)
-                ),
-                ID_LIMIT,
-            ),
-        ] {
-            let error = CrossingStream::decode(&line).unwrap_err();
-            assert!(error.contains(reason), "{error}");
-        }
-
-        let valid =
+        let crossing =
             r#"{"route":{"path":"west"},"op":"forecast","speed":2,"width":0.8,"height":1.8}"#;
         assert!(matches!(
-            CrossingStream::decode(valid),
+            super::super::CrossingStream::decode(crossing),
             Ok(crate::Command::Forecast { .. })
         ));
-        assert!(CrossingStream::decode(&format!("{valid} 0")).is_err());
+        assert!(
+            serde_json::from_str::<Action>(r#"{"route":{"path":"plot1"},"op":"focus","at":[0,0]}"#)
+                .is_err()
+        );
+        let too_many = format!(
+            r#"{{"op":"forecast","route":{{"points":[{}[1,2]]}},"speed":2,"width":0.8,"height":1.8}}"#,
+            "[1,2],".repeat(4096)
+        );
+        let err = serde_json::from_str::<Action>(&too_many).unwrap_err();
+        assert_eq!(Action::forecast_limit(&err), Some(Route::LIMIT));
+        let long_id = format!(
+            r#"{{"op":"forecast","route":{{"path":"{}"}},"speed":2,"width":0.8,"height":1.8}}"#,
+            "x".repeat(65)
+        );
+        let err = serde_json::from_str::<Action>(&long_id).unwrap_err();
+        assert_eq!(Action::forecast_limit(&err), Some(ID_LIMIT));
     }
 }

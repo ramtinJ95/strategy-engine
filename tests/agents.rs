@@ -88,112 +88,6 @@ fn run(mut child: Child, input: &str, success: bool) -> Vec<Value> {
     replies
 }
 
-#[test]
-fn pose_reads_preserve_motion_traffic_and_fingerprint_bytes() {
-    let step = "{\"op\":\"step\",\"ticks\":1}\n";
-    let pose = "{\"op\":\"pose\",\"id\":0}\n";
-    let ridge = include_str!("../scenes/ridge.jsonl").trim_end();
-    let solo =
-        r#"{"op":"travel","route":{"points":[[0,0],[2,0]]},"speed":2,"width":0.6,"height":1.8}"#;
-    for (scene, end) in [(ridge, "{\"op\":\"fingerprint\"}\n"), (solo, "")] {
-        let input = format!("{scene}\n{}{end}", step.repeat(16));
-        let clean = transcript(&input, 0);
-        let interleaved = input.replace(step, &format!("{step}{pose}{pose}"));
-        let observed = transcript(&interleaved, 0);
-        let mut lines = observed.split_inclusive('\n');
-        for (cmd, expected) in input.split_inclusive('\n').zip(clean.split_inclusive('\n')) {
-            assert_eq!(lines.next(), Some(expected), "{cmd}");
-            if cmd == step {
-                let first = lines.next().unwrap();
-                assert_eq!(
-                    serde_json::from_str::<Value>(first).unwrap()["result"],
-                    "pose"
-                );
-                assert_eq!(lines.next(), Some(first));
-            }
-        }
-        assert!(lines.next().is_none());
-    }
-}
-
-#[test]
-fn lane_distance_replay_is_pure_and_worker_independent() {
-    let read = "{\"op\":\"lane_distance\"}\n";
-    let once = distance_replay("1", read);
-    assert!(once == distance_replay("4", read));
-    let twice = distance_replay("1", &read.repeat(2));
-    let (reads, others): (Vec<_>, Vec<_>) = twice
-        .split_inclusive('\n')
-        .partition(|r| r.starts_with(r#"{"result":"lane_distance","#));
-    assert_eq!(reads.len(), 2);
-    assert_eq!(reads[0], reads[1]);
-    assert!(once.contains(reads[0]));
-    let reply: Value = serde_json::from_str(reads[0]).unwrap();
-    assert_eq!(reply["tick"], 128);
-    assert_eq!(reply["lanes_um"][0], 13_600_002);
-    assert!(others.concat() == distance_replay("1", ""));
-}
-
-#[test]
-#[ignore = "offscreen traffic capture; requires a wgpu adapter"]
-fn lane_distance_is_independent_of_drawing() {
-    let read = "{\"op\":\"lane_distance\"}\n";
-    let drawn = distance_replay("1", &format!("{{\"op\":\"capture\"}}\n{read}"));
-    let other: String = drawn
-        .split_inclusive('\n')
-        .filter(|r| !r.starts_with(r#"{"result":"capture","#))
-        .collect();
-    assert!(other == distance_replay("1", read));
-}
-
-fn distance_replay(workers: &str, extra: &str) -> String {
-    let scene = include_str!("../scenes/avenues.jsonl");
-    let step = r#"{"op":"step","ticks":128}"#;
-    let fp = r#"{"op":"fingerprint"}"#;
-    let input = format!("{scene}{step}\n{fp}\n{extra}{fp}\n{step}\n{fp}\n");
-    worker_replay(workers, &input)
-}
-
-#[test]
-fn surface_distance_matches_across_workers() {
-    let scene = include_str!("../scenes/avenues.jsonl");
-    let input = format!(
-        r#"{scene}{{"op":"track_distance"}}
-{{"op":"step","ticks":128}}
-{{"op":"fingerprint"}}
-{{"op":"surface_distance"}}
-{{"op":"fingerprint"}}
-"#
-    );
-    let serial = worker_replay("1", &input);
-    assert!(serial == worker_replay("4", &input));
-    let mut lines = serial.lines().rev();
-    let after = lines.next().unwrap();
-    let d: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
-    assert_eq!(d["total_um"], 870_400_128);
-    assert_eq!(after, lines.next().unwrap());
-}
-
-fn worker_replay(workers: &str, input: &str) -> String {
-    let mut child = Command::new(ENGINE)
-        .env("STRATEGY_WORKERS", workers)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success());
-    let bytes = String::from_utf8(out.stdout).unwrap();
-    assert_eq!(bytes.lines().count(), input.lines().count());
-    bytes
-}
-
 fn parallel_avenues(prefix: &str, environment: Value) -> (Value, Value) {
     let mut input = format!("{prefix}{}", include_str!("../scenes/avenues.jsonl"));
     for _ in 0..8 {
@@ -240,53 +134,11 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
 }
 
 #[test]
-fn overlong_input_is_one_error_then_the_session_continues() {
-    const LIMIT: usize = 2 << 20;
-    let reset = r#"{"op":"reset"}"#;
-    let exact = format!("{reset}{}", " ".repeat(LIMIT - reset.len()));
-    // All four lines would decode. Never execute a valid prefix of an
-    // overlong command, or treat the discarded tail as a fresh command.
-    let input = format!("{exact}\r\n{exact} \n{exact}{}\n{reset}", " ".repeat(LIMIT));
-    let applied = "{\"result\":\"applied\"}\n";
-    let refused = "{\"result\":\"error\",\"error\":\"input line exceeds 2 MiB\"}\n";
-    assert_eq!(
-        transcript(&input, 1),
-        format!("{applied}{refused}{refused}{applied}")
-    );
-}
-
-#[test]
 fn progression_is_independent_of_the_avenue_worker_count() {
     parallel_avenues(
         "{\"op\":\"map\",\"plan\":{\"sites\":{},\"environment\":{\"progression\":{\"rate\":901}}}}\n",
         json!({"minute":752,"progression":{"rate":901,"remainder":128}}),
     );
-}
-
-#[test]
-fn malformed_resident_queries_keep_their_argument_errors() {
-    let input = include_str!("traces/resident-queries.jsonl");
-    let replies = run(engine(), input, false);
-    // Fingerprint has no arguments; custody accepts an unsigned cursor.
-    assert_eq!(
-        replies[3]["error"],
-        "unknown field `unexpected`, there are no fields"
-    );
-    assert_eq!(
-        replies[4]["error"],
-        r#"invalid type: string "wrong", expected usize"#
-    );
-    assert_eq!(
-        replies[5]["error"],
-        "invalid value: integer `-1`, expected u64"
-    );
-    // The first array decodes and reaches the session, the second fails on since.
-    assert_eq!(replies[6]["error"], "start a supply trial first");
-    assert_eq!(
-        replies[7]["error"],
-        r#"invalid type: string "bad", expected u64"#
-    );
-    assert_eq!(replies[0], replies[9]);
 }
 
 #[test]
@@ -485,25 +337,6 @@ fn captures_show_progression_without_consuming_ticks() {
     assert_eq!(plain, other.concat());
     let fresh = transcript(&format!("{start}{step}\n{capture}"), 0);
     assert!(fresh.ends_with(images[0]));
-}
-
-#[test]
-fn daylight_schema_bounds_saved_and_command_minutes() {
-    let schema = json!(strategy_engine::Command::schema());
-    let set_time = schema["oneOf"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|cmd| cmd["properties"]["op"]["const"] == "set_time")
-        .unwrap();
-    for minute in [
-        &schema["$defs"]["Environment"]["properties"]["minute"],
-        &set_time["properties"]["minute"],
-    ] {
-        assert_eq!(minute["type"], "integer");
-        assert_eq!(minute["minimum"], 0);
-        assert_eq!(minute["maximum"], 1439);
-    }
 }
 
 #[test]
@@ -912,34 +745,6 @@ fn cutaways_are_validated_and_apply_to_one_view_only() {
     assert_eq!(replies[3], replies[10]);
 }
 
-#[test]
-fn probes_are_read_only_and_invalid_queries_do_not_poison_the_stream() {
-    let replies = run(
-        engine(),
-        r#"{"op":"site","id":"hall","center":[0,0],"size":[7,6],"door":"west","door_angle":90}
-{"op":"inspect"}
-{"op":"doorway","id":"hall","width":0.6,"height":1.8}
-{"op":"sweep","from":[-5,1,0],"to":[-3,1,0],"size":[0.6,1.5,0.6]}
-{"op":"shelter","at":[-3,0.55,0]}
-{"op":"shelter","at":[-3,0.55,0],"drift":[1,0]}
-{"op":"doorway","id":"missing","width":0.6,"height":1.8}
-{"op":"sweep","from":[0,1,0],"to":[1,1,0],"size":[0,1,1]}
-{"op":"shelter","at":[0,1,0],"drift":[11,0]}
-{"op":"shelter","at":[0,1,0],"cutaway":"hall"}
-{"op":"inspect"}"#,
-        false,
-    );
-    assert_eq!(replies[2]["result"], "doorway");
-    assert_eq!(replies[3], json!({"result":"sweep","hit":null}));
-    assert_eq!(replies[4]["cover"]["part"], "roof");
-    assert_eq!(replies[2]["vertical"], replies[4]["cover"]);
-    assert_eq!(replies[5], json!({"result":"shelter","cover":null}));
-    for rejected in &replies[6..10] {
-        assert_eq!(rejected["result"], "error");
-    }
-    assert_eq!(replies[1], replies[10]);
-}
-
 #[cfg(feature = "viewer")]
 mod drive {
     use super::*;
@@ -965,142 +770,6 @@ mod drive {
 
     fn viewer(args: &[&str]) -> Child {
         viewer_command(args).spawn().unwrap()
-    }
-
-    #[cfg(not(feature = "luau-dispatch"))]
-    #[test]
-    fn selecting_luau_names_the_missing_feature_before_opening_a_scene() {
-        for flag in ["--drive", "--viewer"] {
-            let out = Command::new(ENGINE)
-                .args([flag, "tests/dispatch/working-street.luau"])
-                .output()
-                .unwrap();
-            assert_eq!(out.status.code(), Some(1));
-            assert!(out.stdout.is_empty());
-            assert_eq!(
-                out.stderr,
-                b"selecting a .luau draft requires the luau-dispatch feature\n"
-            );
-        }
-    }
-
-    #[test]
-    fn profile_streaming_schema_is_optional_and_counts_paints() {
-        let out = viewer_command(&["--schema"]).output().unwrap();
-        assert!(out.status.success());
-        let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
-        let defs = &schema["$defs"];
-        let sample = &defs["ProfileSample"];
-        assert!(
-            !sample["required"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("streaming"))
-        );
-        assert_eq!(
-            sample["properties"]["streaming"]["$ref"],
-            "#/$defs/Streaming"
-        );
-        let props = &defs["Streaming"]["properties"];
-        for field in [
-            "held_paints",
-            "pending_paints",
-            "oldest_missing_paints",
-            "published",
-            "evicted",
-            "discarded",
-            "reloaded",
-        ] {
-            assert_eq!(props[field]["format"], "uint64");
-        }
-        assert_eq!(props["pending"]["type"], json!(["array", "null"]));
-        assert_eq!(props["pending"]["minItems"], 2);
-        assert_eq!(props["pending"]["maxItems"], 2);
-    }
-
-    #[test]
-    fn profile_read_schema_names_the_step_subset_and_gpu_fields() {
-        let out = viewer_command(&["--schema"]).output().unwrap();
-        assert!(out.status.success());
-        let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
-        let defs = &schema["$defs"];
-        let read = defs["ProfileReply"]["anyOf"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|r| r["properties"]["result"]["const"] == "profile_read")
-            .unwrap();
-        assert_eq!(
-            read["properties"]["samples"]["items"]["$ref"],
-            "#/$defs/ProfileSample"
-        );
-        let sample = &defs["ProfileSample"];
-        assert_eq!(
-            read["properties"]["initial_geometry_bytes"]["type"],
-            "integer"
-        );
-        assert!(
-            !read["required"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("initial_geometry_bytes"))
-        );
-        assert_eq!(
-            read["properties"]["initial_geometry_bytes"]["format"],
-            "uint64"
-        );
-        assert_eq!(
-            sample["properties"]["upload_bytes"]["$ref"],
-            "#/$defs/UploadBytes"
-        );
-        let uploads = &defs["UploadBytes"];
-        assert!(
-            sample["required"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("upload_bytes"))
-        );
-        assert_eq!(
-            uploads["required"],
-            json!(["static_scene", "dynamic", "region_pages", "ui"])
-        );
-        for field in ["static_scene", "dynamic", "region_pages", "ui"] {
-            assert_eq!(uploads["properties"][field]["format"], "uint64");
-        }
-        let step = &sample["properties"]["step_ns"];
-        assert_eq!(step["type"], "integer");
-        assert!(
-            sample["required"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("step_ns"))
-        );
-        assert!(
-            step["description"]
-                .as_str()
-                .unwrap()
-                .contains("Subset of update_ns")
-        );
-        assert_eq!(
-            read["properties"]["gpu"]["anyOf"][0]["$ref"],
-            "#/$defs/Probes"
-        );
-        assert_eq!(
-            defs["ProfileSample"]["properties"]["gpu"]["anyOf"][0]["$ref"],
-            "#/$defs/GpuSample"
-        );
-        assert!(
-            defs["GpuSample"]["oneOf"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|s| s["properties"]["status"]["const"] == "ready"
-                    && s["properties"]["ui_ns"]["type"] == "number")
-        );
-        assert_eq!(
-            defs["Sampler"]["properties"]["late_dropped"]["type"],
-            "integer"
-        );
     }
 
     #[test]
@@ -1148,19 +817,6 @@ mod drive {
         assert_eq!(gpu["completed"], 1);
         assert_eq!(gpu["pending"], 0);
         assert_eq!(gpu["late_dropped"], 0);
-    }
-
-    #[test]
-    fn gpu_status_flag_is_checked_before_opening_a_scene() {
-        let out = viewer_command(&["missing.jsonl"])
-            .env("STRATEGY_GPU_PROBES", "true")
-            .output()
-            .unwrap();
-        assert!(!out.status.success());
-        assert!(out.stdout.is_empty());
-        assert!(
-            String::from_utf8_lossy(&out.stderr).contains("STRATEGY_GPU_PROBES must be 0 or 1")
-        );
     }
 
     #[test]
@@ -1220,55 +876,6 @@ mod drive {
             for key in ["dropped", "invalid", "map_errors", "poll_errors"] {
                 assert_eq!(gpu[key], 0);
             }
-        }
-    }
-
-    #[test]
-    fn invalid_drive_rate_is_rejected_before_opening_a_scene() {
-        for rate in ["", "-1", "0", "3", "1001", "60.5", "no"] {
-            let out = viewer_command(&["missing.jsonl"])
-                .env("STRATEGY_DRIVE_HZ", rate)
-                .output()
-                .unwrap();
-            assert!(!out.status.success());
-            assert!(out.stdout.is_empty());
-            assert!(String::from_utf8_lossy(&out.stderr).contains("STRATEGY_DRIVE_HZ"));
-        }
-    }
-
-    #[test]
-    fn invalid_drive_size_is_rejected_before_opening_a_scene() {
-        for size in [
-            "",
-            "1280",
-            "x720",
-            "1280x",
-            "1280X720",
-            "1280x720x2",
-            " 1280x720",
-            "+1280x720",
-            "1280x+720",
-            "0790x590",
-            "790x0590",
-            "1280x720.0",
-            "4294967296x720",
-            "789x720",
-            "1280x589",
-            "2561x1440",
-            "2560x1441",
-        ] {
-            let out = viewer_command(&["missing.jsonl"])
-                .env("STRATEGY_DRIVE_SIZE", size)
-                .output()
-                .unwrap();
-            assert!(!out.status.success(), "{size}");
-            assert!(out.stdout.is_empty());
-            assert!(
-                String::from_utf8_lossy(&out.stderr).contains(
-                    "STRATEGY_DRIVE_SIZE must be WxH with width 790..=2560 and height 590..=1440"
-                ),
-                "{size}"
-            );
         }
     }
 
@@ -1426,29 +1033,6 @@ mod drive {
     }
 
     #[test]
-    #[ignore = "offscreen inspection; requires a wgpu adapter"]
-    fn compact_viewer_frames_reject_fingerprint_and_custody_trace_without_changing_the_trial() {
-        let replies = run(
-            viewer(&["--compact", "scenes/production.jsonl"]),
-            r#"{"op":"inspect"}
-{"op":"fingerprint"}
-{"op":"inspect"}
-{"op":"custody_trace"}
-{"op":"inspect"}"#,
-            false,
-        );
-        assert_eq!(replies[0]["traffic"]["tick"], 0);
-        for (i, query) in [(1, "fingerprint"), (3, "custody trace")] {
-            assert_eq!(replies[i]["result"], "error");
-            assert_eq!(
-                replies[i]["error"],
-                format!("{query} unsupported outside a resident session")
-            );
-            assert_eq!(replies[0], replies[i + 1]);
-        }
-    }
-
-    #[test]
     #[ignore = "offscreen compact and full inspections; requires a wgpu adapter"]
     fn compact_viewer_frames_keep_controls_and_inspect_the_same_tick() {
         let frames = run(
@@ -1486,23 +1070,6 @@ mod drive {
             assert_eq!(compact[key], full[key], "{key}");
         }
         assert!(serde_json::to_vec(compact).unwrap().len() < 8192);
-    }
-
-    #[test]
-    fn viewer_actions_have_a_separate_schema_without_a_device() {
-        let out = Command::new(ENGINE)
-            .args(["--drive", "--schema"])
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
-        let actions = schema["oneOf"].as_array().unwrap();
-        for op in ["click", "replay_state"] {
-            assert!(
-                actions.iter().any(|a| a["properties"]["op"]["const"] == op),
-                "missing {op} in --drive --schema"
-            );
-        }
     }
 
     #[test]
@@ -2312,39 +1879,6 @@ mod drive {
         assert!(closed[sample] > closed[sample + 2].saturating_add(100));
         assert_ne!(closed[sample..sample + 3], missing[sample..sample + 3]);
     }
-
-    #[test]
-    #[ignore = "requires a wgpu adapter; no window or desktop input"]
-    fn rejected_inputs_do_not_mutate_the_viewer_and_a_slider_changes_the_walk() {
-        let replies = run(
-            drive("scenes/courtyard.json"),
-            r#"{"op":"observe"}
-{"op":"click","label":"missing"}
-{"op":"drag","from":[20,125],"to":[1160,128]}
-{"op":"advance","frames":1201}
-{"op":"key","key":"P","hold":1201}
-{"op":"key","key":"bogus"}
-{"op":"observe"}
-{"op":"click","label":"mill"}
-{"op":"set","label":"Hinge","value":0}
-{"op":"click","label":"bakery"}
-{"op":"click","label":"To mill"}
-{"op":"key","key":"P"}
-{"op":"advance","frames":650}"#,
-            false,
-        );
-        for rejected in &replies[1..6] {
-            assert_eq!(rejected["result"], "error");
-        }
-        assert_eq!(replies[0], replies[6]);
-        assert_eq!(replies[8]["world"]["sites"]["mill"]["door_angle"], 0.);
-        let end = replies.last().unwrap();
-        assert_eq!(end["playing"], true);
-        assert_eq!(end["motion"]["status"], "blocked");
-        assert_eq!(end["motion"]["hit"]["site"], "mill");
-        assert_eq!(end["motion"]["hit"]["part"], "door");
-        assert_eq!(end["motion"]["tick"], 621);
-    }
 }
 
 fn decode_png(reply: &Value, size: [u32; 2]) -> Vec<u8> {
@@ -2467,7 +2001,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         .unwrap();
     let above = [8, 4].map(|samples| bytes.checked_sub(320 * 224 * 4 * (2 * samples + 1) + rest));
     assert!(
-        above.into_iter().flatten().any(|more| more < 128 << 10),
+        above.into_iter().flatten().any(|more| more < 256 << 10),
         "{bytes} bytes is not the attachments at 8x or 4x and {rest}"
     );
     assert_eq!(

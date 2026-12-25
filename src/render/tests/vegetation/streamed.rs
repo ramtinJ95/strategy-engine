@@ -3,36 +3,20 @@
 use super::*;
 use crate::{Command, Prop};
 
-struct Regrouped<'a> {
-    base: &'a Geometry,
-    trees: Vec<Page>,
-}
-
-impl Scene for Regrouped<'_> {
-    fn pages(&self) -> impl Iterator<Item = &Page> {
-        self.base
-            .pages()
-            .filter(|p| !matches!(p.kind, buffers::Kind::Trees { .. }))
-            .chain(&self.trees)
-    }
-    fn height_bounds(&self) -> [f32; 2] {
-        self.base.height_bounds()
-    }
-    fn last_upload(&self) -> StaticUpload {
-        self.base.last_upload()
-    }
-}
-
 fn staged<'a>(
     r: &Renderer,
     base: &'a Geometry,
     grid: &crate::terrain::Lattice,
     world: &World,
-) -> Regrouped<'a> {
+) -> TestScene<'a> {
     let meshes = RegionMeshes::prepare(grid, &world.sites);
     let (mut trees, _) = r.region_pages(meshes).unwrap();
     trees.retain(|p| matches!(p.kind, buffers::Kind::Trees { .. }));
-    Regrouped { base, trees }
+    TestScene::replaced(
+        base,
+        |p| !matches!(p.kind, buffers::Kind::Trees { .. }),
+        trees,
+    )
 }
 
 fn draw(r: &mut Renderer, g: &impl Scene, cam: Camera, target: &Target) -> (u32, Vec<u8>, Vec<u8>) {
@@ -68,7 +52,7 @@ fn streamed_tree_pages_match_at_both_levels_and_through_the_morph() {
         let grid = &world.relief.as_ref().unwrap().grid;
         // Force every small crown to share the maximum of its species.
         let stream = staged(&r, &base, grid, &world);
-        assert_eq!(stream.trees.len(), 2);
+        assert_eq!(stream.extra.len(), 2);
         for span in [if forest { 114. } else { 100. }, 160.] {
             let cam = Camera {
                 size,

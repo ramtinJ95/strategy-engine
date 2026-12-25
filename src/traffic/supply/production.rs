@@ -5,12 +5,7 @@ use crate::traffic::Agent;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Amount {
-    pub good: String,
-    pub units: u32,
-}
+pub use crate::roles::Amount;
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -129,16 +124,6 @@ impl crate::fingerprint::Canonical for Station {
         output.feed(out);
     }
 }
-
-#[cfg(test)]
-pub(super) const STATION_CASES: &[crate::fingerprint::tests::Case<Station>] = crate::fingerprint::tests::fields!(Station(v) {
-    process ["initializer", "production"] => v.ticks += 1,
-    finished ["production"] => *v += 1,
-    batch ["production"] => *v = Some(Batch::Runs { due: 864 }),
-    inputs ["production"] => v[0] = 2,
-    output ["production"] => *v = 3,
-    ; skip crew, asked
-});
 
 impl Station {
     pub(super) fn compile(

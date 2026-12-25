@@ -1,49 +1,27 @@
-//! What the valley sounds like, worked out from the world itself.
-//!
-//! Three plain steps, with no device and no wall clock in any of them:
-//! [`Water`] is where water loses its fall, read from the solved river;
-//! [`Levels`] is how loud each band of it reaches a listener; [`Mix`] turns
-//! levels into samples with noise shaped by assets/sounds.json. Whoever
-//! owns a device plays what the mix makes, and a test or `--drive` asks the
-//! same mix for the same samples.
-use crate::{generate::Stream, terrain::Lattice};
+use crate::{basis::Stream, terrain::Lattice};
 use glam::{DVec2, DVec3, Vec2};
 use serde::Deserialize;
 use std::{collections::BTreeMap, f32::consts::TAU, sync::LazyLock};
 
-/// Weight of a cubic metre of water, in newtons.
 const WEIGHT: f64 = 9810.;
-/// How far over the ground a listener is, as a share of how much of it the
-/// picture shows.
 pub(crate) const EAR: f32 = 0.5;
-/// Water is gathered into tiles this many metres wide.
 const TILE: f64 = 8.;
-/// The sound level that fills the output, in dB over the threshold of
-/// hearing.
+/// Reference level for full output in dB SPL.
 const FULL_DB: f64 = 94.;
-/// The most a band's gain moves in a second, as a share of full output. A
-/// jump of the camera is heard as a fade.
 const SLEW: f32 = 0.5;
-/// The loudness the whole mix nears but never passes, as a share of full
-/// output. Peaks of noise reach about four times as high.
 const ROOM: f32 = 0.3;
-/// The highest pitch a voice makes, as a share of the sample rate. Its filter
-/// is steady only below half of it.
+/// Filter stability limit as a fraction of the Nyquist rate.
 const TOP: f32 = 0.45;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Band {
-    /// The pitches the noise lies between.
     hz: [f32; 2],
-    /// This band's share of the sound of still-flowing water, and of a fall.
     calm: f64,
     rough: f64,
-    /// What the air and the ground take from it over each metre.
     lost_db_m: f64,
 }
 
-/// How strongly a sound comes and goes by itself, and over how long.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Swell {
@@ -55,7 +33,6 @@ struct Swell {
 #[serde(deny_unknown_fields)]
 struct Recipe {
     seed: u32,
-    /// The share of the power the source loses that becomes sound.
     efficiency: f64,
     swell: Swell,
     bands: Vec<Band>,
@@ -71,10 +48,6 @@ static SOUNDS: LazyLock<Sounds> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../assets/sounds.json")).expect("assets/sounds.json")
 });
 
-/// One tile of flowing water: where it lies, and the power its water loses
-/// on the way through, in watts. That is its weight times its flow times its
-/// drop, so faster, deeper and steeper water are all louder, and a lake is
-/// silent.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Water {
     at: DVec3,
@@ -83,11 +56,7 @@ pub(crate) struct Water {
 }
 
 impl Water {
-    /// Read the square of land from `origin`, `side` metres wide, from its
-    /// grid. The grid reaches a metre past it, so tiles do not depend on how
-    /// the land is cut up.
     pub fn survey(grid: &Lattice, origin: DVec2, side: usize, out: &mut Vec<Self>) {
-        // The level of the water at a place, where there is any.
         let level = |p| {
             let (bed, water) = grid.sample(p);
             let water = water.filter(|w| w.depth > 0.)?;
@@ -120,22 +89,17 @@ impl Water {
         }));
     }
 
-    /// 0 where water slides, 1 where it falls apart, from the watts each
-    /// square metre loses.
     fn rough(&self) -> f64 {
         ((1. + self.watts / self.area).log10() / 4.).min(1.)
     }
 }
 
-/// How loud each band of each source is at the listener, as shares of full
-/// output.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Levels {
     river: Vec<f32>,
 }
 
 impl Levels {
-    /// The sound of `water` at an ear, with `share` of its own strength.
     pub fn at(ear: DVec3, water: &[Water], share: f32) -> Self {
         let recipe = &SOUNDS.river;
         let river = recipe.bands.iter().map(|band| {
@@ -158,29 +122,22 @@ impl Levels {
         }
     }
 
-    /// Each source's level in dB below full output; none where it is silent.
     pub fn report(&self) -> BTreeMap<&'static str, Option<f32>> {
         let sum = self.river.iter().map(|g| g * g).sum::<f32>().sqrt();
         BTreeMap::from([("river", (sum > 1e-5).then(|| 20. * sum.log10()))])
     }
 }
 
-/// Noise between two pitches, at an even loudness of 1.
 struct Voice {
     noise: Stream,
-    /// Feed and feedback of a two-pole band-pass filter that the noise goes
-    /// through twice, and what each pass remembers: the last two samples in
-    /// and out.
     feed: f32,
     back: [f32; 2],
     memory: [[f32; 4]; 2],
-    /// Brings the noise that is left to a loudness of 1.
     lift: f32,
     gain: f32,
 }
 
 impl Voice {
-    /// The part of a band that this rate can carry, if it can carry any.
     fn new(seed: u32, slot: u32, [low, full]: [f32; 2], rate: f32) -> Option<Self> {
         let high = full.min(rate * TOP);
         if low >= high {
@@ -214,11 +171,9 @@ impl Voice {
     }
 }
 
-/// The running mix. The same levels in the same order make the same samples.
 pub(crate) struct Mix {
     rate: u32,
     sample: u64,
-    /// A voice for each band, but for those the rate can't carry.
     river: Vec<Option<Voice>>,
     swell: Vec<f32>,
     master: f32,
@@ -244,7 +199,6 @@ impl Mix {
         }
     }
 
-    /// How many samples of a voice were no number, and were left out.
     pub fn faults(&self) -> u32 {
         self.faults
     }
@@ -253,7 +207,6 @@ impl Mix {
         self.rate
     }
 
-    /// Let `samples` go by unheard, on the way to these levels.
     pub fn pass(&mut self, levels: &Levels, master: f32, samples: u64) {
         let step = SLEW * samples as f32 / self.rate as f32;
         let toward = |from: f32, to: f32| from + (to - from).clamp(-step, step);
@@ -265,7 +218,6 @@ impl Mix {
         self.sample += samples;
     }
 
-    /// Play on, on the way from the levels before to these.
     pub fn fill(&mut self, levels: &Levels, master: f32, out: &mut [f32]) {
         let step = SLEW / self.rate as f32;
         let toward = |from: f32, to: f32| from + (to - from).clamp(-step, step);
@@ -303,7 +255,6 @@ impl Mix {
     }
 }
 
-/// One channel of samples as a 16-bit WAV file.
 pub(crate) fn wav(rate: u32, samples: &[f32]) -> Vec<u8> {
     let bytes = samples.len() as u32 * 2;
     let mut out = Vec::with_capacity(44 + bytes as usize);
@@ -311,7 +262,6 @@ pub(crate) fn wav(rate: u32, samples: &[f32]) -> Vec<u8> {
     out.extend((36 + bytes).to_le_bytes());
     out.extend(b"WAVEfmt ");
     out.extend(16u32.to_le_bytes());
-    // Plain samples, one channel.
     out.extend(1u16.to_le_bytes());
     out.extend(1u16.to_le_bytes());
     out.extend(rate.to_le_bytes());

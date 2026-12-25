@@ -78,12 +78,15 @@ pub(super) struct Rig {
     pub(super) vertices: Vec<BodyVertex>,
 }
 
+pub(in crate::render) const TUNIC_TAG: u8 = 64;
+pub(in crate::render) const CAP_TAG: u8 = 128;
+
 // Reserve two high bits in the walker template only, after validating
 // the underlying atlas finish. Both GPU passes use the same cap marker.
 pub(super) fn pigment(swatch: Swatch) -> (Paint, u8) {
     let (rgb, finish, tag) = match swatch {
-        Swatch::Tunic => ([0; 3], finish::PLASTER, 64),
-        Swatch::Cap => ([0; 3], finish::PLASTER, 128),
+        Swatch::Tunic => ([0; 3], finish::PLASTER, TUNIC_TAG),
+        Swatch::Cap => ([0; 3], finish::PLASTER, CAP_TAG),
         Swatch::Leather => ([71, 44, 35], finish::PLAIN, 0),
         Swatch::Linen => ([244, 224, 181], finish::PLASTER, 0),
         Swatch::Plain(rgb) => (rgb, finish::PLAIN, 0),
@@ -270,22 +273,29 @@ impl Rig {
     }
 }
 
-/// What was made to stand on a body as one still thing on the ground, laid on
-/// its back or not, about its own middle.
-fn grounded(mut vertices: Vec<BodyVertex>, lie: bool) -> Vec<BodyVertex> {
+/// Recipes are authored on the carrier's body: scale them to it and, for a
+/// lying load, tip it back. Returns its bounds and the middle of its bottom.
+pub(super) fn fit_to_body(vertices: &mut [BodyVertex], lie: bool) -> ([Vec3; 2], Vec3) {
     let body = crate::traffic::BODY.as_vec3();
     let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-    for v in &mut vertices {
+    for v in vertices {
         let p = Vec3::from(v.vertex.position) * body;
         let p = if lie { Vec3::new(p.x, p.z, -p.y) } else { p };
         (lo, hi) = (lo.min(p), hi.max(p));
         v.vertex.position = p.to_array();
-        // Nothing of it swings, steps or hangs.
-        (v.ankle, v.arm, v.hub) = (0., 0., [0.; 2]);
     }
     let base = Vec3::new((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5);
+    ([lo, hi], base)
+}
+
+/// What was made to stand on a body as one still thing on the ground, laid on
+/// its back or not, about its own middle.
+fn grounded(mut vertices: Vec<BodyVertex>, lie: bool) -> Vec<BodyVertex> {
+    let (_, base) = fit_to_body(&mut vertices, lie);
     for v in &mut vertices {
         v.vertex.position = (Vec3::from(v.vertex.position) - base).to_array();
+        // Nothing of it swings, steps or hangs.
+        (v.ankle, v.arm, v.hub) = (0., 0., [0.; 2]);
     }
     vertices
 }

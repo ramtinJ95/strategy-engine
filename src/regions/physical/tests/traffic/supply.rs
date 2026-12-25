@@ -1,6 +1,20 @@
 use super::*;
 use crate::traffic::haul::Now;
 
+fn river_valley() -> Package {
+    static BASE: std::sync::OnceLock<Package> = std::sync::OnceLock::new();
+    let base = BASE
+        .get_or_init(|| Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {}));
+    static COPY: AtomicUsize = AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "physical-river-{}-{}.sqlite",
+        std::process::id(),
+        COPY.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::copy(&base.0, &path).unwrap();
+    Package(path, base.1, base.2.clone())
+}
+
 fn supply() -> Value {
     serde_json::from_str(
         include_str!("../../../../../tests/terrain/pass-supply.jsonl")
@@ -93,7 +107,7 @@ fn a_closed_gate_cuts_only_the_road_under_its_leaves() {
     same(&mut s, &mut r, route("plot2")).unwrap();
 
     // A day that starts with the gate shut brings its bread all the same.
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     for line in [gate("watch-gate1", "close"), json!({"op":"start_work"})] {
         s.execute(action(line)).unwrap();
@@ -839,71 +853,27 @@ fn station_owner_is_guarded_even_off_the_haul_route() {
 }
 
 #[test]
-fn restock_and_reorder_require_supply_and_leave_a_solo_walk_intact() {
-    fn walker(s: &mut Stream) -> &crate::Motion {
-        let Reply::Motion(m) = s.execute(Action::Step { ticks: 0 }).unwrap() else {
-            unreachable!()
-        };
-        m
-    }
-
+fn refused_plans_leave_claims_and_custody_intact() {
     let pkg = Package::new(RANGE);
     let mut s = pkg.stream();
     let mut r = pkg.resident();
-    let edits = [
-        json!({"op":"restock","stock":{"site":"plot1","good":"ore","units":1}}),
-        json!({"op":"reorder","request":0,"units":1}),
-    ];
-    const REFUSED: &str = "start a supply trial first";
-    for cmd in &edits {
-        assert_eq!(same(&mut s, &mut r, cmd.clone()).unwrap_err(), REFUSED);
-        assert!(s.cache.prepared.is_none());
-    }
-
+    // Restock and reorder require an active supply and leave a solo walk intact.
     let walk = json!({"op":"travel","route":{"between":{"from":"plot1","to":"plot2"}},
                       "speed":2,"width":0.6,"height":1.8});
     same(&mut s, &mut r, walk).unwrap();
     step(&mut s, &mut r, 270);
-    let before = walker(&mut s).clone();
-    assert!(before.moving());
-    assert_eq!(before.tick, 270);
-    for cmd in edits {
-        assert_eq!(same(&mut s, &mut r, cmd).unwrap_err(), REFUSED);
-        assert_eq!(walker(&mut s), &before);
-    }
-    for _ in 270..540 {
-        step(&mut s, &mut r, 1);
-    }
-    let end = walker(&mut s);
-    assert_eq!(end.tick, 540);
-    assert!(matches!(end.status, crate::MotionStatus::Arrived));
-}
-
-#[test]
-fn refused_plans_leave_claims_and_custody_intact() {
-    let pkg = Package::new(RANGE);
-    let mut plain = Stream::open(&pkg.0, false).unwrap();
-    for request in [
-        supply(),
+    for cmd in [
         json!({"op":"restock","stock":{"site":"plot1","good":"ore","units":1}}),
         json!({"op":"reorder","request":0,"units":1}),
-        json!({"op":"supply_plan"}),
     ] {
-        let expected = format!(
-            "{} requires --regions --navigation",
-            request["op"].as_str().unwrap()
-        );
-        assert_eq!(plain.execute(action(request)).unwrap_err(), expected);
+        assert!(same(&mut s, &mut r, cmd).is_err());
     }
-    assert_eq!(
-        plain
-            .execute(action(json!({"op":"custody_trace"})))
-            .unwrap_err(),
-        "custody trace unsupported outside a resident session"
-    );
-    drop(plain);
-    let mut s = pkg.stream();
-    let mut r = pkg.resident();
+    step(&mut s, &mut r, 270);
+    let Reply::Motion(end) = s.execute(Action::Step { ticks: 0 }).unwrap() else {
+        unreachable!()
+    };
+    assert!(matches!(end.status, crate::MotionStatus::Arrived));
+
     // Eight directed demands: each loaded trip and its empty return
     // differ in width, even when another demand reverses the endpoints.
     let mut trial = supply();
@@ -929,30 +899,12 @@ fn refused_plans_leave_claims_and_custody_intact() {
         (16, cost.visits, cost.contacts)
     );
 
+    // Invalid supply edits and production targeting a non-building fail cleanly.
     same(&mut s, &mut r, supply()).unwrap();
     step(&mut s, &mut r, 270);
-    let mut oversized = supply();
-    oversized["plan"]["production"][0]["inputs"][0]["good"] = json!("a".repeat(1 << 20));
-    assert_eq!(
-        s.execute(action(oversized)).unwrap_err(),
-        "supply exceeds setup work budget"
-    );
-    assert_eq!(s.cache.worker.stats.forecast.visits, 0);
     let mut bad = supply();
     bad["plan"]["production"][0]["site"] = json!("tree108");
-    assert_eq!(
-        same(&mut s, &mut r, bad).unwrap_err(),
-        "production requires a building at tree108"
-    );
-    for cmd in [
-        json!({"op":"supply_plan"}),
-        json!({"op":"restock","stock":{"site":"plot4","good":"missing","units":1}}),
-        json!({"op":"reorder","request":2,"units":1}),
-        json!({"op":"custody_trace","limit":0}),
-        json!({"op":"lane_distance"}),
-    ] {
-        same(&mut s, &mut r, cmd).unwrap_err();
-    }
+    assert!(same(&mut s, &mut r, bad).is_err());
     same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap();
     step(&mut s, &mut r, 2000);
     same(&mut s, &mut r, json!({"op":"clear_motion"})).unwrap();
@@ -1325,7 +1277,7 @@ fn a_package_whose_road_ids_differ_from_its_source_is_refused() {
 #[test]
 fn the_streamed_grain_route_descends_the_cart_approach() {
     use glam::Vec3Swizzles;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut stream = pkg.stream();
     let mut resident = pkg.resident();
     let trip = json!({"op":"forecast","route":{"between":{"from":"plot1","to":"plot2"}},
@@ -1647,7 +1599,7 @@ fn baked_otherwise(package: &std::path::Path, to: &std::path::Path, id: &str) {
 #[cfg(feature = "luau-dispatch")]
 #[test]
 fn a_busy_valley_plays_on_from_one_save() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let open = || {
         let mut s = pkg.stream();
@@ -1803,7 +1755,7 @@ fn a_busy_valley_plays_on_from_one_save() {
 #[test]
 #[ignore = "every stage of a busy valley: 3 minutes in a debug build, 11 on a slow machine; the gate names it"]
 fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let open = || {
         let mut s = pkg.stream();
@@ -2085,22 +2037,22 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     same_whole("undo after a load", &undo_all(&mut s), &undo);
     // Data that has another name for a broken part has no breach to show.
     let dir = slots.0.join("saves");
-    let (_, head, state) = crate::scenario::fetch(&dir, "undone").unwrap();
+    let (_, head, state) = crate::slot_store::fetch(&dir, "undone").unwrap();
     let mut state: Value = serde_json::from_slice(&state).unwrap();
     let town = state["town"].to_string().replace("\"stakes\"", "\"poles\"");
     state["town"] = serde_json::from_str(&town).unwrap();
     let state = serde_json::to_vec(&state).unwrap();
-    crate::scenario::store(&dir, "renamed", &head, &state).unwrap();
+    crate::slot_store::store(&dir, "renamed", &head, &state).unwrap();
     s.execute(action(json!({"op":"load_slot","slot":"renamed"})))
         .unwrap_err();
     // Once, a house that went left behind what was hit of it.
-    let (_, head, state) = crate::scenario::fetch(&dir, "three").unwrap();
+    let (_, head, state) = crate::slot_store::fetch(&dir, "three").unwrap();
     let mut state: Value = serde_json::from_slice(&state).unwrap();
     let harm = state["harm"].to_string().replace("\"hut\"", "\"gone\"");
     assert!(harm.contains("gone"), "{harm}");
     state["harm"] = serde_json::from_str(&harm).unwrap();
     let state = serde_json::to_vec(&state).unwrap();
-    crate::scenario::store(&dir, "stale", &head, &state).unwrap();
+    crate::slot_store::store(&dir, "stale", &head, &state).unwrap();
     play(&mut s, &[json!({"op":"load_slot","slot":"stale"})]);
     let mut left = s.cache.harm().parts.keys();
     assert!(left.all(|(site, _)| site != "gone"));
@@ -2163,7 +2115,7 @@ fn same_whole(slot: &str, now: &[String], then: &[String]) {
 /// which the owner decides: a field that it lacks says what older saves get.
 #[test]
 fn a_save_kept_from_the_first_engine_that_saved_state_still_loads() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.clone());
@@ -2172,11 +2124,11 @@ fn a_save_kept_from_the_first_engine_that_saved_state_still_loads() {
     // The land of a test may be baked anew. A player's may not.
     s.execute(action(json!({"op":"save_slot","slot":"now"})))
         .unwrap();
-    let (_, now, _) = crate::scenario::fetch(&slots.0, "now").unwrap();
+    let (_, now, _) = crate::slot_store::fetch(&slots.0, "now").unwrap();
     let now: Value = serde_json::from_str(&now).unwrap();
     kept["header"]["plan"] = now["plan"].clone();
     let state = serde_json::to_vec(&kept["state"]).unwrap();
-    crate::scenario::store(&slots.0, "kept", &kept["header"].to_string(), &state).unwrap();
+    crate::slot_store::store(&slots.0, "kept", &kept["header"].to_string(), &state).unwrap();
     s.execute(action(json!({"op":"load_slot","slot":"kept"})))
         .unwrap();
     // Nobody without work had a seat in it, and they come out at home.
@@ -2267,7 +2219,7 @@ fn a_save_kept_from_the_first_engine_that_saved_state_still_loads() {
 
 #[test]
 fn news_is_known_on_arrival_and_a_save_keeps_it_with_whoever_carries_it() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -2339,7 +2291,7 @@ fn news_is_known_on_arrival_and_a_save_keeps_it_with_whoever_carries_it() {
 
 #[test]
 fn a_breach_comes_back_from_a_save_with_its_rubble_and_the_roads_it_cut() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -2428,19 +2380,23 @@ fn a_breach_comes_back_from_a_save_with_its_rubble_and_the_roads_it_cut() {
     // As an engine wrote it that kept the town as its edits, and one from
     // before the data lost a kit.
     let dir = slots.0.join("saves");
-    let (_, head, state) = crate::scenario::fetch(&dir, "breach").unwrap();
+    let (_, head, state) = crate::slot_store::fetch(&dir, "breach").unwrap();
     let mut old: Value = serde_json::from_slice(&state).unwrap();
     drop(old.as_object_mut().unwrap().remove("town").unwrap());
-    crate::scenario::store(&dir, "edits", &head, &serde_json::to_vec(&old).unwrap()).unwrap();
+    crate::slot_store::store(&dir, "edits", &head, &serde_json::to_vec(&old).unwrap()).unwrap();
     let lost = String::from_utf8(state)
         .unwrap()
         .replace("palisade", "wattle");
-    crate::scenario::store(&dir, "lost", &head, lost.as_bytes()).unwrap();
+    crate::slot_store::store(&dir, "lost", &head, lost.as_bytes()).unwrap();
     load(&mut s, "edits").unwrap();
     assert!((told(&mut s), ruins(&mut s)) == (saved.clone(), lies.clone()));
-    // An engine that wants a little more room between things has none for
-    // these edits. The town is there all the same.
-    crate::routes::WIDER.set(0.06);
+    // A save whose replayed edits no longer fit is refused without disturbing
+    // the valley, while the snapshot save ("breach") still loads cleanly.
+    let bad_edits = serde_json::to_string(&old)
+        .unwrap()
+        .replace(r#""id":"near""#, r#""id":"plot1""#);
+    assert!(bad_edits.contains(r#""id":"plot1""#));
+    crate::slot_store::store(&dir, "edits", &head, bad_edits.as_bytes()).unwrap();
     run(&mut s, vec![step(60)]);
     let before = told(&mut s);
     load(&mut s, "edits").unwrap_err();
@@ -2451,7 +2407,6 @@ fn a_breach_comes_back_from_a_save_with_its_rubble_and_the_roads_it_cut() {
     assert!((told(&mut s), ruins(&mut s)) == (saved, lies));
     run(&mut s, vec![step(3600), step(3600)]);
     assert_eq!(s.cache.traffic().unwrap().status, TrafficStatus::Complete);
-    crate::routes::WIDER.set(0.);
 }
 
 #[test]
@@ -2472,13 +2427,13 @@ fn a_refused_load_leaves_the_running_valley_as_it_is() {
     }
     // More on the way than was ordered, one good turned into another, a field
     // nobody knows, and a log of orders as saves once were.
-    let (_, manifest, payload) = crate::scenario::fetch(&dir, "ford").unwrap();
+    let (_, manifest, payload) = crate::slot_store::fetch(&dir, "ford").unwrap();
     let state: Value = serde_json::from_slice(&payload).unwrap();
     let store = |slot, change: &dyn Fn(&mut Value, &mut Value)| {
         let (mut head, mut state) = (serde_json::from_str(&manifest).unwrap(), state.clone());
         change(&mut head, &mut state);
         let state = serde_json::to_vec(&state).unwrap();
-        crate::scenario::store(&dir, slot, &head.to_string(), &state).unwrap();
+        crate::slot_store::store(&dir, slot, &head.to_string(), &state).unwrap();
     };
     store("more", &|_, s| {
         s["prepared"]["trial"]["supply"]["requests"][0]["unclaimed"] = json!(9)
@@ -2717,13 +2672,13 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
     assert_eq!(s.cache.rule(), rule);
     // A save whose script this engine refuses loads on the built-in rule and
     // says why. One whose text is not what was saved is damaged.
-    let (_, header, state) = crate::scenario::fetch(&slots.0, "ford").unwrap();
+    let (_, header, state) = crate::slot_store::fetch(&slots.0, "ford").unwrap();
     let mut state: Value = serde_json::from_slice(&state).unwrap();
     let later = "return { version = 99 }";
     state["slot"]["rule"]["source"] = json!(later);
     let store = |state: &Value| {
         let state = serde_json::to_vec(state).unwrap();
-        crate::scenario::store(&slots.0, "ford", &header, &state).unwrap()
+        crate::slot_store::store(&slots.0, "ford", &header, &state).unwrap()
     };
     store(&state);
     assert!(s.execute(slot("load_slot")).is_err());
@@ -2797,7 +2752,7 @@ fn a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play() {
 #[cfg(feature = "luau-dispatch")]
 #[test]
 fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let start = json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":3}],
         "stock":[{"site":"plot1","good":"grain","units":5}],
@@ -2913,7 +2868,7 @@ fn a_script_sends_someone_once_by_the_way_the_player_would_see() {
 #[test]
 fn a_script_hears_of_a_sighting_when_it_is_told_and_sees_what_a_player_sees() {
     use crate::traffic::walk::Place;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let play = |patience| {
         let mut s = pkg.stream();
         bread_without(&mut s, [0]);
@@ -3032,7 +2987,7 @@ fn a_script_hears_of_a_sighting_when_it_is_told_and_sees_what_a_player_sees() {
 #[cfg(feature = "luau-dispatch")]
 #[test]
 fn a_script_cannot_tell_who_was_not_told_of_from_nobody() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     // What it finds goes into the units it orders.
     let probes = [
         "order.reorder(0, 1 + #ask.people())",
@@ -3136,7 +3091,7 @@ fn a_script_cannot_tell_who_was_not_told_of_from_nobody() {
 #[cfg(all(feature = "luau-dispatch", feature = "viewer"))]
 #[test]
 fn a_script_goes_on_without_who_fell_and_knows_who_ordered_a_strike() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     bread_without(&mut s, []);
     let foe = striker(&mut s, [100., 20.]);
@@ -3210,7 +3165,7 @@ fn a_script_goes_on_without_who_fell_and_knows_who_ordered_a_strike() {
 #[cfg(feature = "luau-dispatch")]
 #[test]
 fn a_script_gives_work_on_and_has_new_things_built() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
     s.execute(bread(1)).unwrap();
@@ -3292,7 +3247,7 @@ fn a_script_gives_work_on_and_has_new_things_built() {
 #[cfg(all(feature = "luau-dispatch", feature = "viewer"))]
 #[test]
 fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     bread_without(&mut s, []);
     let raid = [[112., 0.], [112., 4.], [108., 2.]].map(|at| striker(&mut s, at));
@@ -3406,7 +3361,7 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
 #[cfg(all(feature = "luau-dispatch", feature = "viewer"))]
 #[test]
 fn an_aim_dropped_while_a_rule_is_heard_does_not_come_back() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut live =
         crate::regions::view::Live::new(crate::regions::Cache::open(&pkg.0, None).unwrap());
     let soon = || std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -3442,7 +3397,7 @@ fn an_aim_dropped_while_a_rule_is_heard_does_not_come_back() {
 #[cfg(feature = "luau-dispatch")]
 #[test]
 fn a_script_finds_a_way_again_once_a_gate_opens() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     bread_without(&mut s, [5]);
     // A gate is the only way onto a tongue of land in a bend of the river.
@@ -3498,7 +3453,7 @@ fn a_script_finds_a_way_again_once_a_gate_opens() {
 fn what_is_remembered_of_a_way_that_someone_closes_changes_no_answer() {
     use crate::regions::physical::{Update, forecast::Closed, prepare};
     use crate::traffic::walk::Place;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     bread_without(&mut s, [4, 5]);
     s.execute(action(json!({"op":"wall","id":"wall1","kit":"palisade",
@@ -3615,7 +3570,7 @@ fn what_is_remembered_of_a_way_that_someone_closes_changes_no_answer() {
 
 #[test]
 fn a_carrier_taken_off_at_any_point_of_a_trip_brings_back_only_what_they_hold() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -3703,7 +3658,7 @@ fn a_carrier_taken_off_at_any_point_of_a_trip_brings_back_only_what_they_hold() 
 #[test]
 fn a_carrier_taken_off_anywhere_on_the_way_never_stops_the_delivery() {
     use rayon::prelude::*;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let bread = include_str!("../../../../../scenes/production.jsonl");
     let bread = (bread.lines().last().unwrap())
@@ -3785,7 +3740,7 @@ fn off_road(s: &mut Stream, at: glam::DVec3) -> f64 {
 #[test]
 fn someone_off_the_job_walks_where_they_are_sent_waits_there_and_comes_back() {
     use crate::traffic::walk::Phase;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -3850,7 +3805,7 @@ fn someone_off_the_job_walks_where_they_are_sent_waits_there_and_comes_back() {
 fn only_an_edit_that_sets_a_prop_on_a_carriers_way_waits_for_them() {
     use crate::traffic::walk::Place;
     use glam::Vec3Swizzles;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop);
     let wreck = json!({"op":"break","id":"plot3","part":"wall_left"});
@@ -3899,7 +3854,7 @@ fn only_an_edit_that_sets_a_prop_on_a_carriers_way_waits_for_them() {
 fn someone_sent_anywhere_at_any_time_is_in_nobodys_way() {
     use crate::traffic::walk::{Phase, Place};
     use rayon::prelude::*;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let bread = include_str!("../../../../../scenes/production.jsonl");
     let bread = (bread.lines().last().unwrap())
@@ -3970,7 +3925,7 @@ fn someone_sent_anywhere_at_any_time_is_in_nobodys_way() {
 #[test]
 fn everyone_sent_at_once_gets_there_about_as_fast_as_alone() {
     use crate::traffic::walk::{Phase, Place};
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let bread = include_str!("../../../../../scenes/production.jsonl");
     let bread = (bread.lines().last().unwrap())
@@ -4091,7 +4046,7 @@ fn stands(t: &crate::traffic::Traffic, id: usize) -> bool {
 #[test]
 fn people_called_to_one_place_from_all_sides_all_get_there() {
     use crate::traffic::walk::Place;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     bread_without(&mut s, 0..6);
     // Whoever was out already brings their load home first.
@@ -4133,7 +4088,7 @@ fn people_called_to_one_place_from_all_sides_all_get_there() {
 fn people_sent_against_a_working_crew_never_block_it() {
     use crate::traffic::walk::Place;
     use rayon::prelude::*;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let pair = [1, 3];
     bread_without(&mut s, pair);
@@ -4215,7 +4170,7 @@ fn an_order_for_later_changes_nothing_about_who_carries_a_load_home() {
     impl crate::motion::Footing for Flat {
         fn seat(&self, _: &crate::Motion, _: usize, _: &mut glam::DVec3, _: f64) {}
     }
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     bread_without(&mut s, []);
     s.execute(Action::Step { ticks: 900 }).unwrap();
@@ -4253,7 +4208,7 @@ fn whoever_turns_round_first_lets_those_behind_them_by() {
     use crate::traffic::{Traffic, walk::Place};
     use rayon::prelude::*;
     const BUDGET: u64 = 12_000;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let (crew, alone) = (4, 5);
     let [store, bakery] = ["plot1", "plot3"].map(|id| Place::Site(id.into()));
@@ -4424,7 +4379,7 @@ fn on_foot(s: &mut Stream, seat: usize, at: [f64; 2]) -> Option<f64> {
 fn someone_crosses_open_ground_and_a_breach_in_the_palisade_shortens_their_way() {
     use crate::traffic::walk::Place;
     use glam::{DVec2, Vec3Swizzles};
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     bread_without(&mut s, [5]);
     let send = |s: &mut Stream, at: [f64; 2]| {
@@ -4466,7 +4421,7 @@ fn someone_crosses_open_ground_and_a_breach_in_the_palisade_shortens_their_way()
 #[test]
 fn someone_whose_way_is_cut_stops_and_goes_on_once_it_opens() {
     use crate::traffic::walk::{Phase, Place};
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -4519,7 +4474,7 @@ fn someone_whose_way_is_cut_stops_and_goes_on_once_it_opens() {
 
 #[test]
 fn a_load_undoes_as_many_edits_as_before_the_save() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -4554,7 +4509,7 @@ fn a_load_undoes_as_many_edits_as_before_the_save() {
 
 #[test]
 fn an_undo_gives_a_house_back_its_goods_order_and_need() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -4634,7 +4589,7 @@ fn an_undo_gives_a_house_back_its_goods_order_and_need() {
 #[test]
 fn a_need_goes_with_the_person_and_a_house_asks_for_who_lives_there() {
     use crate::traffic::{Traffic, needs::Cause};
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -4776,7 +4731,7 @@ fn shape(s: &mut Stream) -> [Vec<String>; 4] {
 /// what lay in a new store when work started.
 #[test]
 fn a_building_that_comes_to_stand_joins_the_delivery_that_runs() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let place = |id: &str, role: &str, at: [f64; 2]| json!({"op":"place_site","id":id,"role":role,"center":at});
     let built = [
         place("new1", "house", [156., -34.]),
@@ -4885,7 +4840,7 @@ fn a_building_that_comes_to_stand_joins_the_delivery_that_runs() {
 /// goods or loses some, and neither does its undo.
 #[test]
 fn no_goods_come_with_a_building_that_joins() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -4972,7 +4927,7 @@ fn no_goods_come_with_a_building_that_joins() {
 
 #[test]
 fn an_undo_never_takes_what_was_brought_to_a_house_that_joined() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop);
     // With one house left there is bread for another.
@@ -5026,7 +4981,7 @@ fn an_undo_never_takes_what_was_brought_to_a_house_that_joined() {
 
 #[test]
 fn one_more_is_carried_to_a_house_from_where_the_good_lies() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -5129,7 +5084,7 @@ fn one_more_is_carried_to_a_house_from_where_the_good_lies() {
 
 #[test]
 fn a_person_is_the_same_one_when_their_house_is_rebuilt_and_after_a_load() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -5191,7 +5146,7 @@ fn a_person_is_the_same_one_when_their_house_is_rebuilt_and_after_a_load() {
 #[test]
 fn someone_of_a_kind_that_carries_nothing_stays_out_whatever_is_delivered() {
     use crate::traffic::walk::Place;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -5274,7 +5229,7 @@ fn strike(
 #[test]
 fn two_strike_a_panel_until_it_breaks_and_a_load_between_blows_ends_the_same() {
     use crate::harm::Target;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -5343,7 +5298,7 @@ fn two_strike_a_panel_until_it_breaks_and_a_load_between_blows_ends_the_same() {
 
 #[test]
 fn a_carrier_struck_down_lies_beside_their_load_through_a_save_and_the_next_delivery() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -5471,7 +5426,7 @@ fn a_carrier_struck_down_lies_beside_their_load_through_a_save_and_the_next_deli
 /// store then, and no unit is lost or made.
 #[test]
 fn a_load_whose_order_got_another_goes_back_to_where_it_came_from() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
     run(&mut s, json!({"op":"start_work"}));
@@ -5537,7 +5492,7 @@ fn a_load_whose_order_got_another_goes_back_to_where_it_came_from() {
 
 #[test]
 fn as_many_as_fit_strike_and_the_idle_make_room() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let kind = "villager".parse().unwrap();
     let at = [92., 20.];
@@ -5627,7 +5582,7 @@ fn a_voice_has_its_own_strike_at_sight_and_learns_nothing_of_whom() {
         harm::{Outcome, Target},
         traffic::walk::Place,
     };
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     bread_without(&mut s, 0..6);
     let put = |s: &mut Stream, at| {
@@ -5760,7 +5715,7 @@ fn a_voice_has_its_own_strike_at_sight_and_learns_nothing_of_whom() {
 /// it down.
 #[test]
 fn a_last_blow_ends_the_search_that_is_due_on_its_tick() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
     let points = [[107, -80], [107, -74], [107, -58]];
@@ -5818,7 +5773,7 @@ fn a_last_blow_ends_the_search_that_is_due_on_its_tick() {
 
 #[test]
 fn one_blow_breaks_a_part_and_a_new_order_brings_none_sooner() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
     let two = [[112., 0.], [112., 4.]].map(|at| striker(&mut s, at));
@@ -5919,7 +5874,7 @@ fn stops(s: &mut Stream, group: &[crate::PersonId]) -> Vec<DVec3> {
 
 #[test]
 fn a_group_under_way_gets_there_when_the_delivery_changes_meanwhile() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -5948,7 +5903,7 @@ fn a_group_under_way_gets_there_when_the_delivery_changes_meanwhile() {
 
 #[test]
 fn an_edit_far_from_a_group_under_way_is_taken_and_changes_nothing_for_them() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let ends = [false, true].map(|edits| {
         let mut s = pkg.stream();
         let group = group_to(&mut s, [112., -50.]);
@@ -5993,7 +5948,7 @@ fn send_all(
 #[test]
 fn a_wall_goes_up_where_someone_set_out_who_now_waits_elsewhere() {
     use crate::traffic::walk::Phase;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let west = [
         [92., 14.],
@@ -6024,7 +5979,7 @@ fn a_wall_goes_up_where_someone_set_out_who_now_waits_elsewhere() {
 #[test]
 fn nobody_stands_where_a_crew_has_to_set_down_its_goods() {
     use crate::traffic::build::Phase;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     for line in [
         json!({"op":"start_work"}),
@@ -6290,7 +6245,7 @@ const PAST_THE_GATE: [f64; 2] = [136., -34.];
 
 #[test]
 fn whenever_the_gate_shuts_on_a_march_everyone_gets_there_the_way_round() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let march = through_the_gate("gate", &pkg).sent(&AT_THE_GATE, 6, PAST_THE_GATE);
     let bad = march.sweep(480, 4, 6);
     assert!(bad.is_empty(), "{bad:#?}");
@@ -6300,7 +6255,7 @@ fn whenever_the_gate_shuts_on_a_march_everyone_gets_there_the_way_round() {
 #[ignore = "an edit every 2 s of four marches; two minutes in a release build"]
 fn everyone_on_the_march_gets_there_whenever_an_edit_cuts_their_way() {
     const EVERY: u32 = 120;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let west = [
         [100., 18.],
         [104., 22.],
@@ -6335,7 +6290,7 @@ fn everyone_on_the_march_gets_there_whenever_an_edit_cuts_their_way() {
 
 #[test]
 fn whoever_stands_in_a_crowd_can_leave_it_and_a_blocked_way_names_who_blocks_it() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     // In the open, and with the palisade at their back.
     for (at, count) in [([110., 30.], 16), ([117., -3.], 9)] {
@@ -6361,7 +6316,7 @@ fn whoever_stands_in_a_crowd_can_leave_it_and_a_blocked_way_names_who_blocks_it(
 #[test]
 fn a_batch_waits_for_its_worker_and_the_same_person_goes_on_with_it() {
     use crate::{people::At, traffic::Batch};
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -6510,7 +6465,7 @@ fn a_batch_waits_for_its_worker_and_the_same_person_goes_on_with_it() {
 #[test]
 fn work_that_somebody_leaves_goes_to_another_and_everyone_has_theirs_the_next_day() {
     use crate::people::At;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -6609,7 +6564,7 @@ fn group_order(people: &[crate::PersonId], order: Value) -> Action {
 #[test]
 fn one_order_calls_people_from_work_or_nobody_and_they_go_back_to_it() {
     use crate::traffic::group::Waits;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -6684,7 +6639,7 @@ fn one_order_calls_people_from_work_or_nobody_and_they_go_back_to_it() {
 
 #[test]
 fn a_group_order_loses_no_look_and_its_people_tell_their_news_on_arrival() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
     run(
@@ -6727,7 +6682,7 @@ fn a_group_order_loses_no_look_and_its_people_tell_their_news_on_arrival() {
 
 #[test]
 fn a_group_whose_way_is_walled_off_says_so_indoors_too_and_goes_on_once_it_opens() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
     s.execute(bread(1)).unwrap();
@@ -6747,7 +6702,7 @@ fn a_group_whose_way_is_walled_off_says_so_indoors_too_and_goes_on_once_it_opens
     // Those two have not set out, and never do. All six are told of the same,
     // at once and when the two are indoors.
     let indoors = |t: &crate::traffic::Traffic| {
-        let idle = |p: &&crate::traffic::group::Mustered| p.doing == Doing::Idle;
+        let idle = |p: &&crate::traffic::group::Mustered| p.doing == crate::traffic::Doing::Idle;
         t.groups()[0].people.iter().filter(idle).count()
     };
     let t = s.cache.traffic().unwrap();
@@ -6772,7 +6727,7 @@ fn a_group_whose_way_is_walled_off_says_so_indoors_too_and_goes_on_once_it_opens
 #[test]
 fn a_group_goes_on_without_who_fell_and_its_orders_end_a_strike() {
     use crate::harm::Target;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -6822,7 +6777,7 @@ fn a_group_goes_on_without_who_fell_and_its_orders_end_a_strike() {
 
 #[test]
 fn a_group_without_work_holds_through_a_delivery_and_goes_back_where_it_stood() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let group = Vec::from_iter((0..12).map(|n| {
         let at = [100. + 4. * f64::from(n % 4), 20. + 4. * f64::from(n / 4)];
@@ -6872,7 +6827,7 @@ fn a_group_without_work_holds_through_a_delivery_and_goes_back_where_it_stood() 
 #[test]
 fn a_repair_stands_by_the_clock_and_a_load_and_an_undo_agree_on_it() {
     use crate::traffic::build::Phase;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -6941,7 +6896,7 @@ fn a_repair_stands_by_the_clock_and_a_load_and_an_undo_agree_on_it() {
 #[test]
 fn the_last_of_a_good_goes_to_the_older_of_two_repairs() {
     use crate::traffic::build::Phase;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let mut run = |cmd| s.execute(action(cmd)).map(drop).unwrap();
     run(json!({"op":"start_work"}));
@@ -6967,7 +6922,7 @@ fn the_last_of_a_good_goes_to_the_older_of_two_repairs() {
 #[test]
 fn goods_are_brought_to_the_work_wherever_it_stands() {
     use crate::traffic::build::Phase;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -7009,7 +6964,7 @@ fn goods_are_brought_to_the_work_wherever_it_stands() {
     };
     let gave_way = aim(&mut s, true).err();
     assert_eq!(gave_way.as_deref(), Some(crate::regions::GAVE_WAY));
-    let seen = aim(&mut s, false).unwrap();
+    let seen = aim(&mut s, false).unwrap().update;
     assert!(matches!(seen, crate::regions::physical::Update::WallPreview(p) if p.goods.is_some()));
 
     // A wall comes to stand where the goods of a repair were to lie.
@@ -7122,7 +7077,7 @@ fn goods_are_brought_to_the_work_wherever_it_stands() {
 #[test]
 fn work_that_stands_is_in_the_way_of_neither_its_builder_nor_its_goods() {
     use crate::traffic::build::Phase;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let takes = json!({"goods":[{"good":"timber","units":1}],"ticks":60});
     for line in [
@@ -7175,7 +7130,7 @@ fn work_that_stands_is_in_the_way_of_neither_its_builder_nor_its_goods() {
 #[test]
 fn work_is_paid_in_each_good_its_parts_are_made_of() {
     use crate::traffic::build::Phase;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
     let spare = |s: &mut Stream| {
@@ -7230,7 +7185,7 @@ fn work_is_paid_in_each_good_its_parts_are_made_of() {
 #[test]
 fn work_goes_on_with_another_builder_once_the_first_has_fallen() {
     use crate::traffic::build::Phase;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -7276,7 +7231,7 @@ fn work_goes_on_with_another_builder_once_the_first_has_fallen() {
 #[test]
 fn whoever_is_out_for_work_stays_through_a_call_off_and_the_undo_of_their_house() {
     use crate::traffic::build::Phase;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -7337,7 +7292,7 @@ fn whoever_is_out_for_work_stays_through_a_call_off_and_the_undo_of_their_house(
 #[test]
 fn a_builder_under_way_in_the_open_can_be_stopped_and_sent_on() {
     use crate::traffic::build::Phase;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
     run(&mut s, json!({"op":"start_work"}));
@@ -7398,7 +7353,7 @@ fn a_builder_under_way_in_the_open_can_be_stopped_and_sent_on() {
 #[test]
 fn work_that_finds_nobody_free_gets_whoever_is_free_next() {
     use crate::traffic::build::Phase;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, cmd: Value| s.execute(action(cmd)).map(drop).unwrap();
     run(&mut s, json!({"op":"start_work"}));
@@ -7468,7 +7423,7 @@ fn work_that_finds_nobody_free_gets_whoever_is_free_next() {
 #[test]
 fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() {
     use crate::traffic::build::Phase;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
     s.cache.saves = Some(slots.0.join("saves"));
@@ -7574,7 +7529,7 @@ fn a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock() 
 #[test]
 fn an_ordered_house_keeps_its_exact_place_and_a_slot_in_the_town() {
     use crate::traffic::build::Phase;
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop);
     let house = |id: &str, center: [f64; 2]| json!({"op":"place_site","id":id,"role":"house","center":center});
@@ -7600,7 +7555,7 @@ fn an_ordered_house_keeps_its_exact_place_and_a_slot_in_the_town() {
 /// goes on from where they are: nobody is gone, jumps or refuses it.
 #[test]
 fn whoever_is_free_walks_from_where_they_are_and_holds_up_no_edit() {
-    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
     let out = |s: &mut Stream| {

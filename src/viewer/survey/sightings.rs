@@ -1,6 +1,3 @@
-//! What the valley has been told: where people were last seen and how long
-//! ago, and which ground anyone has reported on. What somebody has seen and
-//! not told yet stands on their own card and nowhere else.
 use super::{
     INK, MUTED, Rect, Survey, Ui,
     controls::Control,
@@ -14,33 +11,24 @@ use crate::{
     script::News,
     sightings::{Moment, Sighting, rules},
 };
-use glam::{DVec2, Vec2, Vec3};
+use glam::DVec2;
 use std::collections::BTreeMap;
 
-/// Marks no further apart than this many metres are one.
 const TOGETHER: f64 = 8.;
-/// Lines under the map before the rest are counted.
 const LINES: usize = 4;
-/// Someone seen again after this many civil minutes is news.
 const NEWS: u64 = 30;
 
-/// Ground nobody has told of, ground told of as long ago as counts, and the
-/// line between what was told of and what was not.
 const UNTOLD: Color32 = Color32::from_black_alpha(140);
 const STALE: u8 = 70;
 const EDGE: Color32 = Color32::from_rgb(168, 206, 232);
 
 #[derive(Default)]
 pub(super) struct Reports {
-    /// Whether the scene shows which ground was told of.
     pub shown: bool,
-    /// When everyone the player has heard of was seen.
     heard: BTreeMap<PersonId, Moment>,
-    /// The last notice of news, and the news.
     said: Option<(String, Vec<Sighting>)>,
 }
 
-/// Civil minutes as a player reads them.
 fn long(minutes: u64) -> String {
     match (minutes / 60, minutes % 60) {
         (0, m) => format!("{m} min"),
@@ -50,7 +38,6 @@ fn long(minutes: u64) -> String {
     }
 }
 
-/// How long ago each of these was seen, from the newest to the oldest.
 fn span(group: &[Sighting]) -> String {
     let ages = || group.iter().map(|s| s.age_minutes);
     let (new, old) = (ages().min().unwrap_or(0), ages().max().unwrap_or(0));
@@ -73,7 +60,6 @@ fn ago(minutes: u64) -> String {
 }
 
 impl Survey {
-    /// With what the player calls whoever was seen.
     fn titled(&self, s: Sighting) -> Sighting {
         Sighting {
             name: self.carrier_called(&s.who),
@@ -81,14 +67,11 @@ impl Survey {
         }
     }
 
-    /// Whoever was seen, in as few words as a notice has room for.
     pub(super) fn seen(&self, people: &[Sighting]) -> String {
         let people: Vec<_> = people.iter().map(|s| self.titled(s.clone())).collect();
         who(&people)
     }
 
-    /// The last known places, newest first, each of all who were seen there
-    /// and either may still be there or are known to be gone.
     fn groups(&self) -> Vec<Vec<Sighting>> {
         let told = self.live.cache.told(None, None);
         let mut groups: Vec<Vec<Sighting>> = Vec::new();
@@ -107,13 +90,10 @@ impl Survey {
         groups
     }
 
-    /// Where someone was last seen, as places of the map and the scene.
     pub(super) fn last_seen(&self) -> Vec<Place> {
         let place = |group: Vec<Sighting>| {
-            // Newest first.
             let (newest, oldest) = (&group[0], &group[group.len() - 1]);
             let mut age = span(&group);
-            // By then every one of them was.
             if let Some(gone) = group.iter().filter_map(|s| s.gone_minutes).min() {
                 age += &not_there(gone);
             }
@@ -131,7 +111,6 @@ impl Survey {
         self.groups().into_iter().map(place).collect()
     }
 
-    /// What someone has seen and still has to tell, for their card.
     pub(super) fn untold(&self, person: &PersonId) -> Option<String> {
         let untold = self.live.cache.untold(person).ok()??;
         let mut seen: Vec<_> = (untold.people.into_iter())
@@ -147,8 +126,6 @@ impl Survey {
         Some(seen.join(", ") + " · Not told yet")
     }
 
-    /// Say it when somebody comes with news. Whoever only keeps an eye on
-    /// someone from where reports are handed in says so once.
     pub(super) fn tell_news(&mut self) {
         let heard = std::mem::take(&mut self.reports.heard);
         self.catch_up();
@@ -185,7 +162,6 @@ impl Survey {
         }
     }
 
-    /// The notice of the news that a script was at, if there was one.
     pub(super) fn said(&self, on: &News) -> Option<&str> {
         let News::Sighting(report) = on else {
             return None;
@@ -198,7 +174,6 @@ impl Survey {
         report.people.iter().any(same).then_some(note)
     }
 
-    /// Take what the valley knows as heard, as after a load.
     pub(super) fn catch_up(&mut self) {
         let told = self.live.cache.told(None, None);
         self.reports.heard = (told.into_iter().flat_map(|told| told.sightings))
@@ -206,7 +181,6 @@ impl Survey {
             .collect();
     }
 
-    /// The Overlays drawer's way to it.
     pub(super) fn reports_row(&self, ui: &mut Ui) -> Option<Control> {
         let shown = self.reports.shown;
         let row = ui.selectable_label(shown, "Reported ground");
@@ -214,7 +188,6 @@ impl Survey {
         (row.clicked()).then_some(Control::Reports { shown: !shown })
     }
 
-    /// Who was seen where, by whom, and what the shades of the map mean.
     pub(super) fn sightings_list(&self, ui: &mut Ui) {
         let small = |text: String| egui::RichText::new(text).size(crate::viewer::hud::SMALL);
         let told = self.live.cache.told(None, None);
@@ -241,8 +214,6 @@ impl Survey {
         ui.label(small(ground.into()).color(MUTED));
     }
 
-    /// The map's ground by who has told of it. Until anyone has, the map
-    /// stays as it is.
     pub(super) fn paint_reports(&self, p: &egui::Painter, map: Rect) {
         let land = self.live.cache.territory();
         if land.any() {
@@ -250,18 +221,13 @@ impl Survey {
         }
     }
 
-    /// The same on the ground of the scene, while the overlay is on.
     pub(super) fn paint_reported(&self, p: &egui::Painter, rect: Rect, camera: Camera) {
         if !self.reports.shown {
             return;
         }
-        let size = Vec2::from(<[f32; 2]>::from(rect.size()));
-        let size = size / Vec2::from(camera.size.map(|n| n as f32));
-        let on = |at: DVec2| {
-            let y = self.live.cache.rest(at).unwrap_or(camera.target_y);
-            let at = camera.project(Vec3::new(at.x as f32, y, at.y as f32)) * size;
-            rect.min + egui::vec2(at.x, at.y)
-        };
+        let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
+        let on =
+            |at: DVec2| projector.ground(at, self.live.cache.rest(at).unwrap_or(camera.target_y));
         shade(p, rect, &self.live.cache.territory(), on, 2.);
     }
 }
@@ -279,8 +245,6 @@ fn were(group: &[Sighting]) -> &'static str {
     if group.len() > 1 { "were" } else { "was" }
 }
 
-/// Shade every square by how long ago it was told of, and draw the line
-/// around what was told of at all.
 fn shade(p: &egui::Painter, rect: Rect, land: &Territory, on: impl Fn(DVec2) -> Pos2, line: f32) {
     let row = land.across + 1;
     let spots: Vec<Pos2> = (0..row * row)
@@ -322,7 +286,6 @@ fn shade(p: &egui::Painter, rect: Rect, land: &Territory, on: impl Fn(DVec2) -> 
     }
 }
 
-/// An eye, paler the longer ago it saw.
 pub(super) fn eye(p: &egui::Painter, at: Pos2, faded: f32) {
     let fill = EDGE.lerp_to_gamma(Color32::from_rgb(118, 128, 134), faded.min(1.));
     p.circle(at, 6.5, fill, Stroke::new(1., INK));

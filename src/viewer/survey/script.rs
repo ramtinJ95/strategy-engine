@@ -1,27 +1,18 @@
-//! The rule of the live valley: pick or edit a script, and apply it.
-//! The check runs off the frame thread while play goes on; a frame then
-//! switches rules between two ticks, or says why not. Text in the editor
-//! is only text until then.
 use super::super::playback::custody::facts;
 use super::{GOLD, MUTED, Survey, Ui, controls::Control};
 use crate::viewer::{egui, hud::SMALL};
 use crate::{
     ClosureAction, PersonId, Rule, Script,
     environment::hour,
-    regions::{Action, Cache},
-    script::{self, Giver, News, Task},
-    traffic::{
-        Dispatcher,
-        custody::Ordered,
-        group::{CANNOT, GroupOrder, NEXT_REASON},
-    },
+    regions::{Action, Cache, Ordered},
+    script::{self, Dispatcher, Giver, News, Task},
+    traffic::group::{CANNOT, GroupOrder, NEXT_REASON},
     viewer::controls::Stage,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::{sync::mpsc, time::Duration};
 
-/// How tall the text may stand in the panel before it scrolls.
 const EDITOR: f32 = 190.;
 
 /// A script that was not applied, and what is wrong with it.
@@ -31,40 +22,25 @@ pub(in crate::viewer) struct Refused {
     reason: String,
 }
 
-/// The rule, for the offscreen driver.
 #[derive(Serialize)]
 pub(in crate::viewer) struct State<'a> {
     running: Rule,
-    /// The revision or save this valley began from, with its rule then.
     #[serde(skip_serializing_if = "Option::is_none")]
     began: Option<&'a super::game::Began>,
-    /// Whether the running rule is that one.
     as_began: bool,
-    /// Whether a script is being checked.
     checking: bool,
-    /// How long the running script has been at the news of this tick. The
-    /// clock stands for it, and what the player orders comes after.
     #[serde(skip_serializing_if = "Option::is_none")]
     hearing_ms: Option<u64>,
-    /// The latest orders that scripts gave in this delivery, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     orders: Vec<Ordered<'a>>,
-    /// The last orders of the running script that the engine refused, and
-    /// why. It took none of them, and the script goes on.
     #[serde(skip_serializing_if = "Option::is_none")]
     order_refused: Option<&'a script::Refused>,
-    /// The last script that failed, at what and why, until another rule is
-    /// applied or a delivery starts. The rule before it runs again.
     #[serde(skip_serializing_if = "Option::is_none")]
     failed: Option<&'a script::Failed>,
-    /// The last script asked for, when it was not applied.
     #[serde(skip_serializing_if = "Option::is_none")]
     refused: Option<&'a Refused>,
-    /// The scripts of the loaded save that this engine refused, until another
-    /// rule is applied.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     unfit: &'a [script::Unfit],
-    /// Why no script can be applied here at all.
     #[serde(skip_serializing_if = "Option::is_none")]
     unavailable: Option<String>,
 }
@@ -72,24 +48,16 @@ pub(in crate::viewer) struct State<'a> {
 type Admitted = Result<Dispatcher, String>;
 
 pub(super) struct Scripts {
-    /// The editor's text.
     text: String,
-    /// What the game put there, the script that a new game or a save began
-    /// with. The player has not touched it while it is the same.
     placed: Option<String>,
     checking: Option<(Script, mpsc::Receiver<Admitted>)>,
     refused: Option<Refused>,
-    /// The failure the player was last told of.
     told: Option<script::Failure>,
-    /// Which orders were refused and why, as the player was last told.
     told_refusal: Option<String>,
-    /// The last news on which any were.
     refused_on: Option<News>,
-    /// The last news on which a script gave orders, once they were told.
     told_orders: Option<Giver>,
 }
 
-/// The script the editor opens on.
 const FIRST: &str = "full_loads";
 
 impl Default for Scripts {
@@ -109,8 +77,6 @@ impl Default for Scripts {
 }
 
 impl Scripts {
-    /// The editor for a new game: it shows the script that runs, unless the
-    /// player has written in it.
     pub fn carry(&mut self, runs: Option<String>) -> Self {
         let text = std::mem::take(&mut self.text);
         let shipped = script::LIBRARY.iter().any(|s| s.1 == text);
@@ -126,9 +92,6 @@ impl Scripts {
         next
     }
 
-    /// The editor beside a loaded save, which has the script `saved`: what the
-    /// player wrote, picked or had in force before stays in it. What came with
-    /// the save is no news.
     fn beside(self, cache: &Cache, saved: Option<String>, before: Option<&str>) -> Self {
         let own = self.placed.as_deref() != Some(&*self.text) || before == Some(&*self.text);
         let (text, placed) = match saved {
@@ -149,7 +112,6 @@ impl Scripts {
     }
 }
 
-/// A script's name as the panel shows it: `stand_to` is "Stand to".
 pub(super) fn label(name: &str) -> String {
     match name {
         "built_in" => "Built-in rule".into(),
@@ -162,26 +124,8 @@ pub(super) fn label(name: &str) -> String {
     }
 }
 
-/// Whether somebody loses their job by this order. What was ordered says so.
 fn loses(order: &Action, who: &PersonId) -> bool {
     matches!(order, Action::Employ { instead_of: Some(old), .. } if old == who)
-}
-
-/// What is wrong with a script, in the panel's words.
-fn explain(reason: &str) -> String {
-    let said = match reason {
-        "expected --!strict" => "The first line must be --!strict",
-        "step budget" => "Too many steps in one tick · Does a loop never end?",
-        "VM memory" => "It needs too much memory",
-        "expected one number" | "expected a u32 load" => "A load must be one whole number",
-        "load exceeds stock, demand or crew capacity" => {
-            "It asks for more than the crew, the stock or the order has"
-        }
-        "cannot skip the last eligible request" => "It returned 0 with no other job left to take",
-        "checker unavailable" => "The script checker is missing or cannot run",
-        other => return other.replace("step budget", "too many steps in one tick"),
-    };
-    said.into()
 }
 
 fn unfit_line(unfit: &script::Unfit) -> String {
@@ -191,7 +135,10 @@ fn unfit_line(unfit: &script::Unfit) -> String {
     };
     let name = label(&unfit.text.name);
     match &unfit.reason {
-        Some(why) => format!("{whose}, {name}, does not run here: {}", explain(why)),
+        Some(why) => format!(
+            "{whose}, {name}, does not run here: {}",
+            super::refusal::explain(why)
+        ),
         None => format!("{whose}, {name}, runs here again · Apply script puts it in force"),
     }
 }
@@ -218,8 +165,6 @@ impl Survey {
         }
     }
 
-    /// A save was loaded over a game that ran `before`. What to say of its
-    /// rule.
     pub(super) fn loaded_rule(&mut self, before: &Rule) -> String {
         let cache = &self.live.cache;
         let rule = cache.rule();
@@ -268,8 +213,6 @@ impl Survey {
         Ok(())
     }
 
-    /// Switch to a checked rule, or keep the one in force and the reason.
-    /// Frames never wait; only the driver does.
     pub fn poll_script(&mut self, wait: Duration) {
         // A delivery being started, or land being tried, has the rule it
         // was asked with. The new one comes after, as it does while the rule
@@ -297,15 +240,15 @@ impl Survey {
                 ));
             }
             Err(reason) => {
-                self.live.error = Some(format!("Script not applied: {}", explain(&reason)));
+                self.live.error = Some(format!(
+                    "Script not applied: {}",
+                    super::refusal::explain(&reason)
+                ));
                 self.scripts.refused = Some(Refused { script, reason });
             }
         }
     }
 
-    /// Tell the player once when a script failed and another rule went on,
-    /// or when the engine refuses its orders, once while it tries the same in
-    /// vain.
     pub(super) fn tell_trouble(&mut self) {
         self.tell_orders();
         let refused = self.live.cache.order_refused();
@@ -332,7 +275,7 @@ impl Survey {
             let note = format!(
                 "{} failed · {} · Crews now follow: {}{}",
                 label(&failed.name),
-                self.with_names(&explain(&failed.reason)),
+                self.with_names(&super::refusal::explain(&failed.reason)),
                 self.running_rule(),
                 self.left_off(),
             );
@@ -344,7 +287,6 @@ impl Survey {
         }
     }
 
-    /// Say what a script did, below the news that it did it on.
     fn note_on(&mut self, on: Option<&News>, note: String) {
         self.note(match on.and_then(|on| self.said(on)) {
             Some(said) => format!("{said}\n{note}"),
@@ -352,10 +294,6 @@ impl Survey {
         });
     }
 
-    /// Tell the player whom the running script gave an order since they were
-    /// last told, and which was the last that each of them had, and what work,
-    /// gates and roads it gave one for. Orders that came with a save are no
-    /// news.
     fn tell_orders(&mut self) {
         let cache = &self.live.cache;
         let running = cache.rule().identity;
@@ -414,22 +352,22 @@ impl Survey {
         }
     }
 
-    /// What a script ordered in vain, and why, in the words of the player's own.
     fn refusal(&self, refused: &script::Refused) -> String {
-        // Several can be refused on one piece of news. A group's names whom.
         let one = |no: &script::Untaken| {
             let why = match no.reason.contains(CANNOT) {
                 true => self.with_names(&no.reason),
                 false => self.blocker(&no.reason),
             };
-            let order = no.order.as_ref().map(|order| self.command(order));
+            let order = no
+                .order
+                .as_ref()
+                .map(|order| self.command(&crate::regions::Action::from(order.clone())));
             format!("{} · refused: {why}", order.as_deref().unwrap_or("Order"))
         };
         let all: Vec<_> = refused.tried.iter().map(one).collect();
         all.join(NEXT_REASON)
     }
 
-    /// A script, and the news on which it gave an order.
     fn giver(&self, by: &Giver) -> String {
         let on = match &by.on {
             News::Tick(on) => format!("at {}", hour(on.minute)),
@@ -459,14 +397,12 @@ impl Survey {
         format!("{} {on}", self.rule_name(&by.script, Some(&by.identity)))
     }
 
-    /// Who last took someone off the job, sent them or put them back.
     pub(super) fn told_by(&self, id: &PersonId) -> Option<String> {
         let last = self.live.cache.orders().rev();
         let last = { last }.find(|o| o.order.told().contains(&id))?;
         Some(self.teller(last.by))
     }
 
-    /// Who ordered this work, by its place among all that was ordered.
     pub(super) fn work_told_by(&self, order: &str) -> Option<String> {
         let mut works = self.live.cache.delivery()?.builds().iter();
         let nth = works.position(|b| b.id == order)?;
@@ -475,7 +411,6 @@ impl Survey {
         Some(self.teller(orders.nth(nth)?.by))
     }
 
-    /// Who last closed or opened this gate or road.
     pub(super) fn closed_by(&self, id: &str) -> Option<String> {
         Some(self.teller(self.live.cache.turned_by(id)?))
     }
@@ -492,9 +427,6 @@ impl Survey {
         self.live.cache.rule().identity.as_ref() == Some(&by.identity)
     }
 
-    /// Everyone still off the job by the order of a script that no longer
-    /// runs, with what it is called. The game says who goes back, and the
-    /// player can.
     pub(super) fn left_behind(&self) -> Vec<(String, PersonId)> {
         let Some(t) = self.live.cache.delivery() else {
             return Vec::new();
@@ -511,7 +443,6 @@ impl Survey {
             .collect()
     }
 
-    /// The same for the end of a notice.
     fn left_off(&self) -> String {
         let names: Vec<_> = (self.left_behind().iter())
             .map(|(_, id)| self.person_name(id))
@@ -522,7 +453,6 @@ impl Survey {
         }
     }
 
-    /// What an order for people, work, gates or roads tells them to do.
     fn what(&self, order: &Action) -> String {
         match order {
             Action::Send { to, .. }
@@ -575,7 +505,6 @@ impl Survey {
         }
     }
 
-    /// An order as the player would say it.
     fn command(&self, order: &Action) -> String {
         if let Action::Reorder { request, units } = order
             && let Some(board) = self.live.cache.delivery().and_then(|t| t.supply.as_ref())
@@ -702,11 +631,17 @@ impl Survey {
         } else if let Some(missing) = missing {
             ui.colored_label(GOLD, missing);
         } else if let Some(refused) = &self.scripts.refused {
-            ui.colored_label(GOLD, format!("Not applied · {}", explain(&refused.reason)));
+            ui.colored_label(
+                GOLD,
+                format!("Not applied · {}", super::refusal::explain(&refused.reason)),
+            );
             ui.colored_label(MUTED, "Crews keep the running rule");
         }
         if let Some(script::Failed { failure, .. }) = self.live.cache.rule_failed() {
-            let (name, why) = (label(&failure.name), explain(&failure.reason));
+            let (name, why) = (
+                label(&failure.name),
+                super::refusal::explain(&failure.reason),
+            );
             ui.colored_label(
                 GOLD,
                 format!("{name} failed at tick {} · {why}", failure.tick),

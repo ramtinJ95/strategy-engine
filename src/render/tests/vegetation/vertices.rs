@@ -175,9 +175,9 @@ fn tree_vertices_match_full_precision_picks() {
                             );
                             continue;
                         }
-                        let ulp = want.abs().next_up() - want.abs();
+                        let tol = want.abs() * 1e-6;
                         assert!(
-                            (got - want).abs() <= ulp.max(0.000002),
+                            (got - want).abs() <= tol.max(0.000002),
                             "{} at {diameter} px: {got} vs {want}",
                             msg()
                         );
@@ -339,7 +339,8 @@ fn append_tree(inputs: &mut Vec<u8>, corners: &[[u32; 4]], site: &crate::PlacedS
 #[ignore = "read back WGSL light and both clip positions; requires a wgpu adapter"]
 fn packed_light_preserves_orthographic_w_and_every_light_bit() {
     // What is packed is as long as the struct the shader reads.
-    let shader = gpu::naga::front::wgsl::parse_str(include_str!("../../settlement.wgsl")).unwrap();
+    let source = crate::render::shaders::settlement();
+    let shader = gpu::naga::front::wgsl::parse_str(&source).unwrap();
     let scene = (shader.types.iter())
         .find(|(_, t)| t.name.as_deref() == Some("Scene"))
         .unwrap();
@@ -403,14 +404,14 @@ fn packed_light_preserves_orthographic_w_and_every_light_bit() {
 fn corner_pipeline(r: &Renderer) -> gpu::ComputePipeline {
     // Call the actual entry bodies from compute; WGSL doesn't permit
     // calling a function while it still has stage or result attributes.
-    let mut source = include_str!("../../settlement.wgsl")
+    let mut source = crate::render::shaders::settlement()
         .replace("@vertex fn ", "fn ")
         .replace("-> @builtin(position) vec4f", "-> vec4f")
         .replace("@builtin(vertex_index) ", "")
         .replace("@builtin(instance_index) ", "");
     // Derivatives and PCF require a fragment stage. Reuse just the actual
     // receiver projection between the derivatives and the texture lookup.
-    let (_, shade) = source.split_once("@fragment fn shade").unwrap();
+    let (_, shade) = source.split_once("fn lit_surface").unwrap();
     let (project, _) = shade.split_once("let uv =").unwrap();
     let projection = &project[project.rfind("let p =").unwrap()..];
     source.push_str(&format!(

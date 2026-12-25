@@ -50,7 +50,7 @@ fn surface(@builtin(global_invocation_id) id: vec3u) {{
         shaded[id.x] = Shaded(w.rgb, w.normal);
     }}
 }}",
-        include_str!("../settlement.wgsl")
+        crate::render::shaders::settlement()
     );
     let module = r.device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("water probes"),
@@ -286,20 +286,29 @@ fn the_bed_shows_through_as_much_as_the_water_depth_lets_it() {
     }
     .resolve()
     .unwrap();
+    let mut dry_world = world.clone();
+    let fountain = dry_world.sites.get_mut("fountain").unwrap();
+    for (shape, paint) in &mut std::sync::Arc::make_mut(&mut fountain.model).pieces {
+        if paint[3] == crate::geometry::finish::WATER {
+            *shape = crate::geometry::Shape::Block {
+                center: Vec3::ZERO,
+                axes: [Vec3::ZERO; 3],
+            };
+            paint[3] = crate::geometry::finish::STONE;
+        }
+    }
+    let dry_geometry = renderer.upload(&dry_world, None).unwrap();
     let target = renderer.target(camera.size);
-    let mut draw = |frame: Frame| {
-        renderer.draw(&geometry, camera, &target, None, &frame);
+    let mut draw = |geometry: &Geometry, frame: Frame| {
+        renderer.draw(geometry, camera, &target, None, &frame);
         renderer.readback(&target.output).unwrap()
     };
     let mut off = Frame::default();
     off.effects.set(effects::Effect::WaterDepth, false);
     let (on, off, bed) = (
-        draw(Frame::default()),
-        draw(off),
-        draw(Frame {
-            dry: true,
-            ..Frame::default()
-        }),
+        draw(&geometry, Frame::default()),
+        draw(&geometry, off),
+        draw(&dry_geometry, Frame::default()),
     );
     let linear = |b: u8| {
         let c = f32::from(b) / 255.;

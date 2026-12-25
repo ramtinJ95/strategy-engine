@@ -1,6 +1,6 @@
 //! A towed vehicle is kit parts plus the same load recipes a carrier
 //! wears, packed into its bed. Measured in metres from the middle of the axle.
-use super::villager::Rig;
+use super::villager::{Rig, fit_to_body};
 use super::{BodyVertex, Load, Rigid, Vec3};
 use crate::kit::vehicles::{VEHICLES, Vehicle};
 use crate::kit::villagers::{Beam, Kind, Part, Recipe, Swatch, VILLAGERS};
@@ -82,6 +82,7 @@ impl Rigid {
 
 /// Refuse a vehicle whose bed cannot hold a load. Return the farthest any
 /// of its vertices can reach from the puller, and the farthest on the ground.
+#[cfg(test)]
 pub(crate) fn measure_vehicle(name: &str, vehicle: &Vehicle) -> Result<(f32, f64, f64), String> {
     let vertices = built(name, vehicle)?;
     let far = vertices.iter().map(distance).fold(0., f32::max);
@@ -90,7 +91,7 @@ pub(crate) fn measure_vehicle(name: &str, vehicle: &Vehicle) -> Result<(f32, f64
         .map(|v| glam::Vec2::new(v.vertex.position[0], v.vertex.position[2]).distance(grip))
         .fold(0., f32::max);
     // The axle is a hitch from the puller's centre, half a body above ground.
-    let reach = vehicle.hitch as f32 + crate::traffic::BODY.y as f32 * 0.5 + far;
+    let reach = vehicle.hitch as f32 + crate::basis::BODY.y as f32 * 0.5 + far;
     let across = (vertices.iter())
         .map(|v| v.vertex.position[0].abs())
         .fold(0., f32::max);
@@ -98,6 +99,7 @@ pub(crate) fn measure_vehicle(name: &str, vehicle: &Vehicle) -> Result<(f32, f64
 }
 
 // The body with every load it can carry.
+#[cfg(test)]
 fn built(name: &str, vehicle: &Vehicle) -> Result<Vec<BodyVertex>, String> {
     let mut vertices = body(vehicle);
     for (good, recipe) in VILLAGERS.recipes() {
@@ -125,6 +127,7 @@ pub(crate) fn footprint(vehicle: &Vehicle) -> [glam::Vec2; 2] {
     ]
 }
 
+#[cfg(test)]
 fn distance(v: &BodyVertex) -> f32 {
     Vec3::from(v.vertex.position).length()
 }
@@ -141,24 +144,8 @@ fn body(vehicle: &Vehicle) -> Vec<BodyVertex> {
 fn packed(vehicle: &Vehicle, recipe: &Recipe) -> Result<Vec<BodyVertex>, String> {
     let mut rig = Rig::default();
     rig.parts(&recipe.parts, 1.);
-    // Recipes are authored on the carrier's body. A lying load tips back.
-    let body = crate::traffic::BODY.as_vec3();
     let mut bundle = rig.vertices;
-    for v in &mut bundle {
-        let p = Vec3::from(v.vertex.position) * body;
-        let p = if recipe.lie {
-            Vec3::new(p.x, p.z, -p.y)
-        } else {
-            p
-        };
-        v.vertex.position = p.to_array();
-    }
-    let (lo, hi) = bundle
-        .iter()
-        .fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(lo, hi), v| {
-            let p = Vec3::from(v.vertex.position);
-            (lo.min(p), hi.max(p))
-        });
+    let ([lo, hi], base) = fit_to_body(&mut bundle, recipe.lie);
     let size = hi - lo;
     let bed = &vehicle.bed;
     let [cols, rows] = [(bed.size[0], size.x), (bed.size[1], size.z)]
@@ -178,7 +165,6 @@ fn packed(vehicle: &Vehicle, recipe: &Recipe) -> Result<Vec<BodyVertex>, String>
             layer as f32,
             (slot / cols) as f32 + 0.5 - rows as f32 * 0.5,
         );
-        let base = Vec3::new((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5);
         let offset = floor + cell * size - base;
         out.extend(bundle.iter().map(|v| {
             let mut v = *v;

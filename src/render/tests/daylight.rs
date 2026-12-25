@@ -464,7 +464,7 @@ fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
         r.queue.clone(),
         r.backend.clone(),
         r.msaa,
-        gpu::include_wgsl!("../settlement.wgsl"),
+        crate::render::shaders::settlement_module(),
         4096,
     )
     .unwrap();
@@ -559,7 +559,7 @@ fn edge_shadows(r: &Renderer, town: &World, minute: u16, direction: &str) -> usi
     frame.effects.set(effects::Effect::Wind, false);
     // Keep the actual eye projection, shadow comparison and MSAA resolve.
     // Red reports visibility and green reports receiver coverage.
-    let shader = include_str!("../settlement.wgsl");
+    let shader = crate::render::shaders::settlement();
     let output = "return vec4f(tone_map(lit), 1.);";
     assert_eq!(shader.matches(output).count(), 1);
     let probe = shader.replace(

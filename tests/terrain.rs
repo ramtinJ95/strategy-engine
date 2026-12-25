@@ -1,3 +1,7 @@
+#[path = "common/session.rs"]
+mod helpers;
+
+use helpers::{reject, send};
 use serde_json::{Value, json};
 use strategy_engine::{Command, Session};
 
@@ -8,10 +12,6 @@ fn hillside() -> Session {
     })
     .unwrap();
     s
-}
-
-fn send(s: &mut Session, input: Value) -> Value {
-    serde_json::to_value(s.execute(serde_json::from_value(input).unwrap()).unwrap()).unwrap()
 }
 
 fn trip(route: Value, width: f64) -> Value {
@@ -38,18 +38,7 @@ fn near(v: &Value, n: f64) {
 const RIDGE: &str = include_str!("../scenes/ridge.jsonl");
 
 fn ridge() -> Session {
-    let mut s = Session::default();
-    for line in RIDGE.lines() {
-        s.execute(serde_json::from_str(line).unwrap()).unwrap();
-    }
-    s
-}
-
-fn reject(s: &mut Session, input: Value, reason: &str) {
-    let err = s
-        .execute(serde_json::from_value(input.clone()).unwrap())
-        .unwrap_err();
-    assert!(err.contains(reason), "{input}: {err}");
+    helpers::scene(RIDGE)
 }
 
 #[test]
@@ -191,14 +180,24 @@ fn lower_ground_walks_stop_at_the_terrace_wall_and_tall_stair_sides() {
 
 #[path = "terrain/crest.rs"]
 mod crest;
+#[path = "terrain/generation.rs"]
+mod generation;
 #[path = "terrain/grade.rs"]
 mod grade;
+#[path = "terrain/maps.rs"]
+mod maps;
+#[path = "terrain/placement.rs"]
+mod placement;
 #[path = "terrain/pose.rs"]
 mod pose;
+#[path = "terrain/probes.rs"]
+mod probes;
 #[path = "terrain/roads.rs"]
 mod roads;
 #[path = "terrain/support.rs"]
 mod support;
+#[path = "terrain/town.rs"]
+mod town;
 #[path = "terrain/turn.rs"]
 mod turn;
 #[path = "terrain/underpass.rs"]

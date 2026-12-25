@@ -1,10 +1,10 @@
-//! Building selection, refitting and direct manipulation on the drawn terrain.
 use super::{
     Action, GOLD, INK, MUTED, Survey, Ui,
     controls::{self, Control, Stage},
     egui,
 };
 use crate::harm::Target;
+use crate::viewer::format::plural;
 use crate::viewer::hud::{self, APPLY, BACK, CANCEL, MOVE, ROTATE, TURN, UNDO, VACATE};
 use crate::{
     Role, Side,
@@ -36,11 +36,8 @@ fn refit(
     }
 }
 
-/// Degrees a building turns at each press.
 pub(super) const STEP: f64 = 15.;
 
-/// How the player turns a building: its door to the next wall, the whole
-/// building to the next step, or to an angle of their own.
 #[derive(Clone, Copy)]
 enum Rotate {
     Door,
@@ -61,7 +58,6 @@ impl Rotate {
     }
 }
 
-/// The compass angle a door faces, to drag or type.
 fn angle(ui: &mut Ui, door: Side, turn: f64) -> Option<Rotate> {
     let faces = controls::compass(door, turn);
     let mut to = faces;
@@ -102,7 +98,6 @@ fn refit_controls(ui: &mut Ui, id: &str, staged: Option<&RefitSite>) -> Option<A
     action
 }
 
-/// Choose another use for the building. The choice is only previewed.
 fn role_menu(
     ui: &mut Ui,
     id: &str,
@@ -131,13 +126,9 @@ fn role_menu(
     action
 }
 
-pub(super) fn plural(n: usize) -> &'static str {
-    if n == 1 { "" } else { "s" }
-}
-
 impl Survey {
     pub(super) fn cancel_site(&mut self) {
-        self.refitting = false;
+        self.set_refitting(false);
         self.live.roads.tool = None;
         self.live.clear_feedback();
     }
@@ -151,7 +142,6 @@ impl Survey {
                 .is_some_and(|t| t.site_in_use(id))
     }
 
-    /// Whether every part of a building stands, so it can be built anew.
     fn whole(&self, id: &str) -> bool {
         (self.live.cache.loaded_site(id)).is_none_or(|site| site.broken.is_empty())
     }
@@ -170,7 +160,6 @@ impl Survey {
         }
     }
 
-    /// Why the building cannot leave the delivery it is planned into.
     fn assigned(&self, id: &str) -> Option<Cow<'static, str>> {
         use crate::traffic::Bound;
         if !self.can_move(id) {
@@ -209,7 +198,8 @@ impl Survey {
                     .on_hover_text(APPLY.label("Finish drawing this road"))
                     .clicked()
                 {
-                    self.live.error = self.live.finish_road().err();
+                    let error = self.live.finish_road().err();
+                    self.set_error(error);
                 }
                 if ui
                     .add_enabled(n > 0, egui::Button::new(BACK.label("Back")))
@@ -268,10 +258,10 @@ impl Survey {
     pub(super) fn selection(&mut self, ui: &Ui, rect: egui::Rect) -> egui::Rect {
         let tool = self.live.roads.tool.is_some() || self.live.roads.draft.is_some();
         if !tool
-            && self.selected.is_none()
+            && self.selected_site().is_none()
             && self.live.roads.selected.is_none()
             && self.carrier().is_none()
-            && self.group.chosen.is_empty()
+            && self.chosen().is_empty()
             && self.cutaway.is_none()
         {
             return egui::Rect::NOTHING;
@@ -307,19 +297,19 @@ impl Survey {
                                     !self.busy()
                                         && (!self.live.preparing() || self.live.roads.checking),
                                     |ui| {
-                                        let shown = self.selected.as_ref();
+                                        let shown = self.selected_site();
                                         let shown = shown.or(self.live.roads.selected.as_ref());
                                         if let Some(id) = shown.cloned()
                                             && self.exhibit(&id).is_some()
                                         {
                                             self.kit_card(ui, &id);
-                                        } else if let Some(id) = self.selected.clone() {
+                                        } else if let Some(id) = self.selected_site().cloned() {
                                             self.building_controls(ui, &id);
                                         } else if let Some(id) = self.live.roads.selected.clone() {
                                             self.road_card(ui, &id);
                                         } else if let Some(id) = self.carrier() {
                                             self.carrier_card(ui, id);
-                                        } else if !self.group.chosen.is_empty() {
+                                        } else if !self.chosen().is_empty() {
                                             self.group_card(ui);
                                         }
                                         if let Some(command) = controls::lower_other_roof(ui, self)
@@ -335,7 +325,6 @@ impl Survey {
             .rect
     }
 
-    /// A kit in a comparison: what its registry states, and its roof.
     fn kit_card(&mut self, ui: &mut Ui, id: &str) {
         let Some(kit) = self.exhibit(id) else { return };
         let (name, at) = (kit.name.clone(), kit.name.clone());
@@ -370,7 +359,6 @@ impl Survey {
                 {
                     self.control(Control::Select { id: None });
                 }
-                // The title has the rest of the row, over two lines if long.
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let title = egui::RichText::new(title).heading();
                     ui.add(egui::Label::new(title.color(egui::Color32::WHITE)).wrap());
@@ -449,11 +437,12 @@ impl Survey {
                         .on_hover_text(CANCEL.label("Discard changes"))
                         .clicked();
                 });
-            } else if staged.is_none() && !self.refitting {
+            } else if staged.is_none() && !self.refitting() {
                 control = self.household_lines(ui);
                 let reason = self.vacate_block(id);
                 let assigned = self.assigned(id);
                 let assigned = assigned.as_deref();
+                let mut start_refit = false;
                 ui.horizontal_wrapped(|ui| {
                     moving = ui
                         .add_enabled(
@@ -463,16 +452,13 @@ impl Survey {
                         )
                         .on_hover_text(format!("Press {} or drag this building", MOVE.name()))
                         .clicked();
-                    if ui
+                    start_refit = ui
                         .add_enabled(enabled && whole, egui::Button::new("Refit"))
                         .on_hover_text(format!(
                             "Door side, angle or size · {} rotates the door",
                             ROTATE.name()
                         ))
-                        .clicked()
-                    {
-                        self.refitting = true;
-                    }
+                        .clicked();
                     action = role_menu(ui, id, role, None, assigned);
                     if ui
                         .add_enabled(reason.is_none(), egui::Button::new(VACATE.label("Vacate")))
@@ -506,13 +492,14 @@ impl Survey {
                             },
                         });
                     }
-                    let (broken, parts) =
-                        super::barriers::break_menu(ui, &self.live.cache, id, site);
-                    control = broken.or(control.take());
-                    let mended = super::works::repair_menu(ui, id, site);
-                    control = mended.or(control.take());
+                    let (action, parts) = self.break_repair_menus(ui, id, site);
+                    control = action.or(control.take());
                     falling = parts;
                 });
+                if start_refit && let super::Selection::Site { refitting, .. } = &mut self.selection
+                {
+                    *refitting = true;
+                }
                 control = self.work_rows(ui, Some(id)).or(control.take());
                 if let Some(reason) = reason {
                     ui.colored_label(
@@ -584,7 +571,7 @@ impl Survey {
                 }
             }
         }
-        if !self.refitting && staged.is_none() && !linking {
+        if !self.refitting() && staged.is_none() && !linking {
             let (open, yes) = ("Start again…", "Start work again");
             if self.work_card(ui, id)
                 && (self.hud).ask(ui, super::hud::Ask::Start, open, super::AGAIN, yes)
@@ -596,9 +583,7 @@ impl Survey {
                 controls::details(ui, self, id, site);
                 ui.horizontal(|ui| {
                     control = controls::roof_button(ui, self, id).or(control.take());
-                    if ui.button("Focus").clicked() {
-                        control = Some(Control::Focus { id: id.into() });
-                    }
+                    control = super::barriers::focus_button(ui, id).or(control.take());
                 });
             });
         }
@@ -613,7 +598,7 @@ impl Survey {
             self.begin_move(id.into(), glam::DVec2::ZERO);
         } else if let Some(action) = action {
             self.live.error = self.live.execute(action).err();
-            self.refitting = false;
+            self.set_refitting(false);
             ui.ctx().request_repaint();
         } else if let Some(control) = control {
             self.control(control);
@@ -637,11 +622,9 @@ impl Survey {
                 i.pointer.press_origin(),
             )
         });
-        self.hovered = None;
-        self.hovered_carrier = None;
+        self.hover = super::Hover::Nothing;
         self.live.roads.hovered = None;
         if self.hud.hidden {
-            // An edit nobody can see must not start or land.
             if cancel {
                 self.control(Control::Interface { shown: true });
             } else if response.clicked() {
@@ -649,8 +632,7 @@ impl Survey {
             }
             return;
         }
-        // The panel is where the player sees this tool in hand.
-        if self.putting.is_some() && self.hud.drawer != Some(controls::Drawer::Scenario) {
+        if self.putting().is_some() && self.hud.drawer != Some(controls::Drawer::Scenario) {
             self.stop_sending();
         }
         if (cancel || response.secondary_clicked())
@@ -662,14 +644,16 @@ impl Survey {
         if cancel || response.secondary_clicked() {
             if self.hud.drawer.is_some() {
                 self.control(Control::Drawer { panel: None });
-            } else if self.refitting || self.live.editing_site() || self.live.roads.draft.is_some()
+            } else if self.refitting()
+                || self.live.editing_site()
+                || self.live.roads.draft.is_some()
             {
                 self.live.roads.draft = None;
                 self.cancel_site();
-            } else if self.selected.is_some()
+            } else if self.selected_site().is_some()
                 || self.live.roads.selected.is_some()
                 || self.carrier().is_some()
-                || !self.group.chosen.is_empty()
+                || !self.chosen().is_empty()
             {
                 self.control(super::controls::Control::Select { id: None });
             }
@@ -719,7 +703,8 @@ impl Survey {
         if self.live.roads.draft.is_some() {
             let double = response.double_clicked_by(primary) || response.triple_clicked_by(primary);
             if enter || (double && self.live.roads.confirming) {
-                self.live.error = self.live.finish_road().err();
+                let error = self.live.finish_road().err();
+                self.set_error(error);
             } else if clicked || !self.live.roads.confirming {
                 let pos = response
                     .hover_pos()
@@ -729,7 +714,7 @@ impl Survey {
                     Some(self.live.snap(glam::dvec2(p.x, p.z)).to_array())
                 }) {
                     if let Err(error) = self.live.aim_road(at, clicked, double) {
-                        self.live.error = Some(error);
+                        self.set_error(Some(error));
                     }
                 } else if !self.live.roads.confirming {
                     self.live.roads.road_preview = None;
@@ -768,11 +753,11 @@ impl Survey {
                 }
                 return;
             }
-            if self.refitting {
+            if self.refitting() {
                 return;
             }
             if vacate
-                && let Some(id) = self.selected.clone()
+                && let Some(id) = self.selected_site().cloned()
                 && self.is_barrier(&id)
             {
                 if !self.live.roads.gates.get(&id).is_some_and(|closed| *closed) {
@@ -782,14 +767,14 @@ impl Survey {
                 return;
             }
             if vacate
-                && let Some(id) = self.selected.clone()
+                && let Some(id) = self.selected_site().cloned()
                 && self.vacate_block(&id).is_none()
             {
                 self.live.error = self.live.execute(Action::VacateSite { id }).err();
                 response.ctx.request_repaint();
                 return;
             }
-            if moving && let Some(id) = self.selected.clone() {
+            if moving && let Some(id) = self.selected_site().cloned() {
                 self.begin_move(id, glam::DVec2::ZERO);
                 response.ctx.request_repaint();
                 return;
@@ -811,7 +796,7 @@ impl Survey {
                 return;
             }
             let at = pixel(pos);
-            if let Some(kind) = self.putting {
+            if let Some(kind) = self.putting() {
                 response.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                 match self.ground_at(camera, at.as_dvec2()) {
                     Some(at) if clicked => {
@@ -829,7 +814,7 @@ impl Survey {
                 if self.ordered {
                     return;
                 }
-                if self.striking {
+                if self.striking() {
                     match self.target_at(camera, at.as_dvec2()) {
                         Some(target) if clicked => {
                             let target = Some(target);
@@ -838,9 +823,11 @@ impl Survey {
                         }
                         Some(Target::Person(who)) => {
                             let t = self.live.cache.delivery();
-                            self.hovered_carrier = t.and_then(|t| t.seat(&who));
+                            if let Some(seat) = t.and_then(|t| t.seat(&who)) {
+                                self.hover = super::Hover::Carrier(seat);
+                            }
                         }
-                        Some(Target::Part { site, .. }) => self.hovered = Some(site),
+                        Some(Target::Part { site, .. }) => self.hover = super::Hover::Site(site),
                         None if clicked => {
                             self.live.error = Some("There is nothing to strike here".into());
                         }
@@ -850,7 +837,7 @@ impl Survey {
                 }
                 let to = self.place_at(camera, at.as_dvec2());
                 match &to {
-                    Some(Place::Site(id)) => self.hovered = Some(id.clone()),
+                    Some(Place::Site(id)) => self.hover = super::Hover::Site(id.clone()),
                     Some(Place::Ground(at)) => {
                         self.live.roads.hovered = self.road_under((*at).into());
                     }
@@ -866,12 +853,10 @@ impl Survey {
                 }
                 return;
             }
-            if self.group.sending {
+            if self.sending_group() {
                 self.group_input(response, camera, at.as_dvec2(), clicked);
                 return;
             }
-            // What stands under the pointer, then the way through a gate,
-            // then someone close by, then the road. Only buildings drag.
             let (cache, spot) = (&self.live.cache, at.as_dvec2());
             let cutaway = self.cutaway.as_deref();
             let under = if dragging {
@@ -891,7 +876,7 @@ impl Survey {
                         self.control(self.pick_or_add(&response.ctx, id));
                         response.ctx.request_repaint();
                     } else {
-                        self.hovered_carrier = Some(id);
+                        self.hover = super::Hover::Carrier(id);
                     }
                     response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                     return;
@@ -924,19 +909,18 @@ impl Survey {
                 return;
             }
             if !clicked && !dragging {
-                self.hovered = id.filter(|id| {
+                let id = id.filter(|id| {
                     self.entrances.contains(id)
                         || self.is_barrier(id)
                         || self.is_prop(id)
                         || self.exhibit(id).is_some()
                 });
-                if (self.hovered.as_ref()).is_some_and(|id| {
+                self.hover = id.map_or(super::Hover::Nothing, super::Hover::Site);
+                if (self.hovered()).is_some_and(|id| {
                     self.is_barrier(id) || self.is_prop(id) || self.exhibit(id).is_some()
                 }) {
                     response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                } else if (self.hovered.as_ref())
-                    .is_some_and(|id| self.can_move(id) && self.whole(id))
-                {
+                } else if (self.hovered()).is_some_and(|id| self.can_move(id) && self.whole(id)) {
                     response.ctx.set_cursor_icon(egui::CursorIcon::Grab);
                 }
                 return;
@@ -946,7 +930,6 @@ impl Survey {
                 self.group.start_box(pos, adds);
                 return;
             }
-            // A miss with Shift held must not lose those chosen so far.
             if adds && !self.chosen_so_far().is_empty() {
                 return;
             }
@@ -963,7 +946,6 @@ impl Survey {
             let offset = site.center - glam::dvec2(grab.x, grab.z);
             self.begin_move(id, offset);
         }
-        // A start that was refused leaves nothing in hand to aim.
         if self.live.roads.tool.is_none() {
             return;
         }
@@ -1044,7 +1026,6 @@ impl Survey {
                 door,
                 turn,
             },
-            // No building in hand.
             Some(SiteTool::Wall { .. } | SiteTool::Gate { .. }) | None => return Ok(()),
         };
         let ordered = self.live.roads.as_work;
@@ -1082,7 +1063,7 @@ impl Survey {
 
     fn rotate_selection(&mut self, rotate: Rotate) {
         let movable = |id: &&String| self.can_move(id) && self.whole(id);
-        let Some(id) = self.selected.as_ref().filter(movable) else {
+        let Some(id) = self.selected_site().filter(movable) else {
             return;
         };
         let staged = self
@@ -1112,7 +1093,7 @@ impl Survey {
             None,
             None,
         );
-        self.refitting = false;
+        self.set_refitting(false);
         self.live.error = self.live.execute(edit).err();
     }
 }

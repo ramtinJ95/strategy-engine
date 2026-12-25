@@ -1,6 +1,3 @@
-//! The Map panel: the land with its river and roads, and the places a
-//! player can go by name. Places are read off the live layout, so an edit
-//! or another valley lists what stands there now.
 use super::{INK, Rect, Survey, Ui, controls::Stage, egui, groups::Pressing};
 use crate::{
     traffic::State,
@@ -11,27 +8,20 @@ use glam::{DVec2, Vec2};
 
 pub(super) const WHOLE: &str = "Whole valley";
 pub(super) const SETTLEMENT: &str = "Settlement";
-/// A comparison's one view of its own.
 const EVERY: &str = "Every kit";
-/// The widest map and the list beside it, in points.
 const SIDE: f32 = 320.;
 const LIST: f32 = 128.;
 const GAP: f32 = 12.;
 pub(super) const ROAD: Color32 = Color32::from_rgb(232, 206, 158);
-/// A name under the pointer.
 pub(super) const UNDER: Color32 = Color32::from_rgb(32, 99, 90);
 
-/// The panel's width in a scene this wide: the whole map, or as much of it
-/// as leaves the selection card its place.
 pub(super) fn width(scene: f32) -> f32 {
     let room = scene - super::hud::CARD_WIDTH - 8. - 2. * super::hud::PAD;
     room.clamp(200. + GAP + LIST, SIDE + GAP + LIST)
 }
 
-/// Where a place shows on the map, what clicking it does, and its name.
 pub(super) type Mark = (Rect, String, String);
 
-/// What stands at a place, for the controls that select it.
 pub(super) enum Thing {
     Site(String),
     Road(String),
@@ -39,24 +29,14 @@ pub(super) enum Thing {
     Ground,
 }
 
-/// Why nothing passes or gets done at a place, as the engine reports it.
 pub(super) enum Sign {
     Closed,
-    /// It broke, and lets through who could not pass before.
     Breached,
-    /// Work waits here for this good.
     Short(String),
-    /// Work waits here for this person.
     Waits(String),
-    /// It goes on by itself. What happens now.
     Goes(String),
-    /// It cannot go on, for this reason.
     Blocked(String),
-    /// Someone was seen here, so long ago. `faded` is 1 once that is old.
-    Seen {
-        age: String,
-        faded: f32,
-    },
+    Seen { age: String, faded: f32 },
 }
 
 impl Sign {
@@ -71,18 +51,14 @@ impl Sign {
     }
 }
 
-/// Somewhere to go: its player name and the view that shows it.
 pub(super) struct Place {
     pub name: String,
     pub at: Vec2,
-    /// Metres of ground the view of it spans.
     pub span: f32,
     pub thing: Thing,
     pub sign: Option<Sign>,
 }
 
-/// Half the side of a square around each point that meets no other's, at
-/// most `most`.
 pub(super) fn apart(points: &[egui::Pos2], most: f32) -> Vec<f32> {
     let gap = |i: usize, j: usize| {
         let d = (points[i] - points[j]).abs();
@@ -96,23 +72,7 @@ pub(super) fn apart(points: &[egui::Pos2], most: f32) -> Vec<f32> {
         .collect()
 }
 
-/// The point halfway along a line.
-fn halfway(line: &[DVec2]) -> Option<DVec2> {
-    let length = |e: &[DVec2]| e[0].distance(e[1]);
-    let mut left = 0.5 * line.windows(2).map(length).sum::<f64>();
-    for edge in line.windows(2) {
-        let long = length(edge);
-        if left <= long && long > 0. {
-            return Some(edge[0].lerp(edge[1], left / long));
-        }
-        left -= long;
-    }
-    line.last().copied()
-}
-
 impl Place {
-    /// One of several buildings of its kind, as House 3. These give way
-    /// where there is no room for all. A crossing never does.
     pub fn minor(&self) -> bool {
         !self.breached()
             && matches!(self.thing, Thing::Site(_))
@@ -123,8 +83,6 @@ impl Place {
         matches!(self.sign, Some(Sign::Breached))
     }
 
-    /// Who gets room for a name first, from 0: a breach, then what else is
-    /// wrong now, then what was seen some time ago, then plain names.
     pub fn rank(&self) -> u8 {
         match &self.sign {
             Some(Sign::Breached) => 0,
@@ -134,7 +92,6 @@ impl Place {
         }
     }
 
-    /// The name and what is wrong there.
     pub fn label(&self) -> String {
         match &self.sign {
             None => self.name.clone(),
@@ -144,7 +101,6 @@ impl Place {
 }
 
 impl Survey {
-    /// Every named building, gate, bridge and stair, minor buildings last.
     pub(super) fn places(&self) -> Vec<Place> {
         if !self.kits.is_empty() {
             let place = |kit: &crate::showcase::Exhibit| Place {
@@ -176,8 +132,6 @@ impl Survey {
         places
     }
 
-    /// Every breach that is no place of its own, as a gate is. Several in one
-    /// line are numbered.
     fn breaches(&self) -> Vec<Place> {
         let roads = &self.live.roads;
         let mut places: Vec<Place> = Vec::new();
@@ -203,7 +157,6 @@ impl Survey {
         places
     }
 
-    /// The breaches the player has not looked at yet, a line for each.
     pub(super) fn unseen_breaches(&self) -> Vec<Pressing> {
         let looked = &self.hud.looked;
         if self
@@ -231,7 +184,6 @@ impl Survey {
         places.filter_map(line).collect()
     }
 
-    /// Every bridge and stair. It stands for the road it carries.
     pub(super) fn crossings(&self) -> Vec<Place> {
         let roads = &self.live.roads;
         let carried = |at: DVec2| {
@@ -261,7 +213,6 @@ impl Survey {
         crossings
     }
 
-    /// What the engine reports stopped at a building or gate.
     fn sign(&self, id: &str) -> Option<Sign> {
         if self.live.roads.breached.contains_key(id) {
             return Some(Sign::Breached);
@@ -279,11 +230,11 @@ impl Survey {
             1 => Some(Sign::Waits("1 carrier short".into())),
             n => Some(Sign::Waits(format!("{n} carriers short"))),
         };
-        let Some(job) = super::super::playback::station_at(id, t) else {
+        let Some(job) = crate::viewer::format::station_at(id, t) else {
             return short();
         };
         if let Some(missing) =
-            super::super::playback::missing_hands(job, t, |id| self.person_name(id))
+            crate::viewer::format::missing_hands(job, t, |id| self.person_name(id))
         {
             return Some(Sign::Waits(missing));
         }
@@ -292,13 +243,12 @@ impl Survey {
             .or_else(short)
     }
 
-    /// Every place, and what else needs finding: a selection that is no
-    /// place of its own, the closed road and carriers that cannot pass.
     pub(super) fn spots(&self) -> Vec<Place> {
         let roads = &self.live.roads;
         let mut spots = Vec::new();
         let road = |id: &String, sign| {
-            let at = halfway(roads.lines.get(id)?)?;
+            let line = roads.lines.get(id)?.iter().map(|&p| (p, None));
+            let (at, _) = crate::viewer::geometry::along(&line.collect::<Vec<_>>(), 0.5)?;
             Some(Place {
                 name: self.road_name(id),
                 at: at.as_vec2(),
@@ -307,7 +257,6 @@ impl Survey {
                 sign,
             })
         };
-        // A closed gate says so itself, and a crossing speaks for its road.
         let places = self.places();
         let told = |id: &String| {
             let is = |p: &Place| matches!(&p.thing, Thing::Road(road) if road == id);
@@ -319,7 +268,7 @@ impl Survey {
             let id = id.filter(|id| !told(id));
             spots.extend(id.and_then(|id| road(id, sign)));
         }
-        if let Some(id) = &self.selected
+        if let Some(id) = self.selected_site()
             && !(places.iter()).any(|p| matches!(&p.thing, Thing::Site(s) if s == id))
             && let Some(site) = self.live.cache.loaded_site(id)
         {
@@ -331,7 +280,6 @@ impl Survey {
                 sign: None,
             });
         }
-        // Whom the player picked, unless they are stopped and named below.
         let blocked = |a: &crate::traffic::Agent| a.state == State::Blocked;
         let delivery = self.live.cache.delivery();
         if let Some(id) = self.carrier()
@@ -363,8 +311,6 @@ impl Survey {
                 sign: Some(Sign::Blocked("blocked".into())),
             })
         }));
-        // A crew off the roads that lets another through, and one that is
-        // stopped, say so where they are.
         for (id, by) in delivery.iter().flat_map(|t| t.let_through()) {
             let sign = Sign::Waits(format!("waits for {} to pass", self.carrier_name(by)));
             spots.extend(self.crew_spot(id, sign));
@@ -391,8 +337,6 @@ impl Survey {
         })
     }
 
-    /// The square of land the map shows: its middle and side in metres.
-    /// It opens on the valley, and the player can move and zoom it.
     pub(super) fn window(&self) -> (Vec2, f32) {
         let land = self.live.cache.side() as f32;
         if self.hud.debug_map {
@@ -408,7 +352,6 @@ impl Survey {
         (at.clamp(-room, room), side)
     }
 
-    /// Wheel over the map zooms it at the pointer, a drag moves it.
     pub(super) fn move_map(&mut self, response: &egui::Response) {
         let factor = self.navigation.wheel.zoom(Over::Map, response);
         let map = response.rect;
@@ -427,15 +370,12 @@ impl Survey {
         }
     }
 
-    /// Where a point of the land lies on the map drawn in `map`.
     pub(super) fn on_map(&self, map: Rect, at: Vec2) -> egui::Pos2 {
         let (middle, side) = self.window();
         let off = (at - middle) * (map.width() / side);
         map.center() + egui::vec2(off.x, off.y)
     }
 
-    /// The ground that makes this valley: its river, roads and places.
-    /// Bare land has none and shows its whole side.
     pub(super) fn extent(&self) -> [Vec2; 2] {
         let kits = (self.kits.iter())
             .map(|kit| [-0.5, 0.5].map(|side| (kit.at + kit.size * side).as_vec2()));
@@ -459,7 +399,6 @@ impl Survey {
             })
     }
 
-    /// Go to a place by name and put the panel away to show it.
     pub(super) fn visit(&mut self, name: &str) -> Result<(), String> {
         match name {
             SETTLEMENT => return self.home(),
@@ -478,7 +417,6 @@ impl Survey {
         self.set_drawer(None)
     }
 
-    /// The map with its list of places. Returns the place a click chose.
     pub(super) fn map_panel(&mut self, ui: &mut Ui) -> Option<String> {
         ui.heading("Map");
         let side = ui.available_width() - GAP - LIST;
@@ -520,9 +458,6 @@ impl Survey {
         chosen
     }
 
-    /// Roads, a dot for every place or the sign of what is wrong there, and the
-    /// one-of-a-kind names, each led from its dot to the nearest free spot.
-    /// Returns what can be clicked.
     pub(super) fn paint_places(
         &self,
         p: &egui::Painter,
@@ -541,7 +476,6 @@ impl Survey {
         let mut places = self.last_seen();
         places.extend(self.places());
         let at: Vec<_> = places.iter().map(|place| point(place.at.into())).collect();
-        // Each dot answers for the ground nearest to it and no other's.
         let dots: Vec<_> = (at.iter().zip(apart(&at, 6.)))
             .map(|(at, room)| Rect::from_center_size(*at, egui::Vec2::splat(2. * room)))
             .collect();
@@ -567,7 +501,6 @@ impl Survey {
         let named = places.iter().zip(&dots).filter(|(p, _)| !p.minor());
         for (place, dot) in named.filter(|(_, dot)| map.contains(dot.center())) {
             let font = egui::FontId::proportional(SMALL);
-            // A sign says what is wrong. How old news is takes words.
             let name = match &place.sign {
                 Some(Sign::Seen { .. }) => place.label(),
                 _ => place.name.clone(),

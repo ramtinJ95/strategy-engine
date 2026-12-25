@@ -4,11 +4,12 @@
 //! one plot edit. The streamed ground adds what the candidate cannot see:
 //! water, slopes, retaining walls, dug beds and the fixed door paths.
 use super::{
-    Action, Arc, DoorPath, Footing, Header, Map, Plot, check_point, owner,
+    Action, Arc, DoorPath, Footing, Header, Map, Plot, RoomRefusal, check_point, owner,
     plots::{Planned, Plots},
 };
 use crate::{
-    barrier::seat::Seat, motion::Reads, regions::WallEdit, terrain::stands_clear, wall::line_of,
+    barrier::seat::Seat, motion::Reads, network::Routing, regions::WallEdit, terrain::stands_clear,
+    wall::line_of,
 };
 use glam::DVec2;
 use std::collections::{BTreeMap, BTreeSet};
@@ -103,6 +104,26 @@ fn same_piece(a: &crate::Site, b: &crate::Site) -> bool {
         && a.broken == b.broken
 }
 
+fn blocks_road_approach(world: &crate::World, pieces: &[(String, crate::Site)]) -> bool {
+    let mut probe = world.clone();
+    for (name, site) in pieces {
+        if probe.sites.contains_key(name) {
+            return false;
+        }
+        let Ok(placed) = probe.replacement(name, site.clone()) else {
+            return false;
+        };
+        probe.sites.insert(name.clone(), placed);
+    }
+    let bare = world.snapshot();
+    let with = probe.snapshot();
+    probe.sites.iter().any(|(name, site)| {
+        !site.defence()
+            && with.paths.get(name.as_str()).is_some_and(Option::is_none)
+            && (bare.connection(name.as_str()).is_some() || !site.disconnected)
+    })
+}
+
 impl Map<'_> {
     /// Any site as it is now, from its region page.
     pub(super) fn site(&mut self, id: &str) -> Result<Option<crate::Site>, String> {
@@ -146,16 +167,27 @@ impl Map<'_> {
         Ok(world)
     }
 
-    /// Lay, fit or take down pieces on a candidate and return the plots
-    /// that changed. Nothing is staged here.
     pub(super) fn plan_barriers(
         &mut self,
         header: &Header,
         edit: Edit<'_>,
     ) -> Result<Planned, String> {
+        self.plan_barriers_classified(header, edit)
+            .map_err(RoomRefusal::into_string)
+    }
+
+    pub(super) fn plan_barriers_classified(
+        &mut self,
+        header: &Header,
+        edit: Edit<'_>,
+    ) -> Result<Planned, RoomRefusal> {
         match edit {
-            Edit::Break { id, part } => return self.plan_damage(id, part, false),
-            Edit::Repair { id, part } => return self.plan_damage(id, part, true),
+            Edit::Break { id, part } => {
+                return self.plan_damage(id, part, false).map_err(Into::into);
+            }
+            Edit::Repair { id, part } => {
+                return self.plan_damage(id, part, true).map_err(Into::into);
+            }
             _ => {}
         }
         let side = self.sim.side;
@@ -194,28 +226,34 @@ impl Map<'_> {
                 ..
             } => {
                 if !before.is_empty() || self.store.has_site(id).map_err(|e| e.to_string())? {
-                    return Err(format!("{id} is already in use"));
+                    return Err(format!("{id} is already in use").into());
                 }
-                // One end alone is only looked at: the ground and the gap to
-                // its neighbours, as the end of a panel would need them.
                 if let &[at] = points {
                     let post = crate::wall::post(kit, at)?;
                     world.check_plot(id, &post)?;
-                    self.check_ground(header, id, &post)?;
+                    self.check_ground_classified(header, id, &post)?;
                     return Ok(Planned::nothing(id, &self.nav.passages));
                 }
-                world.wall(kit, top, id.into(), points, openings)?;
+                if let Err(why) = world.wall(kit, top, id.into(), points, openings) {
+                    let blocks = crate::wall::lay(kit, top, id, points, openings)
+                        .is_ok_and(|pieces| blocks_road_approach(&world, &pieces));
+                    return Err(if blocks {
+                        RoomRefusal::BlocksApproach(why)
+                    } else {
+                        RoomRefusal::Other(why)
+                    });
+                }
             }
             Edit::Fit { wall, at } => {
                 world.fit_opening(wall, at)?;
             }
             Edit::Remove { id, line: whole } => {
                 if !before.contains_key(id) {
-                    return Err(format!("no wall piece {id}"));
+                    return Err(format!("no wall piece {id}").into());
                 }
                 let ids: Vec<&String> = before.keys().filter(|name| whole || *name == id).collect();
                 if let Some(gate) = ids.iter().find(|name| before[**name].gate_closed()) {
-                    return Err(format!("open {gate} before taking it down"));
+                    return Err(format!("open {gate} before taking it down").into());
                 }
                 for name in ids {
                     world.sites.remove(name);
@@ -241,9 +279,9 @@ impl Map<'_> {
                 (Some(old), Some(new)) if same_piece(old, new) => continue,
                 (old, Some(new)) => {
                     if old.is_none() && self.taken(name)? {
-                        return Err(format!("{name} is already in use"));
+                        return Err(format!("{name} is already in use").into());
                     }
-                    self.check_ground(header, name, new)?;
+                    self.check_ground_classified(header, name, new)?;
                     if new.gate() || !new.broken.is_empty() {
                         passages.insert(name.clone(), Arc::new((*new).clone()));
                     } else {
@@ -373,21 +411,19 @@ impl Map<'_> {
         Ok(site || self.nav.roads().any(|(name, _)| name == id))
     }
 
-    /// What the candidate world cannot judge: the streamed ground under a
-    /// piece and the door paths fixed when the package was baked.
-    fn check_ground(
+    fn check_ground_classified(
         &mut self,
         header: &Header,
         id: &str,
         site: &crate::Site,
-    ) -> Result<(), String> {
+    ) -> Result<(), RoomRefusal> {
         let parcel = site.parcel(0.);
         for p in parcel.corners() {
             check_point(self.sim.side, p)?;
         }
         let relief = header.relief();
         if relief.conflicts(site, self.nav.bench) {
-            return Err(format!("{id} needs level ground: its kit takes no slope"));
+            return Err(format!("{id} needs level ground: its kit takes no slope").into());
         }
         if let Some(seat) = Seat::on(site, |p| self.height(p))? {
             seat.check(id, site)?;
@@ -398,14 +434,16 @@ impl Map<'_> {
         };
         stands_clear(id, site, &walls, self.decks())?;
         if (&mut *self).wet(site.center, site.center, site.size)? {
-            return Err(format!("{id} would enter the river"));
+            return Err(format!("{id} would enter the river").into());
         }
         for footing in Footing::site(id, site) {
             self.on_dug(header, &format!("wall piece {id}"), footing)?;
         }
         for (other, _, _, path) in self.nav.paths() {
             if path.is_some_and(|p| site.obstructs(p, crate::routes::PATH_RADIUS)) {
-                return Err(format!("{id} would block the approach to {other}"));
+                return Err(RoomRefusal::BlocksApproach(format!(
+                    "{id} would block the approach to {other}"
+                )));
             }
         }
         Ok(())

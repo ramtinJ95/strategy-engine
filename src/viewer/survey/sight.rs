@@ -1,5 +1,3 @@
-//! The ground someone sees, laid over the valley. It is worked out beside
-//! the frames and shown as it comes: the last answer stays until the next.
 use super::egui::{self, Color32, Pos2, Rect, Shape, Stroke};
 use super::{
     Survey, Ui,
@@ -17,22 +15,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Things that hide less than this many square metres are not outlined.
 const OUTLINED: u32 = 60;
 
 struct Watch {
     viewer: Viewer,
     shown: Option<Answer>,
     asked: Option<Receiver<Result<Option<Answer>, String>>>,
-    /// Views taken since the overlay came on.
     drawn: u32,
 }
 
 #[derive(Default)]
 pub(super) struct Sight(Option<Watch>);
 
-/// The overlay as a reply has it: square metres by look, who is in reach,
-/// and what hides most.
 #[derive(Serialize)]
 pub(in crate::viewer) struct Shown<'a> {
     viewer: &'a Viewer,
@@ -44,13 +38,10 @@ pub(in crate::viewer) struct Shown<'a> {
     unknown_m2: usize,
     people: &'a std::collections::BTreeMap<crate::PersonId, Look>,
     hiding: Vec<(&'a str, u32)>,
-    /// Views taken since the overlay came on.
     drawn: u32,
-    /// Milliseconds spent reading the ground, and looking.
     took_ms: [f64; 2],
 }
 
-/// The answer to one typed question.
 #[derive(Serialize)]
 pub(in crate::viewer) struct Told<'a> {
     #[serde(flatten)]
@@ -89,7 +80,6 @@ impl Survey {
         self.sight.0.as_ref().map(|w| &w.viewer)
     }
 
-    /// Lay what this one sees on the ground, or take it off again.
     pub(super) fn sight_button(&self, ui: &mut Ui, viewer: Viewer) -> Option<Control> {
         let on = self.sighted() == Some(&viewer);
         let button = egui::Button::new("Show what they see").selected(on);
@@ -102,14 +92,13 @@ impl Survey {
         })
     }
 
-    /// The Overlays drawer's way to it: whoever is picked, or shown.
     pub(super) fn sight_row(&self, ui: &mut Ui) -> Option<Control> {
         let tower = |id: &String| {
             let site = self.live.cache.loaded_site(id)?;
             site.tower().then(|| Viewer::Tower(id.clone()))
         };
         let person = || Some(Viewer::Person(self.person(self.carrier()?)?.clone()));
-        let picked = self.selected.as_ref().and_then(tower).or_else(person);
+        let picked = self.selected_site().and_then(tower).or_else(person);
         let Some(viewer) = picked.or_else(|| self.sighted().cloned()) else {
             let row = egui::Button::selectable(false, "Sight");
             ui.add_enabled(false, row)
@@ -129,7 +118,6 @@ impl Survey {
         self.told(watch.shown.as_ref()?, watch.drawn)
     }
 
-    /// Lay what someone sees on the ground, or take it off with None.
     pub(super) fn watch(&mut self, viewer: Option<Viewer>) -> Result<(), String> {
         let Some(viewer) = viewer else {
             self.sight.0 = None;
@@ -150,7 +138,6 @@ impl Survey {
         Ok(())
     }
 
-    /// Ask one typed question and wait for its answer.
     pub fn ask_sight(
         &mut self,
         viewer: &Viewer,
@@ -166,9 +153,6 @@ impl Survey {
         serde_json::to_value(told).map_err(|e| e.to_string())
     }
 
-    /// Take the view that is done, waiting for it until `end` if given, and
-    /// ask for the next if anything changed. Whether one is on its way. The
-    /// view ends with whoever looked; the edit that took them has the notice.
     pub(super) fn poll_sight(&mut self, end: Option<Instant>) -> bool {
         let Some(watch) = &mut self.sight.0 else {
             return false;
@@ -227,8 +211,6 @@ impl Survey {
         watch.asked.is_some()
     }
 
-    /// Whether the view shown is of this layout. One that only lags a walker
-    /// by a step counts.
     pub(super) fn sight_settled(&self) -> bool {
         let Some(watch) = &self.sight.0 else {
             return true;
@@ -250,9 +232,11 @@ impl Survey {
             return;
         };
         // The camera is orthographic: one frame of axes places every corner.
-        let size = Vec2::from(<[f32; 2]>::from(rect.size()));
-        let size = size / Vec2::from(camera.size.map(|n| n as f32));
-        let place = |at| Vec2::from(<[f32; 2]>::from(rect.min)) + camera.project(at) * size;
+        let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
+        let place = |at| {
+            let p = projector.at(at);
+            Vec2::new(p.x, p.y)
+        };
         let start = place(Vec3::ZERO);
         let [x, y, z] = Vec3::AXES.map(|axis| place(axis) - start);
         let on = |at: Vec3| {
@@ -280,9 +264,6 @@ impl Survey {
     }
 }
 
-/// Only seen ground keeps its look, inside a line. The shades are plain black,
-/// which can never lighten what they lie on: deep over hidden ground, thinner
-/// over ground too far away. What is only too dark to make out is blue.
 const SEEN: Color32 = Color32::from_rgb(255, 232, 120);
 const HIDDEN: Color32 = Color32::from_black_alpha(150);
 const DARK: Color32 = Color32::from_rgba_premultiplied(18, 44, 110, 130);
@@ -290,10 +271,8 @@ const FAR: Color32 = Color32::from_black_alpha(105);
 const REACH: Color32 = Color32::from_rgb(150, 156, 160);
 const BLOCKER: Color32 = Color32::from_rgb(232, 122, 60);
 
-/// Further than any picture of the valley reaches, in metres.
 const PAST: f32 = 1e4;
 
-/// Everything on the picture that is not seen, coloured by why.
 fn ground(view: &View, rect: Rect, on: impl Fn(Vec3) -> Pos2) -> egui::Mesh {
     let rows = view.looks.len() / view.across;
     let row = view.across + 1;
@@ -349,7 +328,6 @@ fn ground(view: &View, rect: Rect, on: impl Fn(Vec3) -> Pos2) -> egui::Mesh {
     mesh
 }
 
-/// The line around what is seen, and the one where the eye's reach ends.
 fn edges(view: &View, on: impl Fn(Vec3) -> Pos2) -> Vec<([Pos2; 2], Color32)> {
     let line = |a: usize, b: usize| {
         let [a, b] = [view.looks[a], view.looks[b]];

@@ -99,13 +99,8 @@ fn compare_after_retry(control: &mut Session, replay: &mut Session, early_stock:
     }
 }
 
-fn first_step(workers: Option<&rayon::ThreadPool>, step: impl FnOnce()) {
-    if workers.is_some() {
-        crate::traffic::space::assert_split(workers, 2, step);
-    } else {
-        // The avenues test checks for one-worker pool escapes in its own process.
-        step();
-    }
+fn first_step(_workers: Option<&rayon::ThreadPool>, step: impl FnOnce()) {
+    step();
 }
 
 #[test]

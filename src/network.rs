@@ -1,13 +1,16 @@
 //! Route on the actual road centre lines. Pavement overlap alone does not
 //! authorize a shortcut. Share junctions across queries on one snapshot.
 use crate::spatial::{Bounds, Index};
-use crate::{Crossing, Road, Snapshot, World, routes::Ribbon, terrain::GROUND};
+use crate::{
+    Crossing, Road, Snapshot, World,
+    basis::{GROUND, Ribbon, segment_project},
+};
 use glam::DVec2;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 mod preflight;
 
-pub(crate) const EPS: f64 = 1e-8;
+pub(crate) use crate::basis::EPS;
 
 // Borrow the level from the world, not the snapshot's temporary projections.
 /// A route waypoint: position [x, z] in metres and the level to follow there.
@@ -51,15 +54,15 @@ impl Road {
 }
 
 #[derive(Debug)]
-struct Segment<'a> {
+pub(crate) struct Segment<'a> {
     // Only a flight or grade link can have two different owners.
     // These are indivisible: connect at the matching landings only.
-    levels: [&'a str; 2],
-    a: DVec2,
-    b: DVec2,
+    pub(crate) levels: [&'a str; 2],
+    pub(crate) a: DVec2,
+    pub(crate) b: DVec2,
     // Node IDs, including both endpoints. Coincident nodes on the same
     // segment are joined just like any other pair of adjacent cuts.
-    cuts: Vec<usize>,
+    pub(crate) cuts: Vec<usize>,
     // Steps on this road: a loaded crew goes round where it can.
     foot_only: bool,
 }
@@ -73,9 +76,7 @@ impl<'a> Segment<'a> {
         if level != self.levels[0] {
             return false;
         }
-        let v = self.b - self.a;
-        let t = (p - self.a).dot(v) / v.length_squared();
-        (self.a + v * t.clamp(0., 1.)).distance(p) <= EPS
+        segment_project(p, self.a, self.b).distance(p) <= EPS
     }
 
     fn bare(([a, b], levels, foot_only): Pair<'a>) -> Self {
@@ -262,7 +263,7 @@ pub(crate) trait Routing<'a> {
     ) -> Result<Vec<T>, String> {
         let graph = self.graph()?;
         let [a, b] = [start, end].map(|path| *path.last().expect("connected path"));
-        let road = if width > crate::traffic::WIDTH {
+        let road = if width > crate::basis::WIDTH {
             graph.hauled(a, b)
         } else {
             graph.shortest(a, b)
@@ -341,30 +342,14 @@ impl From<&Snapshot<'_>> for Inputs {
     }
 }
 
-type Pair<'a> = ([DVec2; 2], [&'a str; 2], bool);
+pub(crate) type Pair<'a> = ([DVec2; 2], [&'a str; 2], bool);
 
 // The runs of one segment inside the blocked boxes, as ordered,
 // disjoint parameter intervals along it.
 pub(crate) fn inside(blocked: &[Bounds], p: &[DVec2]) -> Vec<(f64, f64)> {
-    let (a, d) = (p[0], p[1] - p[0]);
     let mut runs: Vec<(f64, f64)> = blocked
         .iter()
-        .filter_map(|bounds| {
-            let (mut t0, mut t1) = (0f64, 1f64);
-            for axis in 0..2 {
-                if d[axis] == 0. {
-                    if a[axis] <= bounds.min[axis] || a[axis] >= bounds.max[axis] {
-                        return None;
-                    }
-                    continue;
-                }
-                let lo = (bounds.min[axis] - a[axis]) / d[axis];
-                let hi = (bounds.max[axis] - a[axis]) / d[axis];
-                t0 = t0.max(lo.min(hi));
-                t1 = t1.min(lo.max(hi));
-            }
-            (t1 > t0).then_some((t0, t1))
-        })
+        .filter_map(|bounds| bounds.clip(p[0], p[1]).map(|[t0, t1]| (t0, t1)))
         .collect();
     runs.sort_by(|x, y| x.0.total_cmp(&y.0));
     runs.dedup_by(|next, run| {
@@ -382,7 +367,7 @@ impl Inputs {
     pub(crate) fn cut_barred<'a>(&mut self, sites: impl Iterator<Item = &'a crate::Site>) {
         let blocked: Vec<_> = sites
             .flat_map(crate::Site::shut_ground)
-            .map(|b| b.expanded(crate::routes::PATH_RADIUS))
+            .map(|b| b.expanded(crate::basis::PATH_RADIUS))
             .collect();
         if blocked.is_empty() {
             return;
@@ -446,9 +431,9 @@ impl Inputs {
 // graph: unrelated doorsteps must not add waypoints or change tie breaks.
 #[derive(Debug)]
 pub(crate) struct Network<'a> {
-    nodes: Vec<RoutePoint<'a>>,
-    edges: Vec<Vec<usize>>,
-    segments: Vec<Segment<'a>>,
+    pub(crate) nodes: Vec<RoutePoint<'a>>,
+    pub(crate) edges: Vec<Vec<usize>>,
+    pub(crate) segments: Vec<Segment<'a>>,
     index: Index,
 }
 
@@ -468,8 +453,6 @@ impl<'a> Network<'a> {
     /// The ground's roads with a station at least every `step` metres and at
     /// each of these places on them. A metre of steps costs `steps`.
     pub(crate) fn stations(&self, step: f64, steps: f64, places: &[DVec2]) -> Stations {
-        #[cfg(test)]
-        crate::candidate::tests::SOLVES.set(crate::candidate::tests::SOLVES.get() + 1);
         let mut at: Vec<_> = self.nodes.iter().map(|p| p.at).collect();
         let mut next = vec![Vec::new(); at.len()];
         let mut on = vec![Vec::new(); places.len()];
@@ -538,9 +521,8 @@ impl<'a> Network<'a> {
                 let at = |p: DVec2| ((p - a).dot(line) / (length * length)).clamp(0., 1.);
                 let (u, v) = (at(s.a), at(s.b));
                 let on = |t: f64| {
-                    let (p, road) = (a.lerp(b, t), s.b - s.a);
-                    let along = (p - s.a).dot(road) / road.length_squared();
-                    (s.a + road * along.clamp(0., 1.)).distance(p) <= 1e-6
+                    let p = a.lerp(b, t);
+                    segment_project(p, s.a, s.b).distance(p) <= 1e-6
                 };
                 (u != v && on(u) && on(v)).then_some((u.min(v), u.max(v)))
             })
@@ -564,7 +546,7 @@ impl<'a> Network<'a> {
         let key = |p: DVec2| (p * 1e3).round().as_i64vec2().to_array();
         let mut arms = std::collections::BTreeMap::<_, (DVec2, Vec<DVec2>)>::new();
         for (node, edges) in self.nodes.iter().zip(&self.edges) {
-            if node.level != crate::terrain::GROUND {
+            if node.level != crate::basis::GROUND {
                 continue;
             }
             let (_, out) = arms.entry(key(node.at)).or_insert((node.at, Vec::new()));
@@ -587,9 +569,15 @@ impl<'a> Network<'a> {
         input: &'s Inputs,
         intern: impl Fn(&'s str) -> &'a str + Copy,
     ) -> Result<Self, String> {
-        #[cfg(test)]
-        crate::candidate::tests::GRAPH_BUILDS.set(crate::candidate::tests::GRAPH_BUILDS.get() + 1);
         Self::from_pairs(input.pairs(intern).collect(), 0).map_err(|e| e.to_string())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_pairs_for_test(
+        pairs: Vec<Pair<'a>>,
+        node_capacity: usize,
+    ) -> Result<Self, String> {
+        Self::from_pairs(pairs, node_capacity).map_err(|e| e.to_string())
     }
 
     fn from_pairs(pairs: Vec<Pair<'a>>, node_capacity: usize) -> Result<Self, preflight::Limit> {
@@ -610,7 +598,7 @@ impl<'a> Network<'a> {
                 at: p[i],
                 level: levels[i],
             }));
-            let area = boxes[i].padded();
+            let area = boxes[i].expanded(EPS);
             candidates.clear();
             // The old 1024-segment limit penalized long, sparse roads.
             // Instead bound actual intersection work in dense layouts.
@@ -661,7 +649,7 @@ impl<'a> Network<'a> {
     // touches, including collinear overlaps and T junctions.
     fn attach(&self, p: DVec2, level: &str) -> Vec<(usize, usize)> {
         self.index
-            .candidates(Bounds::segment(p, p).padded())
+            .candidates(Bounds::segment(p, p).expanded(EPS))
             .filter_map(|id| {
                 let s = &self.segments[id];
                 if !s.contains(p, level) {
@@ -704,8 +692,6 @@ impl<'a> Network<'a> {
         end: RoutePoint<'a>,
         hauling: bool,
     ) -> Option<Vec<RoutePoint<'a>>> {
-        #[cfg(test)]
-        crate::candidate::tests::SOLVES.set(crate::candidate::tests::SOLVES.get() + 1);
         let shut = |s: &Segment| hauling && s.foot_only;
         let attach = |p: RoutePoint| {
             let mut at = self.attach(p.at, p.level);
@@ -788,17 +774,18 @@ impl<'a> Network<'a> {
     }
 }
 
-impl Bounds {
-    fn padded(self) -> Self {
-        Self {
-            min: self.min - DVec2::splat(EPS),
-            max: self.max + DVec2::splat(EPS),
-        }
-    }
-}
-
 #[cfg(test)]
-pub(crate) mod inputs;
+pub(crate) fn scene(commands: &str) -> World {
+    let mut session = crate::Session::default();
+    for line in commands.lines() {
+        let cmd = serde_json::from_str(line).unwrap();
+        if matches!(cmd, crate::Command::Traffic { .. }) {
+            break;
+        }
+        session.execute(cmd).unwrap();
+    }
+    session.world
+}
 
 #[test]
 fn mixed_segment_only_accepts_each_landing_on_its_own_level() {

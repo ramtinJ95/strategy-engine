@@ -2,26 +2,35 @@
 //! storage owner hands it one region at a time between its other work, so
 //! neither a frame nor an edit ever waits for a view. A rule is heard by the
 //! storage owner itself, which reads the ground for it there.
+#[cfg(any(feature = "viewer", test))]
+use super::Cache;
 use super::{
-    Cache, Key, Navigation,
+    Key, Navigation,
     sightings::{Round, Seen},
     worker::Stands as Source,
 };
+#[cfg(any(feature = "viewer", test))]
+use crate::sight::View;
 use crate::{
     At, Listed, PersonId,
     environment::Seeing,
-    sight::{Eye, Look, Post, Sighting, Stands, Tile, View},
+    sight::{Eye, Look, Post, Sighting, Stands, Tile},
     sightings::Glimpse,
 };
-use glam::{DVec2, DVec3};
+use glam::DVec2;
+#[cfg(any(feature = "viewer", test))]
+use glam::DVec3;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+#[cfg(any(feature = "viewer", test))]
+use std::collections::BTreeMap;
+#[cfg(any(feature = "viewer", test))]
+use std::time::Duration;
 use std::{
-    collections::BTreeMap,
     sync::Arc,
     sync::mpsc::{self, Receiver, Sender},
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 /// Someone who looks: a person where the census has them, or a lookout on
@@ -77,6 +86,7 @@ pub(crate) struct Question {
     /// Where a person's feet are. A tower is found by its id.
     pub(super) feet: Option<DVec2>,
     /// Whoever is out on the ground.
+    #[cfg(any(feature = "viewer", test))]
     people: Vec<(PersonId, DVec2)>,
     /// One point to look at, else all the ground around.
     at: Option<(DVec2, Option<f64>)>,
@@ -115,6 +125,7 @@ impl Question {
         if let Some((at, _)) = at {
             super::check_point(side, at)?;
         }
+        #[cfg(any(feature = "viewer", test))]
         let out = |p: Listed| match p.at {
             At::Ground(at) => Some((p.id, at.into())),
             At::Site(_) => None,
@@ -122,6 +133,7 @@ impl Question {
         Ok(Some(Self {
             viewer,
             feet,
+            #[cfg(any(feature = "viewer", test))]
             people: census.into_iter().filter_map(out).collect(),
             at,
             asked,
@@ -134,6 +146,7 @@ impl Question {
     }
 
     /// Whether `self` can stand for what is asked now.
+    #[cfg(any(feature = "viewer", test))]
     pub fn covers(&self, now: &Self) -> bool {
         /// A walker's view is drawn anew after each such step.
         const STEP: f64 = 0.25;
@@ -145,11 +158,13 @@ impl Question {
     }
 
     /// Whether both look the same way at the same layout.
+    #[cfg(any(feature = "viewer", test))]
     pub fn stands(&self, now: &Self) -> bool {
         self.viewer == now.viewer && Arc::ptr_eq(&self.asked.layout, &now.asked.layout)
     }
 }
 
+#[cfg(any(feature = "viewer", test))]
 pub(crate) struct Answer {
     pub question: Question,
     pub eye: DVec3,
@@ -162,9 +177,11 @@ pub(crate) struct Answer {
 }
 
 /// None if whoever was to look is not here any more.
+#[cfg(any(feature = "viewer", test))]
 type Reply = Result<Option<Answer>, String>;
 
 enum Ask {
+    #[cfg(any(feature = "viewer", test))]
     View(Question, Sender<Reply>),
     Look(Round, Sender<Seen>),
 }
@@ -183,6 +200,7 @@ impl Watcher {
                 let mut held: Option<(Arc<Navigation>, Stands)> = None;
                 for ask in questions {
                     let layout = match &ask {
+                        #[cfg(any(feature = "viewer", test))]
                         Ask::View(question, _) => &question.asked.layout,
                         Ask::Look(round, _) => &round.asked.layout,
                     };
@@ -194,6 +212,7 @@ impl Watcher {
                     let (_, stands) = held.as_mut().expect("just held");
                     // Nobody listens once the player has moved on.
                     match ask {
+                        #[cfg(any(feature = "viewer", test))]
                         Ask::View(question, reply) => {
                             let _ = reply.send(answer(question, stands, &mut source));
                         }
@@ -210,6 +229,7 @@ impl Watcher {
         })
     }
 
+    #[cfg(any(feature = "viewer", test))]
     pub fn ask(&self, question: Question) -> Result<Receiver<Reply>, String> {
         let (tx, rx) = mpsc::channel();
         self.send(Ask::View(question, tx))?;
@@ -332,6 +352,7 @@ pub(super) fn eye(
 
 impl Question {
     /// Who else is in reach of `eye`, and whether they are seen.
+    #[cfg(any(feature = "viewer", test))]
     pub(super) fn people(&self, stands: &Stands, eye: &Eye) -> BTreeMap<PersonId, Look> {
         let me = match &self.viewer {
             Viewer::Person(id) => Some(id),
@@ -353,6 +374,7 @@ impl Question {
     }
 }
 
+#[cfg(any(feature = "viewer", test))]
 fn answer(question: Question, stands: &mut Stands, source: &mut Source) -> Reply {
     let began = Instant::now();
     let Some(eye) = eye(&question, stands, source)? else {
@@ -374,6 +396,7 @@ fn answer(question: Question, stands: &mut Stands, source: &mut Source) -> Reply
     }))
 }
 
+#[cfg(any(feature = "viewer", test))]
 impl Cache {
     /// What to ask now for `viewer`: all they see, or one point of it. None
     /// if they are not here.

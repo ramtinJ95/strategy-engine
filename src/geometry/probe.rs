@@ -17,6 +17,9 @@ pub struct Hit {
     pub distance: f64,
 }
 
+crate::state::state!(plain Hit);
+crate::fingerprint::record!(Hit: site, part, level, position, distance);
+
 #[derive(Debug, Serialize)]
 pub struct Doorway {
     pub from: DVec3,
@@ -38,7 +41,7 @@ pub(crate) struct Cast {
     pub(crate) along: DVec2,
 }
 
-fn point(p: [f64; 3]) -> Result<DVec3, String> {
+pub(crate) fn point(p: [f64; 3]) -> Result<DVec3, String> {
     let v = DVec3::from(p);
     if !v.is_finite() || v.abs().max_element() > 20_000. {
         return Err("probe coordinates must be within +/-20000 m".into());
@@ -64,7 +67,7 @@ impl Cast {
         }
     }
 
-    fn rain(point: DVec3, drift: DVec3) -> Self {
+    pub(crate) fn rain(point: DVec3, drift: DVec3) -> Self {
         // Trace upstream. One unit of time is one metre of vertical rise.
         Self {
             start: point,
@@ -267,12 +270,14 @@ type Contact<'a> = (f64, &'a str, Part, &'a str);
 pub(crate) fn contact_order((t, id): (f64, &str), (old, other): (f64, &str)) -> std::cmp::Ordering {
     t.partial_cmp(&old)
         .expect("finite sweep time")
-        .then_with(|| (id != "$terrain", id).cmp(&(other != "$terrain", other)))
+        .then_with(|| {
+            (id != crate::basis::TERRAIN, id).cmp(&(other != crate::basis::TERRAIN, other))
+        })
 }
 
 impl Cast {
     // First contact per model, preserving the original cast even across cells.
-    fn contacts<'a, const N: usize>(
+    pub(crate) fn contacts<'a, const N: usize>(
         casts: [Cast; N],
         land: impl Fn(Cast) -> Option<(f64, Part, &'a str)>,
         sites: impl Iterator<Item = (&'a String, &'a crate::PlacedSite)>,
@@ -280,7 +285,7 @@ impl Cast {
     ) {
         for (i, &cast) in casts.iter().enumerate() {
             if let Some((t, part, level)) = land(cast) {
-                emit(i, (t, "$terrain", part, level));
+                emit(i, (t, crate::basis::TERRAIN, part, level));
             }
         }
         for (id, site) in sites {
@@ -308,7 +313,7 @@ impl Cast {
         }
     }
 
-    fn hit(self, time: f64, id: &str, part: Part, level: Option<String>) -> Hit {
+    pub(crate) fn hit(self, time: f64, id: &str, part: Part, level: Option<String>) -> Hit {
         let travel = self.delta * time;
         Hit {
             site: id.into(),
@@ -331,23 +336,6 @@ impl Cast {
             |_, (t, id, part, level)| emit(t, self.hit(t, id, part, Some(level.into()))),
         );
     }
-
-    /// Baked regions have no spans, so streamed sweep hits omit `level`
-    /// just like resident hits on a map without spans.
-    pub(crate) fn sweep_region<'a>(
-        self,
-        grid: &crate::terrain::Lattice,
-        sites: impl Iterator<Item = (&'a String, &'a crate::PlacedSite)>,
-        mut emit: impl FnMut(f64, Hit, [i32; 2]),
-    ) {
-        let terrain = grid.hit(self);
-        let land = |_| terrain.map(|(t, part, _)| (t, part, crate::terrain::GROUND));
-        // A tile rank only breaks ties between pieces of the same terrain.
-        let rank = terrain.map_or([0; 2], |(_, _, tile)| tile);
-        Self::contacts([self], land, sites, |_, (t, id, part, _)| {
-            emit(t, self.hit(t, id, part, None), rank)
-        });
-    }
 }
 
 impl Cast {
@@ -363,50 +351,6 @@ impl Cast {
             sites,
             |_, (t, id, part, _)| emit(t, self.hit(t, id, part, None)),
         );
-    }
-}
-
-/// A world with the props its layout sets out, which follow from all of it.
-pub(crate) struct Standing<'w> {
-    pub world: &'w World,
-    props: Vec<crate::dressing::Placed>,
-}
-
-impl Standing<'_> {
-    pub fn sweep(
-        &self,
-        from: [f64; 3],
-        to: [f64; 3],
-        size: [f64; 3],
-    ) -> Result<Option<Hit>, String> {
-        Ok(self.met(Cast::checked(from, to, size)?))
-    }
-
-    /// What keeps the rain off a place.
-    pub fn shelter(&self, at: [f64; 3], drift: [f64; 2]) -> Result<Option<Hit>, String> {
-        if !drift.iter().all(|n| (-10.0..=10.).contains(n)) {
-            return Err("rain drift must be within +/-10 m per metre of fall".into());
-        }
-        let rain = Cast::rain(point(at)?, DVec3::new(drift[0], 0., drift[1]));
-        Ok(self.met(rain))
-    }
-
-    fn met(&self, cast: Cast) -> Option<Hit> {
-        self.first_met(cast).map(|(_, hit)| hit)
-    }
-
-    /// The first contact with the ground, a site or a prop beside one.
-    pub fn first_met(&self, cast: Cast) -> Option<(f64, Hit)> {
-        let mut first = self.world.sweep_cast(cast);
-        let props = self.props.iter().map(|(id, prop)| (id, prop));
-        cast.sweep_sites(props, |time, hit| {
-            let sooner =
-                |(t, old): &(f64, Hit)| contact_order((time, &hit.site), (*t, &old.site)).is_lt();
-            if first.as_ref().is_none_or(sooner) {
-                first = Some((time, hit));
-            }
-        });
-        first
     }
 }
 
@@ -442,30 +386,6 @@ impl World {
         cast.hit(time, id, part, level)
     }
 
-    /// Everything that stands here, for any number of casts.
-    pub(crate) fn standing(&self) -> Standing<'_> {
-        Standing {
-            world: self,
-            props: crate::dressing::resident(&self.snapshot()),
-        }
-    }
-
-    /// One [`Standing::sweep`]. This works out every yard, so many casts at
-    /// one world share a [`World::standing`].
-    pub fn sweep(
-        &self,
-        from: [f64; 3],
-        to: [f64; 3],
-        size: [f64; 3],
-    ) -> Result<Option<Hit>, String> {
-        self.standing().sweep(from, to, size)
-    }
-
-    /// One [`Standing::shelter`].
-    pub fn shelter(&self, at: [f64; 3], drift: [f64; 2]) -> Result<Option<Hit>, String> {
-        self.standing().shelter(at, drift)
-    }
-
     pub(crate) fn entry_line(&self, id: &str, center_y: f64) -> Result<(DVec3, DVec3), String> {
         let error = || format!("doorway requires a building: {id}");
         let site = self.sites.get(id).ok_or_else(error)?;
@@ -493,7 +413,7 @@ impl World {
         let outward = DVec3::new(n.x, 0., n.y);
         let center = DVec3::new(door.x, y, door.y);
         (
-            center + outward * crate::routes::DOOR_LANDING,
+            center + outward * crate::basis::DOOR_LANDING,
             center - outward * 0.5,
         )
     }
@@ -517,22 +437,4 @@ impl World {
             driven,
         })
     }
-}
-
-#[test]
-fn relief_wins_an_initial_overlap_with_rock1() {
-    let mut s = crate::Session::default();
-    s.execute(serde_json::from_str(include_str!("../../scenes/range.jsonl")).unwrap())
-        .unwrap();
-    let sweep = |world: &World| {
-        let hit = world
-            .sweep([-60.5, 0., 6.], [-60.5, 1., 6.], [3., 40., 3.])
-            .unwrap()
-            .unwrap();
-        (hit.site, hit.part, hit.distance)
-    };
-    assert_eq!(sweep(&s.world), ("$terrain".into(), Part::Relief, 0.));
-    // Keep the assembled site at the same elevation and prove it really ties.
-    s.world.relief = None;
-    assert_eq!(sweep(&s.world), ("rock1".into(), Part::Rock, 0.));
 }

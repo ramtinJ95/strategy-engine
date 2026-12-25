@@ -1,4 +1,4 @@
-// Appended to settlement.wgsl (see render::smoke::shader).
+// Smoke from flues, over common.wgsl (see render::shaders::smoke).
 
 // Mirrors Record in render/smoke.rs.
 struct Flue {
@@ -21,7 +21,7 @@ struct Smoking {
     room: Room,
     flues: array<Flue>,
 }
-@group(0) @binding(12) var<storage, read> smoking: Smoking;
+@group(0) @binding(BIND_SMOKING) var<storage, read> smoking: Smoking;
 
 // How much of the smoke at p to draw: none where the eye looks through it
 // into the open room, all where it misses the room.
@@ -58,11 +58,10 @@ struct Puff {
 
 @vertex fn puff(@builtin(vertex_index) corner: u32,
                 @builtin(instance_index) index: u32) -> Puff {
-    // Seconds a puff lasts. Divides render::MOTION_PERIOD.
+    // Seconds a puff lasts. Divides MOTION_PERIOD.
     const LIFE = 8.;
-    const PUFFS = 20u;
     let flue = smoking.flues[index / PUFFS];
-    const PERIOD = 1024. / LIFE * f32(PUFFS);
+    const PERIOD = MOTION_PERIOD / LIFE * f32(PUFFS);
     // Puffs that have left it so far; the oldest is drawn first.
     let sent = (scene.seconds / LIFE + flue.lead * 7.) * f32(PUFFS);
     let after = f32(PUFFS - 1u - index % PUFFS);

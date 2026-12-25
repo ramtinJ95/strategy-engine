@@ -70,6 +70,45 @@ impl Cost {
     }
 }
 
+#[derive(Default)]
+struct PlanCtx {
+    drops: BTreeMap<String, crate::traffic::build::Drop>,
+    stand: Vec<DVec2>,
+    works: Vec<Rect>,
+    keep_off: Vec<Rect>,
+}
+
+impl PlanCtx {
+    fn zones(&self) -> Zones<'_> {
+        Zones {
+            works: &self.works,
+            keep_off: &self.keep_off,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Zones<'z> {
+    works: &'z [Rect],
+    keep_off: &'z [Rect],
+}
+
+struct SearchMap<'m, 'a> {
+    map: &'m mut Map<'a>,
+    ctx: &'m mut PlanCtx,
+    shut: bool,
+}
+
+impl<'m, 'a> SearchMap<'m, 'a> {
+    fn new(map: &'m mut Map<'a>, ctx: &'m mut PlanCtx) -> Self {
+        Self {
+            map,
+            ctx,
+            shut: false,
+        }
+    }
+}
+
 struct Map<'a> {
     sim: &'a mut Simulation,
     store: &'a Store,
@@ -77,32 +116,10 @@ struct Map<'a> {
     revision: i64,
     cost: Cost,
     owners: Owners,
-    /// Where loads for work that was ordered lie, by its site.
-    drops: BTreeMap<String, crate::traffic::build::Drop>,
-    /// What this layout's yards keep clear of, and those worked out so far.
     clear: Option<Clearance<'a>>,
     yards: BTreeMap<Key, Vec<Placed>>,
-    /// What reaches over the edge of its region, once a sweep asked.
     sides: Option<Vec<[Key; 3]>>,
-    /// The ground under people this wide who climb this much, as far as
-    /// anyone asked.
     survey: Vec<([f64; 2], super::ground::Survey<'a>)>,
-    /// Where people stand whom a crew's way has to pass, and where its own
-    /// come up behind somebody who turns off: they go back over neither.
-    stand: Vec<DVec2>,
-    file: Vec<DVec2>,
-    /// The ground of work that is planned, which is shut as if it stood.
-    works: Vec<Rect>,
-    /// The ground of other open work, where nobody waits and nothing lies.
-    keep_off: Vec<Rect>,
-    /// There was no way at all for the last crew.
-    shut: bool,
-    /// What the edit is made to that crews now go by.
-    edit: String,
-    /// What the next place to stand has to do besides being free.
-    within: Option<live::strike::Within>,
-    /// The places looked at so for the same order.
-    tried: live::strike::Tried,
 }
 
 impl Forecast {
@@ -428,9 +445,19 @@ impl Setup for Map<'_> {
     }
 }
 
+impl Setup for SearchMap<'_, '_> {
+    fn current(&self) -> bool {
+        self.map.current()
+    }
+    fn cost(&mut self) -> &mut Cost {
+        self.map.cost()
+    }
+    fn building(&mut self, id: &str) -> Result<bool, String> {
+        self.map.building(id)
+    }
+}
+
 impl<'a> Map<'a> {
-    /// Reads of one layout, with no path or page charged to it yet. `owners`
-    /// are the regions a delivery already on its way still answers for.
     fn new(
         sim: &'a mut Simulation,
         store: &'a Store,
@@ -445,19 +472,10 @@ impl<'a> Map<'a> {
             revision,
             cost: Cost::default(),
             owners,
-            drops: BTreeMap::new(),
             clear: None,
             yards: BTreeMap::new(),
             sides: None,
             survey: Vec::new(),
-            stand: Vec::new(),
-            file: Vec::new(),
-            works: Vec::new(),
-            keep_off: Vec::new(),
-            shut: false,
-            edit: String::new(),
-            within: None,
-            tried: Default::default(),
         }
     }
 
@@ -571,10 +589,12 @@ impl<'a> Map<'a> {
 
 // The streamed pages answer the same deck rules the resident field does.
 impl Map<'_> {
-    /// What leads from a door to the road, and where the search takes over:
-    /// there, or where goods lie in the open.
-    fn lead(&self, id: &str) -> Result<(Vec<RoutePoint<'static>>, open::Spot), String> {
-        if let Some(drop) = self.drops.get(id) {
+    fn lead_with(
+        &self,
+        id: &str,
+        drops: Option<&BTreeMap<String, crate::traffic::build::Drop>>,
+    ) -> Result<(Vec<RoutePoint<'static>>, open::Spot), String> {
+        if let Some(drop) = drops.and_then(|d| d.get(id)) {
             let open = Some(drop.side);
             return Ok((Vec::new(), open::Spot { road: None, open }));
         }
@@ -587,13 +607,14 @@ impl Map<'_> {
         Ok((path, self.nav.joins(landing)))
     }
 
-    /// The way of a crew with bodies this wide, past everybody who stands,
-    /// if there is one.
-    fn crew_way(
+    fn crew_way_with(
         &mut self,
         start: open::Spot,
         goal: open::Spot,
         width: f64,
+        stand: &[DVec2],
+        file: &[DVec2],
+        works: &[Rect],
     ) -> Result<Option<Vec<open::Turn>>, String> {
         let gaits = &crate::kit::villagers::VILLAGERS.gaits;
         let gait = if width > crate::traffic::WIDTH {
@@ -601,14 +622,55 @@ impl Map<'_> {
         } else {
             &gaits.crew
         };
-        let stand = std::mem::take(&mut self.stand);
-        let found = self.seek(start, goal, gait, &stand);
-        self.stand = stand;
-        match found? {
+        match self.seek_with(start, goal, gait, stand, file, works)? {
             Ok(way) => Ok(Some(way)),
             Err(open::Lost::NoWay) => Ok(None),
             Err(open::Lost::TooFar) => Err(TOO_LONG.into()),
         }
+    }
+
+    fn entry_with(
+        &mut self,
+        id: &str,
+        y: f64,
+        drops: Option<&BTreeMap<String, crate::traffic::build::Drop>>,
+    ) -> Result<(DVec3, DVec3, &'static str), String> {
+        if let Some(drop) = drops.and_then(|d| d.get(id)).copied() {
+            let at = DVec3::new(drop.side.x, y + self.height(drop.side)?, drop.side.y);
+            return Ok((at, at, GROUND));
+        }
+        let entry = self
+            .nav
+            .paths
+            .get(id)
+            .ok_or_else(|| format!("doorway requires a building: {id}"))?;
+        let (door, outside) = entry.line;
+        let floor = match &entry.approach {
+            Some(path) => path.base.elevation,
+            None => self.height(door)?,
+        };
+        let (a, b) = World::door_line(door, outside, y + floor);
+        Ok((a, b, GROUND))
+    }
+
+    fn between_with(
+        &mut self,
+        from: &str,
+        to: &str,
+        width: f64,
+        drops: Option<&BTreeMap<String, crate::traffic::build::Drop>>,
+        stand: &[DVec2],
+        works: &[Rect],
+    ) -> Result<Option<Vec<(RoutePoint<'static>, crate::routes::Ribbon)>>, String> {
+        if from == to {
+            return Err("choose two different buildings".into());
+        }
+        let [(start, out), (end, into)] =
+            [self.lead_with(from, drops)?, self.lead_with(to, drops)?];
+        let Some(way) = self.crew_way_with(out, into, width, stand, &[], works)? else {
+            return Ok(None);
+        };
+        Ok(Some(self.lay(&start, &way, &end)))
     }
 }
 
@@ -640,22 +702,7 @@ impl Ground for Map<'_> {
 
 impl Reads<'static> for &mut Map<'_> {
     fn entry(&mut self, id: &str, y: f64) -> Result<(DVec3, DVec3, &'static str), String> {
-        if let Some(drop) = self.drops.get(id).copied() {
-            let at = DVec3::new(drop.side.x, y + self.height(drop.side)?, drop.side.y);
-            return Ok((at, at, GROUND));
-        }
-        let entry = self
-            .nav
-            .paths
-            .get(id)
-            .ok_or_else(|| format!("doorway requires a building: {id}"))?;
-        let (door, outside) = entry.line;
-        let floor = match &entry.approach {
-            Some(path) => path.base.elevation,
-            None => self.height(door)?,
-        };
-        let (a, b) = World::door_line(door, outside, y + floor);
-        Ok((a, b, GROUND))
+        self.entry_with(id, y, None)
     }
     fn approach(&self, id: &str, door_only: bool) -> Option<&[DVec3]> {
         let path = self.nav.paths.get(id)?.approach.as_ref()?;
@@ -679,16 +726,8 @@ impl Reads<'static> for &mut Map<'_> {
         to: &str,
         width: f64,
     ) -> Result<Vec<(RoutePoint<'static>, crate::routes::Ribbon)>, String> {
-        if from == to {
-            return Err("choose two different buildings".into());
-        }
-        let [(start, out), (end, into)] = [self.lead(from)?, self.lead(to)?];
-        self.shut = false;
-        let Some(way) = self.crew_way(out, into, width)? else {
-            self.shut = true;
-            return Err(format!("no open way from {from} to {to}"));
-        };
-        Ok(self.lay(&start, &way, &end))
+        self.between_with(from, to, width, None, &[], &[])?
+            .ok_or_else(|| format!("no open way from {from} to {to}"))
     }
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<Support<'static>, String> {
         if let Some(id) = level
@@ -747,6 +786,70 @@ impl Reads<'static> for &mut Map<'_> {
             self.cost.owner = Some(owner);
             (time, hit)
         }))
+    }
+}
+
+impl Reads<'static> for &mut SearchMap<'_, '_> {
+    fn entry(&mut self, id: &str, y: f64) -> Result<(DVec3, DVec3, &'static str), String> {
+        self.map.entry_with(id, y, Some(&self.ctx.drops))
+    }
+    fn approach(&self, id: &str, door_only: bool) -> Option<&[DVec3]> {
+        let path = self.map.nav.paths.get(id)?.approach.as_ref()?;
+        Some(if door_only {
+            &path.walk[..=path.landing]
+        } else {
+            &path.walk
+        })
+    }
+    fn path(&self, id: &str) -> Result<Vec<RoutePoint<'static>>, String> {
+        Ok(self
+            .map
+            .nav
+            .path(id)?
+            .iter()
+            .map(|&at| RoutePoint { at, level: GROUND })
+            .collect())
+    }
+    fn between(
+        &mut self,
+        from: &str,
+        to: &str,
+        width: f64,
+    ) -> Result<Vec<(RoutePoint<'static>, crate::routes::Ribbon)>, String> {
+        self.shut = false;
+        let Some(path) = self.map.between_with(
+            from,
+            to,
+            width,
+            Some(&self.ctx.drops),
+            &self.ctx.stand,
+            &self.ctx.works,
+        )?
+        else {
+            self.shut = true;
+            return Err(format!("no open way from {from} to {to}"));
+        };
+        Ok(path)
+    }
+    fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<Support<'static>, String> {
+        (&mut *self.map).support(p, level)
+    }
+    fn road_height(&mut self, p: RoutePoint<'static>) -> Result<f64, String> {
+        (&mut *self.map).road_height(p)
+    }
+    fn profile(
+        &mut self,
+        points: Vec<DVec3>,
+        lift: f64,
+        size: DVec2,
+    ) -> Result<Vec<DVec3>, String> {
+        (&mut *self.map).profile(points, lift, size)
+    }
+    fn wet(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String> {
+        (&mut *self.map).wet(a, b, size)
+    }
+    fn sweep(&mut self, cast: Cast) -> Result<Option<(f64, Hit)>, String> {
+        (&mut *self.map).sweep(cast)
     }
 }
 

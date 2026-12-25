@@ -370,7 +370,7 @@ pub(super) fn scene_world(
                     .execute(line.clone())
                     .map_err(|e| format!("road {id}: {e}"))?;
             }
-            _ => return Err(super::LAYERS.into()),
+            _ => return Err(super::bake::LAYERS.into()),
         }
     }
     if let Some(id) = races
@@ -605,7 +605,6 @@ pub(super) enum Plot {
 }
 
 impl Plot {
-    /// The plan this plot stands for, when it stands at all.
     pub(super) fn site(&self) -> Option<&Site> {
         match self {
             Self::Building { site, .. } => Some(site),
@@ -614,14 +613,12 @@ impl Plot {
         }
     }
 
-    /// How far it reaches from its middle.
     pub(super) fn reach(&self) -> f64 {
         self.cover().map_or(0., |(at, cover)| {
             (cover.max - at).max(at - cover.min).max_element()
         })
     }
 
-    /// A plan as it stands, over the package's row for it if there is one.
     pub(super) fn standing(
         id: &str,
         site: Site,
@@ -635,7 +632,6 @@ impl Plot {
         }
     }
 
-    /// The same plot over this package, and as the kits build it now.
     pub(super) fn fitted(self, id: &str, baked: Option<Key>) -> Self {
         match self {
             Self::Building {
@@ -655,7 +651,6 @@ impl Plot {
         }
     }
 
-    /// Whether this is about what stands in a region, or no longer does.
     fn concerns(&self, side: i32, key: Key) -> bool {
         self.baked() == Some(key)
             || self
@@ -663,7 +658,6 @@ impl Plot {
                 .is_none_or(|site| owner(side, site.center) == key)
     }
 
-    /// Ground the plot reaches beyond its centre owner.
     fn cover(&self) -> Option<(DVec2, crate::spatial::Bounds)> {
         match self {
             Self::Building { site, cover, .. } => Some((site.center, *cover)),
@@ -674,7 +668,7 @@ impl Plot {
 
     pub(super) fn barrier(id: &str, site: Site, baked: Option<Key>) -> Self {
         let model = crate::geometry::Model::build(id, &site, 0., 0.);
-        let cover = crate::routes::projection(model.bounds).expanded(crate::network::EPS);
+        let cover = crate::spatial::projection(model.bounds).expanded(crate::network::EPS);
         Self::Barrier {
             site: std::sync::Arc::new(site),
             baked,
@@ -697,7 +691,7 @@ impl Plot {
         if let Some(base) = &foundation {
             base.extend(&mut model, &site);
         }
-        let cover = crate::routes::projection(model.bounds).expanded(crate::network::EPS);
+        let cover = crate::spatial::projection(model.bounds).expanded(crate::network::EPS);
         Self::Building {
             site: Box::new(site),
             foundation,
@@ -754,6 +748,12 @@ impl Saved for Plot {
     }
 }
 
+pub(super) enum PartState {
+    Present,
+    SiteGone,
+    UnknownPart(String),
+}
+
 pub(super) struct Store {
     db: Connection,
     pub(super) plots: BTreeMap<String, Plot>,
@@ -794,7 +794,6 @@ impl Store {
         (plots.clone(), undo.clone(), *edits)
     }
 
-    /// Every building and wall piece that the bake put up, as baked.
     pub(super) fn baked_town(&self) -> Result<BTreeMap<String, Site>> {
         let mut query = (self.db)
             .prepare("SELECT id, plan FROM sites WHERE json_extract(plan, '$.prop') IS NULL")?;
@@ -808,8 +807,6 @@ impl Store {
         Ok(town)
     }
 
-    /// Which of these sites, given as they were, no longer stand or are built
-    /// anew. Every edit and every undo asks this.
     pub(super) fn rebuilt(
         &self,
         before: &[(String, Option<Plot>)],
@@ -829,7 +826,6 @@ impl Store {
         Ok(rebuilt)
     }
 
-    /// What the package's own row says.
     pub(super) fn as_baked(&self, id: &str) -> Result<Option<Site>> {
         let mut query = self
             .db
@@ -982,7 +978,7 @@ impl Store {
             header.plot,
             crate::environment::Light::NOON.direction,
         );
-        if noon[0].max(noon[1]).max_element() > super::PREFETCH_LIMIT {
+        if noon[0].max(noon[1]).max_element() > super::window::PREFETCH_LIMIT {
             return Err("region height range exceeds survey prefetch at maximum span".into());
         }
         Ok((
@@ -1203,7 +1199,6 @@ impl Store {
         Ok(count as usize)
     }
 
-    /// Every plot of this session that decides what stands in a region.
     pub(super) fn plots_of(&self, key: Key) -> Vec<(String, Plot)> {
         (self.plots.iter())
             .filter(|(_, plot)| plot.concerns(self.side, key))
@@ -1211,8 +1206,6 @@ impl Store {
             .collect()
     }
 
-    /// The owner of each thing that reaches over the edge of its region, with
-    /// the first and last region it reaches.
     pub fn side_owners(&self) -> Result<Vec<[Key; 3]>> {
         let mut sides = Vec::new();
         let mut sql = self.db.prepare_cached(
@@ -1315,7 +1308,6 @@ impl Store {
                 .exists([id])?)
     }
 
-    /// The region whose row holds a baked site, overlay or not.
     pub(super) fn baked_owner(&self, id: &str) -> Result<Option<Key>> {
         Ok(self
             .db
@@ -1324,7 +1316,6 @@ impl Store {
             .optional()?)
     }
 
-    /// Whether a baked row is a wall piece or opening.
     pub(super) fn baked_defence(&self, id: &str) -> Result<bool> {
         Ok(self
             .db
@@ -1336,7 +1327,6 @@ impl Store {
             .unwrap_or(false))
     }
 
-    /// Where a site stands now: its overlay plot, else its baked row.
     pub(super) fn site_owner(&self, id: &str) -> Result<Option<Key>> {
         match self.plots.get(id) {
             Some(Plot::Vacant) => Ok(None),
@@ -1345,20 +1335,21 @@ impl Store {
         }
     }
 
-    /// Whether anything stands under that name, in whose yard it is for a
-    /// prop. What stands must have such a part, by its kit.
-    pub(super) fn has_part(
+    pub(super) fn part_state(
         &self,
         (id, part): &super::harm::Part,
-    ) -> std::result::Result<bool, String> {
+    ) -> std::result::Result<PartState, String> {
         let parts = std::slice::from_ref(part);
         if crate::dressing::is_prop(id) {
             if let Some(host) = crate::dressing::host(id)
                 && (self.site_owner(host).map_err(|e| e.to_string())?).is_none()
             {
-                return Ok(false);
+                return Ok(PartState::SiteGone);
             }
-            return crate::dressing::validate(id, parts).map(|()| true);
+            return Ok(match crate::dressing::validate(id, parts) {
+                Ok(()) => PartState::Present,
+                Err(why) => PartState::UnknownPart(why),
+            });
         }
         let find = || -> Result<_> {
             let Some(key) = self.site_owner(id)? else {
@@ -1367,10 +1358,11 @@ impl Store {
             Ok(self.load(key)?.sites.get(id).cloned())
         };
         let Some(site) = find().map_err(|e| e.to_string())? else {
-            return Ok(false);
+            return Ok(PartState::SiteGone);
         };
-        (site.plan.unknown_part(parts)).map_or(Ok(true), |part| {
-            Err(format!("{id} has no part {part} here"))
+        Ok(match site.plan.unknown_part(parts) {
+            None => PartState::Present,
+            Some(part) => PartState::UnknownPart(format!("{id} has no part {part} here")),
         })
     }
 

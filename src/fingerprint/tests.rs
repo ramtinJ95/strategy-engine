@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Session, Traffic};
+use crate::Side;
 
 macro_rules! encode {
     ($($part:expr),+) => {{
@@ -54,64 +54,4 @@ fn fingerprint_v2_encoding_vector() {
         s.finish(),
         "6cc263edd7ae7116cd98fce87b792538c70b8159ca2578c7155228ea4f9f3fde"
     );
-}
-
-pub(crate) struct Probe<'a> {
-    pub traffic: Traffic,
-    world: &'a World,
-}
-
-pub(crate) struct Case<T> {
-    pub field: &'static str,
-    pub sections: &'static [&'static str],
-    pub change: fn(&mut T),
-}
-
-macro_rules! fields {
-    ($ty:ident($v:ident) {
-        $($field:ident [$($section:literal),*] => $change:expr,)+
-        $(; skip $($skip:ident),+)?
-    }) => {{
-        use $crate::fingerprint::tests::Case;
-        let _: fn(&$ty) = |$ty { $($field: _,)+ $($($skip: _,)+)? }| {};
-        &[$(Case {
-            field: concat!(stringify!($ty), ".", stringify!($field)),
-            sections: &[$($section),*],
-            change: |row: &mut $ty| {
-                let $v = &mut row.$field;
-                $change;
-            },
-        },)+]
-    }};
-}
-pub(crate) use fields;
-
-impl<'a> Probe<'a> {
-    pub fn new(s: &'a Session) -> Self {
-        Self {
-            traffic: s.traffic().unwrap().clone(),
-            world: &s.world,
-        }
-    }
-
-    pub fn check<T>(&self, get: impl Fn(&mut Traffic) -> &mut T, cases: &[Case<T>]) {
-        let before = self.traffic.fingerprint(self.world);
-        for case in cases {
-            let mut clone = self.traffic.clone();
-            (case.change)(get(&mut clone));
-            let after = clone.fingerprint(self.world);
-            let changed: Vec<_> = before
-                .sections
-                .keys()
-                .copied()
-                .filter(|key| before.sections[key] != after.sections[key])
-                .collect();
-            assert_eq!(changed, case.sections, "{}", case.field);
-            if case.sections.is_empty() {
-                assert_eq!(before.combined, after.combined, "{}", case.field);
-            } else {
-                assert_ne!(before.combined, after.combined, "{}", case.field);
-            }
-        }
-    }
 }

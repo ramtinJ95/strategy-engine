@@ -1,4 +1,3 @@
-//! Project the worker's fitted plot, not a second placement solver.
 use super::{Camera, GOLD, INK, Rect, egui};
 use crate::regions::SitePreview;
 use egui::{Color32, Painter, Pos2, Shape, Stroke};
@@ -76,7 +75,6 @@ pub(super) fn shell(
     p.add(mesh);
 }
 
-/// The convex outline of some shapes of a model on screen.
 fn silhouette(
     rect: Rect,
     camera: Camera,
@@ -127,7 +125,6 @@ fn silhouette(
     hull
 }
 
-/// Tint the named parts of a standing model: what a break would bring down.
 pub(super) fn falling(
     p: &Painter,
     rect: Rect,
@@ -155,8 +152,6 @@ pub(super) fn falling(
     }
 }
 
-/// What will stand, over the land and unlit so that it reads at night: its
-/// outline, filled from the ground up to `done`.
 pub(super) fn draft(
     p: &Painter,
     rect: Rect,
@@ -183,7 +178,6 @@ pub(super) fn draft(
     }
 }
 
-/// Whether a point of the screen is inside the outline of what will stand.
 pub(super) fn in_draft(
     rect: Rect,
     camera: Camera,
@@ -200,7 +194,6 @@ pub(super) fn in_draft(
     })
 }
 
-/// The outline on screen of each named part of a model, or of all of it.
 fn hulls(
     rect: Rect,
     camera: Camera,
@@ -220,8 +213,6 @@ fn hulls(
         .collect()
 }
 
-/// Outline the outer silhouette of the same visible parts as the picker.
-/// A roof or waterwheel can project well outside the foundation.
 pub(super) fn outline(
     p: &Painter,
     rect: Rect,
@@ -251,8 +242,6 @@ pub(super) fn corners(lo: DVec2, hi: DVec2) -> [DVec2; 4] {
     [lo, DVec2::new(hi.x, lo.y), hi, DVec2::new(lo.x, hi.y)]
 }
 
-/// Prefer the side of the cursor clear of the door and approach. Keep
-/// the whole caption in the scene even at the edges of the viewport.
 pub(super) fn caption(
     p: &Painter,
     rect: Rect,
@@ -275,7 +264,6 @@ pub(super) fn caption(
         egui::pos2(center.x, anchor.top() - size.y),
     ]
     .map(|at| at.min(bounds.max - size).max(bounds.min));
-    // The card is in front of the scene; a caption behind it is unreadable.
     let clear = |at| !card.expand(12.).intersects(Rect::from_min_size(at, size));
     let at = choices
         .into_iter()
@@ -286,7 +274,6 @@ pub(super) fn caption(
     p.galley(at, label, color);
 }
 
-/// Diagonals clipped to a projected plot, not to its box on screen.
 pub(super) fn hatch(p: &Painter, [a, b, c, d]: [Pos2; 4], color: Color32) {
     let count = ((a.distance(b) + b.distance(c)) / 14.).ceil() as usize;
     for i in 1..count {
@@ -322,14 +309,8 @@ pub(super) fn ghost(
     } else {
         CLEAR
     };
-    let project = |at: DVec2, y: f32| {
-        let v = camera.project(glam::vec3(at.x as f32, y, at.y as f32));
-        rect.min
-            + egui::vec2(
-                v.x * rect.width() / camera.size[0] as f32,
-                v.y * rect.height() / camera.size[1] as f32,
-            )
-    };
+    let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
+    let project = |at: DVec2, y: f32| projector.ground(at, y);
     let y = preview
         .foundation
         .as_ref()
@@ -342,7 +323,6 @@ pub(super) fn ghost(
             Stroke::new(1.6, color),
         ));
     };
-    // Outer clearance ring, then the actual canopy or wheel reservation.
     let base = reserved.map(ground);
     let mut bounds = Rect::from_points(&base);
     polygon(base.to_vec(), tint, 30);

@@ -10,11 +10,11 @@ use crate::{
     Trial,
     fingerprint::{Canonical, Section},
     people::Moved,
-    scenario,
     script::{Giver, Unfit},
+    slot_store,
     state::{Fields, state},
-    traffic::custody::Ordered,
 };
+pub(crate) type Ordered<'a> = crate::traffic::custody::Ordered<'a, Action>;
 use glam::DVec2;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -232,7 +232,7 @@ impl Cache {
         }
         let manifest = serde_json::to_string(&plan).map_err(|e| e.to_string())?;
         Ok(SlotReport {
-            written: scenario::store(&dir, slot, &manifest, &payload)?,
+            written: slot_store::store(&dir, slot, &manifest, &payload)?,
             slot: slot.into(),
             plan: plan.plan,
             seed: plan.seed,
@@ -252,7 +252,7 @@ impl Cache {
         render: bool,
     ) -> Result<impl FnOnce() -> Result<(S, SlotReport), String> + Send + 'static, String> {
         let dir = self.slots()?.to_owned();
-        let (written, manifest, payload) = scenario::fetch(&dir, slot)?;
+        let (written, manifest, payload) = slot_store::fetch(&dir, slot)?;
         let here = self.plan()?;
         let saved: Header = serde_json::from_str(&manifest)
             .ok()

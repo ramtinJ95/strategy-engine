@@ -63,7 +63,7 @@ fn read(json: &str) -> Result<Rules, String> {
     if !(1..=3600).contains(&rules.every) || every == 0 || !every.is_multiple_of(rules.every) {
         return Err("every is 1 to 3600 ticks, and ground.every a multiple of it".into());
     }
-    if square == 0 || !(crate::regions::SIDE as u16).is_multiple_of(square) {
+    if square == 0 || !(crate::basis::REGION_SIDE as u16).is_multiple_of(square) {
         return Err("ground.square divides a region evenly".into());
     }
     if !(rules.reach > 0. && rules.reach <= crate::sight::tune::REACH) || rules.fades == 0 {
@@ -87,34 +87,28 @@ pub struct Moment {
 }
 
 impl Moment {
-    /// Civil minutes that the valley has lived.
     pub(crate) fn minutes(&self) -> f64 {
         self.lived as f64 / f64::from(60 * crate::TICK_HZ)
     }
 
-    /// Whole civil minutes from `then` until this moment.
     pub fn since(&self, then: u64) -> u64 {
         self.lived.saturating_sub(then) / (60 * u64::from(crate::TICK_HZ))
     }
 }
 
-/// Someone who was seen, as the one who saw them tells it.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Sighted {
     pub at: [f64; 2],
     pub seen: Moment,
-    /// None once whoever told it was taken out of the valley.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<PersonId>,
-    /// When the valley was told. None while `by` still carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reported: Option<Moment>,
 }
 
 #[cfg(feature = "luau-dispatch")]
 impl Sighted {
-    /// One to try a script on.
     pub fn imagined() -> Self {
         Self {
             at: [0.; 2],
@@ -125,18 +119,15 @@ impl Sighted {
     }
 }
 
-/// Squares of ground, and when each was last seen to be clear or not.
+/// Grid of ground squares, row by row from north-west: `Moment::lived` when last seen, or 0.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Ground {
-    /// Metres along a square, as they were when this valley first looked.
     square: u16,
-    /// Row by row from the north-west: `Moment::lived`, or 0 for never.
     seen: Vec<u64>,
 }
 
 impl Ground {
-    /// Of a land `side` metres across.
     pub fn new(side: i32, square: u16) -> Self {
         let across = side as usize / usize::from(square);
         Self {
@@ -159,7 +150,6 @@ impl Ground {
         self.across() as f64 * f64::from(self.square) * -0.5
     }
 
-    /// The middle of every square, with its index and when it was seen.
     pub fn squares(&self) -> impl Iterator<Item = (usize, DVec2, Option<u64>)> + '_ {
         let (across, corner) = (self.across(), self.corner());
         self.seen.iter().enumerate().map(move |(i, &seen)| {
@@ -169,7 +159,6 @@ impl Ground {
         })
     }
 
-    /// When the square of ground at `p` was last seen.
     pub fn at(&self, p: DVec2) -> Option<u64> {
         if self.seen.is_empty() {
             return None;
@@ -178,7 +167,6 @@ impl Ground {
         (seen > 0).then_some(seen)
     }
 
-    /// The square of ground that `p` is in.
     fn square_of(&self, p: DVec2) -> usize {
         let cell = ((p - self.corner()) / f64::from(self.square)).floor();
         let last = (self.across() - 1) as f64;
@@ -192,7 +180,6 @@ impl Ground {
         }
     }
 
-    /// The newer of both, square by square.
     fn learn(&mut self, told: Self) {
         if self.seen.len() != told.seen.len() {
             *self = told;
@@ -204,29 +191,21 @@ impl Ground {
     }
 }
 
-/// What one person saw at one look.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Glimpse {
     pub by: PersonId,
     pub people: Vec<(PersonId, [f64; 2])>,
-    /// Places where someone was seen before, seen now with nobody there.
     pub empty: Vec<[f64; 2]>,
-    /// Squares of the ground, on a look that took it in.
     pub ground: Vec<u32>,
-    /// Whom they see of those they are to strike at sight. They tell nobody.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sought: Vec<(PersonId, [f64; 2])>,
 }
 
-/// What somebody has to tell, or what the valley has been told: the last
-/// place of each person, and the ground.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Account {
     pub people: BTreeMap<PersonId, Sighted>,
-    /// Places someone was seen at, and the `Moment::lived` at which nobody
-    /// was there any more.
     pub empty: Vec<([f64; 2], u64)>,
     pub ground: Ground,
 }
@@ -235,17 +214,16 @@ pub(crate) struct Account {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Book {
     pub known: Account,
-    /// What each person has seen and not told yet.
     pub carried: BTreeMap<PersonId, Account>,
 }
 
+crate::state::state!(plain Moment, Glimpse, Account, Book);
+
 impl Book {
-    /// Whether this could be of a land this many metres across.
     pub fn fits(&self, side: i32) -> bool {
         (self.carried.values().chain([&self.known])).all(|a| a.ground.fits(side))
     }
 
-    /// The ground as this valley divides it, and nothing of it seen.
     pub fn blank(&self, side: i32) -> Ground {
         let any = (self.carried.values().chain([&self.known]))
             .map(|a| a.ground.square)
@@ -253,7 +231,6 @@ impl Book {
         Ground::new(side, any.unwrap_or(rules().ground.square))
     }
 
-    /// Every place someone was seen at, as far as anybody knows.
     pub fn places(&self) -> Vec<[f64; 2]> {
         let accounts = self.carried.values().chain([&self.known]);
         let mut places: Vec<_> = accounts
@@ -264,7 +241,6 @@ impl Book {
         places
     }
 
-    /// Whoever looked remembers it.
     pub fn note(&mut self, glimpse: Glimpse, seen: Moment, side: i32) {
         if glimpse.people.is_empty() && glimpse.empty.is_empty() && glimpse.ground.is_empty() {
             return;
@@ -319,7 +295,6 @@ impl Book {
         news
     }
 
-    /// What `person` has yet to tell. None if there is nothing.
     #[cfg_attr(not(feature = "viewer"), allow(dead_code))]
     pub fn untold<'a>(
         &self,
@@ -327,7 +302,6 @@ impl Book {
         now: Moment,
         called: impl Fn(&PersonId) -> Result<(&'a str, Kind), String>,
     ) -> Result<Option<Untold>, String> {
-        /// How many of them the card names.
         const NAMED: usize = 3;
         let Some(own) = self.carried.get(person) else {
             return Ok(None);
@@ -339,7 +313,6 @@ impl Book {
         Ok(any.then_some(Untold { people, more }))
     }
 
-    /// Everyone named in it.
     pub fn people(&self) -> impl Iterator<Item = &PersonId> {
         let accounts = self.carried.values().chain([&self.known]);
         let named = accounts.flat_map(|a| {
@@ -415,24 +388,17 @@ pub enum Known {
     Taken { age_minutes: u64 },
 }
 
-/// What the valley was told of the ground around a point.
 #[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
 pub(crate) struct Around {
-    /// Squares of ground there, and how many of them somebody told of.
     pub squares: usize,
     pub told: usize,
-    /// Civil minutes since any of those was last seen, and since each was.
     pub newest: Option<u64>,
     pub oldest: Option<u64>,
-    /// Whoever was last seen there, newest first.
     pub people: Vec<Sighting>,
 }
 
-/// What somebody has seen and not told yet, as their card says it: neither
-/// where, nor who the rest are.
 pub(crate) struct Untold {
     pub people: Vec<Sighting>,
-    /// How many people they saw besides.
     pub more: usize,
 }
 
@@ -536,7 +502,6 @@ impl Account {
         })
     }
 
-    /// Squares told of, of how many.
     pub fn told_of(&self) -> [usize; 2] {
         let told = self.ground.seen.iter().filter(|&&lived| lived > 0);
         [told.count(), self.ground.seen.len()]

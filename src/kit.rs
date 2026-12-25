@@ -1,8 +1,6 @@
-//! The embedded kit describes choices, not a save format. A placed building
-//! needs only its Site and the shared part definitions, never a random stream.
 use crate::{
     Landmark, Role, Side, Site,
-    generate::{Few, Stream},
+    basis::{Few, Stream},
 };
 use glam::DVec2;
 use schemars::JsonSchema;
@@ -11,8 +9,77 @@ use std::sync::LazyLock;
 
 pub(crate) mod dressing;
 pub(crate) mod parts;
+pub(crate) mod rubble;
 pub(crate) mod vehicles;
 pub(crate) mod villagers;
+
+// A plan without wings keeps its earlier digest.
+impl crate::fingerprint::Canonical for Construction {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        let Self {
+            archetype,
+            roof,
+            eave_lip,
+            crown_clearance,
+            front_bay,
+            side_bay,
+            plaster,
+            tile,
+            wings,
+        } = self;
+        archetype.feed(out);
+        roof.feed(out);
+        eave_lip.feed(out);
+        crown_clearance.feed(out);
+        front_bay.feed(out);
+        side_bay.feed(out);
+        plaster.feed(out);
+        tile.feed(out);
+        for wing in wings.iter() {
+            wing.feed(out);
+        }
+    }
+}
+
+impl crate::fingerprint::Canonical for Wing {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        // A joined wing keeps its earlier digest.
+        let (side, offset, width, depth) = self.parts();
+        [7u8, self.plan() as u8, side as u8].feed(out);
+        [offset, width, depth].feed(out);
+    }
+}
+
+crate::fingerprint::record!(Rotor: mount, radius_cm, paddles, dip_cm, rim_ratio, axle_cm, race);
+crate::fingerprint::record!(Race: width_cm, depth_cm, bank, max_cut_cm, reach_m, roughness);
+
+impl crate::fingerprint::Canonical for (&'static Rotor, glam::Vec3) {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        self.0.feed(out);
+        self.1.as_dvec3().feed(out);
+    }
+}
+
+crate::fingerprint::tags!(Mount { End = 0 });
+
+impl crate::fingerprint::Canonical for Archetype {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        let kit = kit().expect("building kit validated at placement");
+        match kit.building(*self).digest {
+            Some(number) => number.feed(out),
+            None => {
+                u8::MAX.feed(out);
+                self.id().feed(out);
+            }
+        }
+    }
+}
+
+crate::fingerprint::tags!(Roof { Gable = 0, Hip = 1, Open = 2 });
+crate::fingerprint::tags!(CrownClearance { Setback = 0, Model = 1 });
+crate::fingerprint::tags!(Bay { Window = 0, Slit = 1, Solid = 2, Loading = 3 });
+crate::fingerprint::tags!(Finish { Lime = 0, Ochre = 1, Sage = 2, Chalk = 3, Tile = 4, Clay = 5, Slate = 6,
+    Timber = 7, Stone = 8, Oak = 9, Brass = 10, Plank = 11, Glass = 12, Ember = 13 });
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,10 +118,10 @@ pub enum Finish {
     Ember,
 }
 
-const JSON: &str = include_str!("../assets/buildings.json");
+static SOURCE: LazyLock<Result<serde_json::Value, String>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../assets/buildings.json")).map_err(|e| e.to_string())
+});
 
-/// The ids of the shapes, in the order of the kit. Read on their own: the kit
-/// names goods and roles, and the book of those names shapes.
 static IDS: LazyLock<Vec<String>> = LazyLock::new(|| {
     #[derive(Deserialize)]
     struct Kit {
@@ -64,8 +131,9 @@ static IDS: LazyLock<Vec<String>> = LazyLock::new(|| {
     struct Shape {
         id: String,
     }
-    let kit: Kit =
-        serde_json::from_str(JSON).unwrap_or_else(|e| panic!("assets/buildings.json: {e}"));
+    let kit = (SOURCE.as_ref().map_err(Clone::clone))
+        .and_then(|source| Kit::deserialize(source).map_err(|e| e.to_string()))
+        .unwrap_or_else(|e| panic!("assets/buildings.json: {e}"));
     kit.shapes.into_iter().map(|shape| shape.id).collect()
 });
 
@@ -77,18 +145,19 @@ static IDS: LazyLock<Vec<String>> = LazyLock::new(|| {
 #[serde(into = "String", try_from = "String")]
 pub struct Archetype(u8);
 
+crate::basis::catalog!(
+    Archetype: String,
+    Ok(&IDS[..]),
+    id = |shape| shape.as_str(),
+    |id| format!("there is no shape {id}")
+);
+
 impl Archetype {
     pub(crate) fn all() -> impl ExactSizeIterator<Item = Self> + Clone {
         (0..IDS.len() as u8).map(Self)
     }
-
-    /// Its name in the kit and in plans.
-    pub(crate) fn id(self) -> &'static str {
-        &IDS[usize::from(self.0)]
-    }
 }
 
-/// A shape by the id it has in the kit.
 #[cfg(test)]
 pub(crate) fn shape(id: &str) -> Archetype {
     Archetype::try_from(id.to_owned()).unwrap()
@@ -97,22 +166,6 @@ pub(crate) fn shape(id: &str) -> Archetype {
 impl std::fmt::Debug for Archetype {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str(self.id())
-    }
-}
-
-impl From<Archetype> for String {
-    fn from(shape: Archetype) -> Self {
-        shape.id().into()
-    }
-}
-
-impl TryFrom<String> for Archetype {
-    type Error = String;
-
-    fn try_from(id: String) -> Result<Self, String> {
-        Self::all()
-            .find(|shape| shape.id() == id)
-            .ok_or_else(|| format!("there is no shape {id}"))
     }
 }
 
@@ -185,7 +238,6 @@ pub enum Flank {
 }
 
 impl Flank {
-    /// The outward normal of this wall on the ground plane, as (x, z).
     pub(crate) fn normal(self, door: Side) -> DVec2 {
         let front = door.normal();
         let right = DVec2::new(-front.y, front.x);
@@ -200,116 +252,67 @@ impl Flank {
 /// A wing against one of the body's walls. The parcel keeps its size: the
 /// body gives up a strip on that side as deep as the wing. `offset` moves
 /// the wing along the wall from its centre, in metres, positive to the
-/// right when facing the wall from outside.
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
-#[serde(tag = "plan", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Wing {
+/// right when facing the wall from outside. The default fills the unused
+/// slots of a wing list and is never built.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wing {
+    pub(crate) plan: Plan,
+    pub(crate) side: Flank,
+    pub(crate) offset: f32,
+    pub(crate) width: f32,
+    pub(crate) depth: f32,
+}
+
+/// The plan of a wing: a gabled range or a round end.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Plan {
     /// A lower gabled range at right angles to the wall it joins. Its
     /// ridge stays under the body's roof, so its walls follow from the
     /// body's pitch.
-    Joined {
-        side: Flank,
-        offset: f32,
-        width: f32,
-        depth: f32,
-    },
+    #[default]
+    Joined,
     /// A round end: two straight walls run out from the body's wall and
     /// close in a half circle as wide as the wing, under a cone that
     /// carries the ridge on. Its walls and pitch follow the body's as a
     /// joined wing's do.
-    Round {
-        side: Flank,
-        offset: f32,
-        width: f32,
-        depth: f32,
-    },
-}
-
-/// The plan of a wing: a gabled range or a round end.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Plan {
-    #[default]
-    Joined,
     Round,
 }
 
-/// Fills the unused slots of a wing list; never built.
-impl Default for Wing {
-    fn default() -> Self {
-        Wing::Joined {
-            side: Flank::Back,
-            offset: 0.,
-            width: 0.,
-            depth: 0.,
-        }
-    }
-}
-
 impl Wing {
-    /// A wing of `plan` on `side`.
     pub(crate) fn new(plan: Plan, side: Flank, offset: f32, width: f32, depth: f32) -> Self {
-        match plan {
-            Plan::Joined => Wing::Joined {
-                side,
-                offset,
-                width,
-                depth,
-            },
-            Plan::Round => Wing::Round {
-                side,
-                offset,
-                width,
-                depth,
-            },
+        Self {
+            plan,
+            side,
+            offset,
+            width,
+            depth,
         }
     }
 
     pub(crate) fn plan(self) -> Plan {
-        match self {
-            Wing::Joined { .. } => Plan::Joined,
-            Wing::Round { .. } => Plan::Round,
-        }
+        self.plan
     }
 
-    /// Its side, offset, width and depth, whatever its plan.
     pub(crate) fn parts(self) -> (Flank, f32, f32, f32) {
-        match self {
-            Wing::Joined {
-                side,
-                offset,
-                width,
-                depth,
-            }
-            | Wing::Round {
-                side,
-                offset,
-                width,
-                depth,
-            } => (side, offset, width, depth),
-        }
+        (self.side, self.offset, self.width, self.depth)
     }
 
-    /// How far the wing reaches out from the body, in metres.
     pub(crate) fn depth(self) -> f32 {
-        self.parts().3
+        self.depth
     }
 
     pub(crate) fn side(self) -> Flank {
-        self.parts().0
+        self.side
     }
 
-    /// The form whose eave lip the wing's roof takes, whatever the body's
-    /// roll. A round end's cone carries a gable's lip.
     pub(crate) fn roof(self) -> Roof {
         Roof::Gable
     }
 
-    /// Wall height and roof rise for a wing joined to `body`. A wing
-    /// takes the body's pitch across its own width and sets its ridge
-    /// 0.3 m under the body's eaves. Validation measures the built roofs.
     pub(crate) fn walls(self, body: &Site) -> (f32, f32) {
-        let (_, _, width, _) = self.parts();
+        let width = self.width;
         let wall = body.wall_height.unwrap_or(3.);
         let depth = match body.door {
             Some(Side::East | Side::West) => body.size.x,
@@ -319,10 +322,8 @@ impl Wing {
         (wall - rise - 0.3, rise)
     }
 
-    /// Width along its wall and offset from the wall's centre.
     pub(crate) fn span(self) -> (f32, f32) {
-        let (_, offset, width, _) = self.parts();
-        (width, offset)
+        (self.width, self.offset)
     }
 }
 
@@ -376,10 +377,8 @@ pub(crate) struct Rotor {
 }
 
 impl Rotor {
-    /// How far the axle runs on beyond the hub.
     pub(crate) const TIP: f64 = 0.3;
 
-    /// Reach out from the wall to the axle tip, rounded out.
     pub(crate) fn reach(&self) -> f64 {
         f64::from(self.axle_cm) / 100. + Self::TIP + 0.01
     }
@@ -450,8 +449,6 @@ pub(crate) enum Fixture {
 }
 
 impl Fixture {
-    /// The lowest wall and the least rise it is built on, and whether only a
-    /// gabled roof bears it.
     fn needs(&self) -> (f32, f32, bool) {
         match self {
             Self::Wheel { .. } => (4., 0., false),
@@ -461,13 +458,39 @@ impl Fixture {
         }
     }
 
-    /// Whether the hearth's smoke leaves by it.
     pub(crate) fn vents(&self) -> bool {
         matches!(self, Self::Flue | Self::Stack { .. })
     }
 }
 
-/// The lowest wall that takes a loading bay under its lintel.
+pub(crate) type Sides = [&'static str; 4];
+pub(crate) const WALLS: Sides = ["wall_front", "wall_back", "wall_left", "wall_right"];
+pub(crate) const ROOFS: Sides = ["roof_front", "roof_back", "roof_left", "roof_right"];
+pub(crate) const WHEELS: Sides = ["wheel_front", "wheel_back", "wheel_left", "wheel_right"];
+pub(crate) const WINGS: Sides = ["wing_front", "wing_back", "wing_left", "wing_right"];
+pub(crate) const WING_ROOFS: Sides = [
+    "wing_roof_front",
+    "wing_roof_back",
+    "wing_roof_left",
+    "wing_roof_right",
+];
+pub(crate) const STACKS: Sides = ["stack_front", "stack_back", "stack_left", "stack_right"];
+pub(crate) const TURRETS: [&str; 2] = ["turret", "turret_deep"];
+
+pub(crate) fn building_parts() -> Vec<&'static str> {
+    let sides = [WALLS, ROOFS, WHEELS, WINGS, WING_ROOFS, STACKS]
+        .into_iter()
+        .flatten();
+    let rest = [
+        "door_a", "door_b", "hearth", "chimney", "ridge", "loft", "post_a", "post_b", "canopy",
+    ];
+    sides.chain(rest).chain(TURRETS).collect()
+}
+
+pub(crate) fn bays(length: f32) -> u32 {
+    ((length / 2.).round() as u32).clamp(1, 11) | 1
+}
+
 const LOADING_WALL: f32 = 3.75;
 
 /// The entrance a shape gets when it is fitted for a role: another bay, and a
@@ -600,8 +623,8 @@ impl Building {
         if !shutter && self.carries.iter().any(|p| matches!(p, Fixture::Wheat)) {
             return Err("wheat hangs on the shutter over a wheel's or a loading door".into());
         }
-        let props = &dressing::DRESSING.props;
-        match (self.yard.iter().flatten()).find(|name| !props.contains_key(*name)) {
+        let props = &dressing::DRESSING;
+        match (self.yard.iter().flatten()).find(|name| props.prop(name).is_none()) {
             Some(name) => Err(format!("its yard lists an unknown prop {name}")),
             None if self.yard.iter().any(Vec::is_empty) => {
                 Err("its yard has an empty group".into())
@@ -610,8 +633,6 @@ impl Building {
         }
     }
 
-    /// Whether a body with such a roof, front and side bay, wall and rise
-    /// bears what this shape carries.
     fn bears(
         &self,
         roof: Roof,
@@ -645,7 +666,6 @@ impl Building {
         Ok(())
     }
 
-    /// The name of the wheel it carries, and its shape where none turns.
     fn wheel(&self) -> Option<(&str, Option<Archetype>)> {
         self.carries.iter().find_map(|part| match part {
             Fixture::Wheel { rotor, dry } => Some((rotor.as_str(), *dry)),
@@ -673,7 +693,7 @@ pub(crate) struct WingSize {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Carried {
     pub part: String,
-    pub paints: [crate::barrier::Pigment; 2],
+    pub paints: [crate::basis::Pigment; 2],
 }
 
 /// Shared part library in assets/buildings.json. Lengths in metres unless noted.
@@ -707,7 +727,7 @@ pub(crate) struct BuildingKit {
     pub town_eave_lip: f32,
     /// What holds up each part of a building, whatever its archetype.
     pub parts: crate::support::Parts,
-    pub rubble: std::collections::BTreeMap<String, crate::barrier::Rubble>,
+    pub rubble: std::collections::BTreeMap<String, rubble::Rubble>,
     rotors: std::collections::BTreeMap<String, Rotor>,
     shapes: Vec<Building>,
     /// The roles along the street of a generated river valley, plot by plot,
@@ -717,7 +737,10 @@ pub(crate) struct BuildingKit {
     ward: Vec<Archetype>,
 }
 
-static KIT: LazyLock<Result<BuildingKit, String>> = LazyLock::new(|| BuildingKit::load(JSON));
+static KIT: LazyLock<Result<BuildingKit, String>> = LazyLock::new(|| {
+    let source = SOURCE.as_ref().map_err(Clone::clone)?;
+    BuildingKit::checked(BuildingKit::deserialize(source).map_err(|e| e.to_string())?)
+});
 
 pub(crate) fn kit() -> Result<&'static BuildingKit, String> {
     KIT.as_ref()
@@ -747,8 +770,12 @@ impl BuildingKit {
         wall - rise * lip / (span * 0.5) > self.door.head + 0.08
     }
 
+    #[cfg(test)]
     pub(crate) fn load(json: &str) -> Result<Self, String> {
-        let kit: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        Self::checked(serde_json::from_str(json).map_err(|e| e.to_string())?)
+    }
+
+    fn checked(kit: Self) -> Result<Self, String> {
         // A 4 m wall may fit three bays. Keep room for posts and both
         // jambs and the top beam. Two open braces take 7 cm each, leaving
         // at least 86 cm clear for an 80 cm load. The plate underside
@@ -756,8 +783,8 @@ impl BuildingKit {
         if !(1.0..=1.04).contains(&kit.door.width) || !(2.1..=2.28).contains(&kit.door.head) {
             return Err("door needs width 1..1.04 m and head 2.1..2.28 m".into());
         }
-        kit.parts.check(&crate::geometry::building_parts())?;
-        crate::barrier::check_rubble(&kit.parts, &kit.rubble)?;
+        kit.parts.check(&building_parts())?;
+        rubble::check_rubble(&kit.parts, &kit.rubble)?;
         for (name, bay) in [("window", &kit.window), ("slit", &kit.slit)] {
             if !(0.25..=0.95).contains(&bay.width)
                 || !(0.4..=1.8).contains(&bay.sill)
@@ -788,7 +815,7 @@ impl BuildingKit {
             (
                 "door",
                 &door.part,
-                opening(door.width, crate::geometry::FLOOR, door.head),
+                opening(door.width, crate::basis::FLOOR, door.head),
             ),
             ("chimney", &kit.chimney, None),
         ] {
@@ -807,7 +834,9 @@ impl BuildingKit {
             if parts::parts().find(&carried.part).is_none() {
                 return Err(format!("{} is not in assets/parts.json", carried.part));
             }
-            carried.paints.iter().try_for_each(|p| p.check())?;
+            for p in &carried.paints {
+                p.paint(crate::finish_code)?;
+            }
         }
         for mount in &kit.hearth {
             mount.check().map_err(|e| format!("a hearth {e}"))?;
@@ -876,17 +905,14 @@ impl BuildingKit {
         &self.shapes[usize::from(archetype.0)]
     }
 
-    /// The role of the building on plot `i` of a generated river valley.
     pub(crate) fn valley(&self, i: usize) -> Role {
         self.valley[i.min(self.valley.len() - 1)]
     }
 
-    /// The shape of the building on plot `i` of a generated town's ward.
     pub(crate) fn ward(&self, i: usize) -> Archetype {
         self.ward[i.min(self.ward.len() - 1)]
     }
 
-    /// Width (X) and depth (Z) of a new building of this shape behind `door`.
     pub(crate) fn plot(&self, archetype: Archetype, door: Side) -> [f64; 2] {
         let [width, depth] = self.building(archetype).size;
         match door {
@@ -895,18 +921,10 @@ impl BuildingKit {
         }
     }
 
-    /// The wings a generated building of this kind may grow.
     pub(crate) fn wings(&self, archetype: Archetype) -> &[WingSize] {
         &self.building(archetype).wings
     }
 
-    /// A wingless `plot` grown by one wing of its kind on each side, in a
-    /// seeded order of sides and with a seeded size, snapped to the bays
-    /// of the wall it joins (see [`on_bays`]). The parcel grows
-    /// out on the wing's side, so its body stays the plot and its door
-    /// stays put. A side wing stands flush with the back wall. Candidates longer
-    /// than `longest` are left out; placement decides which of the others
-    /// has room.
     pub(crate) fn grown(&self, plot: &Site, longest: f64, roll: &mut Stream) -> Vec<Site> {
         let Some(c) = plot.construction else {
             return Vec::new();
@@ -931,15 +949,12 @@ impl BuildingKit {
         out
     }
 
-    /// Every body a generated building of this kind can have: each roof,
-    /// plain and with each wing. Heights and finishes are a seed's own roll,
-    /// the first that builds the body and repeats the fewest finishes.
     #[cfg(feature = "viewer")]
     pub(crate) fn variants(
         &self,
         archetype: Archetype,
         door: Side,
-    ) -> Result<Vec<(crate::showcase::Variant, Site)>, String> {
+    ) -> Result<Vec<(crate::basis::Variant, Site)>, String> {
         let b = self.building(archetype);
         let kind = archetype.id().replace('_', " ");
         let kind = kind[..1].to_uppercase() + &kind[1..];
@@ -953,7 +968,7 @@ impl BuildingKit {
                 roofs.push(roof);
             }
         }
-        let mut out: Vec<(crate::showcase::Variant, Site)> = Vec::new();
+        let mut out: Vec<(crate::basis::Variant, Site)> = Vec::new();
         for &roof in &roofs {
             let body = match roofs.len() {
                 1 => kind.clone(),
@@ -998,19 +1013,17 @@ impl BuildingKit {
                     ("Wall height", metres(b.wall_cm)),
                     ("Roof rise", metres(b.rise_cm)),
                 ];
-                out.push((crate::showcase::Variant { name, facts }, site));
+                out.push((crate::basis::Variant { name, facts }, site));
             }
         }
         Ok(out)
     }
 
-    /// The rotor every building of this kind carries, if any.
     pub(crate) fn rotor(&self, archetype: Archetype) -> Option<&Rotor> {
         let (name, _) = self.building(archetype).wheel()?;
         Some(&self.rotors[name])
     }
 
-    /// What such a building is built as where no water turns its wheel.
     pub(crate) fn dry(&self, archetype: Archetype) -> Option<Archetype> {
         self.building(archetype).wheel()?.1
     }
@@ -1053,7 +1066,6 @@ impl BuildingKit {
         }
     }
 
-    /// Build `site` anew for a role, in that role's shape.
     pub(crate) fn fit(&self, site: &mut Site, role: Role, seed: u32) {
         let shape = role.entry().shape;
         self.roll_fitted(site, shape, seed);
@@ -1062,7 +1074,12 @@ impl BuildingKit {
         site.role = Some(role).filter(|role| role.id() != shape.id());
     }
 
-    pub(crate) fn validate(&self, site: &Site, door: Side, c: Construction) -> Result<(), String> {
+    pub(crate) fn validate_plan(
+        &self,
+        site: &Site,
+        door: Side,
+        c: Construction,
+    ) -> Result<(), String> {
         // The body's own rules apply to the parcel less its wings.
         let mut parcel = site.clone();
         parcel.door = Some(door);
@@ -1109,12 +1126,6 @@ impl BuildingKit {
         if !self.clears_door(self.eaves(c), span as f32, wall, rise) {
             return Err("eaves obstruct the doorway; raise wall_height or lower roof_rise".into());
         }
-        if !c.wings.is_empty() && !crate::geometry::wing_clears(&parcel, self) {
-            return Err("a wing's roof must stay under the body's eaves".into());
-        }
-        if !c.wings.is_empty() && !crate::geometry::wing_room(&parcel, self) {
-            return Err("a wing may not stand on what the building builds outside its body".into());
-        }
         Ok(())
     }
 
@@ -1131,11 +1142,11 @@ impl BuildingKit {
             return Err("a wing must stand within the wall it joins".into());
         }
         let (wall, _) = wing.walls(body);
-        let (_, _, width, depth) = wing.parts();
+        let Wing { width, depth, .. } = wing;
         if width < WING_WIDTH - 1e-4 || depth < 2. {
             return Err("a wing needs 2.5 m of width and 2 m of depth".into());
         }
-        if wing.plan() == Plan::Round && depth < width * 0.5 + ROUND_NECK {
+        if wing.plan == Plan::Round && depth < width * 0.5 + ROUND_NECK {
             return Err("a round wing needs 0.5 m of straight wall before its half circle".into());
         }
         if wall < 2.6 {
@@ -1145,12 +1156,9 @@ impl BuildingKit {
     }
 }
 
-/// `plot` grown by one wing of this size on `side`, on that wall's bays.
-/// None without a door.
 fn winged(plot: &Site, WingSize { plan, width, depth }: WingSize, side: Flank) -> Option<Site> {
     let door = plot.door?;
     let n = side.normal(door);
-    // The direction a positive offset moves the wing along its wall.
     let along = DVec2::new(n.y, -n.x);
     let wall = n.perp().abs().dot(plot.size) as f32;
     let back = along.dot(-door.normal()) > 0.;
@@ -1158,8 +1166,6 @@ fn winged(plot: &Site, WingSize { plan, width, depth }: WingSize, side: Flank) -
     Some(joined(plot, Wing::new(plan, side, offset, width, depth), n))
 }
 
-/// `site` with `wing` joined outside its body on the wall facing `n`: the
-/// parcel grows out on that side by the wing's depth.
 fn joined(site: &Site, wing: Wing, n: DVec2) -> Site {
     let mut grown = site.clone();
     grown.center += site.frame().turn(n * f64::from(wing.depth() * 0.5));
@@ -1170,44 +1176,37 @@ fn joined(site: &Site, wing: Wing, n: DVec2) -> Site {
     grown
 }
 
-/// A refitted `site` with `wing`, which stood on the wall facing `n`, on
-/// that same wall: its side follows the new door, its place along the wall
-/// stays. With `snap`, the wall may have changed length, and the wing
-/// takes its generated place on the wall's bays again. None when that wall
-/// now holds the door or the wing no longer fits.
 pub(crate) fn rejoin(site: &Site, wing: Wing, n: DVec2, snap: bool) -> Option<Site> {
     let door = site.door?;
     let side = [Flank::Back, Flank::Left, Flank::Right]
         .into_iter()
         .find(|f| f.normal(door) == n)?;
-    let (_, mut offset, mut width, depth) = wing.parts();
+    let Wing {
+        mut offset,
+        mut width,
+        ..
+    } = wing;
     if snap {
         let wall = n.perp().abs().dot(site.body().size) as f32;
         let back = DVec2::new(n.y, -n.x).dot(-door.normal()) > 0.;
         (width, offset) = on_bays(wall, width, side, back);
     }
-    let wing = Wing::new(wing.plan(), side, offset, width, depth);
+    let wing = Wing {
+        side,
+        offset,
+        width,
+        ..wing
+    };
     let grown = joined(site, wing, n);
     (crate::validate_site(&grown).is_ok() && grown.size.max_element() <= crate::MAX_BAKED_PARCEL)
         .then_some(grown)
 }
 
-/// The narrowest wing, along its wall.
 const WING_WIDTH: f32 = 2.5;
-
-/// The shortest straight walls between the body and a round end.
 pub(crate) const ROUND_NECK: f32 = 0.5;
 
-/// A generated wing's width and offset along a body wall of length `wall`,
-/// snapped so each of its edges falls on a post or the middle of one of
-/// that wall's bays. Any bay it reaches it covers at least to the middle,
-/// where the opening is, so it never takes a window it only grazes. It
-/// takes the whole number of half bays nearest `width`, and at least
-/// [`WING_WIDTH`]. A back wing stands as near the
-/// wall's middle as that allows; a side wing stands flush with the back
-/// wall, at the wall's positive end if `back`.
 fn on_bays(wall: f32, width: f32, side: Flank, back: bool) -> (f32, f32) {
-    let halves = 2 * crate::geometry::bays(wall);
+    let halves = 2 * bays(wall);
     let half = wall / halves as f32;
     let mut m = ((width / half).round() as u32).clamp(1, halves);
     while (m as f32) * half < WING_WIDTH - 1e-4 && m < halves {

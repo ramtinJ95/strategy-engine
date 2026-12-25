@@ -42,14 +42,12 @@ fn exercise(body: &str) {
             let why = s.execute(step).unwrap_err();
             assert!(why.starts_with("crew 1: "), "{body}: {why}");
         };
-        let mut step = || refused(&mut s, Command::Step { ticks: 4 });
-        if workers.is_some() {
-            // The rendezvous probes belong to the pool, not to the test thread.
-            static ARMED: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            let _guard = ARMED.lock().unwrap();
-            crate::traffic::space::assert_split(workers, 2, step);
+        refused(&mut s, Command::Step { ticks: 4 });
+        assert_eq!(trial(&mut s).districts.len(), 2);
+        if workers.is_none() {
+            assert_eq!(trial(&mut s).workers_last_tick, 1);
         } else {
-            step();
+            assert!((1..=4).contains(&trial(&mut s).workers_last_tick));
         }
         for count in [2, 4] {
             assert_eq!(attempts(&s), count);

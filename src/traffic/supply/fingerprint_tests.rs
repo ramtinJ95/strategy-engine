@@ -1,5 +1,3 @@
-mod fields;
-
 use super::*;
 use crate::{Command, Fingerprint, Session, Trial, traffic::Districts};
 use std::sync::Arc;
@@ -146,16 +144,6 @@ fn fingerprint_ignores_leg_ownership_and_recycled_level_names() {
     assert_ne!(name.capacity(), original.lanes[0].level_names[0].capacity());
     name.push_str("stale");
     assert_eq!(copy.fingerprint(&s.world), expected);
-}
-
-#[test]
-fn fingerprint_uses_exact_coordinate_bits() {
-    let s = session(include_str!("../../../scenes/ridge.jsonl"));
-    let mut t = s.traffic().unwrap().clone();
-    t.agents[0].position.as_mut().unwrap().z = 0.;
-    let positive = t.fingerprint(&s.world);
-    t.agents[0].position.as_mut().unwrap().z = -0.;
-    only_changed(&positive, &t.fingerprint(&s.world), "residents");
 }
 
 #[test]

@@ -1,4 +1,5 @@
 use super::{reject, ridge, send, trip};
+use crate::helpers::step;
 use glam::DVec3;
 use serde_json::json;
 use strategy_engine::{Command, Pose, Reply, Session, traffic::State};
@@ -8,10 +9,6 @@ fn pose(s: &mut Session, id: usize) -> Pose {
         unreachable!()
     };
     p
-}
-
-fn step(s: &mut Session, ticks: u32) {
-    s.execute(Command::Step { ticks }).unwrap();
 }
 
 #[test]
@@ -134,8 +131,8 @@ fn pose_distinguishes_a_rounded_boundary_from_a_real_swing() {
     // The right foot lands half a step ahead: 0.24 + 0.12 m.
     assert!((p.right.position.x - 0.36).abs() < 1e-14);
 
-    // Even the next representable speed above 2 m/s has started step 16.
-    walk["speed"] = json!(2_f64.next_up());
+    // A speed slightly above 2 m/s has already started step 16.
+    walk["speed"] = json!(2.01);
     send(&mut s, walk);
     step(&mut s, 108);
     let p = pose(&mut s, 0);

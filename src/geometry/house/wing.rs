@@ -1,33 +1,16 @@
-//! Wings against a building's body: lower joined ranges under their own
-//! roofs, or round ends under a cone. They reuse the body's kit: its side
-//! bays, plaster, frame timber, stone, tiles and shared window parts.
-//! Nothing of a wing crosses the body's walls.
 use super::{Facade, Panel, RoofFrame, THICKNESS, UP, body_roof};
 use crate::geometry::{Model, Paint, Shape, TIMBER, Vec3};
 use crate::kit::{BuildingKit, Plan, Wing};
 use crate::spatial::Bounds;
-use crate::{Bay, Construction, Part, Site};
+use crate::{Bay, Construction, Part, Side, Site};
 use glam::Vec3Swizzles;
 use std::f32::consts::PI;
 
-/// Half the facade's 13 cm corner post, which must stay behind the join.
 const POST: f32 = 0.065;
-
-/// How far the dressing of the body's walls laps out past them: plinths,
-/// foundation, window trim and loft brackets, which a wing covers. What
-/// reaches further, a wheel, a canopy or a landing, it may not.
 const LAP: f64 = 0.2;
-
-/// Faces of a round end's half circle, in its walls and its cone.
 const FACES: u32 = 8;
-
-/// The tile bed under a roof's tiles at the wall, as `roof` lays it.
 const BED: f32 = 0.09;
 
-/// A wing in the body's frame: its centre on the floor, the outward unit
-/// normal of the body wall it joins and the unit vector along that wall,
-/// its width along the wall and its depth away from it, then its wall
-/// and rise.
 pub(super) struct WingFrame {
     center: Vec3,
     pub(super) out: Vec3,
@@ -36,16 +19,13 @@ pub(super) struct WingFrame {
     depth: f32,
     pub(super) wall: f32,
     rise: f32,
-    /// The body's side bays, which the wing repeats.
     bay: Bay,
-    /// The wing's own roof form and its eave projection.
     form: crate::Roof,
     lip: f32,
     plan: Plan,
 }
 
 impl WingFrame {
-    /// The `wings` against a fitted `body` in the model's frame.
     pub(super) fn all(body: &Site, wings: &[Wing], kit: &BuildingKit) -> Vec<Self> {
         let (Some(k), Some(door)) = (body.construction, body.door) else {
             return Vec::new();
@@ -76,15 +56,11 @@ impl WingFrame {
             .collect()
     }
 
-    /// The span the wing covers along the body wall facing `n`, from
-    /// that wall's centre, if it joins that wall.
     pub(super) fn join(&self, n: Vec3) -> Option<[f32; 2]> {
         let offset = self.center.dot(self.along);
         (self.out == n).then_some([offset - self.width * 0.5, offset + self.width * 0.5])
     }
 
-    /// The ground the wing stands on, in plan, for a body centred at
-    /// `at`.
     fn plan(&self, at: glam::DVec2) -> Bounds {
         let center = at + self.center.xz().as_dvec2();
         let half = (self.along.abs() * self.width + self.out.abs() * self.depth) * 0.5;
@@ -95,7 +71,6 @@ impl WingFrame {
         }
     }
 
-    /// The outside of its walls in plan, in the body's frame.
     pub(super) fn outline(&self) -> Vec<[Vec3; 2]> {
         let side = self.along * (self.width * 0.5);
         let [mut a, end] = [self.root() - side, self.root() + side];
@@ -114,31 +89,24 @@ impl WingFrame {
         turns.into_iter().map(step).collect()
     }
 
-    /// Where the wing meets the body's wall, on the floor.
     fn root(&self) -> Vec3 {
         self.center - self.out * (self.depth * 0.5)
     }
 
-    /// A round end's radius, its straight walls' length out from the body
-    /// and the centre of its half circle, on the floor.
     fn round(&self) -> (f32, f32, Vec3) {
         let radius = self.width * 0.5;
         let neck = self.depth - radius;
         (radius, neck, self.root() + self.out * neck)
     }
 
-    /// The direction `angle` from the wing's outward axis towards `along`.
     fn toward(&self, angle: f32) -> Vec3 {
         self.out * angle.cos() + self.along * angle.sin()
     }
 
-    /// The angle of corner `k` of a round end's half circle.
     fn corner(k: u32) -> f32 {
         PI * (k as f32 / FACES as f32 - 0.5)
     }
 
-    /// The wing's roof, its ridge running away from the body. It has no
-    /// overhang at the join and keeps a centimetre off the body's wall.
     fn roof(&self, plaster: Paint) -> RoofFrame {
         RoofFrame {
             eaves: self.center + self.out * 0.005 + UP * self.wall,
@@ -203,8 +171,6 @@ impl Model {
         );
     }
 
-    /// The end wall and both side walls; the body closes the fourth. The
-    /// side walls' posts and plates stop at the body's wall face.
     pub(super) fn wing_walls(&mut self, f: &WingFrame, kit: &BuildingKit, plaster: Paint) {
         if f.plan == Plan::Round {
             return self.round_walls(f, kit, plaster);
@@ -233,11 +199,6 @@ impl Model {
         }
     }
 
-    /// A round end's walls: two straight walls out from the body, as a
-    /// joined wing's side walls, then a half circle of plastered faces
-    /// between a stone plinth and a timber plate, with posts at every
-    /// other corner and two slit windows looking out obliquely, one
-    /// either side of its middle, unless the body's side bays are solid.
     fn round_walls(&mut self, f: &WingFrame, kit: &BuildingKit, plaster: Paint) {
         let (radius, neck, center) = f.round();
         let timber = kit.frame.paint();
@@ -335,10 +296,6 @@ impl Model {
         }
     }
 
-    /// A wing's roof: a joined wing's gable, or a round end's cone. The
-    /// cone's tiles meet the body's wall as two slopes under a ridge that
-    /// runs out to its apex over the half circle's centre, with a timber
-    /// fascia round the eave and a finial on the apex.
     pub(super) fn wing_roof(
         &mut self,
         f: &WingFrame,
@@ -378,11 +335,26 @@ impl Model {
     }
 }
 
-/// Whether a fitted site's wings stay under the body's roof and clear of
-/// each other: no point of a wing's roof may reach the underside of the
-/// body's roof above it, and no two wing roofs may overlap in plan. All
-/// roofs come from the frames that `house` builds.
-pub(crate) fn wing_clears(site: &Site, kit: &BuildingKit) -> bool {
+impl BuildingKit {
+    pub(crate) fn validate(&self, site: &Site, door: Side, c: Construction) -> Result<(), String> {
+        self.validate_plan(site, door, c)?;
+        if c.wings.is_empty() {
+            return Ok(());
+        }
+        let mut parcel = site.clone();
+        parcel.door = Some(door);
+        parcel.construction = Some(c);
+        if !wing_clears(&parcel, self) {
+            return Err("a wing's roof must stay under the body's eaves".into());
+        }
+        if !wing_room(&parcel, self) {
+            return Err("a wing may not stand on what the building builds outside its body".into());
+        }
+        Ok(())
+    }
+}
+
+fn wing_clears(site: &Site, kit: &BuildingKit) -> bool {
     let site = site.upright();
     let body = site.body();
     let (front, _) = body.jamb();
@@ -411,11 +383,6 @@ pub(crate) fn wing_clears(site: &Site, kit: &BuildingKit) -> bool {
     })
 }
 
-/// How far the sloping faces of `upper` stand above `lower` at their
-/// closest, wherever one lies over the other in plan; infinite where they
-/// never do. Over any overlap of two faces both are planes, so their gap
-/// is least at a corner of the overlap: a corner of one face inside the
-/// other, or a crossing of their edges in plan.
 fn gap(upper: &Model, lower: &Model) -> f32 {
     let faces = |m: &Model| -> Vec<[Vec3; 3]> {
         (m.pieces.iter())
@@ -458,8 +425,6 @@ fn gap(upper: &Model, lower: &Model) -> f32 {
         .fold(f32::INFINITY, f32::min)
 }
 
-/// The height of triangle `t` straight above or below `p`, if `p` lies
-/// within its plan; none for an upright triangle.
 fn height([a, b, c]: [Vec3; 3], p: Vec3) -> Option<f32> {
     const EDGE: f32 = 1e-5;
     let (u, v, w) = (b - a, c - a, p - a);
@@ -472,8 +437,6 @@ fn height([a, b, c]: [Vec3; 3], p: Vec3) -> Option<f32> {
     (s >= -EDGE && t >= -EDGE && s + t <= 1. + EDGE).then_some(a.y + s * u.y + t * v.y)
 }
 
-/// Where segment `a`-`b` crosses segment `c`-`d` in plan, as a fraction
-/// along `a`-`b`.
 fn crossing(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Option<f32> {
     let (r, q, e) = (b - a, d - c, c - a);
     let det = r.x * q.z - r.z * q.x;
@@ -485,11 +448,7 @@ fn crossing(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Option<f32> {
     ((0. ..=1.).contains(&s) && (0. ..=1.).contains(&t)).then_some(s)
 }
 
-/// Whether a fitted site's wings keep off everything its body builds or
-/// reserves outside its own walls: a wheel and its reach, a canopy, a
-/// landing. The body is built alone, as `house` builds it; its roof,
-/// which the wings stand under, is left to [`wing_clears`].
-pub(crate) fn wing_room(site: &Site, kit: &BuildingKit) -> bool {
+fn wing_room(site: &Site, kit: &BuildingKit) -> bool {
     let site = site.upright();
     let body = site.body();
     let mut m = Model::default();

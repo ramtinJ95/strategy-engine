@@ -28,6 +28,11 @@ const MOST: usize = 64;
 /// What the id of every order starts with. No site can be called so.
 pub(crate) const ORDER: &str = "build#";
 
+/// Whether `id` is a work-order site id rather than a standing building.
+pub(crate) fn is_order(id: &str) -> bool {
+    id.starts_with(ORDER)
+}
+
 /// What there is to build. The layout edit it ends in.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -248,15 +253,6 @@ impl Traffic {
         (self.builds().iter())
             .map(|b| (b.id.clone(), b.drop))
             .collect()
-    }
-
-    /// Whether any goods came for an order.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn came_for(&self, order: &str) -> bool {
-        self.supply.as_ref().is_some_and(|board| {
-            let b = board.works.iter().find(|b| b.id == order);
-            b.is_some_and(|b| board.came_for(b) > 0)
-        })
     }
 
     pub(crate) fn next_build(&self) -> Result<String, String> {
@@ -500,19 +496,28 @@ impl Traffic {
             })
             .collect();
         let board = self.supply.as_mut().expect("supply trial");
-        for (b, there) in board.works.iter_mut().zip(there) {
-            if matches!(b.phase, Phase::Gathers) {
-                let bins = b.requests.iter().map(|&r| board.requests[r].target);
-                let mut all = bins.clone().zip(&b.takes.goods);
-                if all.all(|(bin, a)| board.stock[bin].units >= a.units) {
-                    for (bin, a) in bins.zip(&b.takes.goods) {
-                        board.stock[bin].units -= a.units;
-                        board.total -= a.units;
+        for (idx, there) in there.into_iter().enumerate() {
+            if matches!(board.works[idx].phase, Phase::Gathers) {
+                let enough = board.works[idx]
+                    .requests
+                    .iter()
+                    .zip(&board.works[idx].takes.goods)
+                    .all(|(&r, a)| board.stock[board.requests[r].target].units >= a.units);
+                if enough {
+                    let spend: Vec<_> = board.works[idx]
+                        .requests
+                        .iter()
+                        .zip(&board.works[idx].takes.goods)
+                        .map(|(&r, a)| (board.requests[r].target, a.units))
+                        .collect();
+                    for (bin, units) in spend {
+                        board.spend_bin(bin, units);
                     }
-                    let ticks_left = b.takes.ticks.into();
-                    b.phase = Phase::Waits { ticks_left };
+                    let ticks_left = board.works[idx].takes.ticks.into();
+                    board.works[idx].phase = Phase::Waits { ticks_left };
                 }
             }
+            let b = &mut board.works[idx];
             b.phase = match std::mem::replace(&mut b.phase, Phase::Gathers) {
                 Phase::Waits { ticks_left } if there => Phase::Runs {
                     due: tick + ticks_left,
@@ -588,18 +593,13 @@ impl Traffic {
             "a load is on the way to work that ends"
         );
         let board = self.supply.as_mut().expect("supply trial");
-        let b = &board.works[build];
-        let id = b.id.clone();
-        for &r in &b.requests {
-            let r = &mut board.requests[r];
-            (r.demand.units, r.unclaimed, r.closed) = (r.delivered, 0, true);
+        let id = board.works[build].id.clone();
+        let requests = board.works[build].requests.clone();
+        for r in requests {
+            board.requests[r].close();
         }
-        for ids in &mut board.choices {
-            ids.retain(|&r| !board.requests[r].closed);
-        }
-        for bin in board.stock.iter_mut().filter(|bin| bin.site == id) {
-            board.total -= std::mem::take(&mut bin.units);
-        }
+        board.prune_choices();
+        board.clear_site_stock(&id);
         board.wake = true;
         // A crew at home no longer looks that way.
         let next = board.elsewhere(&self.lanes, &id).unwrap_or_default();
@@ -631,7 +631,7 @@ impl Traffic {
         };
         (board.stock.iter().enumerate())
             .filter(|&(i, bin)| bin.units != 0 && !board.works(i) && !board.used_up(i))
-            .filter(|(_, bin)| !bin.site.contains('#'))
+            .filter(|(_, bin)| !is_order(&bin.site))
             .map(|(_, bin)| bin.clone())
             .collect()
     }

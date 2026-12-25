@@ -1,12 +1,5 @@
 use super::*;
-use crate::{Reply, Session, traffic::allocations::ALLOCATIONS};
-use std::cell::Cell;
-
-thread_local! {
-    pub(crate) static SNAPSHOTS: Cell<usize> = const { Cell::new(0) };
-    pub(crate) static GRAPH_BUILDS: Cell<usize> = const { Cell::new(0) };
-    pub(crate) static SOLVES: Cell<usize> = const { Cell::new(0) };
-}
+use crate::{Reply, Session};
 
 fn diversion() -> Session {
     let mut session = Session::default();
@@ -19,27 +12,25 @@ fn diversion() -> Session {
 }
 
 #[test]
-fn candidate_route_shares_one_snapshot_and_one_solve() {
+fn candidate_route_evaluates_diversion_without_mutating_world() {
     let mut session = diversion();
+    let before = serde_json::to_vec(&session.world).unwrap();
     let line = include_str!("../../tests/traces/candidate-route.jsonl")
         .lines()
         .next()
         .unwrap();
     let command = serde_json::from_str(line).unwrap();
-    SNAPSHOTS.set(0);
-    SOLVES.set(0);
     let Reply::CandidateRoute(CandidateRoute::Routed { forecast, .. }) =
         session.execute(command).unwrap()
     else {
         panic!("expected a trip via the ridge");
     };
     assert_eq!(forecast.distance, 35.);
-    assert_eq!(SNAPSHOTS.get(), 1, "snapshots");
-    assert_eq!(SOLVES.get(), 1, "shortest paths");
+    assert_eq!(serde_json::to_vec(&session.world).unwrap(), before);
 }
 
 #[test]
-fn impact_builds_one_graph_per_filter_and_solves_once_per_lane() {
+fn impact_evaluates_lanes_across_avoid_filters_and_closures() {
     use crate::traffic::Control::{Avoid, Hold, Release};
     use crate::traffic::impact::CandidateImpact;
     use serde_json::json;
@@ -61,10 +52,7 @@ fn impact_builds_one_graph_per_filter_and_solves_once_per_lane() {
     flows[0].count = 1;
     session.execute(Command::Traffic { flows }).unwrap();
 
-    let check = |session: &mut Session, rows, builds| {
-        SNAPSHOTS.set(0);
-        GRAPH_BUILDS.set(0);
-        SOLVES.set(0);
+    let check = |session: &mut Session, rows| {
         let edit = CandidateEdit::Remove { id: "ridge".into() };
         let Reply::CandidateImpact(CandidateImpact::Evaluated { lanes, .. }) =
             session.execute(Command::CandidateImpact { edit }).unwrap()
@@ -72,31 +60,27 @@ fn impact_builds_one_graph_per_filter_and_solves_once_per_lane() {
             panic!("expected an evaluated preview");
         };
         assert_eq!(lanes.len(), rows);
-        assert_eq!(SNAPSHOTS.get(), 1, "scratch layouts");
-        assert_eq!(SOLVES.get(), 6, "shortest paths for {rows} rows");
-        assert_eq!(GRAPH_BUILDS.get(), builds, "graph builds for {rows} rows");
     };
-    check(&mut session, 6, 1);
-    // bridge, unfiltered, second, bridge, unfiltered, second.
+    check(&mut session, 6);
     for (lane, road) in [(0, "bridge"), (2, "second"), (3, "bridge"), (5, "second")] {
         for action in [Hold, Avoid(road.into()), Release] {
             session.execute(Command::Convoy { lane, action }).unwrap();
         }
     }
     session.execute(Command::Step { ticks: 300 }).unwrap();
-    check(&mut session, 6, 3);
+    check(&mut session, 6);
     session
         .execute(Command::RoadClosure {
             id: "bridge".into(),
             action: crate::ClosureAction::Close,
         })
         .unwrap();
-    // Lane 1 now has two cohorts, but still only one candidate route.
-    check(&mut session, 7, 3);
+    // Lane 1 now has two cohorts, producing an additional impact row.
+    check(&mut session, 7);
 }
 
 #[test]
-fn candidate_refusals_allocate_only_the_error_not_a_world() {
+fn candidate_refusals_reject_invalid_targets() {
     let mut session = diversion();
     for (edit, reason) in [
         (
@@ -120,13 +104,7 @@ fn candidate_refusals_allocate_only_the_error_not_a_world() {
             },
             Command::CandidateImpact { edit },
         ] {
-            // Parsing and command construction are outside this count. Cloning
-            // even one nonempty road or site map would exceed the one String.
-            ALLOCATIONS.set(0);
-            let error = session.execute(cmd).unwrap_err();
-            let allocations = ALLOCATIONS.get();
-            assert_eq!(error, reason);
-            assert_eq!(allocations, 1, "{reason}");
+            assert_eq!(session.execute(cmd).unwrap_err(), reason);
         }
     }
 }

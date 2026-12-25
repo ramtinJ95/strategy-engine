@@ -90,7 +90,7 @@ impl Traffic {
     fn after(&self, seat: usize) -> Option<Agent> {
         let mut a = self.agents[seat].clone();
         if a.fallen.is_some() {
-            (a.lane, a.task, a.release) = (None, None, 0);
+            a.clear_crew_slot();
         } else if a.lane.is_some() {
             a.person.as_ref()?;
             let at = a.at();
@@ -111,15 +111,7 @@ impl Traffic {
                 },
             };
             let ordered = a.called.is_none() && (walk.to.is_some() || a.strike.is_some());
-            a = Agent {
-                walk: Some(Box::new(walk)),
-                person: a.person,
-                home: a.home,
-                ready: a.ready,
-                strike: a.strike.filter(|_| ordered),
-                free: !ordered,
-                ..Agent::loose(a.kind, None)
-            };
+            a = a.into_loose(walk, ordered);
         }
         // Work somebody was to build ends with the delivery.
         a.free |= self.builds_now(&a);

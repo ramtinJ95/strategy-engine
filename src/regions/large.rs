@@ -4,7 +4,7 @@
 use super::{Key, SIDE, start};
 use crate::{
     PlacedSite, Recipe, Relief, Site, World,
-    generate::Stream,
+    basis::Stream,
     terrain::{Lattice, River},
 };
 use glam::DVec2;
@@ -271,16 +271,16 @@ fn wide_forest_assemblies_clear_the_pass_and_share_seams() {
             continue;
         };
         trees += 1;
-        let crown = crate::routes::projection(tree.crown);
+        let crown = crate::spatial::projection(tree.crown);
         for (_, plot) in &plots {
-            let building = crate::routes::projection(plot.model.bounds);
+            let building = crate::spatial::projection(plot.model.bounds);
             assert!(!building.overlaps(crown));
             assert!(!building.overlaps(site.crown_envelope()));
         }
         for (k, other) in &sites[..i] {
             if k != key
                 && let Some(neighbour) = &other.model.tree
-                && crown.overlaps(crate::routes::projection(neighbour.crown))
+                && crown.overlaps(crate::spatial::projection(neighbour.crown))
             {
                 region_pairs += 1;
                 sector_pairs += usize::from(sector(*key) != sector(*k));
