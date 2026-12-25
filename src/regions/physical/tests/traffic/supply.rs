@@ -1722,7 +1722,8 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     let seats = [0, 4, 5, 3].map(|seat| who(&mut s, seat));
     let [struck, two @ .., scout] = &seats;
     let [carrier, miller] = [1, 6].map(|seat| who(&mut s, seat));
-    // The rule of the first two saves gives every order a script can give.
+    // The rule of the first two saves gives every order a script can give, to
+    // a stranger by a voice for them.
     // Another is refused, and past the second save it fails.
     let since = s.cache.traffic().unwrap().tick;
     let (one, hand) = ("stranger#1", who(&mut s, 2));
@@ -1738,7 +1739,6 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
                 if at == 120 then order.set_need('plot4', 'bread', 1, 400) end
                 if at == 180 then order.duty('{hand}', false) end
                 if at == 240 then order.duty('{hand}', true) end
-                if at == 300 then order.send('{one}', 112, 20) end
                 if at == 360 then order.repair('watch2-b9', 'stakes') end
                 for _, shut in ask.shut() do
                     if (at == 420 or at == 480) and shut.told_by == 'player' then
@@ -1754,11 +1754,15 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
                 for _, work in ask.works() do
                     if at == 1980 and work.told_by ~= 'player' then order.call_off(work.id) end
                 end
-                if at == 600 then order.strike('{one}', 'watch2-b5', 'stakes') end
-                if at == 1800 then order.group({{'{one}'}}, 'hold') end
                 if at == 1860 then order.reorder(99, 1) end
                 if at == 2040 then order.nobody() end
-            end }}"
+            end,
+            voices = {{ {{ kinds = {{ 'stranger' }}, tick = function(event, ask, order)
+                local at = event.tick - {since}
+                if at == 300 then order.send('{one}', 112, 20) end
+                if at == 600 then order.strike('{one}', 'watch2-b5', 'stakes') end
+                if at == 1800 then order.group({{'{one}'}}, 'hold') end
+            end }} }} }}"
     );
     s.cache.apply_rule(crate::dispatch::Draft::fixture(&second));
     let mut parts = [
