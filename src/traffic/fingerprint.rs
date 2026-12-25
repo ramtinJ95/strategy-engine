@@ -451,6 +451,9 @@ impl Traffic {
             if loss.look != 0 {
                 loss.look.feed(&mut deliveries);
             }
+            if loss.frees {
+                "frees".feed(&mut deliveries);
+            }
         }
         // Only where the walkers are somebody.
         let staffed = agents.iter().any(|a| a.person.is_some());

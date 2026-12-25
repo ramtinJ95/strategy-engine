@@ -1130,7 +1130,8 @@ fn carriers(t: &crate::traffic::Traffic) -> usize {
     let carry = (crews.iter().filter(|(job, _)| job.makes.is_none())).map(|(_, n)| *n);
     let work = (t.supply.iter().flat_map(|board| &board.production)).map(|j| j.process.workers);
     let carry = usize::from(carry.sum::<u16>());
-    assert_eq!(t.agents.len(), carry + usize::from(work.sum::<u16>()));
+    let seats = t.agents.iter().filter(|a| a.lane.is_some()).count();
+    assert_eq!(seats, carry + usize::from(work.sum::<u16>()));
     assert!(carry > 0 && t.agents.iter().all(|a| a.person.is_some()));
     carry
 }
@@ -1480,6 +1481,60 @@ fn live_repair_is_ordered_supplied_worked_on_and_closes_the_breach() {
 }
 
 #[test]
+#[ignore = "walls and repairs in stone and in timber; requires a wgpu adapter"]
+fn live_walls_wait_for_what_they_are_made_of_and_say_so() {
+    let mut driver = Driver::at_rate(None, 8).unwrap();
+    let (mut shot, mut before) = (0, [None; 2]);
+    for line in include_str!("../../../tests/traces/live-materials.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let t = f.traffic.as_ref().unwrap();
+        let phase = |i: usize| t.builds()[i].phase.name();
+        let sign = |of: &str| {
+            let mut labels = f.view.labels.iter().map(|l| &l.0);
+            labels.find(|l| l.contains(of)).expect("its sign").clone()
+        };
+        // What the work is called may name a good too.
+        let names = |of: &str| {
+            let says = sign(of)
+                .split_once(" · ")
+                .expect("what it waits for")
+                .1
+                .to_owned();
+            ["stone", "timber"].map(|good| says.contains(good))
+        };
+        let spare = ["stone", "timber"].map(|good| t.spares("plot1", good));
+        match shot {
+            // Masonry with a roof on its tower takes both, and says both.
+            1 => {
+                assert_eq!(names("New palisade wall"), [false, true]);
+                assert_eq!(names("New stone wall"), [true, true]);
+                before = spare;
+            }
+            // Its builder is off the job, and it still says both.
+            2 => {
+                assert!(sign("New stone wall").contains("· waits for "));
+                assert_eq!(names("New stone wall"), [true, true]);
+            }
+            // Those are called off, and two repairs ordered.
+            3 | 4 => {
+                assert_eq!([phase(0), phase(1)], ["cancelled"; 2]);
+                assert_eq!([phase(2), phase(3)], ["gathers"; 2]);
+                assert!((0..2).all(|i| spare[i] > before[i]));
+                assert_eq!(names("Repair of Watch"), [true, false]);
+            }
+            5 => assert_eq!([phase(2), phase(3)], ["stands"; 2]),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 5);
+}
+
+#[test]
 #[ignore = "a wall and a house ordered as work, beside a delivery; requires a wgpu adapter"]
 fn live_placing_as_work_shows_an_outline_waits_for_goods_and_people_and_then_bars() {
     use crate::traffic::build::Phase;
@@ -1669,7 +1724,8 @@ fn live_clock_runs_until_the_player_pauses() {
             continue;
         }
         shot += 1;
-        let status = f.traffic.map(|t| t.status);
+        // Those at home are there without a delivery too.
+        let status = (f.traffic.filter(|t| !t.crews().is_empty())).map(|t| t.status);
         let at = f.traffic.map(|t| (t.tick, minute));
         match shot {
             1 | 2 | 9 | 11 => assert_eq!(status, None),
@@ -1869,11 +1925,77 @@ fn live_group_musters_from_work_and_goes_back_to_it() {
                 assert!(people.len() == 12 && people.iter().all(|p| p.holds));
             }
             // One of the group is left out for somebody who is of none.
-            14 => assert!(says("12 people chosen") && says("11 hold · 1 without an order")),
+            14 => {
+                let kind = crate::Kind::all().nth(1).unwrap();
+                assert!(groups[0].people.iter().all(|p| p.kind == kind));
+                assert!(says("12 people chosen") && says("11 Strangers hold · 1 without an order"));
+            }
             _ => unreachable!(),
         }
     }
     assert_eq!(shot, 14);
+}
+
+#[test]
+#[ignore = "a night with a breach, by its marks and lines; requires a wgpu adapter"]
+fn live_night_says_who_is_who_who_strikes_and_where_the_wall_is_open() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/live-night.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if line.contains("\"broken\"") {
+            // Their order ended with the wall, not who they are. Of the
+            // villagers only those under orders have a mark.
+            let crate::viewer::Mode::Survey(survey) = &driver.viewer.mode else {
+                unreachable!()
+            };
+            assert_eq!(survey.kept_clear().filter(|who| who.1).count(), 6);
+            continue;
+        }
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let open = &f.view.roads.as_ref().unwrap().breached;
+        let strikes = f.traffic.as_ref().unwrap().agents.iter();
+        let strikes = strikes.filter(|a| a.strikes()).count();
+        // The line of the notice has the wall as its button, the pin more.
+        let told = f.view.labels.iter().any(|l| l.0 == "Watch 2 wall");
+        let says = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
+        let at = glam::Vec2::from(f.view.camera.unwrap().target);
+        let off = at.distance(glam::vec2(107., -66.));
+        let kinds = |group: usize| {
+            let people = f.view.groups[group].people.iter();
+            people.map(|p| p.kind.name()).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(0), ["villager"; 3]);
+        match shot {
+            1 | 2 => assert!(strikes == 3 && open.is_empty() && told, "{shot}"),
+            3 | 4 => {
+                assert!(
+                    strikes == 0 && open.contains_key("watch2-b3") && told,
+                    "{shot}"
+                );
+                assert_eq!(kinds(1), ["stranger"; 3]);
+            }
+            // Looked at, and after a load not yet.
+            5 | 6 => assert!(open.len() == 1 && told == (shot == 6), "{shot}"),
+            7 => assert!(open.is_empty() && !told),
+            // Whoever strikes is of no group, yet has an order.
+            8 => assert!(says("1 Stranger comes to strike · 1 Villager holds")),
+            // The notice brings a whole panel into view whose land is not
+            // loaded.
+            9 => assert!(off > 200.),
+            10 => assert!(off < 20.),
+            // The way to somebody was shut behind the order.
+            11 => assert!(says("1 Stranger finds no way to strike")),
+            // And is open again, before anybody has moved.
+            12 => assert!(!says("no way to strike") && says("comes to strike")),
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 12);
 }
 
 #[test]
@@ -1903,9 +2025,11 @@ fn live_actor_kinds_walk_their_own_ways_and_outlast_every_delivery() {
             continue;
         }
         shot += 1;
-        let on_ground = f.traffic.as_ref().map_or(0, |t| {
-            (t.agents.iter().filter(|a| a.lane.is_none())).count()
-        });
+        // Those who were put there, and not the villagers.
+        let put = |a: &&crate::traffic::Agent| {
+            (a.person.as_ref()).is_some_and(|id| id.to_string().contains('#'))
+        };
+        let on_ground = (f.traffic.as_ref()).map_or(0, |t| t.agents.iter().filter(put).count());
         match shot {
             1 => assert_eq!(on_ground, 0),
             3 | 4 => {
@@ -1916,7 +2040,7 @@ fn live_actor_kinds_walk_their_own_ways_and_outlast_every_delivery() {
             5 => {
                 let t = f.traffic.as_ref().unwrap();
                 let walk = |a: &&crate::traffic::Agent| {
-                    a.lane.is_none() && a.walk.as_ref().is_some_and(|w| w.phase == Phase::Walks)
+                    put(a) && a.walk.as_ref().is_some_and(|w| w.phase == Phase::Walks)
                 };
                 assert!(t.agents.iter().filter(walk).count() >= 2);
             }
@@ -2166,12 +2290,9 @@ fn live_person_keeps_home_and_work_off_the_job_and_after_a_load() {
     let (mut shot, mut census) = (0, Vec::new());
     // What a player reads of plot12.1 all along.
     let mut name = String::new();
-    let mut refused = false;
     for line in include_str!("../../../tests/traces/live-people.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
-        // The last order is for somebody without work.
-        refused |= line.contains("plot6.1");
-        assert_eq!(f.view.editor_error.is_some(), refused, "{line}");
+        assert!(f.view.editor_error.is_none(), "{line}");
         assert!(
             !f.view.labels.iter().any(|l| l.0.contains("plot12.")),
             "{line}"
@@ -2207,11 +2328,12 @@ fn live_person_keeps_home_and_work_off_the_job_and_after_a_load() {
                 assert!(f.view.labels.iter().any(|l| sent(&l.0)));
                 assert!(!says("plot") && !f.view.labels.iter().any(|l| l.0.contains(" plot")));
             }
+            // Somebody without work can be picked like anybody.
             7 => {
                 let idle = census[0].iter().find(|p| p.id.to_string() == "plot6.1");
-                let idle = &idle.unwrap().name;
-                assert!(says(idle));
-                assert!(f.view.refusal.as_ref().unwrap().starts_with(idle));
+                let name = &idle.unwrap().name;
+                assert!(f.view.labels.iter().any(|l| l.0.contains(name)));
+                assert!(f.view.carrier.is_some() && f.view.refusal.is_none());
             }
             _ => unreachable!(),
         }
@@ -2351,10 +2473,18 @@ fn live_everybody_stands_somewhere() {
     assert!(matches!(of(3, group[0]).at, At::Ground(_)));
     assert_eq!(seen[3], seen[4]);
     assert!(in_house(5, group[0]) && of(5, group[1]).work.as_deref() == Some("plot1"));
+    // Out of the house that was, also who had been away, then by the Store.
     let homeless = ["plot10.1", "plot10.2", "plot10.3"];
-    let door = |who| matches!(of(6, who).at, At::Ground(_)) && of(6, who).home.is_none();
+    let house = DVec2::new(141., 7.);
+    assert!(homeless.iter().all(|who| near(6, who, house, 8.)));
+    let door = |who| matches!(of(7, who).at, At::Ground(_)) && of(7, who).home.is_none();
     assert!(homeless.iter().all(|who| door(who)));
-    assert_eq!(of(7, group[0]).work.as_deref(), Some("plot2"));
+    assert_eq!(of(8, group[0]).work.as_deref(), Some("plot2"));
+    // So do crews that walked home once the delivery was over.
+    let house = ["plot4.1", "plot4.2", "plot4.3", "plot4.4"];
+    let (door, store) = (DVec2::new(138.5, -17.), DVec2::new(136., 15.));
+    assert!((house.iter()).all(|who| in_house(9, who) && near(10, who, door, 8.)));
+    assert!(house.iter().all(|who| near(11, who, store, 16.)));
     assert!((seen.iter()).all(|people| people.len() == seen[0].len()));
 }
 
@@ -2536,6 +2666,17 @@ fn live_layout_previews_and_applies_each_change_by_its_label() {
     for line in include_str!("../../../tests/traces/live-layout.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert!(f.view.editor_error.is_none(), "{line}");
+        if line.contains("\"home\"") {
+            // The town, though its street is bent by now.
+            let roads = f.view.roads.as_ref().unwrap();
+            let street = &roads.lines[crate::generate::PASS];
+            let at = glam::Vec2::from(f.view.regions.as_ref().unwrap().requested);
+            let near = crate::routes::closest(at.as_dvec2(), street).distance(at.as_dvec2());
+            assert!(
+                street.len() > 2 && near < 10.,
+                "{at} is {near} m off the street"
+            );
+        }
         if f.view.png_base64.is_none() {
             continue;
         }
@@ -2589,7 +2730,8 @@ fn live_layout_previews_and_applies_each_change_by_its_label() {
             }
             15 => {
                 let reason = |(s, _): &(String, _)| s == "No other building makes bread or has any";
-                assert!(f.view.labels.iter().any(reason) && f.traffic.is_none());
+                assert!(f.view.labels.iter().any(reason));
+                assert!(f.traffic.is_none_or(|t| t.crews().is_empty()));
             }
             _ => unreachable!(),
         }
@@ -2643,12 +2785,12 @@ fn live_houses_on_natural_ground_receive_grain_after_reload() {
                     .contains(&crate::regions::owner(s.side, (*p).into()))
             });
         }
-        if away
-            && let Some(t) = f.traffic
-            && let Some(at) = t.agents[0].position
-        {
-            let floor = at.y - crate::geometry::BODY_CLEARANCE - crate::traffic::BODY.y * 0.5;
-            climbed |= (floor - raised.unwrap()).abs() < 0.1;
+        if away && let Some(t) = f.traffic {
+            let crew = t.agents.iter().filter(|a| a.lane.is_some());
+            climbed |= crew.filter_map(|a| a.position).any(|at| {
+                let floor = at.y - crate::geometry::BODY_CLEARANCE - crate::traffic::BODY.y * 0.5;
+                (floor - raised.unwrap()).abs() < 0.1
+            });
         }
     }
     let frame = driver.frame(Action::Observe {}).unwrap();
@@ -2803,10 +2945,16 @@ fn streamed_vacancy_becomes_a_working_store() {
                 assert!(frame.view.playing);
                 assert_eq!(t.census().supply.unwrap().carried, 2);
             }
-            7 | 9 => {
+            7 => {
+                // The new store took nothing from the load that was on its way.
+                let board = t.supply.as_ref().unwrap();
+                let first = &board.requests[0];
+                assert_eq!((first.demand.to.as_str(), first.delivered), ("plot2", 2));
+                assert!(board.requests.iter().any(|r| r.demand.to == "site1"));
+            }
+            9 => {
                 let target = t.supply.as_ref().unwrap().bins(0).1;
-                assert_eq!(target.site, if shot == 7 { "plot2" } else { "site1" });
-                assert_eq!(target.units, 2);
+                assert_eq!((target.site.as_str(), target.units), ("site1", 2));
                 assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
             }
             8 => assert!(t.census().on_road > 0),

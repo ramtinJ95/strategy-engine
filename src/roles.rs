@@ -61,7 +61,7 @@ pub(crate) struct Entry {
     pub keeps: Vec<String>,
     /// What lies there when work starts.
     #[serde(default)]
-    stock: Vec<Amount>,
+    pub stock: Vec<Amount>,
     #[serde(default)]
     pub makes: Option<Makes>,
     #[serde(default)]

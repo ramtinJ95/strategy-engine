@@ -832,7 +832,7 @@ impl Traffic {
             board.set_need(0, &site, &good, Some(schedule), &|_| stands)?;
         }
         for item in &initial {
-            board.add_stock(item)?;
+            board.add_stock(item, false)?;
         }
         board.initial_stock = initial;
         for item in kept {
@@ -850,12 +850,14 @@ impl Traffic {
         Self::with_lanes(lanes, false, Some(board))
     }
 
-    pub(crate) fn restock(&mut self, item: Stock) -> Result<usize, String> {
+    /// `kept` means that its site is a place that keeps the good, which takes
+    /// it before anything asks for it.
+    pub(crate) fn restock(&mut self, item: Stock, kept: bool) -> Result<usize, String> {
         if item.units == 0 {
             return Err("restock needs positive units".into());
         }
         let board = self.supply.as_mut().ok_or("start a supply trial first")?;
-        let bin = board.add_stock(&item)?;
+        let bin = board.add_stock(&item, kept)?;
         *board.restocked.entry(bin).or_default() += u64::from(item.units);
         board.wake = true;
         self.status = TrafficStatus::Running;
@@ -1445,17 +1447,17 @@ impl Supply {
             .collect()
     }
 
-    fn add_stock(&mut self, item: &Stock) -> Result<usize, String> {
-        let index = (self.stock.iter())
+    fn add_stock(&mut self, item: &Stock, kept: bool) -> Result<usize, String> {
+        let there = (self.stock.iter())
             .position(|s| s.site == item.site && s.good == item.good)
-            .filter(|&bin| self.works(bin) || self.used_up(bin))
-            .ok_or_else(|| {
-                format!(
-                    "no request, process or need uses {} at {}",
-                    item.good, item.site
-                )
-            })?;
-        if self.only_for_work(index) {
+            .filter(|&bin| kept || self.works(bin) || self.used_up(bin));
+        if there.is_none() && !kept {
+            return Err(format!(
+                "no request, process or need uses {} at {}",
+                item.good, item.site
+            ));
+        }
+        if !kept && there.is_some_and(|bin| self.only_for_work(bin)) {
             return Err(format!("{} takes no more than it needs", item.site));
         }
         self.total = self
@@ -1463,6 +1465,7 @@ impl Supply {
             .checked_add(item.units)
             .filter(|&n| n.checked_add(self.pending_output).is_some())
             .ok_or("too many stocked units")?;
+        let index = there.unwrap_or_else(|| bin(&mut self.stock, &item.site, &item.good));
         self.stock[index].units += item.units;
         Ok(index)
     }
@@ -1604,7 +1607,7 @@ mod tests {
         });
         let mut t = Traffic::supply(&mut s, plan).unwrap();
         for item in stock {
-            t.restock(item).unwrap();
+            t.restock(item, false).unwrap();
         }
         (s.world, t)
     }
@@ -1678,11 +1681,14 @@ mod tests {
             .unwrap();
             let mut control = Traffic::supply(&mut s, plan).unwrap();
             control
-                .restock(Stock {
-                    site: "mill".into(),
-                    good: "log".into(),
-                    units: 1,
-                })
+                .restock(
+                    Stock {
+                        site: "mill".into(),
+                        good: "log".into(),
+                        units: 1,
+                    },
+                    false,
+                )
                 .unwrap();
             // Same boundary as run_ticks, before dispatch or movement.
             control.tick += 1;
@@ -1792,11 +1798,14 @@ mod tests {
         reject(t.clone(), |_| 2); // only one timber
         reject(t.clone(), |r| if r.request == 0 { 0 } else { 4 }); // capacity
         reject(t.clone(), |_| 0); // last eligible
-        t.restock(Stock {
-            site: "mill".into(),
-            good: "timber".into(),
-            units: 2,
-        })
+        t.restock(
+            Stock {
+                site: "mill".into(),
+                good: "timber".into(),
+                units: 2,
+            },
+            false,
+        )
         .unwrap();
         reject(t, |_| 3); // only two timber requested
     }

@@ -25,6 +25,20 @@ impl Load {
             .map_or(Self::UNKNOWN, |i| Self(i + 2))
     }
 
+    /// The colour a good is told by: that of the first part of its load.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn dye(good: &str) -> [u8; 3] {
+        let recipe = VILLAGERS.loads.get(good).unwrap_or(&VILLAGERS.unknown);
+        let paint = match &recipe.parts[0] {
+            Part::Block(part) => part.paint,
+            Part::Turned(part) => part.paint,
+            Part::Beam(part) => part.paint,
+            Part::Wheel(part) => part.paint,
+        };
+        let ([r, g, b, _], _) = pigment(paint);
+        [r, g, b]
+    }
+
     /// Hands on a vehicle's shafts. The load rides in the vehicle instead.
     pub(crate) fn hauling(vehicle: usize) -> Self {
         Self(Self::count() + vehicle)
@@ -300,6 +314,15 @@ mod tests {
         let mut kit: serde_json::Value = serde_json::from_str(json).unwrap();
         kit["loads"]["bread"]["parts"] = serde_json::json!([]);
         assert!(VillagerKit::parse(&kit.to_string()).is_err());
+        // In the dark only the shape of a mark tells two kinds apart.
+        let mut kit: serde_json::Value = serde_json::from_str(json).unwrap();
+        kit["kinds"][1]["mark"]["corners"] = kit["kinds"][0]["mark"]["corners"].clone();
+        assert!(VillagerKit::parse(&kit.to_string()).is_err());
+        // Whoever adds a kind reads which one lacks something.
+        let kind = kit["kinds"][1].as_object_mut().unwrap();
+        kind.remove("mark");
+        let e = VillagerKit::parse(&kit.to_string()).err().unwrap();
+        assert!(e.contains("stranger"), "{e}");
         assert_eq!(Load::for_good("bread"), Load(2));
         assert_eq!(Load::for_good("cheese"), Load::UNKNOWN);
         // A second vehicle in data is towed on the road kind it names.

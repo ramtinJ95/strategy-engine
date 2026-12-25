@@ -231,14 +231,20 @@ impl Survey {
                 } else if seat.is_some_and(|a| a.off && a.lane.is_some()) {
                     line += " · Off the job";
                 }
-                ui.horizontal_wrapped(|ui| {
-                    let idle = seat.is_some_and(|a| a.free) && person.work.is_none();
+                let idle = seat.is_some_and(|a| a.free) && person.work.is_none();
+                let row = |ui: &mut Ui| {
                     if ui.link(line).on_hover_text(super::groups::PICK).clicked() {
                         control = Some(self.pick_or_add(ui.ctx(), person.id.clone()));
                     } else if idle && let Some(work) = self.work_menu(ui, &person) {
                         control = Some(work);
                     }
-                });
+                };
+                // A row with a button in it is as high as the button.
+                if idle {
+                    ui.horizontal_wrapped(row);
+                } else {
+                    row(ui);
+                }
             }
         }
         for who in waits_for {
@@ -430,7 +436,7 @@ impl Survey {
     }
 
     /// What somebody strikes is called.
-    fn struck_name(&self, site: &str) -> String {
+    pub(super) fn struck_name(&self, site: &str) -> String {
         if self.is_barrier(site) {
             self.barrier_name(site)
         } else {
@@ -521,6 +527,26 @@ impl Survey {
         }
     }
 
+    /// Whom or what somebody strikes, and how far they are with it.
+    pub(super) fn strike_now(&self, seat: usize) -> Option<(&Target, String)> {
+        let t = self.live.cache.delivery()?;
+        let struck = t.agents.get(seat)?.strikes_at()?;
+        let target = self.target_name(struck);
+        let now = match t.closing(seat) {
+            Closing::Strikes => format!("Strikes {target}"),
+            Closing::Goes if !self.playback.playing() => {
+                format!("Goes to strike {target} · Press Play")
+            }
+            Closing::Goes => format!("Goes to strike {target}"),
+            Closing::Indoors => format!("Waits to strike {target} · They are indoors"),
+            Closing::Waits(Wait::Room) => format!("Waits for room to strike {target}"),
+            Closing::Waits(Wait::Way) => {
+                format!("Finds no way to strike {target} · Tries again")
+            }
+        };
+        Some((struck, now))
+    }
+
     /// What they are doing now.
     fn errand(&self, id: usize) -> Option<Vec<(&'static str, String)>> {
         let name = |id| self.carrier_name(id);
@@ -544,21 +570,8 @@ impl Survey {
             }));
             return Some(facts);
         }
-        if let Some(strike) = r.agent.strike.as_deref() {
-            let target = self.target_name(&strike.target);
-            let now = match t.closing(id) {
-                Closing::Strikes => format!("Strikes {target}"),
-                Closing::Goes if !self.playback.playing() => {
-                    format!("Goes to strike {target} · Press Play")
-                }
-                Closing::Goes => format!("Goes to strike {target}"),
-                Closing::Indoors => format!("Waits to strike {target} · They are indoors"),
-                Closing::Waits(Wait::Room) => format!("Waits for room to strike {target}"),
-                Closing::Waits(Wait::Way) => {
-                    format!("Finds no way to strike {target} · Tries again")
-                }
-            };
-            let until = match strike.target {
+        if let Some((target, now)) = self.strike_now(id) {
+            let until = match target {
                 Target::Person(_) => "Until they fall",
                 Target::Part { .. } => "Until it comes down",
             };
@@ -589,8 +602,9 @@ impl Survey {
             Some(("Nothing".into(), why))
         });
         let site = |id: &str| self.site_name(id);
-        // Whoever is on no crew comes from nowhere in particular.
-        let end = |id: Option<&str>| id.map_or("nowhere".into(), site);
+        // Whoever is on no crew comes from nowhere in particular, and to go
+        // anywhere they have to get to the road.
+        let end = |id: Option<&str>| id.map_or("the road".into(), site);
         let place = |to: &Place| self.place_name(to);
         let state = r.agent.state;
         let order = r.request.and_then(|i| t.supply.as_ref()?.requests.get(i));

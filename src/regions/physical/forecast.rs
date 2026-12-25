@@ -138,8 +138,8 @@ pub(in crate::regions) struct Folk {
     /// The valley's, for the names of those who come from outside.
     pub seed: u32,
     pub walks: Option<Walks>,
-    /// Who comes for whose load.
-    pub comers: Vec<[crate::PersonId; 2]>,
+    /// Who comes for whose load, and whether nothing else holds them.
+    pub comers: Vec<([crate::PersonId; 2], bool)>,
 }
 
 /// Walks that go on from the trial before.
@@ -306,7 +306,7 @@ pub(in crate::regions) fn settle_in(t: &mut Traffic, people: &People, nav: &Navi
     };
     let from = gathers.clone().or_else(first);
     t.settle_in(folk.collect(), gathers, from, |site| {
-        nav.paths.get(site).map(|door| door.center)
+        nav.paths.get(site).map(|door| door.line.0)
     });
 }
 

@@ -172,6 +172,7 @@ impl Cache {
                             continue;
                         }
                         self.ordered(&order);
+                        self.job_given(&order);
                         if let Action::Group { people, .. } = &order {
                             self.regrouped(&before, people);
                         }

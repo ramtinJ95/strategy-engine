@@ -5,7 +5,8 @@
     { "id": "bread", "name": "Bread" },
     { "id": "fuel", "name": "Fuel" },
     { "id": "timber", "name": "Timber" },
-    { "id": "planks", "name": "Planks" }
+    { "id": "planks", "name": "Planks" },
+    { "id": "stone", "name": "Stone" }
   ],
   "roles": [
     {
@@ -39,8 +40,8 @@
       "purpose": "Keeps goods under a loading canopy",
       "reports": true,
       "gathers": true,
-      "keeps": ["grain", "bread", "timber", "planks"],
-      "stock": [{ "good": "grain", "units": 4 }, { "good": "timber", "units": 24 }],
+      "keeps": ["grain", "bread", "timber", "planks", "stone"],
+      "stock": [{ "good": "grain", "units": 4 }, { "good": "timber", "units": 24 }, { "good": "stone", "units": 24 }],
       "carriers": 2
     },
     {

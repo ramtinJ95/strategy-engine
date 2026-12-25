@@ -472,45 +472,31 @@ impl Survey {
             return self.delivery_notice(ui, rect);
         }
         let mut undo = false;
-        let id = egui::Id::unique("layout outcome");
-        let area = super::hud::notice(ui, id, rect, &self.hud.panels);
-        let shown = area.show(ui.ctx(), |ui| {
-            hud::style(ui);
+        let pressing = self.pressing();
+        self.notice_panel(ui, "layout outcome", rect, pressing, |s, ui| {
             ui.set_opacity((left * 3.).min(1.) as f32);
-            egui::Frame::NONE
-                .fill(INK)
-                .corner_radius(6)
-                .inner_margin(10)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.set_max_width(if offer_undo { 254. } else { 360. });
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(note).color(egui::Color32::WHITE))
-                                .wrap(),
-                        );
-                        if offer_undo {
-                            let button = ui
-                                .add_enabled(
-                                    !self.busy() && !self.live.committing(),
-                                    egui::Button::new("Undo")
-                                        .shortcut_text(UNDO.name())
-                                        .min_size(egui::vec2(98., 32.)),
-                                )
-                                .on_hover_text(UNDO.label("Undo the last layout change"));
-                            // Keep the action name stable across platform-specific shortcut legends.
-                            button.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::Role::Button,
-                                    button.enabled(),
-                                    "Undo",
-                                )
-                            });
-                            undo = button.clicked();
-                        }
+            ui.horizontal(|ui| {
+                ui.set_max_width(if offer_undo { 254. } else { 360. });
+                ui.add(
+                    egui::Label::new(egui::RichText::new(note).color(egui::Color32::WHITE)).wrap(),
+                );
+                if offer_undo {
+                    let button = ui
+                        .add_enabled(
+                            !s.busy() && !s.live.committing(),
+                            egui::Button::new("Undo")
+                                .shortcut_text(UNDO.name())
+                                .min_size(egui::vec2(98., 32.)),
+                        )
+                        .on_hover_text(UNDO.label("Undo the last layout change"));
+                    // Keep the action name stable across platform-specific shortcut legends.
+                    button.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, button.enabled(), "Undo")
                     });
-                });
+                    undo = button.clicked();
+                }
+            });
         });
-        self.hud.panels.push(shown.response.rect);
         if undo {
             self.undo_action();
         }

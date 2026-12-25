@@ -38,13 +38,14 @@
 {"op":"world_pointer","id":"plot4","action":"click"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"wait_for","until":{"state":"complete"},"max_frames":1500}
+{"op":"wait_for","until":{"state":"working","id":"plot2"},"max_frames":1500}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Scenario"}
 {"op":"click","label":"Clear…"}
 {"op":"click","label":"End delivery"}
 {"op":"settle"}
+{"op":"advance","frames":400}
 {"op":"click","label":"To"}
 {"op":"click","label":"Store 2"}
 {"op":"click","label":"Deliver 2 grain"}

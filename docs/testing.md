@@ -661,7 +661,8 @@ there. The [join trace](../tests/traces/live-joins.jsonl) shows a house and a
 workshop.
 A building that only receives can be vacated, disconnected or given another
 role during a delivery, once nobody is on the way to it: its orders and needs
-end, and what lies there goes with it. **Undo** gives all of it back, and a need
+end. What lies there stays, but goes with a building that is vacated. **Undo**
+gives all of it back, and a need
 goes on with the wait it had left. A new role in `assets/roles.json` needs no Rust: name
 its shape, goods and process, and it is in the build bar and the **Role** menu.
 A shape is an entry of `shapes` in `assets/buildings.json`: the size of its
@@ -672,7 +673,7 @@ needs at least one role. Without one of its own id, plans and saves name its rol
 The kiln in its shed is made that way, as a stand-in; the
 [shapes trace](../tests/traces/live-shapes.jsonl) puts one to work, breaks
 the back of its roof, which brings its stack down, saves it and loads it again. The workshop is a role alone. The [roles trace](../tests/traces/live-roles.jsonl)
-places it and a second mill, starts work again, and shows both staffed and at
+places it and a second mill, which join the work, and shows both staffed and at
 work:
 
 ```sh
@@ -1306,6 +1307,20 @@ the gap goes round again. Of two more repairs the second lacks timber.
 ```sh
 STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-build.jsonl > target/build.jsonl
 jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | length == 8)' target/build.jsonl
+```
+
+What a part costs is `costs` of the material it falls as, in the kit's own
+file: the goods by their id in `assets/roles.json`, and the ticks of work. Every
+material has to say it, with no goods if it takes only the work. The materials
+trace orders a palisade and a stone wall side by side: each sign names every
+good it still lacks, also while its builder is off the job. Both are called off
+before anything left the Store, and a
+piece of the curtain and one of the palisade are repaired beside each other. The
+fourth still waits for stone on a carrier's back to be out on the road.
+
+```sh
+STRATEGY_DRIVE_HZ=8 "$bin" --drive < tests/traces/live-materials.jsonl > target/materials.jsonl
+jq -se 'all(.[]; (.editor_error // .error) == null) and ([.[] | select(.png_base64)] | length == 5)' target/materials.jsonl
 ```
 
 The ruin trace lifts the roof of a house, then breaks its back wall from the
@@ -1980,6 +1995,11 @@ return {
   first; `ground`, how many of the 8 m squares within so many metres of a point
   were told of, how long ago, and who was last seen there; `untold`, what
   somebody's card says they have yet to tell, without the places.
+- **`places`** is every place at a job in this delivery: the site, what it
+  `makes` or nil for a carrier's, `who` has it, who `comes` to it after a trip,
+  and whether it is `free` or its holder `yields` it, being off the job. A
+  place whose holder fell is free. `people` says whose kind `can_work` and
+  `can_carry`, so a script needs to name no kind.
 - **Questions about work and ways:** `broken`, every part that can go up again,
   with the `order` for it if there is one; `works`, every order for work of
   this delivery with its `phase`, how much came of what it `takes` and who
@@ -2002,17 +2022,20 @@ return {
   tick. What is heard later on the same tick finds them given already. `duty`
   takes someone off the job or puts them back, and `send` sends whoever is off
   it. `strike` has somebody strike a person or a part of a site, or stop.
-  `repair` puts a broken part up again as work and `call_off` ends an order for
-  work. `gate` and `road` shut a gate or a road with false and open it with
-  true. People on the way go round as they do for the player, and with
-  somebody in the gateway it is refused.
+  `employ` gives somebody a place at a job, that of the person named last if
+  they are off it. No event tells that they came: `person` says where they are.
+  `repair` puts a broken part up again as work, `building`, `wall` and
+  `fit_opening` have something new put up as work, never at once, and
+  `call_off` ends an order for work. `works` has each by its site. `gate` and
+  `road` shut a gate or a road with false and open it with true. People on the
+  way go round as they do for the player, and with somebody in the gateway it
+  is refused.
   `group` gives several people one order, `"go"` with a place, `"hold"` or
   `"stand_down"`, and answers with those who cannot follow it and why. With
   none it is taken. Otherwise nobody moves, the player is told, and the script
-  goes on and may order the others. This, and a `repair` that no longer fits in
-  the tick, are the only refusals that do not drop the rest that was ordered on
-  the same event. The people are a list of at most
-  64 ids. One with a gap in it, as from filtering a roster by its index, or
+  goes on and may order the others. This, and an order for work that no longer
+  fits in the tick, are the only refusals that do not drop the rest that was
+  ordered on the same event. The people are a list of at most 64 ids. One with a gap in it, as from filtering a roster by its index, or
   with anything else in it is refused whole, and drops the rest as well. Once
   an order was refused that way, later ones on that event are not tried, and
   `group` answers with nobody. While a rule thinks, the clock stands and the view goes
@@ -2071,6 +2094,19 @@ STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-
 jq -c 'select(.script.orders) | .script.orders[] | [.tick, .order, .by.script]' target/live-gatekeeper.jsonl | uniq
 ```
 
+[`stand-in.luau`](../assets/scripts/stand-in.luau) uses the places.
+`tests/traces/live-stand-in.jsonl` applies it: a stranger fells the baker, the
+script gives the bakery to somebody without work, and the same batch goes on.
+Without a script it stays empty. `tests/traces/live-script-build.jsonl` has a
+script of its own order a piece of wall and a workshop as work. The workshop joins
+the delivery that runs and is staffed, and a gate is fitted into the palisade. A place
+that is taken and a building in the river are refused, and nothing changes.
+
+```sh
+STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-stand-in.jsonl > target/live-stand-in.jsonl
+jq -c 'select(.script.orders) | .script.orders[] | [.tick, .order, .by.script]' target/live-stand-in.jsonl | uniq
+```
+
 [`muster.luau`](../assets/scripts/muster.luau) and
 [`breach.luau`](../assets/scripts/breach.luau) use the blows and the groups.
 `tests/traces/live-raid.jsonl` applies the first: a scout tells of strangers,
@@ -2084,6 +2120,14 @@ STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-
 jq -c 'select(.script.orders) | .script.orders[] | [.tick, .by.script, (.by.on|keys[0]), .order.op, .order.people]' target/live-raid.jsonl | uniq
 ```
 
+[`siege-day.luau`](../assets/scripts/siege-day.luau) runs a whole day: meals, the
+levy, the watch gate, the raid and the repair. `tests/traces/live-day.jsonl`
+plays it from a scout's report to the mended palisade at the next dawn, saves
+while the repair runs, applies another rule and loads the save. The player puts
+the raiders on the ground, sends the scout, takes the miller off work and back
+and adds one fuel; the script does the rest. Play it at 4 Hz, which takes about
+half a minute.
+
 In `--drive` each frame waits for the script, so a trace plays the same on any
 machine. After `{"op":"window_pace","on":true}` a frame waits no longer than a
 window's does. `tests/traces/live-thinking.jsonl` goes through a hold that way:
@@ -2096,8 +2140,8 @@ has told of anything and nobody sees anything. One that fails later hands that s
 that worked, and play goes on. The viewer says so once, the panel keeps the
 reason until the next Apply or delivery, and `script.failed` holds the name,
 tick, reason and what it failed at. An order that the engine refuses is no
-failure: the script stays, and a notice, the panel and `script.order_refused`
-say why.
+failure: the script stays, and a notice and the panel say what it ordered and
+why not. `script.order_refused` has each such order and its reason in `tried`.
 
 A save holds the script in force and the rule before it, and a load puts them
 back (`tests/traces/live-rule-save.jsonl`). If the load refuses a script, the
