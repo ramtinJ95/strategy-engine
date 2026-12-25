@@ -500,9 +500,17 @@ impl Supply {
         }
     }
 
-    /// Whatever a site used up by itself ends.
+    /// Whatever a site used up by itself ends. An undo that gives it back later
+    /// gives it back as it is now, whatever was so when the edit took it out.
     pub(super) fn end_needs(&mut self, site: &str, tick: u64, people: &[Agent]) {
-        for need in (self.needs.iter_mut()).filter(|n| n.site == site && !n.homes) {
+        let ends = |n: &&mut Use| n.site == site && !n.homes && n.schedule.is_some();
+        for need in self.needs.iter_mut().filter(ends) {
+            for gone in &mut self.released {
+                let mut kept = gone.needs.iter_mut().map(|(_, kept)| kept);
+                if let Some(kept) = kept.find(|n| n.site == site && n.good == need.good) {
+                    (*kept, gone.tick) = (need.clone(), tick);
+                }
+            }
             need.schedule = None;
         }
         self.follow(tick, people);

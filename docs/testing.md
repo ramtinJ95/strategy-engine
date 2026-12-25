@@ -652,12 +652,18 @@ gate, flour across the bridge, bread back and on to the houses, which
 [eat it](#let-people-use-up-goods). More houses order bread than the
 grain and the fuel there make, so the work ends short.
 
-The plan is taken when work starts. A building placed or given a role later
-joins when it starts again: **Start again…** on its card or under **Scenario**.
+A building that comes to stand later (placed, built as work, or given a role
+or a road) joins the delivery by the same rule, with nothing of what is under
+way changed: it is supplied, supplies others, and its places go to whoever is
+free, the nearest first, or stay open until somebody is. **Undo** takes it back
+out until one of its goods is claimed, a batch begins or somebody has a place
+there. The [join trace](../tests/traces/live-joins.jsonl) shows a house, a
+workshop, and a second store that is empty when the first gets bread.
 A building that only receives can be vacated, disconnected or given another
 role during a delivery, once nobody is on the way to it: its orders end, and so
-does what it uses up by itself; people keep their needs. What lies there goes
-with it, but stays in one that is only disconnected. **Undo** gives all of it back, and a need of the building goes on with the
+does what it uses up by itself; people keep their needs. What lies there stays,
+but goes with a building that is vacated. **Undo** gives all of it back, and a
+need of the building goes on with the
 wait it had left. A new role in `assets/roles.json` needs no Rust: name
 its shape, goods and process, and it is in the build bar and the **Role** menu.
 A shape is an entry of `shapes` in `assets/buildings.json`: the size of its
@@ -668,7 +674,7 @@ needs at least one role. Without one of its own id, plans and saves name its rol
 The kiln in its shed is made that way, as a stand-in; the
 [shapes trace](../tests/traces/live-shapes.jsonl) puts one to work, breaks
 the back of its roof, which brings its stack down, saves it and loads it again. The workshop is a role alone. The [roles trace](../tests/traces/live-roles.jsonl)
-places it and a second mill, starts work again, and shows both staffed and at
+places it and a second mill, which join the work, and shows both staffed and at
 work:
 
 ```sh
@@ -2208,8 +2214,8 @@ jq -c 'select(.script.orders) | .script.orders[] | [.tick, .order, .by.script]' 
 `tests/traces/live-stand-in.jsonl` applies it: a stranger fells the baker, the
 script gives the bakery to somebody without work, and the same batch goes on.
 Without a script it stays empty. `tests/traces/live-script-build.jsonl` has a
-script of its own order a piece of wall and a workshop as work. When work starts
-again the workshop is staffed, and a gate is fitted into the palisade. A place
+script of its own order a piece of wall and a workshop as work. The workshop joins
+the delivery that runs and is staffed, and a gate is fitted into the palisade. A place
 that is taken and a building in the river are refused, and nothing changes.
 
 ```sh

@@ -607,9 +607,10 @@ fn a_script_gives_the_place_of_the_fallen_to_somebody_else() {
     assert!(baked(kept) > baked(without));
 }
 
-/// A script has a workshop and a piece of wall built as work. When work starts
-/// again the workshop is staffed, and a gate is fitted into the palisade. A place that is taken and a building in
-/// the river are refused, with what was ordered beside them.
+/// A script has a workshop and a piece of wall built as work. The workshop joins
+/// the delivery that runs and works, and a gate is fitted into the palisade. A
+/// place that is taken and a building in the river are refused, with what was
+/// ordered beside them.
 #[cfg(feature = "viewer")]
 #[test]
 #[ignore = "live play in the viewer requires a wgpu adapter"]
@@ -633,9 +634,8 @@ fn a_script_has_a_wall_and_a_workshop_built() {
     let first = built.iter().find(|f| !phases(f).is_empty()).unwrap();
     assert_eq!(phases(first), ["gathers", "gathers"]);
     assert_eq!(ordered(first, "order_work").len(), 2);
-    assert!(built.iter().any(|f| phases(f) == ["stands", "stands"]));
     let last = built.last().unwrap();
-    assert_eq!(phases(last), ["stands"], "the gate");
+    assert_eq!(phases(last), ["stands"; 3], "the gate too");
     let shop = &last["traffic"]["supply"]["production"];
     let shop = shop
         .as_array()

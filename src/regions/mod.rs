@@ -724,6 +724,10 @@ pub enum Action {
     #[serde(skip)]
     #[schemars(skip)]
     Disperse {},
+    /// The same for places at work that nobody had yet.
+    #[serde(skip)]
+    #[schemars(skip)]
+    Staff {},
     /// The same for everyone who stands where a part of a site comes down.
     #[serde(skip)]
     #[schemars(skip)]
@@ -2141,6 +2145,16 @@ impl Cache {
                 self.prepared = Some(p);
                 return Ok(None);
             }
+            physical::Update::Staffed(p, hired) => {
+                self.prepared = Some(p);
+                if !hired.is_empty() {
+                    self.edits.iter_mut().for_each(|(_, m)| m.forget_work());
+                }
+                for (who, job) in hired {
+                    self.people.employ(&who, job);
+                }
+                return Ok(None);
+            }
             physical::Update::Strike(p, order) => {
                 self.prepared = Some(p);
                 self.ordered(&action);
@@ -2782,7 +2796,10 @@ impl Cache {
                 }
             }
             Action::Inspect {} => {}
-            Action::Follow { .. } | Action::StandClear { .. } | Action::Disperse {} => {
+            Action::Follow { .. }
+            | Action::StandClear { .. }
+            | Action::Disperse {}
+            | Action::Staff {} => {
                 return Err("nobody can order this".into());
             }
             Action::Forecast(request) => {

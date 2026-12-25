@@ -249,11 +249,12 @@ impl Survey {
     }
 
     /// What a building loses with its road, its role or itself, as a line of
-    /// its own, if the delivery has to do with it. What lies there may stay.
-    pub(super) fn loses(&self, id: &str, stays: bool) -> &'static str {
+    /// its own, if the delivery has to do with it. Its goods stay unless it
+    /// `goes`.
+    pub(super) fn loses(&self, id: &str, goes: bool) -> &'static str {
         match (self.live.cache.delivery()).is_some_and(|t| t.references_site(id)) {
-            true if stays => "\nIts orders go with it · Its goods stay",
-            true => "\nIts goods and orders go with it",
+            true if goes => "\nIts goods and orders go with it",
+            true => "\nIts orders go with it · Its goods stay",
             false => "",
         }
     }

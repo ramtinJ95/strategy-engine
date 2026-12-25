@@ -87,7 +87,7 @@ fn fingerprint_tracks_each_delivery_field() {
             arrived ["lanes"] => *v += 1,
             ready_at ["lanes"] => *v += 1,
             barred ["residents"] => *v = true,
-            ; skip tails, yield_walker
+            ; skip tails, yield_walker, hires
         }),
     );
     // A supply crew's initial identity is its home and roster, not the

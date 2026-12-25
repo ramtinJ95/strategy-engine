@@ -68,6 +68,11 @@ impl PersonId {
         }
     }
 
+    /// Whether this building is why they are in the valley.
+    pub(crate) fn came_with(&self, building: &str) -> bool {
+        matches!(&self.origin, Origin::Site(site) if **site == *building)
+    }
+
     fn new(site: &str, n: u16) -> Self {
         Self {
             origin: Origin::Site(site.into()),
@@ -283,11 +288,7 @@ impl People {
         let mut all = crate::roles::Asked::new();
         for (_, p) in self.iter().filter(|(_, p)| !p.fallen()) {
             let Some(home) = &p.home else { continue };
-            for need in p.kind.needs() {
-                let units = need.units.get().saturating_mul(need.ahead.get());
-                let sum = all.entry((home, &*need.good)).or_default();
-                *sum = sum.saturating_add(units);
-            }
+            crate::roles::ask(&mut all, home, p.kind, 1);
         }
         all
     }

@@ -422,6 +422,8 @@ impl Survey {
                 }
             }
         } else if let Some(at) = &roads.last_place {
+            let work = self.live.cache.delivery();
+            offer_undo = work.is_none_or(|t| t.may_leave(&at.id, false).is_ok());
             format!("{} built{}", at.role.entry().name, still(&at.dry))
         } else if let Some(site) = &roads.last_move {
             format!("{} moved{}", self.site_name(&site.id), still(&site.dry))
@@ -1084,7 +1086,7 @@ impl Survey {
                         self.site_name(id),
                         match preview.reaches {
                             _ if !connected => {
-                                format!("Path goes · Carriers cannot come{}", self.loses(id, true))
+                                format!("Path goes · Carriers cannot come{}", self.loses(id, false))
                             }
                             n => format!("Path to the road · Reaches {n} building{}", plural(n)),
                         }
