@@ -1019,6 +1019,7 @@ impl Survey {
                 let plan = SupplyPlan {
                     right_of_way: true,
                     fair: true,
+                    feeds: false,
                     crews: vec![Crew {
                         home: from.clone(),
                         count: 2,

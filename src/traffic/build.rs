@@ -271,8 +271,7 @@ impl Traffic {
     /// carries goods out of here.
     pub(crate) fn spares(&self, site: &str, good: &str) -> Option<u32> {
         let board = self.supply.as_ref()?;
-        let carriers = &self.lanes[..board.choices.len()];
-        carriers.iter().find(|lane| lane.flow.from == site)?;
+        (self.lanes.iter()).find(|lane| !lane.stays() && lane.flow.from == site)?;
         Some(board.bin(site, good).map_or(0, |bin| board.spare(bin)))
     }
 

@@ -118,12 +118,17 @@ pub struct Arrival {
     pub serves: Serves,
 }
 
-/// Units that a site was to use up and did not have.
+/// Units that somebody was to use up and did not get.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct UnmetNeed {
     pub tick: u64,
-    pub site: String,
+    /// Who lacked them. None for a site's own use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<PersonId>,
+    /// Where they were to come from: where whoever lacks them lives. None
+    /// without a home.
+    pub site: Option<String>,
     pub good: String,
     /// How many lacked.
     pub units: u32,

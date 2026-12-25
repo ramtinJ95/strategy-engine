@@ -101,14 +101,16 @@ fn unmet(ui: &mut Ui, rows: &[MissRow<'_>], dropped: u64, names: &Names) {
                 };
                 let why =
                     crate::viewer::survey::needs::cause(m, false, |id| names.of(id).to_owned());
+                let person = m.person.map(ToString::to_string);
+                let who = match (person.as_deref(), m.site) {
+                    (Some(who), Some(site)) => format!("{} at {}", names.of(who), names.of(site)),
+                    (who, site) => names.of(who.or(site).unwrap_or_default()).to_owned(),
+                };
                 line(
                     ui,
                     format!(
-                        "t{} · {} lacked {} {} · {order} · {why}",
-                        m.tick,
-                        names.of(m.site),
-                        m.units,
-                        m.good
+                        "t{} · {who} lacked {} {} · {order} · {why}",
+                        m.tick, m.units, m.good
                     ),
                 );
             }

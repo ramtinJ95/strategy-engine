@@ -188,18 +188,26 @@ impl Follows {
 pub(super) struct Mark {
     kind: Kind,
     follows: Follows,
+    /// They have no house and went without what they need.
+    without: bool,
 }
 
 impl Mark {
     /// Who has a mark, and what it says.
     pub fn of(t: &Traffic, seat: usize) -> Option<Self> {
         let (kind, follows) = (t.agents[seat].kind, Follows::of(t, seat));
+        let mut unhoused = t.supply.iter().flat_map(|b| b.unhoused());
+        let without = unhoused.any(|e| e.person == t.agents[seat].person);
         let has = match follows {
             Follows::Fallen => false,
-            Follows::Nothing => kind.mark().shows == Shows::Always,
+            Follows::Nothing => without || kind.mark().shows == Shows::Always,
             _ => true,
         };
-        has.then_some(Self { kind, follows })
+        has.then_some(Self {
+            kind,
+            follows,
+            without,
+        })
     }
 
     /// One for each kind among them, for whoever is the furthest.
@@ -209,7 +217,11 @@ impl Mark {
             let most = first.entry(kind).or_insert(follows);
             *most = follows.min(*most);
         }
-        let mark = |(kind, follows)| Self { kind, follows };
+        let mark = |(kind, follows)| Self {
+            kind,
+            follows,
+            without: false,
+        };
         first.into_iter().map(mark).collect()
     }
 
@@ -220,7 +232,8 @@ impl Mark {
 
     /// Filled for whoever is there, hollow for whoever comes, with a red core
     /// for whoever cannot, before two blades for whoever strikes, and small
-    /// for whoever has no order.
+    /// for whoever has no order. A gold edge, as on a roof, for whoever went
+    /// without.
     pub fn paint(self, p: &Painter, at: Pos2) {
         let crate::kit::villagers::Mark { color, corners, .. } = self.kind.mark();
         let [r, g, b] = color;
@@ -245,6 +258,9 @@ impl Mark {
             Follows::Nothing => 5.5,
             _ => 8.,
         };
+        if self.without {
+            shape(r + 5.5, GOLD);
+        }
         shape(r + 3., INK);
         shape(r, color);
         if self.follows.stopped() {

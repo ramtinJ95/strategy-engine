@@ -186,13 +186,12 @@ impl Milestone {
                     .iter()
                     .find(|b| b.id == *id && b.phase == gathers);
                 let mut orders = work.iter().flat_map(|b| &b.requests);
-                (t.supply.as_ref()).is_some_and(|b| {
-                    b.uses(id).any(|(.., short)| short) || orders.any(|&r| ended(b, r))
-                })
+                (t.supply.as_ref())
+                    .is_some_and(|b| b.uses(id).any(|u| u.short) || orders.any(|&r| ended(b, r)))
             }
             Self::Fed { id } => t.supply.as_ref().is_some_and(|b| {
                 let mut uses = b.uses(id).peekable();
-                uses.peek().is_some() && uses.all(|(n, ..)| n.met != 0 && !n.lacked)
+                uses.peek().is_some() && uses.all(|u| u.need.met != 0 && !u.need.lacked)
             }),
             Self::Reported { .. } => unreachable!("answered without a delivery"),
             Self::Shortage => t.status == TrafficStatus::Shortage,

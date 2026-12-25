@@ -296,7 +296,7 @@ impl Survey {
                 .or_else(|| {
                     let row = t.stopped(t.supply.as_deref()?.waits(t)?);
                     let why = super::needs::cause(&row, true, |id| self.site_name(id));
-                    let site = self.site_name(row.site);
+                    let site = self.site_name(row.site?);
                     Some(format!("{site} waits for {} · {why}", row.good))
                 })
                 .unwrap_or_else(|| "Delivery short of supplies".into()),

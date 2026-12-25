@@ -282,6 +282,7 @@ impl Traffic {
         let last = self.agents.last_mut().expect("somebody was put");
         debug_assert!(last.lane.is_none() && last.person.is_none());
         last.person = Some(person);
+        self.follow_needs();
     }
 
     /// The list of people has changed its length.

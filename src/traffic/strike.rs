@@ -583,6 +583,7 @@ impl Traffic {
         if let Some(person) = a.person.clone() {
             self.drop_work(&person);
         }
+        self.follow_needs();
         let a = &mut self.agents[id];
         let on_trip = a.position.take().is_some();
         if let (Some(lane), Some(first), true) = (lane, first, on_trip) {

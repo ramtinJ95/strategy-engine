@@ -1,5 +1,5 @@
 //! Work follows demand. A place asks for a good while what is ordered from
-//! it, the next inputs of its process and what its need keeps come to more
+//! it, the next inputs of its process and what those it feeds keep come to more
 //! than it has and is sent. Whoever makes that good there works for as long;
 //! where nobody does, the orders that bring it grow by what is short, and
 //! whoever they come from asks in turn.
@@ -107,9 +107,9 @@ impl Candidate {
                 short[job.output] -= i64::from(job.process.output.units);
             }
         }
-        for need in &board.needs {
-            if let Some(schedule) = need.schedule {
-                short[need.bin] += i64::from(need.keeps.max(schedule.units));
+        for (eater, bin) in board.eating() {
+            if let Some(bin) = bin {
+                short[bin] += i64::from(eater.keeps);
             }
         }
         short
@@ -235,8 +235,8 @@ impl Traffic {
         let r = &board.requests[id];
         // Whoever is off can be put back. Goods that are nowhere cannot.
         let lack = board.trace(self.tick, r.target, units, &[]);
-        if lack.cause == Cause::NothingComing {
-            let bin = &board.stock[lack.at];
+        if let (Cause::NothingComing, Some(at)) = (lack.cause, lack.at) {
+            let bin = &board.stock[at];
             return Err(format!(
                 "There is no {} at {}, and none is coming",
                 bin.good, bin.site
@@ -251,9 +251,9 @@ impl Traffic {
 
 impl Supply {
     /// Order units of a good from one place for another: more of the order
-    /// between them, opened again if it closed, or else a new one. What is
-    /// ordered for work stays as it is.
-    fn order(
+    /// between them, opened again if it closed, or else a new one. With no
+    /// units it is only open. What is ordered for work stays as it is.
+    pub(super) fn order(
         &mut self,
         lanes: &[Lane],
         demand: Demand,
@@ -278,7 +278,9 @@ impl Supply {
             self.choose(lanes);
         }
         let id = at.expect("found above");
-        self.reorder(id, units)?;
+        if units != 0 {
+            self.reorder(id, units)?;
+        }
         Ok(id)
     }
 
@@ -286,7 +288,8 @@ impl Supply {
     pub(in crate::traffic) fn add_request(&mut self, lanes: &[Lane], request: Request) -> usize {
         let id = self.requests.len();
         let crews = lanes.iter().zip(&mut self.choices);
-        for (_, ids) in crews.filter(|(lane, _)| lane.flow.from == request.demand.from) {
+        let theirs = |lane: &Lane| !lane.stays() && lane.flow.from == request.demand.from;
+        for (_, ids) in crews.filter(|(lane, _)| theirs(lane)) {
             ids.push(id);
         }
         self.requests.push(request);

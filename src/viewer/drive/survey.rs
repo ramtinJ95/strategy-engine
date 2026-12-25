@@ -2596,13 +2596,56 @@ fn live_roles_put_a_second_mill_and_a_workshop_to_work() {
             works.any(|p| p.makes.as_deref() == Some(makes) && says(&p.name))
         };
         match shot {
-            // Placed while the valley works, it says that it has no part in it.
-            1 => assert!(work("site1").is_none() && says("Not part of the work under way")),
+            // Placed while the valley works, it has its part in it.
+            1 => assert!(work("site1").is_some() && !says("Not part of the work under way")),
             2 => assert!(work("site2").unwrap().due().is_some() && named("flour")),
             3 => assert!(work("site1").unwrap().due().is_some() && named("planks")),
             4 => {
                 // The first mill has its share of the grain too.
                 assert!(supply.production.iter().all(|p| p.finished > 0));
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 4);
+}
+
+/// A house placed and a workshop built as work while the valley works: with no
+/// new start both have their part in it, also after a save and a load.
+#[test]
+#[ignore = "buildings that join the work under way in the default valley; requires a wgpu adapter"]
+fn live_buildings_join_the_work_that_runs() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shot, mut met) = (0, Vec::new());
+    for line in include_str!("../../../tests/traces/live-joins.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let supply = f.traffic.unwrap().supply.as_ref().unwrap();
+        let bread = supply.requests.iter().find(|r| r.demand.to == "site1");
+        let work = supply.production.iter().find(|p| p.process.site == "site2");
+        let was = std::mem::replace(&mut met, supply.needs.iter().map(|n| n.met).collect());
+        match shot {
+            1 => assert!(bread.is_none() && work.is_none()),
+            2 => assert!(bread.is_some_and(|r| !r.closed) && work.is_none()),
+            3 => {
+                assert!(work.unwrap().due().is_some());
+                // The card names whoever was given work there.
+                let house = f.view.household.as_ref().unwrap();
+                let read = |name: &str| f.view.labels.iter().any(|l| l.0.contains(name));
+                assert!(house.works.len() == 2 && house.works.iter().all(|p| read(&p.name)));
+            }
+            4 => {
+                let mut out = supply.requests.iter().filter(|r| r.demand.from == "site2");
+                assert!(bread.unwrap().delivered > 0 && work.unwrap().finished > 0);
+                assert!(out.any(|r| r.delivered > 0), "no planks in a store");
+                // A second store came with nothing in it, then the first got
+                // bread: what was ordered from the empty one comes from there.
+                assert!(supply.requests.iter().any(|r| r.demand.from == "site3"));
+                assert!(was.len() == met.len() && was.iter().zip(&met).all(|(a, b)| a < b));
             }
             _ => unreachable!(),
         }
@@ -2993,10 +3036,16 @@ fn streamed_vacancy_becomes_a_working_store() {
                 assert!(frame.view.playing);
                 assert_eq!(t.census().supply.unwrap().carried, 2);
             }
-            7 | 9 => {
+            7 => {
+                // The new store took nothing from the load that was on its way.
+                let board = t.supply.as_ref().unwrap();
+                let first = &board.requests[0];
+                assert_eq!((first.demand.to.as_str(), first.delivered), ("plot2", 2));
+                assert!(board.requests.iter().any(|r| r.demand.to == "site1"));
+            }
+            9 => {
                 let target = t.supply.as_ref().unwrap().bins(0).1;
-                assert_eq!(target.site, if shot == 7 { "plot2" } else { "site1" });
-                assert_eq!(target.units, 2);
+                assert_eq!((target.site.as_str(), target.units), ("site1", 2));
                 assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
             }
             8 => assert!(t.census().on_road > 0),

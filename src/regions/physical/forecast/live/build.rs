@@ -795,10 +795,15 @@ pub(super) fn out_of_reach(
     Err(why)
 }
 
-/// Everyone who can work and is free, the nearest first.
-fn idle(nav: &Navigation, t: &Traffic, at: DVec2) -> Vec<PersonId> {
+/// Everyone who is free and can do it, the nearest first.
+pub(super) fn idle(
+    nav: &Navigation,
+    t: &Traffic,
+    at: DVec2,
+    able: impl Fn(Kind) -> bool,
+) -> Vec<PersonId> {
     let mut idle: Vec<_> = (t.agents.iter().enumerate())
-        .filter(|(_, a)| a.free && a.kind.works())
+        .filter(|(_, a)| a.free && able(a.kind))
         .filter_map(|(seat, a)| {
             let from = match a.at() {
                 Some(p) => p.xz(),
@@ -839,7 +844,7 @@ fn hire(
         return Ok(Some(id));
     }
     let at = spot.spot().expect("somewhere to stand");
-    for who in idle(map.nav, t, at).into_iter().take(8) {
+    for who in idle(map.nav, t, at, Kind::works).into_iter().take(8) {
         map.cost.visits = 0;
         if t.give_work(build, &who, spot.clone(), map).is_ok() {
             return Ok(Some(who));
@@ -881,7 +886,7 @@ fn move_goods(
     next.must = true;
     let mut report = crate::closure::RoadClosure::new(b.id, false);
     let mut next = Some(next);
-    super::migrate(&mut map, &mut next, &mut report, stage.nav, None)?;
+    super::migrate(&mut map, &mut next, &mut report, stage.nav, None, None)?;
     if let Some(no) = report.stranded.into_iter().next() {
         return Err(no.error);
     }
@@ -924,7 +929,7 @@ fn find_worker(
     let owners = (*prepared.owners).clone();
     let t = traffic(prepared)?;
     let b = t.builds()[build].clone();
-    if b.worker.is_some() || idle(stage.nav, t, b.spot).is_empty() {
+    if b.worker.is_some() || idle(stage.nav, t, b.spot, Kind::works).is_empty() {
         return Ok(());
     }
     let lot = lot(stage, b.work.clone(), sim, store)?;

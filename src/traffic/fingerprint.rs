@@ -31,7 +31,7 @@ record!(Manifest: at_source, carried, delivered);
 record!(Detour: avoid, original);
 // level_names is scratch capacity; Agent.level holds the current name.
 record!(Lane: flow, leg, reverse, active, delivery, yield_to, held, detour, manifest, trip,
-    returning, started_at, arrived, ready_at; skip level_names, tails, yield_walker, barred);
+    returning, started_at, arrived, ready_at; skip level_names, tails, yield_walker, barred, hires);
 record!(super::migration::Tail: leg, remaining, count, distance_um, traversal; skip barred);
 
 impl Canonical for &super::group::Called {
@@ -327,6 +327,12 @@ impl Traffic {
         if shut.clone().any(|barred| barred) {
             "shut.v1".feed(&mut residents);
             shut.for_each(|barred| barred.feed(&mut residents));
+        }
+
+        // Optional: no crew looks for people.
+        if lanes.iter().any(|l| l.hires.is_some()) {
+            "hires.v1".feed(&mut residents);
+            lanes.iter().for_each(|l| l.hires.feed(&mut residents));
         }
 
         // Optional: everyone is on a crew and of the first kind.

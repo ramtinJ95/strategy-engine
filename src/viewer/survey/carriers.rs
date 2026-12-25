@@ -425,6 +425,7 @@ impl Survey {
         let works = self.works_at(&person);
         let site = |id: Option<String>| id.map(|id| self.site_name(&id));
         facts.push(("Home", site(person.home).unwrap_or("No house".into())));
+        facts.extend(self.needs_rows(&person.id));
         facts.push((works, site(person.work).unwrap_or("Nowhere".into())));
         Some(facts)
     }

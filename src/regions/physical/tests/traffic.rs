@@ -20,13 +20,46 @@ fn action(cmd: Value) -> Action {
     serde_json::from_value(cmd).unwrap()
 }
 
-fn anonymous(mut reply: String) -> String {
+/// Who is on a crew.
+fn crew(t: &crate::traffic::Traffic) -> Vec<crate::PersonId> {
+    let on = t.agents.iter().filter(|a| a.lane.is_some());
+    on.filter_map(|a| a.person.clone()).collect()
+}
+
+/// Leave the meals that a crew missed out of a trace.
+fn without_meals(reply: &mut Reply, crews: &[crate::PersonId]) {
+    if let Reply::CustodyTrace(trace) = reply {
+        let theirs = |p: &crate::PersonId| crews.contains(p);
+        trace.unmet.retain(|m| !m.person.is_some_and(theirs));
+        if trace.unmet.is_empty() {
+            trace.unmet_dropped = 0;
+        }
+    }
+}
+
+fn anonymous(mut reply: String, crews: &[crate::PersonId]) -> String {
     for key in [",\"person\":\"", ",\"name\":\""] {
         while let Some(from) = reply.find(key) {
             let text = from + key.len();
             let to = text + reply[text..].find('"').expect("a closed string") + 1;
             reply.replace_range(from..to, "");
         }
+    }
+    // What the crews eat is in one only.
+    let key = ",\"eaters\":[{";
+    if let Some(from) = reply.find(key) {
+        let to = from + reply[from..].find("}]").expect("a closed list");
+        let all = reply[from + key.len()..to].split("},{");
+        let theirs = |e: &&str| {
+            let of = |p| e.starts_with(&format!("\"person\":{}", json!(p)));
+            crews.iter().any(of)
+        };
+        let own: Vec<_> = all.filter(|e| !theirs(e)).collect();
+        let own = match own.is_empty() {
+            true => String::new(),
+            false => format!("{key}{}}}]", own.join("},{")),
+        };
+        reply.replace_range(from..to + 2, &own);
     }
     // Whoever is on no crew comes after the crews.
     while let Some(from) = reply.find(",{\"release\":") {
@@ -43,7 +76,7 @@ fn anonymous(mut reply: String) -> String {
 // Compare borrowed replies in wire order, including hidden transitions on
 // return legs via resident queries. Refusals must also agree byte for byte.
 // Only a streamed valley has people and keeps the orders it took: who they are
-// is left out, and so are the orders and whoever has no work.
+// is left out, and so are the orders, whoever has no work and what the crews eat.
 fn same(s: &mut Stream, r: &mut Session, cmd: Value) -> std::result::Result<(), String> {
     // A streamed valley answers these about its people, by who they are.
     if cmd["op"] == "resident" || cmd["op"] == "census" {
@@ -53,7 +86,7 @@ fn same(s: &mut Stream, r: &mut Session, cmd: Value) -> std::result::Result<(), 
                 Some(id) => serde_json::to_string(&t.resident(id as usize)?),
                 None => serde_json::to_string(&t.census()),
             };
-            Ok::<_, String>(anonymous(reply.unwrap()))
+            Ok::<_, String>(anonymous(reply.unwrap(), &crew(t)))
         };
         let got = of(s.cache.traffic().ok().map(|t| &*t));
         assert_eq!(got, of(r.traffic()));
@@ -62,14 +95,18 @@ fn same(s: &mut Stream, r: &mut Session, cmd: Value) -> std::result::Result<(), 
     let want = r
         .execute(serde_json::from_value(cmd.clone()).unwrap())
         .map(|v| serde_json::to_string(&v).unwrap());
+    let before = s.cache.traffic().map(|t| crew(t)).unwrap_or_default();
     let got = s.execute(action(cmd)).map(|mut v| {
         if let Reply::CustodyTrace(trace) = &mut v {
             trace.orders.clear();
         }
-        anonymous(serde_json::to_string(&v).unwrap())
+        without_meals(&mut v, &before);
+        serde_json::to_string(&v).unwrap()
     });
-    assert_eq!(got, want);
-    got.map(drop)
+    // A start makes the crews.
+    let crews = s.cache.traffic().map(|t| crew(t)).unwrap_or_default();
+    assert_eq!(got.map(|v| anonymous(v, &crews)), want);
+    want.map(drop)
 }
 
 #[test]
