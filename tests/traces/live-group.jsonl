@@ -4,7 +4,7 @@
 {"op":"settle"}
 {"op":"capture"}
 {"op":"control","control":"choose_people","people":["plot12.1","plot12.2","plot4.1","plot4.3","plot5.1","plot5.2"]}
-{"op":"control","control":"group","people":["plot12.1","plot12.2","plot4.1","plot4.3","plot5.1","plot5.2","plot9.1"],"order":{"go":{"ground":[136,-20]}}}
+{"op":"control","control":"group","people":["plot12.1","plot12.2","plot4.1","plot4.3","plot5.1","plot5.2","plot9.9"],"order":{"go":{"ground":[136,-20]}}}
 {"op":"settle"}
 {"op":"advance","frames":1}
 {"op":"capture"}

@@ -59,6 +59,18 @@ pub(super) enum Sign {
     },
 }
 
+impl Sign {
+    pub fn says(&self) -> String {
+        match self {
+            Self::Closed => "closed".into(),
+            Self::Breached => "broken open".into(),
+            Self::Short(good) => format!("needs {good}"),
+            Self::Blocked(says) | Self::Waits(says) | Self::Goes(says) => says.clone(),
+            Self::Seen { age, .. } => age.clone(),
+        }
+    }
+}
+
 /// Somewhere to go: its player name and the view that shows it.
 pub(super) struct Place {
     pub name: String,
@@ -126,13 +138,7 @@ impl Place {
     pub fn label(&self) -> String {
         match &self.sign {
             None => self.name.clone(),
-            Some(Sign::Closed) => format!("{} · closed", self.name),
-            Some(Sign::Breached) => format!("{} · broken open", self.name),
-            Some(Sign::Blocked(why)) => format!("{} · {why}", self.name),
-            Some(Sign::Waits(why)) => format!("{} · {why}", self.name),
-            Some(Sign::Goes(now)) => format!("{} · {now}", self.name),
-            Some(Sign::Seen { age, .. }) => format!("{} · {age}", self.name),
-            Some(Sign::Short(good)) => format!("{} · needs {good}", self.name),
+            Some(sign) => format!("{} · {}", self.name, sign.says()),
         }
     }
 }

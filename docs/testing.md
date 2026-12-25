@@ -620,7 +620,7 @@ its saved edits, then opens paused. Press **P** to play or pause and **N**
 to step. Click the overview to leave the pass; **F4** outlines the carriers'
 current and upcoming regions in gold. **Home** brings the camera back
 without restarting work. **Scenario → Clear… → End delivery** discards
-the trial and its stock. The viewer doesn't write gameplay back to the package.
+the delivery and its stock, and its people walk home. The viewer doesn't write gameplay back to the package.
 
 ```sh
 dir=$(mktemp -d)
@@ -1314,6 +1314,20 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-goods-to-work.jsonl > ta
 jq -c 'select(.png_base64) | [.traffic.tick, .editor_error, (.traffic.supply.works[]? | [.id, .phase, .drop.side])]' target/goods.jsonl
 ```
 
+What a part costs is `costs` of the material it falls as, in the kit's own
+file: the goods by their id in `assets/roles.json`, and the ticks of work. Every
+material has to say it, with no goods if it takes only the work. The materials
+trace orders a palisade and a stone wall side by side: each sign names every
+good it still lacks, also while its builder is off the job. Both are called off
+before anything left the Store, and a
+piece of the curtain and one of the palisade are repaired beside each other. The
+fourth still waits for stone on a carrier's back to be out on the road.
+
+```sh
+STRATEGY_DRIVE_HZ=8 "$bin" --drive < tests/traces/live-materials.jsonl > target/materials.jsonl
+jq -se 'all(.[]; (.editor_error // .error) == null) and ([.[] | select(.png_base64)] | length == 5)' target/materials.jsonl
+```
+
 The ruin trace lifts the roof of a house, then breaks its back wall from the
 card and the front wall of the mill during a delivery. Lifting a roof breaks
 nothing; a broken house cannot be moved. Carriers go on through the mill's
@@ -1430,8 +1444,8 @@ coal at `plot4`. Use `probe` for physical samples outside the view and
 ### Replay a walk
 
 `travel`, `traffic` and `supply` each start a new trial at tick zero.
-`step` advances 0–3,600 ticks at 60 Hz. `clear_motion` drops the trial but
-keeps the layout. Append `{"op":"step","ticks":600}` to the
+`step` advances 0–3,600 ticks at 60 Hz. `clear_motion` ends the
+delivery and keeps the layout: whoever is out walks home. Append `{"op":"step","ticks":600}` to the
 [walk](../scenes/walk.jsonl) to finish the bakery approach. Check `status`,
 `position` and any hit, not just the planned points. `pose` shows foot contacts.
 

@@ -247,6 +247,15 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
             parts.for_each(|p| rest.push_str(p.split_once('"').unwrap().1));
             anonymous = rest;
         }
+        // Nor has the resident session anybody on no crew.
+        while let Some(from) = anonymous.find(",{\"release\":") {
+            let mut deep = 0;
+            let end = anonymous[from + 1..].find(|c| {
+                deep += i32::from(c == '{') - i32::from(c == '}');
+                deep == 0
+            });
+            anonymous.replace_range(from..from + 2 + end.unwrap(), "");
+        }
         let (rest, trace) = anonymous.rsplit_once('\n').unwrap();
         let trace: Value = serde_json::from_str(trace).unwrap();
         (rest.to_owned(), trace)

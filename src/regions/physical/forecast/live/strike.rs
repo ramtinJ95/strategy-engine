@@ -258,7 +258,9 @@ impl Map<'_> {
     pub(super) fn sends_off(&mut self, t: &mut Traffic, who: usize, at: DVec2, area: Rect) -> bool {
         self.cost.visits = 0;
         self.within = Some(Within::Off(area));
+        let free = t.agents[who].free;
         let sent = t.send(who, Place::Ground(at.into()), &mut *self);
+        t.agents[who].free = free;
         self.within = None;
         self.cost.visits = 0;
         sent.is_ok()

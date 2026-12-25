@@ -201,8 +201,10 @@ impl Survey {
             body
         });
         let people: Vec<_> = people.collect();
-        // What a site has of the goods it uses up stands on its roof.
-        let mut larders = Vec::new();
+        // Who is in and what a site has of the goods it uses up stand on its
+        // roof.
+        let indoors = self.indoors();
+        let mut roofs = Vec::new();
 
         if let Some((at, _, place)) = spots
             .first()
@@ -228,13 +230,13 @@ impl Survey {
         });
         for (at, _, place) in &spots {
             if let Thing::Site(id) = &place.thing
-                && let Some(larder) = self.larder(id)
+                && let Some(roof) = self.roof(id, &indoors)
             {
-                let up = Vec2::new(0., 0.5 * larder.size().y + 2. * DOT);
-                let plate = Rect::from_center_size(*at - up, larder.size());
+                let up = Vec2::new(0., 0.5 * roof.size().y + 2. * DOT);
+                let plate = Rect::from_center_size(*at - up, roof.size());
                 if !self.hud.panels.iter().any(|r| r.intersects(plate)) {
                     taken.push(plate);
-                    larders.push((larder, plate));
+                    roofs.push((roof, plate));
                 }
             }
         }
@@ -261,7 +263,7 @@ impl Survey {
                 // A long stem crosses its neighbours, so only few take one.
                 let mut few = *selected || place.sign.is_some() || !place.minor();
                 // A name stands clear of its own pips.
-                few |= matches!(&place.thing, Thing::Site(id) if self.larder(id).is_some());
+                few |= matches!(&place.thing, Thing::Site(id) if self.roof(id, &indoors).is_some());
                 let lengths = &STEMS[..if few { STEMS.len() } else { 1 }];
                 let off = |way| lengths.iter().map(move |&stem| (way, stem));
                 // What is wrong there is told in any case: beside a crowd
@@ -297,8 +299,8 @@ impl Survey {
             Thing::Carrier(id) => !self.group.sending && sent.as_ref() != Some(id),
             _ => true,
         };
-        for (larder, plate) in larders {
-            larder.paint(&p, plate);
+        for (roof, plate) in roofs {
+            roof.paint(&p, plate);
         }
         for (i, (at, _, place)) in spots.iter().enumerate() {
             let shown = Rect::from_center_size(*at, Vec2::splat(2. * DOT + 1.));

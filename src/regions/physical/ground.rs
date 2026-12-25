@@ -49,6 +49,8 @@ struct Works {
     /// Only for a page that sets something out beside a building or street.
     yard: Option<Arc<(Clearance<'static>, Damage)>>,
     built: Stamp,
+    /// What each building takes up, the room between its walls too.
+    floors: Vec<Rect>,
 }
 
 struct Tract {
@@ -334,7 +336,13 @@ impl<'a> Survey<'a> {
         };
         let sites = (page.sites.iter().map(|(_, site)| site)).chain(props.iter().map(|(_, p)| p));
         let built = build(side, body, sites, height)?;
-        let works = Works { plots, yard, built };
+        let homes = page.sites.iter().filter(|(_, site)| site.door.is_some());
+        let works = Works {
+            floors: homes.map(|(_, site)| site.padded(0.)).collect(),
+            plots,
+            yard,
+            built,
+        };
         let tracts = sim.tracts.last_mut().expect("a survey's tracts");
         tracts.pages.insert(key, Tract { steep, wet, works });
         Ok(())
@@ -389,6 +397,20 @@ impl<'a> Survey<'a> {
         }
         let free = self.free[page].as_ref().expect("worked out")[at];
         Ok(free && self.clear(c))
+    }
+
+    /// Whether a building stands over this place. Between its walls there may
+    /// be room for a body, but no way leads out.
+    pub fn within_walls(&mut self, sim: &mut Simulation, p: DVec2) -> Result<bool, String> {
+        let [x, z] = owner(self.side, p);
+        for key in (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| [x + dx, z + dz])) {
+            self.check(sim, key)?;
+            let tract = sim.tracts.last().and_then(|t| t.pages.get(&key));
+            if tract.is_some_and(|t| t.works.floors.iter().any(|floor| floor.contains(p))) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// The cells someone who is here can set out to. Whoever walks close by

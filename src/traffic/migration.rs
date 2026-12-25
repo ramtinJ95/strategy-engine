@@ -271,7 +271,9 @@ impl Traffic {
     // takes up its way from where it is seen, and all it tows behind it.
     fn retained_carrier(&self, meets: impl Fn(glam::DVec2, glam::DVec2) -> bool) -> Option<usize> {
         use glam::Vec3Swizzles;
-        if let Some((id, ..)) = self.walkers().find(|(_, _, at)| meets(at.xz(), at.xz())) {
+        // Whoever is free has made room already, or does as the edit lands.
+        let walkers = &mut (self.walkers()).filter(|(id, ..)| !self.agents[*id].at_leisure());
+        if let Some((id, ..)) = walkers.find(|(_, _, at)| meets(at.xz(), at.xz())) {
             return Some(id);
         }
         for (i, member, a) in self.members() {
@@ -422,8 +424,9 @@ impl Traffic {
         use glam::Vec3Swizzles;
         let under = area.expanded(crate::routes::PATH_RADIUS);
         for (i, member, a) in self.members() {
-            // Nobody waits for good on whoever lies there.
-            if a.fallen.is_some() {
+            // Nobody waits for good on whoever lies there, and whoever is free
+            // goes as it lands.
+            if a.fallen.is_some() || a.at_leisure() {
                 continue;
             }
             let Some(stand) = self.stands(a, member) else {

@@ -917,12 +917,18 @@ impl Site {
         if !self.standing_parts().contains(&part) {
             return None;
         }
+        Some(self.made_of(part)?.takes)
+    }
+
+    /// What its own kit says of the material of a part. None for one that
+    /// falls as nothing.
+    fn made_of(&self, part: &str) -> Option<&'static crate::barrier::Rubble> {
         let rubble = match &self.barrier {
             Some(barrier) => &barrier.kit.kit().rubble,
             None if self.dressing().is_some() => &crate::kit::dressing::DRESSING.rubble,
             None => &crate::kit::kit().ok()?.rubble,
         };
-        Some(rubble[self.held()?.falls(part)?].takes)
+        Some(&rubble[self.held()?.falls(part)?])
     }
 
     /// All that is drawn of a part, on ground this high.
@@ -1009,15 +1015,10 @@ impl Site {
         &self,
         parts: impl IntoIterator<Item = &'p str>,
     ) -> Result<crate::barrier::Takes, String> {
-        let held = self.held().ok_or("its kit names no parts to build")?;
-        let rubble = match &self.barrier {
-            Some(barrier) => &barrier.kit.kit().rubble,
-            None => &crate::kit::kit().map_err(|e| e.to_string())?.rubble,
-        };
+        self.held().ok_or("its kit names no parts to build")?;
         let mut all = crate::barrier::Takes::default();
-        for part in parts {
-            let costs = held.falls(part).and_then(|r| rubble[r].costs.as_ref());
-            all.add(costs.ok_or_else(|| format!("its kit does not say what {part} costs"))?)?;
+        for made in parts.into_iter().filter_map(|part| self.made_of(part)) {
+            all.add(&made.costs)?;
         }
         Ok(all)
     }

@@ -345,7 +345,8 @@ impl<'a> Valley<'a> {
                         let work = person.work.as_ref().map(|job| &job.site);
                         let start = match (person.home.as_ref().or(work), &person.out) {
                             (Some(site), _) => End::Door(site.clone()),
-                            (None, out) => out.as_ref().expect("someone who is here").at.clone(),
+                            (None, Some(out)) => out.at.clone(),
+                            (None, None) => return Err(format!("{id} is nowhere yet")),
                         };
                         (person.kind, start, nobody)
                     }
@@ -529,31 +530,17 @@ impl<'a> Valley<'a> {
             | Action::Send { .. }
             | Action::Strike { .. }
             | Action::TakeLoad { .. }
-            | Action::CancelWork { .. } => {
+            | Action::CancelWork { .. }
+            | Action::Employ { .. } => {
                 let mut map = land.map(&nav);
                 let _: Given = carrier_order(&mut copy.traffic, &mut map, order)?;
                 land.owners = map.owners;
-                return Ok(Vec::new());
-            }
-            Action::Employ {
-                resident,
-                site,
-                makes,
-                instead_of,
-            } => {
-                let job = crate::people::Job {
-                    site: site.clone(),
-                    makes: makes.clone(),
-                };
-                let people = copy
-                    .people
-                    .get_or_insert_with(|| self.people.clone().into_owned());
-                let hire = people.job_order(resident, job, instead_of.as_ref())?;
-                let mut map = land.map(&nav);
-                let order = Action::Hire(Box::new(hire.clone()));
-                let _: Given = carrier_order(&mut copy.traffic, &mut map, &order)?;
-                land.owners = map.owners;
-                people.job_given(&hire, &copy.traffic);
+                if let Some((who, job, instead_of)) = order.job() {
+                    let people = copy
+                        .people
+                        .get_or_insert_with(|| self.people.clone().into_owned());
+                    people.job_given(who, job, instead_of);
+                }
                 return Ok(Vec::new());
             }
             Action::Group { people, order } => {

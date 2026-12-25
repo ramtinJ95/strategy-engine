@@ -72,6 +72,8 @@ pub enum Outcome {
     /// Nowhere on the way is there room to turn back: they deliver this load.
     Delivers,
     BackToWork,
+    /// Nothing holds them any more, and they go to their place.
+    GoesHome,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -346,6 +348,20 @@ impl Traffic {
             })
         });
         waits.collect()
+    }
+
+    /// The units on the way, of one good or of all.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn carried(&self, good: Option<&str>) -> u32 {
+        let Some(board) = &self.supply else {
+            return 0;
+        };
+        let of = |l: &&super::Lane| {
+            let load = l.delivery.as_ref().map(|d| &board.requests[d.request]);
+            good.is_none_or(|good| load.is_some_and(|r| r.demand.good == good))
+        };
+        let loads = self.lanes.iter().filter(of).flat_map(|l| &l.manifest);
+        loads.map(|m| m.carried).sum()
     }
 
     /// Whether an order's goods lie ready and nobody at work takes from there.
