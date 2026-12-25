@@ -145,14 +145,14 @@
     }
   },
   "rubble": {
-    "sticks": { "takes": 80, "chunk": [0.28, 0.05, 0.08], "bulk": 0.8, "most": 5, "height": 0.15, "way": 0, "spread": 0.2 },
-    "staves": { "takes": 160, "chunk": [0.5, 0.05, 0.13], "bulk": 0.3, "most": 9, "height": 0.2, "way": 0, "spread": 0.25 },
-    "boards": { "takes": 240, "chunk": [0.8, 0.06, 0.16], "bulk": 0.8, "most": 7, "height": 0.2, "way": 0, "spread": 0.2 },
-    "panel": { "takes": 160, "chunk": [0.45, 0.05, 0.3], "bulk": 1, "most": 4, "height": 0.2, "way": 0, "spread": 0.2 },
-    "logs": { "takes": 480, "chunk": [0.9, 0.15, 0.16], "bulk": 0.7, "most": 7, "height": 0.35, "way": 0, "spread": 0.25 },
-    "produce": { "takes": 40, "chunk": [0.15, 0.13, 0.15], "bulk": 0.5, "most": 14, "height": 0.2, "way": 0, "spread": 0.3 },
-    "canvas": { "takes": 120, "chunk": [0.9, 0.05, 0.45], "bulk": 0.6, "most": 4, "height": 0.3, "way": 0, "spread": 0.15 },
-    "stones": { "takes": 1400, "chunk": [0.36, 0.2, 0.26], "bulk": 0.8, "most": 26, "height": 0.5, "way": 0, "spread": 0.3 }
+    "sticks": { "takes": 80, "chunk": [0.28, 0.05, 0.08], "bulk": 0.8, "most": 5, "height": 0.15, "way": 0, "spread": 0.2, "costs": { "goods": [{ "good": "timber", "units": 1 }], "ticks": 600 } },
+    "staves": { "takes": 160, "chunk": [0.5, 0.05, 0.13], "bulk": 0.3, "most": 9, "height": 0.2, "way": 0, "spread": 0.25, "costs": { "goods": [{ "good": "timber", "units": 1 }], "ticks": 600 } },
+    "boards": { "takes": 240, "chunk": [0.8, 0.06, 0.16], "bulk": 0.8, "most": 7, "height": 0.2, "way": 0, "spread": 0.2, "costs": { "goods": [{ "good": "timber", "units": 1 }], "ticks": 600 } },
+    "panel": { "takes": 160, "chunk": [0.45, 0.05, 0.3], "bulk": 1, "most": 4, "height": 0.2, "way": 0, "spread": 0.2, "costs": { "goods": [{ "good": "timber", "units": 1 }], "ticks": 600 } },
+    "logs": { "takes": 480, "chunk": [0.9, 0.15, 0.16], "bulk": 0.7, "most": 7, "height": 0.35, "way": 0, "spread": 0.25, "costs": { "goods": [{ "good": "timber", "units": 1 }], "ticks": 600 } },
+    "produce": { "takes": 40, "chunk": [0.15, 0.13, 0.15], "bulk": 0.5, "most": 14, "height": 0.2, "way": 0, "spread": 0.3, "costs": { "goods": [], "ticks": 600 } },
+    "canvas": { "takes": 120, "chunk": [0.9, 0.05, 0.45], "bulk": 0.6, "most": 4, "height": 0.3, "way": 0, "spread": 0.15, "costs": { "goods": [], "ticks": 600 } },
+    "stones": { "takes": 1400, "chunk": [0.36, 0.2, 0.26], "bulk": 0.8, "most": 26, "height": 0.5, "way": 0, "spread": 0.3, "costs": { "goods": [{ "good": "stone", "units": 1 }], "ticks": 600 } }
   },
   "commons": ["well"]
 }
