@@ -189,6 +189,13 @@ pub enum Control {
         good: String,
         schedule: Option<crate::traffic::Schedule>,
     },
+    /// Order units of a good for a building, whether or not a request brings
+    /// it already.
+    OrderGood {
+        site: String,
+        good: String,
+        units: u32,
+    },
     /// Add units to a request of the delivery, by its place in the plan.
     Reorder { request: usize, units: u32 },
     /// Put units of a good into a building's stock, out of nothing.
@@ -443,6 +450,9 @@ pub(super) trait Stage {
     ) -> Result<(), String> {
         Err("setting what a building uses up requires the live valley".into())
     }
+    fn order_good(&mut self, _site: String, _good: String, _units: u32) -> Result<(), String> {
+        Err("ordering goods for a building requires the live valley".into())
+    }
     fn reorder(&mut self, _request: usize, _units: u32) -> Result<(), String> {
         Err("adding to a request requires the live valley".into())
     }
@@ -615,6 +625,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
             good,
             schedule,
         } => stage.set_need(site, good, schedule)?,
+        Control::OrderGood { site, good, units } => stage.order_good(site, good, units)?,
         Control::Reorder { request, units } => stage.reorder(request, units)?,
         Control::Restock { stock } => stage.restock(stock)?,
         Control::Send { carrier, to } => stage.send(carrier, to)?,

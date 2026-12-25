@@ -39,6 +39,7 @@
 {"op":"control","control":"select","id":"plot4"}
 {"op":"settle"}
 {"op":"click","label":"Order +1 bread"}
+{"op":"settle"}
 {"op":"control","control":"select","id":null}
 {"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}
 {"op":"control","control":"drawer","panel":"scenario"}

@@ -657,6 +657,13 @@ pub enum Action {
         request: usize,
         units: u32,
     },
+    /// Order units of a good for a site: more of the order that brings it, or
+    /// a new one from the nearest place that has the good or makes it.
+    OrderGood {
+        site: String,
+        good: String,
+        units: u32,
+    },
     /// Let a site use up a good on a schedule from now on, or no longer with
     /// a null schedule. What it does not find on its tick goes on record.
     SetNeed {
@@ -2140,6 +2147,11 @@ impl Cache {
                 };
                 Reply::WorkCancelled { order }
             }
+            physical::Update::OrderedGood(p) => {
+                self.prepared = Some(p);
+                self.ordered(&action);
+                return Ok(None);
+            }
             physical::Update::Held(p) | physical::Update::Moved(p) => {
                 self.prepared = Some(p);
                 return Ok(None);
@@ -2839,6 +2851,7 @@ impl Cache {
             | Action::Send { .. }
             | Action::Strike { .. }
             | Action::TakeLoad { .. }
+            | Action::OrderGood { .. }
             | Action::Group { .. }
             | Action::PreviewGroup { .. }
             | Action::PutPerson { .. }

@@ -509,7 +509,13 @@ fn supplied(
     let middle = lot.middle();
     let mut sources = Vec::new();
     for (i, a) in takes.goods.iter().enumerate() {
-        sources.push(sources_of(map.nav, t, a, named.map(|n| &n[i]), middle)?);
+        sources.push(sources_of(
+            map.nav,
+            t,
+            a,
+            named.map(|n| &n[i]),
+            (id, middle),
+        )?);
     }
     let toward = match sources.first() {
         Some(places) => map.nav.paths[&places[0].id].center,
@@ -629,15 +635,15 @@ struct Source {
     id: String,
 }
 
-/// Every place that can spare some of a good, or that keeps or makes it and
-/// may have some later: the best and nearest first. Only the one that was
+/// Every other place that can spare some of a good, or that keeps or makes it
+/// and may have some later: the best and nearest first. Only the one that was
 /// `named`, if any.
 fn sources_of(
     nav: &Navigation,
     t: &Traffic,
     takes: &Amount,
     named: Option<&String>,
-    to: DVec2,
+    (order, to): (&str, DVec2),
 ) -> Result<Vec<Source>, String> {
     let good = takes.good.as_str();
     if let Some(id) = named {
@@ -656,7 +662,7 @@ fn sources_of(
         let spare = t.spares(id, good)?;
         (keeps || spare != 0).then_some((spare < takes.units, spare == 0))
     };
-    let mut places: Vec<_> = (nav.paths.iter())
+    let mut places: Vec<_> = (nav.paths.iter().filter(|(id, _)| *id != order))
         .filter_map(|(id, door)| Some((known(id)?, door.center.distance(to), id)))
         .collect();
     places.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
@@ -671,6 +677,17 @@ fn sources_of(
         id: id.clone(),
     };
     Ok(places.into_iter().map(source).collect())
+}
+
+/// The place that a building is brought a good from.
+pub(super) fn source_for(
+    map: &mut Map<'_>,
+    t: &Traffic,
+    takes: &Amount,
+    to: (&str, DVec2),
+) -> Result<String, String> {
+    let places = sources_of(map.nav, t, takes, None, to)?;
+    Ok(source(map, &places, takes, to)?.0)
 }
 
 fn called(good: &str) -> &str {
@@ -745,6 +762,37 @@ pub(super) fn outlook(
             .map(|(_, leg)| leg.on_ground(0., leg.length()))
             .collect(),
     }))
+}
+
+/// Says so if a good lies in a place that keeps it and has no carriers, and
+/// where the rest of it lies that others are to get.
+pub(super) fn out_of_reach(
+    nav: &Navigation,
+    t: &Traffic,
+    good: &str,
+    order: &str,
+) -> Result<(), String> {
+    let keeps = |id: &str| {
+        let role = nav.paths.get(id).map(|door| door.role);
+        role.is_some_and(|role| role.entry().keeps.iter().any(|g| g == good))
+    };
+    let lies = || {
+        let bins = t.supply.iter().flat_map(|board| &board.stock);
+        bins.filter(|bin| {
+            bin.good == good && bin.units != 0 && bin.site != order && keeps(&bin.site)
+        })
+    };
+    let Some(bin) = lies().find(|bin| t.spares(&bin.site, good).is_none()) else {
+        return Ok(());
+    };
+    let mut why = format!(
+        "{} {good} lies at {}, and nobody carries from there",
+        bin.units, bin.site
+    );
+    for bin in lies().filter(|bin| t.spares(&bin.site, good) == Some(0)) {
+        why += &format!(". {} at {}: promised to others", bin.units, bin.site);
+    }
+    Err(why)
 }
 
 /// Everyone who can work and is free, the nearest first.
