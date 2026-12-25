@@ -52,7 +52,7 @@ impl Survey {
     pub fn vacancies(&self) -> Vec<Vacancy> {
         let mut all: Vec<Vacancy> = Vec::new();
         for o in self.openings() {
-            let free = o.holder.is_none() && o.comer.is_none();
+            let free = o.free;
             if !free && !(o.yields && o.holder.is_some()) {
                 continue;
             }
@@ -72,7 +72,7 @@ impl Survey {
         all
     }
 
-    fn job_words(&self, site: &str, makes: Option<&str>) -> String {
+    pub(super) fn job_words(&self, site: &str, makes: Option<&str>) -> String {
         match makes {
             Some(good) => format!("making {good} at {}", self.site_name(site)),
             None => format!("carrying from {}", self.site_name(site)),
