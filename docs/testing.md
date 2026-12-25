@@ -1314,7 +1314,7 @@ fourth still waits for stone on a carrier's back to be out on the road.
 
 ```sh
 STRATEGY_DRIVE_HZ=8 "$bin" --drive < tests/traces/live-materials.jsonl > target/materials.jsonl
-jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | length == 5)' target/materials.jsonl
+jq -se 'all(.[]; (.editor_error // .error) == null) and ([.[] | select(.png_base64)] | length == 5)' target/materials.jsonl
 ```
 
 The ruin trace lifts the roof of a house, then breaks its back wall from the
