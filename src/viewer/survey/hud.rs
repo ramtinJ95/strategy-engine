@@ -91,6 +91,25 @@ pub(super) const CARD: [egui::Align2; 4] = [
 ];
 
 /// Spots of the time and air panel, in order of preference.
+/// How each drawer opens: the corners it tries in turn, and its width.
+/// The map sizes itself to the window.
+const DRAWERS: [(Drawer, &[egui::Align2], Option<f32>); 7] = [
+    (Drawer::Clock, &CLOCK_SPOTS, Some(370.)),
+    (Drawer::Map, &[egui::Align2::RIGHT_TOP], None),
+    (Drawer::View, &[egui::Align2::RIGHT_BOTTOM], Some(288.)),
+    (Drawer::Overlays, &[egui::Align2::RIGHT_BOTTOM], Some(288.)),
+    // The longest line of a script that comes with the game.
+    (Drawer::Script, &[egui::Align2::RIGHT_BOTTOM], Some(470.)),
+    (Drawer::Scenario, &[egui::Align2::RIGHT_BOTTOM], Some(288.)),
+    (Drawer::Scenes, &[egui::Align2::RIGHT_BOTTOM], Some(288.)),
+];
+
+fn drawer_look(drawer: Drawer) -> (&'static [egui::Align2], Option<f32>) {
+    let row = DRAWERS.iter().find(|row| row.0 == drawer);
+    let &(_, spots, width) = row.expect("every drawer has a row");
+    (spots, width)
+}
+
 const CLOCK_SPOTS: [egui::Align2; 3] = [
     egui::Align2::CENTER_TOP,
     egui::Align2::RIGHT_TOP,
@@ -673,24 +692,13 @@ impl Survey {
         }
         let mut switch = None;
         if let Some(drawer) = self.hud.drawer {
-            use egui::Align2;
-            let spots: &[Align2] = match drawer {
-                Drawer::Clock => &CLOCK_SPOTS,
-                Drawer::Map => &[Align2::RIGHT_TOP],
-                _ => &[Align2::RIGHT_BOTTOM],
-            };
+            let (spots, width) = drawer_look(drawer);
             let mut avoid = self.hud.panels.clone();
             avoid.extend(self.hud.selection);
             let place = |size| spots[clear_spot(rect, size, spots, 0, &avoid)];
             let last = ui.ctx().memory(|m| m.area_rect(popup_id(drawer)));
             let pivot = place(last.map_or(egui::Vec2::ZERO, |r| r.size()));
-            let width = match drawer {
-                Drawer::Map => super::map::width(rect.width()),
-                Drawer::Clock => 370.,
-                // The longest line of a script that comes with the game.
-                Drawer::Script => 470.,
-                _ => 288.,
-            };
+            let width = width.unwrap_or_else(|| super::map::width(rect.width()));
             let panel = popup(
                 ui,
                 drawer,
