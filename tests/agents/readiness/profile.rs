@@ -134,6 +134,8 @@ fn record(
             .arg(&path)
             .env("STRATEGY_DRIVE_HZ", "6")
             .env("STRATEGY_GPU_PROBES", "0")
+            // A recorded frame is always drawn; the others are compared with it.
+            .env("STRATEGY_DRIVE_DRAW", "every")
             .spawn()
             .unwrap();
         transcript_from(child, input, 0)

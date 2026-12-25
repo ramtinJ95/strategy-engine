@@ -238,6 +238,8 @@ struct Viewer {
     /// Draw what moves in the scene as a capture of this tick shows it,
     /// not at the display clock.
     at_tick: bool,
+    /// Lay frames out and draw none, until `present`. Only the driver does.
+    holding: bool,
 }
 
 enum Mode {
@@ -290,6 +292,8 @@ struct Workbench {
     playback: Playback,
     geometry: Option<Geometry>,
     rendered: Option<(Camera, Option<String>, u16)>,
+    /// A picture laid out and not drawn, and whether by the last frame.
+    owed: Option<bool>,
     frame: Frame,
     last_frame: Frame,
     /// The valley brush while its Paint section is open.
@@ -1123,7 +1127,40 @@ impl Viewer {
             surface: None,
             screenshot: None,
             at_tick: false,
+            holding: false,
         })
+    }
+
+    /// Whether the last frame kept a picture that is not drawn yet.
+    fn keeps_owed(&self) -> bool {
+        let owed = match &self.mode {
+            Mode::Edit(w) => w.owed,
+            Mode::Survey(s) => s.owed,
+        };
+        owed == Some(false)
+    }
+
+    /// Draw the scene as it was last laid out, if that is still owed.
+    fn present(&mut self) {
+        let Some((target, _)) = &self.surface else {
+            return;
+        };
+        let drawn = match &mut self.mode {
+            Mode::Edit(w) => w.present(&mut self.renderer, target, &mut self.recording),
+            Mode::Survey(s) => s.present(&mut self.renderer, target, &mut self.recording),
+        };
+        if let Some((stats, last)) = drawn {
+            self.stats = if last {
+                stats
+            } else {
+                crate::DrawStats {
+                    last_static: stats.last_static,
+                    last_upload: stats.last_upload,
+                    lamps: stats.lamps,
+                    ..self.stats
+                }
+            };
+        }
     }
 
     /// Mean resident surface speed in m/s, as uploaded.
@@ -1333,27 +1370,22 @@ impl Viewer {
                 Mode::Edit(w) => {
                     sample.step = w.playback.step_time;
                     sample.rebuilt = w.editor.dirty;
-                    self.stats = w.draw(
+                    self.stats = w.lay_out(
                         &mut self.renderer,
                         camera,
-                        target,
                         self.stats,
                         &mut self.recording,
                         seconds,
                     )?;
                 }
                 Mode::Survey(s) => {
-                    self.stats = s.draw(
-                        &mut self.renderer,
-                        camera,
-                        target,
-                        self.stats,
-                        &mut self.recording,
-                        seconds,
-                    );
+                    self.stats = s.lay_out(&self.renderer, camera, target, self.stats, seconds);
                 }
             }
-        } else if let Mode::Survey(s) = &self.mode
+            if !self.holding {
+                self.present();
+            }
+        } else if let Mode::Survey(s) = &mut self.mode
             && ui.ctx().current_pass_index() == 0
         {
             // Keep the previous complete texture, even if its regions were
@@ -1419,14 +1451,32 @@ impl Workbench {
             frame: Frame::default(),
             last_frame: Frame::default(),
             brush: None,
+            owed: None,
         }
     }
 
-    fn draw(
+    /// Draw the picture that is owed, as it was laid out. Whether the last
+    /// frame laid it out.
+    fn present(
+        &mut self,
+        renderer: &mut Renderer,
+        target: &Target,
+        recording: &mut recording::Recorder,
+    ) -> Option<(crate::DrawStats, bool)> {
+        let last = self.owed.take()?;
+        let (camera, cutaway, _) = self.rendered.as_ref()?;
+        let geometry = self.geometry.as_ref()?;
+        let frame = &self.last_frame;
+        let stats =
+            recording.scene(|| renderer.draw(geometry, *camera, target, cutaway.as_deref(), frame));
+        Some((stats, last))
+    }
+
+    /// Lay the picture out. If it is another one, it is owed until `present`.
+    fn lay_out(
         &mut self,
         renderer: &mut Renderer,
         camera: Camera,
-        target: &Target,
         previous: crate::DrawStats,
         recording: &mut recording::Recorder,
         seconds: f64,
@@ -1464,14 +1514,13 @@ impl Workbench {
                 || *shown != minute
                 || self.frame != self.last_frame
         }) {
-            let stats =
-                recording.scene(|| renderer.draw(geometry, camera, target, cutaway, &self.frame));
+            self.owed = Some(true);
             std::mem::swap(&mut self.frame, &mut self.last_frame);
             self.rendered = Some((camera, self.editor.cutaway.clone(), minute));
-            Ok(stats)
         } else {
-            Ok(previous.cached())
+            self.owed = self.owed.map(|_| false);
         }
+        Ok(previous.cached())
     }
 }
 

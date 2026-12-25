@@ -1197,6 +1197,7 @@ mod drive {
             read.as_object_mut().unwrap().remove("gpu").unwrap();
             read.as_object_mut().unwrap().remove("passes").unwrap();
             read.as_object_mut().unwrap().remove("msaa").unwrap();
+            read.as_object_mut().unwrap().remove("drawn").unwrap();
             assert_eq!(read, frames[1]);
             assert_eq!(read, frames[4]);
         }

@@ -211,6 +211,14 @@ names where `editor_error` has ids.
 | `{"op":"capture"}` | Return the current frame with `png_base64` without advancing. |
 | `{"op":"listen","seconds":3}` | Run 0.1 to 60 seconds of display frames and return what was heard as `wav_base64`. |
 
+A reply's frame is drawn, and none before it: the frames in between run, take
+input and lay out their controls, but nobody would see them. Each frame waits
+for the land, route checks, sight and scripts asked for before it, so a trace
+plays the same on any machine. To draw every frame set `STRATEGY_DRIVE_DRAW=every`;
+F4, `profile_start` and `STRATEGY_GPU_PROBES=1` do so too. To get answers late, as
+in a window, send `{"op":"window_pace","on":true}`. A save being loaded, a scene
+being opened and a river being solved are waited for by `settle` and `capture` only.
+
 Use `--drive --compact` for large crowds; `{"op":"inspect"}` still returns
 one full frame. `replay_state` reads resident traffic or supply at the
 current tick. Coordinates above assume 1160 × 740; if you change
@@ -2261,9 +2269,8 @@ own there: it knows nobody of the levy, sends them to the far side of the gate
 and has them strike whom they see. Play it at 4 Hz, which takes about
 half a minute.
 
-In `--drive` each frame waits for the script, so a trace plays the same on any
-machine. After `{"op":"window_pace","on":true}` a frame waits no longer than a
-window's does. With `"frames":20` as well, the clock stands for 20 frames whenever a
+In `--drive` each frame waits for the script too. After
+`{"op":"window_pace","on":true}` a frame waits no longer than a window's does. With `"frames":20` as well, the clock stands for 20 frames whenever a
 script hears news, on any machine. `tests/traces/live-thinking.jsonl` goes through a hold that way:
 `script.hearing_ms` and `wait_for` with `hearing` and `heard` show it.
 
