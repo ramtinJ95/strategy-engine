@@ -115,9 +115,9 @@ impl Candidate {
         short
     }
 
-    /// These orders, those first whose source has the least still to bring to
-    /// anyone, and of equals the one that was asked for the least. Else each
-    /// unit that is short would go to the same one of several.
+    /// These orders, those first whose way is open and whose source has the
+    /// least still to bring to anyone, and of equals the one that was asked for
+    /// the least. Else each unit that is short would go to the same one.
     fn least_first(
         &self,
         board: &Supply,
@@ -130,7 +130,10 @@ impl Candidate {
                 .sum()
         };
         let mut orders: ArrayVec<_, MAX_FLOWS> = orders.collect();
-        orders.sort_by_cached_key(|&id| (to_bring(board.requests[id].source), self.units[id]));
+        orders.sort_by_cached_key(|&id| {
+            let r = &board.requests[id];
+            (r.route.barred, to_bring(r.source), self.units[id])
+        });
         orders
     }
 
@@ -154,7 +157,7 @@ impl Candidate {
         let lot = lot.saturating_mul(units / lot.saturating_mul(LOTS) + 1);
         let mut has: BTreeMap<usize, u32> = (from.iter())
             .map(|&id| (id, short[board.requests[id].source]))
-            .filter(|&(_, n)| n < 0)
+            .filter(|&(id, n)| n < 0 && !board.requests[id].route.barred)
             .map(|(id, n)| (id, u32::try_from(-n).unwrap_or(u32::MAX)))
             .collect();
         let mut more = false;
@@ -181,13 +184,35 @@ impl Traffic {
         }
     }
 
-    /// The order that brings a good to a site and takes more.
-    pub(crate) fn brings(&self, site: &str, good: &str) -> Option<usize> {
+    /// Whether orders bring a good to a site and take more, and if so whether
+    /// one of them can from a place where some lies to spare.
+    pub(crate) fn brings(&self, site: &str, good: &str) -> Option<bool> {
         let board = self.supply.as_ref()?;
-        (0..board.requests.len()).find(|&id| {
-            let to = &board.requests[id].demand;
-            to.to == site && to.good == good && board.takes_more(id)
-        })
+        let spare = |id: usize| {
+            let r = &board.requests[id];
+            board.spare(r.source) != 0 && !r.route.barred
+        };
+        (board.bring(board.bin(site, good)?).map(spare)).reduce(|any, one| any || one)
+    }
+
+    /// Order more of a good for a site from those who bring it, first from
+    /// where some lies to spare.
+    pub(crate) fn order_more(&mut self, site: &str, good: &str, units: u32) -> Result<(), String> {
+        let board = self.supply.as_mut().ok_or("start a supply trial first")?;
+        let bin = board.bin(site, good).ok_or("no order brings it")?;
+        if units == 0 {
+            return Err("an order needs positive units".into());
+        }
+        let mut then = Candidate::new(board);
+        let bins = 0..board.stock.len();
+        let short: ArrayVec<i64, MAX_BINS> = bins.map(|at| -i64::from(board.spare(at))).collect();
+        then.top_up(board, bin, units.into(), &short);
+        if then.more.iter().map(|&n| u64::from(n)).sum::<u64>() != u64::from(units) {
+            return Err("too many units requested".into());
+        }
+        then.publish_orders(board);
+        self.status = TrafficStatus::Running;
+        Ok(())
     }
 
     /// Put a new order for a good on the board. It is refused, and what lacks
@@ -250,6 +275,7 @@ impl Supply {
             };
             let old = &mut self.requests[id];
             (old.route, old.closed) = (new.route, false);
+            self.choose(lanes);
         }
         let id = at.expect("found above");
         self.reorder(id, units)?;
@@ -276,6 +302,17 @@ impl Supply {
             job.asked = asked;
         }
         now
+    }
+
+    pub(in crate::traffic) fn bin(&self, site: &str, good: &str) -> Option<usize> {
+        (self.stock.iter()).position(|b| b.site == site && b.good == good)
+    }
+
+    /// How much lies in a bin that no order is still to take.
+    pub(in crate::traffic) fn spare(&self, bin: usize) -> u32 {
+        let theirs = self.requests.iter().filter(|r| r.source == bin);
+        let taken = theirs.map(|r| r.unclaimed).sum();
+        self.stock[bin].units.saturating_sub(taken)
     }
 
     /// The orders that bring goods to a bin and take more, but for those that

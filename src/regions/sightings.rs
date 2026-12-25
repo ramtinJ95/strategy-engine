@@ -21,13 +21,22 @@ use std::{
 
 /// Everyone who looks at one tick, and what there is to see.
 pub(super) struct Round {
-    pub lookers: Vec<(PersonId, DVec2)>,
+    pub lookers: Vec<Looker>,
     pub others: Vec<(PersonId, DVec2)>,
     /// Where someone was seen before.
     pub places: Vec<[f64; 2]>,
     /// The middle of each square of ground, on a look that takes it in.
     pub squares: Vec<DVec2>,
     pub asked: Asked,
+}
+
+pub(super) struct Looker {
+    pub who: PersonId,
+    pub feet: DVec2,
+    /// Whether the valley is told what they see.
+    pub tells: bool,
+    /// Everyone of the kinds they strike at sight.
+    pub seeks: Vec<(PersonId, DVec2)>,
 }
 
 pub(super) type Seen = Result<(Vec<Glimpse>, Duration), String>;
@@ -85,7 +94,13 @@ impl Sightings {
             Answer::Here(glimpses) => glimpses.as_slice(),
             Answer::Awaited(_) => &[],
         });
-        let looked = looked.flat_map(|g| g.people.iter().map(|(who, _)| who).chain([&g.by]));
+        let looked = looked.flat_map(|g| {
+            g.people
+                .iter()
+                .chain(&g.sought)
+                .map(|(who, _)| who)
+                .chain([&g.by])
+        });
         self.book.people().chain(looked).all(known)
     }
 
@@ -253,6 +268,9 @@ impl Cache {
                 unreachable!("just awaited")
             };
             for glimpse in glimpses {
+                if let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial) {
+                    t.sees(&glimpse.by, &glimpse.sought);
+                }
                 // Whoever fell since has nobody to tell.
                 if !self.people.get(&glimpse.by).is_some_and(Person::fallen) {
                     self.sightings.book.note(glimpse, look.at, self.side);
@@ -304,9 +322,8 @@ impl Cache {
         }
     }
 
-    /// A new delivery, or the end of one. Everyone is put indoors, which is
-    /// not coming home: what they had not told is told by nobody. Whoever
-    /// stays out on the ground still has it to tell.
+    /// A new delivery, or the end of one. Whoever is out by then still has it
+    /// to tell what they saw. What the others had not told is told by nobody.
     pub(super) fn gather(&mut self, delivery: bool) {
         let now = self.now();
         (self.sightings.look, self.sightings.unlooked) = (None, false);
@@ -344,10 +361,30 @@ impl Cache {
             return Ok(None);
         };
         let placed = |a: &crate::traffic::Agent| Some((a.person.clone()?, a.at()?.xz()));
-        let looks = |a: &&crate::traffic::Agent| {
-            a.kind.sees() && a.kind.tells() && rules().looks.holds(a.off || a.lane.is_none())
+        let looker = |a: &crate::traffic::Agent| {
+            let off = rules().looks.holds(a.off || a.lane.is_none());
+            let (tells, seeks) = (a.kind.sees() && a.kind.tells() && off, a.seeks());
+            if !tells && seeks.is_empty() {
+                return None;
+            }
+            let (who, feet) = placed(a)?;
+            let sought = |a: &&crate::traffic::Agent| seeks.contains(&a.kind);
+            let seeks = if seeks.is_empty() {
+                Vec::new()
+            } else {
+                // Also those who lie there: they see that, too.
+                (t.agents.iter().enumerate().filter(|(_, a)| sought(a)))
+                    .filter_map(|(seat, a)| Some((a.person.clone()?, t.body(seat)?.xz())))
+                    .collect()
+            };
+            Some(Looker {
+                who,
+                feet,
+                tells,
+                seeks,
+            })
         };
-        let lookers: Vec<_> = (t.agents.iter().filter(looks)).filter_map(placed).collect();
+        let lookers: Vec<_> = t.agents.iter().filter_map(looker).collect();
         if lookers.is_empty() {
             return Ok(None);
         }

@@ -256,7 +256,8 @@ fn look(round: Round, stands: &mut Stands, source: &mut Source) -> Seen {
     let began = Instant::now();
     let reach = crate::sightings::rules().reach;
     let mut glimpses = Vec::new();
-    for (by, feet) in round.lookers {
+    for looker in round.lookers {
+        let (by, feet) = (looker.who, looker.feet);
         read(stands, source, &round.asked, [feet, DVec2::ZERO])?;
         let eye =
             (stands.eye(&Post::Afoot(feet.to_array()))).ok_or("point outside baked terrain")?;
@@ -264,10 +265,22 @@ fn look(round: Round, stands: &mut Stands, source: &mut Source) -> Seen {
             feet.distance_squared(at) <= reach * reach
                 && stands.sees(&eye, at, None, &round.asked.air).look == Look::Seen
         };
-        let people: Vec<_> = (round.others.iter())
-            .filter(|(who, at)| *who != by && sees(*at))
-            .map(|(who, at)| (who.clone(), at.to_array()))
-            .collect();
+        let seen = |all: &[(PersonId, DVec2)]| -> Vec<_> {
+            let seen = all.iter().filter(|(who, at)| *who != by && sees(*at));
+            seen.map(|(who, at)| (who.clone(), at.to_array())).collect()
+        };
+        let sought = seen(&looker.seeks);
+        if !looker.tells {
+            glimpses.push(Glimpse {
+                by,
+                people: Vec::new(),
+                empty: Vec::new(),
+                ground: Vec::new(),
+                sought,
+            });
+            continue;
+        }
+        let people = seen(&round.others);
         let empty = (round.places.iter().copied())
             .filter(|place| {
                 let there = |at: DVec2| at.distance(DVec2::from(*place)) < THERE;
@@ -281,6 +294,7 @@ fn look(round: Round, stands: &mut Stands, source: &mut Source) -> Seen {
             people,
             empty,
             ground,
+            sought,
         });
     }
     Ok((glimpses, began.elapsed()))

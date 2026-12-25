@@ -213,6 +213,8 @@ pub(crate) enum Dispatcher {
 pub(crate) struct Tryout {
     pub traffic: Box<Traffic>,
     pub people: crate::people::People,
+    /// What was told of anybody by then.
+    pub book: crate::sightings::Book,
     pub navigation: std::sync::Arc<crate::regions::Navigation>,
     /// Metres across the land.
     pub side: i32,
@@ -223,9 +225,14 @@ impl Tryout {
     /// Ask a script what each crew would take now, busy or not, by the
     /// checks a decision makes. A job still waiting for its goods is offered
     /// as if they had come. Then tell it of a unit come in for each request,
-    /// of someone seen, and of a tick.
-    pub(crate) fn ask(self, script: &mut crate::dispatch::Draft) -> Result<(), String> {
-        let book = Default::default();
+    /// of someone seen, and of a tick. One of every kind that has to be told
+    /// of is there for that.
+    pub(crate) fn ask(mut self, script: &mut crate::dispatch::Draft) -> Result<(), String> {
+        for kind in crate::Kind::all().filter(|kind| !kind.tells()) {
+            let who = self.people.imagine(kind);
+            (self.book.known.people).insert(who, crate::sightings::Sighted::imagined());
+        }
+        let book = self.book;
         let (people, nav) = (&self.people, &self.navigation);
         let valley = crate::regions::Valley::imagined(*self.traffic, people, nav, self.side, &book);
         let t = &valley.traffic;
@@ -253,7 +260,7 @@ impl Tryout {
             minute: 0,
             time: 0.,
         });
-        let told = crate::script::Report::imagined(people).map(News::Sighting);
+        let told = crate::script::Report::imagined(people, &book).map(News::Sighting);
         let news = arrivals.chain(t.if_unmet().map(News::UnmetNeed));
         let struck = crate::script::Struck::imagined(people);
         let struck = struck.into_iter().map(News::Strike);
@@ -936,18 +943,14 @@ impl Traffic {
     }
 
     /// Take a building out of the delivery: its orders close, it uses nothing
-    /// up any more, and what lies there goes with it. If its people stay, so
-    /// does what they eat. `edit` says how many edits came before the one that
-    /// takes it. Returns whether the delivery had to do with it.
-    pub(crate) fn release(&mut self, id: &str, edit: usize, stay: bool) -> Result<bool, Bound> {
+    /// up any more, and unless what lies there `stays` it goes with it. `edit`
+    /// says how many edits came before the one that takes it. Returns whether
+    /// the delivery had to do with it.
+    pub(crate) fn release(&mut self, id: &str, edit: usize, stays: bool) -> Result<bool, Bound> {
         self.keeps(id)?;
         let Some(board) = self.supply.as_mut().filter(|board| board.holds(id)) else {
             return Ok(false);
         };
-        let theirs = (board.needs.iter())
-            .filter(|n| stay && n.site == id && n.homes && board.eats(n).next().is_some());
-        let theirs: Vec<_> = theirs.map(|n| n.bin).collect();
-        let goes = |at: usize, bin: &Stock| bin.site == id && !theirs.contains(&at);
         board.released.push(Released {
             edit,
             tick: self.tick,
@@ -960,7 +963,7 @@ impl Traffic {
                 .map(|(i, n)| (i, n.clone()))
                 .collect(),
             stock: (board.stock.iter().enumerate())
-                .filter(|&(i, bin)| goes(i, bin) && bin.units != 0)
+                .filter(|(_, bin)| !stays && bin.site == id && bin.units != 0)
                 .map(|(i, bin)| (i, bin.units))
                 .collect(),
         });
@@ -978,7 +981,7 @@ impl Traffic {
             ids.retain(|&order| !board.requests[order].closed);
         }
         board.end_needs(id, self.tick, &self.agents);
-        for (_, bin) in (board.stock.iter_mut().enumerate()).filter(|(i, bin)| goes(*i, bin)) {
+        for bin in (board.stock.iter_mut()).filter(|bin| !stays && bin.site == id) {
             board.total -= std::mem::take(&mut bin.units);
         }
         board.wake = true;
@@ -990,8 +993,22 @@ impl Traffic {
         Ok(true)
     }
 
-    /// Give back what this edit took out, if it did. A need goes on with the
-    /// wait it had left: nobody was there to use anything up meanwhile.
+    /// What lies in a building.
+    pub(crate) fn lies_at(&self, id: &str) -> Vec<Stock> {
+        let bins = self.supply.iter().flat_map(|board| &board.stock);
+        let there = bins.filter(|bin| bin.site == id && bin.units != 0);
+        there.cloned().collect()
+    }
+
+    /// Whether a good is brought to a building, used up or worked there.
+    pub(crate) fn wants(&self, id: &str, good: &str) -> bool {
+        self.supply.as_ref().is_some_and(|board| {
+            (board.bin(id, good)).is_some_and(|bin| board.works(bin) || board.used_up(bin))
+        })
+    }
+
+    /// Give back what this edit took out, if it did, on top of what is there
+    /// now. A need goes on with the wait it had left.
     pub(crate) fn rejoin(&mut self, edit: usize) -> Result<(), String> {
         let Some(board) = &mut self.supply else {
             return Ok(());
@@ -999,15 +1016,15 @@ impl Traffic {
         let Some(was) = board.released.pop_if(|was| was.edit == edit) else {
             return Ok(());
         };
-        for (id, units, unclaimed) in was.orders {
+        // On top of what each came to: it may have opened again meanwhile.
+        for (id, _, unclaimed) in was.orders {
             let r = &mut board.requests[id];
-            (r.demand.units, r.unclaimed, r.closed) = (units, unclaimed, false);
+            let units = r.demand.units.checked_add(unclaimed);
+            r.demand.units = units.ok_or("too many units requested")?;
+            r.unclaimed += unclaimed;
+            r.closed = false;
         }
-        for (lane, ids) in self.lanes.iter().zip(&mut board.choices) {
-            let open = (board.requests.iter().enumerate())
-                .filter(|(_, r)| !r.closed && r.demand.from == lane.flow.from);
-            *ids = open.map(|(id, _)| id).collect();
-        }
+        board.choose(&self.lanes);
         board.resume_needs(was.needs, self.tick, self.tick - was.tick, &self.agents);
         for (bin, units) in was.stock {
             board.total = (board.total.checked_add(units)).ok_or("too many stocked units")?;
@@ -1437,6 +1454,16 @@ impl Supply {
         r.unclaimed += units;
         self.wake = true;
         Ok(())
+    }
+
+    /// Tell each crew of the open orders from where it fetches, in the order
+    /// they were given. One that opens again is not known to any before this.
+    fn choose(&mut self, lanes: &[Lane]) {
+        for (lane, ids) in lanes.iter().zip(&mut self.choices) {
+            let open = (self.requests.iter().enumerate())
+                .filter(|(_, r)| !r.closed && r.demand.from == lane.flow.from);
+            *ids = open.map(|(id, _)| id).collect();
+        }
     }
 
     /// Hand units that nobody has claimed from one order on to another for the

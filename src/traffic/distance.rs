@@ -425,7 +425,7 @@ fn refused_migration_preserves_even_private_dispatch_and_distance_state() {
         };
         assert!(!reply.closed && reply.rerouted.is_empty() && reply.past_fork.is_empty());
         assert_eq!(reply.stranded.len(), 1);
-        assert_eq!(reply.stranded[0].error, expected);
+        assert_eq!(reply.stranded[0].error.clone().in_full(), expected);
         assert!(s.closed_road.is_none());
         let live = s.traffic().unwrap();
         live.assert_same_state(&old);

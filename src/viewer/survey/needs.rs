@@ -249,13 +249,10 @@ impl Survey {
     }
 
     /// What a building loses with its road, its role or itself, as a line of
-    /// its own, if the delivery has to do with it. Its people may stay.
-    pub(super) fn loses(&self, id: &str, stay: bool) -> &'static str {
-        let eat = |b: &crate::traffic::Supply| b.uses(id).any(|u| u.people.is_some());
+    /// its own, if the delivery has to do with it. What lies there may stay.
+    pub(super) fn loses(&self, id: &str, stays: bool) -> &'static str {
         match (self.live.cache.delivery()).is_some_and(|t| t.references_site(id)) {
-            true if stay && self.board().is_some_and(eat) => {
-                "\nIts orders go with it · Its people keep what they eat"
-            }
+            true if stays => "\nIts orders go with it · Its goods stay",
             true => "\nIts goods and orders go with it",
             false => "",
         }

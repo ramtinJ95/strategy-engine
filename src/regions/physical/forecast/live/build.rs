@@ -15,7 +15,7 @@ use crate::{
     routes,
     spatial::{Bounds, Rect},
     traffic::{
-        Amount, SupplyMap, Traffic,
+        Amount, Denied, SupplyMap, Traffic,
         build::{Build, Drop, Job, Ordered, Taken},
         recall::SIDESTEP,
         walk::{Place, Ways},
@@ -274,7 +274,7 @@ fn building(
         settled: stage.settled,
         ..Stage::new(stage.nav, stage.header, stage.revision)
     };
-    prepare_layout(&mut look, edit.into(), None, sim, store)?;
+    prepare_layout(&mut look, edit.into(), None, sim, store).map_err(Denied::in_full)?;
     let look = look.preview.expect("looked at");
     let site = look.plan.expect("a building that fits");
     let line = site.entrance().expect("building");
@@ -517,6 +517,37 @@ pub(super) fn source(
     })
 }
 
+/// Says so if a good lies in a place that keeps it and has no carriers, and
+/// where the rest of it lies that others are to get.
+pub(super) fn out_of_reach(
+    nav: &Navigation,
+    t: &Traffic,
+    good: &str,
+    order: &str,
+) -> Result<(), String> {
+    let keeps = |id: &str| {
+        let role = nav.paths.get(id).map(|door| door.role);
+        role.is_some_and(|role| role.entry().keeps.iter().any(|g| g == good))
+    };
+    let lies = || {
+        let bins = t.supply.iter().flat_map(|board| &board.stock);
+        bins.filter(|bin| {
+            bin.good == good && bin.units != 0 && bin.site != order && keeps(&bin.site)
+        })
+    };
+    let Some(bin) = lies().find(|bin| t.spares(&bin.site, good).is_none()) else {
+        return Ok(());
+    };
+    let mut why = format!(
+        "{} {good} lies at {}, and nobody carries from there",
+        bin.units, bin.site
+    );
+    for bin in lies().filter(|bin| t.spares(&bin.site, good) == Some(0)) {
+        why += &format!(". {} at {}: promised to others", bin.units, bin.site);
+    }
+    Err(why)
+}
+
 /// Everyone who can work and is free, the nearest first.
 fn idle(nav: &Navigation, t: &Traffic, at: DVec2) -> Vec<PersonId> {
     let mut idle: Vec<_> = (t.agents.iter().enumerate())
@@ -557,7 +588,7 @@ fn hire(
             return Err(format!("{} has something to build already", person.name));
         }
         map.cost.visits = 0;
-        t.give_work(build, &id, spot.clone(), map)?;
+        (t.give_work(build, &id, spot.clone(), map)).map_err(Denied::in_full)?;
         return Ok(Some(id));
     }
     let at = spot.spot().expect("somewhere to stand");

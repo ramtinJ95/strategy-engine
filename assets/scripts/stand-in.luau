@@ -42,7 +42,7 @@ local function fill(ask: Ask, order: Order)
 end
 
 return {
-	version = 1,
+	version = 2,
 	every = AGAIN,
 	tick = function(event, ask, order)
 		fill(ask, order)

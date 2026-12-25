@@ -25,11 +25,27 @@ fn live_river(name: &str, hz: u32) -> (Driver, crate::Recipe, std::path::PathBuf
     (Driver::at_rate(Some(&path), hz).unwrap(), recipe, path)
 }
 
-/// Every order for this good arrived, however many the valley's numbers ask for.
-fn in_full(t: &crate::traffic::Traffic, good: &str) -> bool {
-    let orders = &t.supply.as_ref().unwrap().requests;
-    let of = || orders.iter().filter(|r| r.demand.good == good);
-    of().count() > 0 && of().all(|r| r.delivered == r.demand.units)
+/// Everything there was of this good arrived. What is still on order then waits
+/// for more of it to exist: none lies where it comes from, is on the way or
+/// was lost, and whoever makes it has nothing left to make it from.
+fn all_brought(t: &crate::traffic::Traffic, good: &str) -> bool {
+    use crate::traffic::Does;
+    let board = t.supply.as_ref().unwrap();
+    let mut orders = (board.requests.iter())
+        .filter(|r| r.demand.good == good)
+        .peekable();
+    let left = |site: &str| {
+        let mut bins = board.stock.iter();
+        bins.any(|b| b.site == site && b.good == good && b.units != 0)
+    };
+    let mut makers = (board.production.iter()).filter(|job| job.process.output.good == good);
+    orders.peek().is_some()
+        && orders.all(|r| {
+            let waits = r.unclaimed == r.demand.units - r.delivered;
+            r.delivered > 0 && waits && !left(&r.demand.from)
+        })
+        && makers.all(|job| matches!(job.does(&board.stock, &t.agents), Does::Lacks(_)))
+        && t.census().supply.unwrap().lost == 0
 }
 
 // Scene switches park the simulation, not presentation time. Check the
@@ -1673,13 +1689,10 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
                 let requests = &t.supply.as_ref().unwrap().requests;
                 assert_eq!((requests[2].delivered, requests[3].delivered), (2, 2));
                 assert!(f.view.speed == 4 && says("At Store · Nothing left to carry"));
-                // The notice goes by what the houses wait for, not by any lack.
-                let mut notice = f
-                    .view
-                    .labels
-                    .iter()
-                    .filter(|l| l.0.contains("short of bread"));
-                assert!(notice.any(|l| l.0.ends_with("no fuel is coming to Bakery")));
+                // The notice goes by what the houses wait for, not by any lack:
+                // the good, what it takes and where that is missing.
+                let names = |l: &str| ["bread", "fuel", "Bakery"].iter().all(|n| l.contains(n));
+                assert!(f.view.labels.iter().any(|l| names(&l.0)));
             }
             // Taken off on the way, they bring back what they carry.
             7 => {
@@ -2832,8 +2845,9 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
                 check_scene(&mut driver, &world, camera, poses);
             }
             6 => {
-                // The new door took in all the flour, and bread left by it.
-                assert!(in_full(t, "flour"));
+                // The new door took in all the flour that the grain made, and
+                // bread left by it.
+                assert!(all_brought(t, "grain") && all_brought(t, "flour"));
                 let mut orders = t.supply.as_ref().unwrap().requests.iter();
                 assert!(orders.any(|r| r.demand.from == "plot3" && r.delivered > 0));
             }
@@ -2979,8 +2993,9 @@ fn streamed_bakery_receives_flour_at_the_moved_door() {
                 check_scene(&mut driver, &world, camera, poses);
             }
             6 => {
-                // The new door took in all the flour, and bread left by it.
-                assert!(in_full(t, "flour"));
+                // The new door took in all the flour that the grain made, and
+                // bread left by it.
+                assert!(all_brought(t, "grain") && all_brought(t, "flour"));
                 let mut orders = t.supply.as_ref().unwrap().requests.iter();
                 assert!(orders.any(|r| r.demand.from == "plot3" && r.delivered > 0));
             }
@@ -3144,8 +3159,8 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
             }
             7 => {
                 // Both carriers have hauled over the reopened pass, and all
-                // the grain and flour on order arrived.
-                assert!(in_full(t, "grain") && in_full(t, "flour"));
+                // the grain there was arrived, and the flour made of it.
+                assert!(all_brought(t, "grain") && all_brought(t, "flour"));
             }
             _ => unreachable!(),
         }

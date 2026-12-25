@@ -4,7 +4,7 @@ use crate::dispatch::Draft;
 /// A module whose load handler has this body.
 fn load(body: &str) -> Dispatcher {
     Draft::fixture(&format!(
-        "return {{ version = 1, load = function(job) {body} end }}"
+        "return {{ version = 2, load = function(job) {body} end }}"
     ))
 }
 

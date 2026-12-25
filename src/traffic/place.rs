@@ -3,7 +3,7 @@
 //! of the building the data names for it. Everybody in the register has a
 //! seat here, and whoever is free walks to their place by themselves.
 use super::{
-    Agent, Traffic,
+    Agent, Denied, Traffic,
     build::AGAIN,
     walk::{Phase, Place, Walk, Way, Ways},
 };
@@ -174,7 +174,7 @@ impl Traffic {
         Ok(Some((Some(to), goal)))
     }
 
-    fn go_to_place(&mut self, seat: usize, ways: &mut impl Ways) -> Result<(), String> {
+    fn go_to_place(&mut self, seat: usize, ways: &mut impl Ways) -> Result<(), Denied> {
         match self.place_of(seat, ways)? {
             Some((to, goal)) => self.head_for(seat, to, goal, ways),
             None => Ok(()),

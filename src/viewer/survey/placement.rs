@@ -844,7 +844,7 @@ impl Survey {
                         None if clicked => {
                             self.live.error = Some("There is nothing to strike here".into());
                         }
-                        None => {}
+                        _ => {}
                     }
                     return;
                 }

@@ -264,7 +264,9 @@ impl Traffic {
     pub(crate) fn take_away(&mut self, id: usize) {
         debug_assert!(self.agents[id].lane.is_none() && self.hands_full(id).is_none());
         self.let_lie(id);
-        self.agents.remove(id);
+        if let Some(who) = self.agents.remove(id).person {
+            self.vanish(&who);
+        }
         for walk in self.agents.iter_mut().filter_map(|a| a.walk.as_mut()) {
             walk.waits_for = match walk.waits_for {
                 Some(who) if who > id => Some(who - 1),
