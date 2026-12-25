@@ -127,15 +127,14 @@ impl ScenarioCommand {
             // count, not the serde rename. Keep the two-field decoder's name.
             #[derive(Deserialize)]
             #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-            #[serde(rename = "ScenarioCommand")]
-            enum Open {
+            enum ScenarioCommand {
                 OpenScenario {
                     revision: String,
                     #[serde(default)]
                     record: bool,
                 },
             }
-            let Open::OpenScenario { revision, record } =
+            let ScenarioCommand::OpenScenario { revision, record } =
                 serde_json::from_str(line).map_err(|e| e.to_string())?;
             return Ok(Self::OpenScenario {
                 revision,

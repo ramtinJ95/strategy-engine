@@ -23,40 +23,7 @@ pub(super) struct Detour {
 
 crate::state::state!(Detour { kept: avoid, original; });
 
-#[cfg(feature = "viewer")]
-pub(crate) struct Convoy<'a> {
-    pub request: Option<usize>,
-    pub yield_to: Option<usize>,
-    pub returning: bool,
-    pub held: bool,
-    pub arrived: bool,
-    pub current: &'a crate::Motion,
-    pub detour: Option<(&'a str, &'a crate::Motion)>,
-}
-
 impl Traffic {
-    #[cfg(feature = "viewer")]
-    pub(crate) fn flows(&self) -> impl ExactSizeIterator<Item = &super::Flow> {
-        self.lanes.iter().map(|l| &l.flow)
-    }
-
-    #[cfg(feature = "viewer")]
-    pub(crate) fn convoy(&self, index: usize) -> Option<Convoy<'_>> {
-        let lane = self.lanes.get(index)?;
-        Some(Convoy {
-            request: lane.delivery.as_ref().map(|d| d.request),
-            yield_to: lane.yield_to,
-            returning: lane.returning,
-            held: lane.held,
-            arrived: lane.arrived == lane.active,
-            current: &lane.leg.forecast,
-            detour: lane
-                .detour
-                .as_ref()
-                .map(|d| (d.avoid.as_str(), &d.original.forecast)),
-        })
-    }
-
     pub(crate) fn control(
         &mut self,
         resident: Option<(&World, Option<&str>)>,

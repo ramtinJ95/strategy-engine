@@ -7,6 +7,8 @@ pub(crate) mod build;
 pub(crate) mod checkpoint;
 mod control;
 mod denied;
+#[cfg(feature = "viewer")]
+mod survey;
 pub use control::Control;
 pub mod custody;
 mod distance;
@@ -1342,15 +1344,6 @@ impl Traffic {
         })
     }
 
-    #[cfg(feature = "viewer")]
-    pub(crate) fn single_trip_progress(&self) -> Option<Resident<'_>> {
-        if self.lanes.len() == 1 && self.lanes[0].flow.trips > 1 {
-            Some(self.resident(0).expect("nonempty lane"))
-        } else {
-            None
-        }
-    }
-
     pub(crate) fn resident_pose(&self, world: &World, id: usize) -> Result<crate::Pose, String> {
         let a = self.resident(id)?.agent;
         let Some(lane) = a.lane.map(|lane| &self.lanes[lane]) else {
@@ -1697,31 +1690,6 @@ impl Traffic {
         })
     }
 
-    #[cfg(feature = "viewer")]
-    pub(crate) fn actor_pins(&self) -> Vec<[f64; 2]> {
-        // Keep the doorway while queued or waiting for the rest of the crew.
-        // Ask for the next metre before a seam, not after the actor crosses.
-        let mut pins = Vec::new();
-        pins.extend(self.walkers().map(|(_, _, at)| at.xz().to_array()));
-        for a in &self.agents {
-            let Some(lane) = a.lane.filter(|_| a.state != State::Idle) else {
-                continue;
-            };
-            let leg = self.lanes[lane].leg_for(a);
-            let trip = &leg.forecast;
-            let at = match a.state {
-                State::Arrived => trip.position,
-                _ => a.position.unwrap_or(trip.points[0]),
-            };
-            pins.push(at.xz().to_array());
-            if a.state == State::Walking {
-                let ahead = (trip.goal(a.elapsed) + 1.).min(trip.distance);
-                pins.push(leg.point(ahead).0.xz().to_array());
-            }
-        }
-        pins
-    }
-
     /// Every agent with its index and its place in its crew: whoever stands
     /// next to each other in the list with the same lane. A crew counts in
     /// departure order: a release only ever removes members yet to set off,
@@ -1748,16 +1716,6 @@ impl Traffic {
             .filter(|(_, _, a)| a.lane == Some(crew))
             .filter_map(|(_, m, a)| self.stands(a, m)?.cart)
             .count()
-    }
-
-    /// Everyone out on the land as they are drawn: who, the middle of their
-    /// body, and the far end of a vehicle they pull. Nobody behind a door.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn figures(&self) -> impl Iterator<Item = (usize, DVec3, Option<DVec3>)> {
-        self.members().filter_map(|(id, i, a)| {
-            let stand = self.stands(a, i)?;
-            Some((id, stand.at, stand.rear()))
-        })
     }
 
     pub(crate) fn poses(

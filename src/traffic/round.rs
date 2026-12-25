@@ -1,6 +1,8 @@
 //! A crew whose way was cut while it was out on it, and what two crews do off
 //! the roads. A crew stays one file: whoever is behind the cut follows the
 //! front one of them, who turns off where they are.
+#[cfg(feature = "viewer")]
+pub(crate) use super::survey::Ahead;
 use super::{Agent, LOOK, Lane, Leg, State, migration::Tail, passes_crew, walk::PAST};
 use crate::{Motion, routes::Ribbon};
 use glam::{DVec2, Vec3Swizzles};
@@ -156,7 +158,7 @@ impl Leg {
 
 impl Agent {
     /// Still to come to the end of the trip, in the file.
-    fn follows(&self) -> bool {
+    pub(super) fn follows(&self) -> bool {
         !matches!(self.state, State::Idle | State::Arrived) && !self.withdrawn()
     }
 }
@@ -276,67 +278,6 @@ impl Lane {
     /// Whether somebody of this crew has no way on, and stays where they are.
     pub(super) fn stops(&self, a: &Agent) -> bool {
         a.tail.map_or(self.barred, |i| self.tails[i].barred)
-    }
-}
-
-/// The rest of the way of somebody out with their crew.
-#[cfg(feature = "viewer")]
-pub(crate) struct Ahead {
-    /// Along the ground.
-    pub line: Vec<glam::DVec3>,
-    /// It leaves the roads still.
-    pub open: bool,
-    /// One end of it is where goods for work lie, off the roads.
-    pub work: bool,
-    /// The edit that took them off the roads, by what that was made to.
-    pub cause: Option<String>,
-    /// Their crew sets out by road the next time.
-    pub once: bool,
-    /// They stay where they are: there is none.
-    pub stopped: bool,
-}
-
-#[cfg(feature = "viewer")]
-impl super::Traffic {
-    pub(crate) fn crew_ahead(&self, id: usize) -> Option<Ahead> {
-        let a = self.agents.get(id)?;
-        a.position.filter(|_| a.follows())?;
-        let lane = &self.lanes[a.lane?];
-        let leg = lane.leg_for(a);
-        let trip = &leg.forecast;
-        let walked = trip.goal(a.elapsed).min(trip.distance);
-        let (from, to, _) = leg.endpoints();
-        let to_come = trip.points.len().min(a.next.max(1))..trip.points.len();
-        Some(Ahead {
-            line: leg.on_ground(walked, trip.distance),
-            open: to_come
-                .into_iter()
-                .any(|i| trip.ribbon_at(i) == Ribbon::Open),
-            work: [from, to]
-                .iter()
-                .any(|id| id.starts_with(super::build::ORDER)),
-            cause: leg.cause.clone(),
-            once: !lane.leg.course.open,
-            stopped: lane.stops(a),
-        })
-    }
-
-    /// Whom the crew of somebody lets through before it sets out, if either
-    /// leaves the roads: the first one of those.
-    pub(crate) fn lets_through(&self, lane: usize) -> Option<usize> {
-        let other = self.lanes[lane].yield_to?;
-        let open = |l: usize| self.lanes[l].active_legs().any(|leg| leg.course.open);
-        (open(lane) || open(other)).then(|| self.first_of(other))?
-    }
-
-    /// The first one of a crew who is on its trip.
-    pub(crate) fn first_of(&self, lane: usize) -> Option<usize> {
-        (self.agents.iter()).position(|a| a.lane == Some(lane) && a.follows())
-    }
-
-    /// The first one of each crew that waits at its door for one of another.
-    pub(crate) fn let_through(&self) -> impl Iterator<Item = (usize, usize)> {
-        (0..self.lanes.len()).filter_map(|l| Some((self.first_of(l)?, self.lets_through(l)?)))
     }
 }
 

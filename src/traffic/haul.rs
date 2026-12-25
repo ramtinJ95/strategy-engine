@@ -75,7 +75,7 @@ state!(Loss {
 });
 
 impl Now {
-    fn taker(&self) -> Option<&PersonId> {
+    pub(super) fn taker(&self) -> Option<&PersonId> {
         match self {
             Self::Awaits { taker } | Self::Carried { taker, .. } => Some(taker),
             Self::Lies | Self::Brought { .. } => None,
@@ -262,31 +262,6 @@ impl Traffic {
         self.hands_full(seat).or(lies)
     }
 
-    /// Who comes for the load beside somebody who fell.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn awaited_by(&self, seat: usize) -> Option<&PersonId> {
-        let load = self.agents[seat].lies_with()?;
-        let its = |l: &&Loss| l.out() && l.by.as_ref() == Some(load);
-        self.losses().iter().find(its)?.now.taker()
-    }
-
-    /// The nearest load that somebody could be told to take up: its name, the
-    /// good, and how far off it lies.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn nearest_load(&self, seat: usize) -> Option<(PersonId, String, f64)> {
-        let a = &self.agents[seat];
-        if !a.kind.carries() || self.hauls(seat).is_some() {
-            return None;
-        }
-        // Indoors it is as far as from the door.
-        let from = (self.body(seat)).or_else(|| Some(a.walk.as_deref()?.door()));
-        let from = from.unwrap_or_default();
-        (self.losses().iter())
-            .filter(|l| l.now == Now::Lies)
-            .filter_map(|l| Some((l.by.clone()?, l.good.clone(), l.at.distance(from))))
-            .min_by(|a, b| a.2.total_cmp(&b.2))
-    }
-
     /// Whether somebody is on the way there with such a load.
     pub(super) fn hauled_to(&self, site: &str) -> bool {
         let there = |l: &Loss| matches!(&l.now, Now::Carried { to, .. } if to == site);
@@ -445,14 +420,6 @@ impl Traffic {
         (fallen.load, fallen.known) = (Some(loss.good.clone()), loss.known(Some(at)));
     }
 
-    /// The load somebody set down where they stand still.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn has_set_down(&self, seat: usize) -> Option<&Loss> {
-        let at = self.agents[seat].at()?;
-        let lies = |l: &&Loss| l.now == Now::Lies && l.at == at;
-        self.losses().iter().find(lies)
-    }
-
     /// After a tick: loads that are where they were to go, and whoever has
     /// come to one. Whoever was told something else no longer goes for it.
     pub(super) fn haul(&mut self) {
@@ -553,7 +520,7 @@ impl Fallen {
 impl Agent {
     /// The name of the load on record with them, which lies beside them or
     /// where somebody set it down.
-    fn lies_with(&self) -> Option<&PersonId> {
+    pub(super) fn lies_with(&self) -> Option<&PersonId> {
         let Fallen { load, known, .. } = self.fallen.as_deref()?;
         load.as_ref()?;
         // One from before loads had names is their own.

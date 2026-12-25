@@ -250,15 +250,6 @@ impl Traffic {
             .collect()
     }
 
-    /// Whether any goods came for an order.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn came_for(&self, order: &str) -> bool {
-        self.supply.as_ref().is_some_and(|board| {
-            let b = board.works.iter().find(|b| b.id == order);
-            b.is_some_and(|b| board.came_for(b) > 0)
-        })
-    }
-
     pub(crate) fn next_build(&self) -> Result<String, String> {
         let n = self.builds().len();
         if n == MOST {

@@ -74,9 +74,12 @@ pub(crate) use session::{Trial, check_step_ticks};
 pub use sightings::{Known, Moment, Sighting, Told};
 pub use site::{Landmark, Part, Plan, Prop, Side, Site, SiteSupport};
 pub(crate) use site::{
-    MAX_BAKED_PARCEL, MAX_ID_LEN, MIN_SITE, check_roof_lift, in_bounds, upright, validate_id,
-    validate_site,
+    MAX_BAKED_PARCEL, MAX_ID_LEN, MIN_SITE, in_bounds, upright, validate_id, validate_site,
 };
+// Only `wall.rs` tests and the viewer still call this through the root;
+// point them at `site::` after the lane merge and drop this line.
+#[cfg(any(test, feature = "viewer"))]
+pub(crate) use site::check_roof_lift;
 pub use terrain::{
     Bank, Bench, CalmReach, Crossing, DeckPlan, Earthwork, Fill, GradeContact, Hydrology, Incline,
     Masonry, NorthSouthBank, PAINTABLE, Paint, Relief, Span, SpanOrientation, Spillway, Step,

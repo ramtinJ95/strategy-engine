@@ -2,6 +2,8 @@
 //! taken back: they walk to where they can reach the target, and a blow lands
 //! every so many ticks while they do. What a blow does to the condition of
 //! its target is for the valley to say, which has the land and the register.
+#[cfg(feature = "viewer")]
+pub(crate) use super::survey::Closing;
 use super::{
     Agent, SPEED, State, Traffic, TrafficStatus,
     haul::{Bound, Known, Loss, Now},
@@ -102,19 +104,6 @@ pub enum Wait {
     Way,
 }
 
-/// How far along somebody is who strikes, the furthest first.
-#[cfg(feature = "viewer")]
-#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
-pub(crate) enum Closing {
-    Strikes,
-    /// They see nobody of the kinds they are to strike.
-    Looks,
-    Goes,
-    /// They are to go on once their target comes out.
-    Indoors,
-    Waits(Wait),
-}
-
 /// A blow on its way to its target, by the seat of whoever strikes.
 #[derive(Clone, Debug)]
 pub(crate) struct Swing {
@@ -189,7 +178,7 @@ impl Traffic {
     }
 
     /// Where what somebody strikes is by now, if it can be struck.
-    fn aim(&self, strike: &Strike) -> Option<DVec3> {
+    pub(super) fn aim(&self, strike: &Strike) -> Option<DVec3> {
         match strike.now()? {
             Target::Person(who) => self.agents[self.seat(who)?].at(),
             Target::Part { .. } => strike.hit.map(|h| h.at),
@@ -658,31 +647,6 @@ impl Traffic {
     /// The loads that fell, wherever they are by now.
     pub(crate) fn losses(&self) -> &[Loss] {
         self.supply.as_ref().map_or(&[], |board| &board.lost)
-    }
-
-    /// Where the blows on a part of this land, if somebody strikes it.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn struck_at(&self, id: &str) -> Option<DVec3> {
-        let strikes = self.agents.iter().filter_map(|a| a.strike.as_ref());
-        let mut on =
-            strikes.filter(|s| matches!(&s.target, Target::Part { site, .. } if site == id));
-        on.find_map(|s| self.aim(s))
-    }
-
-    /// How far along with it somebody who strikes is.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn closing(&self, id: usize) -> Closing {
-        let a = &self.agents[id];
-        let strike = a.strike.as_deref().expect("whoever strikes");
-        let at = self.aim(strike);
-        let reach = a.kind.strike().map_or(0., |s| s.reach);
-        match (at, strike.waits) {
-            _ if strike.now().is_none() => Closing::Looks,
-            (None, _) => Closing::Indoors,
-            (Some(p), _) if a.at().is_some_and(|q| p.distance(q) <= reach) => Closing::Strikes,
-            (_, Some(waits)) => Closing::Waits(waits),
-            _ => Closing::Goes,
-        }
     }
 
     /// Everyone who stands in this area for as long as they like, and where.

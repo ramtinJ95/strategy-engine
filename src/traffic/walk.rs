@@ -34,7 +34,7 @@ const ABREAST: f64 = 1.;
 /// back to where there is room.
 const PATIENCE: u16 = 60;
 /// Neither they nor whoever stands before them can make way.
-const LOST: u16 = u16::MAX;
+pub(super) const LOST: u16 = u16::MAX;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -1742,7 +1742,7 @@ impl Traffic {
     }
 
     /// Who stands where someone's next step would take them.
-    fn before(&self, id: usize) -> Option<usize> {
+    pub(super) fn before(&self, id: usize) -> Option<usize> {
         let a = &self.agents[id];
         let at = match a.walk.as_deref().filter(|w| w.position.is_some()) {
             Some(walk) => walk.next_step()?.0,
@@ -2454,31 +2454,8 @@ impl Traffic {
         })
     }
 
-    /// Who stands in someone's way for good, or until the player acts: when
-    /// nobody can move, or when they are shut in by somebody who has arrived.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn held_up_by(&self, id: usize) -> Option<usize> {
-        let stalled = self.status == TrafficStatus::Stalled;
-        (stalled || self.lost(id))
-            .then(|| self.before(id))?
-            .filter(|&who| stalled || self.stays(who))
-    }
-
-    /// Someone off the job whom others hold up like that.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn holds_up(&self) -> Option<usize> {
-        let stalled = self.status == TrafficStatus::Stalled;
-        (0..self.agents.len())
-            .find(|&id| self.lost(id) && (stalled || self.held_up_by(id).is_some()))
-    }
-
-    #[cfg(feature = "viewer")]
-    fn lost(&self, id: usize) -> bool {
-        (self.agents[id].walk.as_ref()).is_some_and(|w| w.stuck == LOST)
-    }
-
     /// Whether they have arrived and only stand there.
-    fn stays(&self, id: usize) -> bool {
+    pub(super) fn stays(&self, id: usize) -> bool {
         (self.agents[id].walk.as_ref()).is_some_and(|w| w.phase == Phase::Stands)
     }
 

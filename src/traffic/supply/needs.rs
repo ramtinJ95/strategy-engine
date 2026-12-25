@@ -783,13 +783,6 @@ impl Traffic {
         }
     }
 
-    /// What somebody uses up, each with where it comes from.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn needs_of(&self, person: &PersonId) -> impl Iterator<Item = &Eater> {
-        let eaters = self.supply.iter().flat_map(|board| &board.eaters);
-        eaters.filter(move |e| e.person.as_ref() == Some(person) && e.schedule.is_some())
-    }
-
     /// What a script hears of the needs that went short on the last tick.
     pub(super) fn unmet(&self) -> impl Iterator<Item = UnmetNeed> {
         self.supply.iter().flat_map(|board| {
@@ -845,28 +838,6 @@ pub struct MissRow<'a> {
     /// The shut gate that leaves that order no way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shut_by: Option<&'a str>,
-}
-
-#[cfg(feature = "viewer")]
-impl Traffic {
-    /// A lack as it is once whoever brings the goods has no way on with them.
-    pub(crate) fn stopped<'a>(&'a self, mut row: MissRow<'a>) -> MissRow<'a> {
-        let Some((order, board)) = row.stopped.zip(self.supply.as_deref()) else {
-            return row;
-        };
-        let stops = |a: &super::super::Agent| {
-            let lane = a.lane.map(|lane| &self.lanes[lane]);
-            lane.is_some_and(|l| {
-                let brings = l.delivery.as_ref().is_some_and(|d| d.request == order);
-                brings && !l.returning && l.stops(a)
-            })
-        };
-        if row.cause == Cause::OnTheWay && self.agents.iter().any(stops) {
-            row.cause = Cause::NoWay;
-            row.cause_site = Some(&board.requests[order].demand.from);
-        }
-        row
-    }
 }
 
 impl Supply {

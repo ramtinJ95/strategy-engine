@@ -54,7 +54,7 @@ pub struct Event {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Custody {
-    active: Box<[Option<Event>]>,
+    pub(super) active: Box<[Option<Event>]>,
     issued: Box<[u32]>,
     reusable: Vec<Ticket>,
     limit: usize,
@@ -492,15 +492,6 @@ pub struct Row<'a> {
 }
 
 impl Traffic {
-    #[cfg(feature = "viewer")]
-    pub(crate) fn reservations(&self) -> impl Iterator<Item = (usize, usize)> + Clone {
-        self.custody
-            .iter()
-            .flat_map(|c| c.active.iter().flatten())
-            .filter(|e| e.stage == Stage::Reserved)
-            .map(|e| (e.resident, e.ticket.request))
-    }
-
     pub fn custody_trace(
         &self,
         since: Option<u64>,
