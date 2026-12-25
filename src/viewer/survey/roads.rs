@@ -530,6 +530,8 @@ impl Survey {
         let name = |id: &str| match id {
             // Walls, gates and people have their names by now.
             _ if id.contains(' ') => id.into(),
+            // Or lie where nothing is loaded.
+            _ if crate::wall::line_of(id).1.is_some() => self.barrier_name(id),
             _ if self.live.roads.lines.contains_key(id) => self.road_name(id),
             _ => self.site_name(id),
         };
@@ -544,6 +546,9 @@ impl Survey {
             .and_then(|s| s.strip_suffix(" from its road"))
         {
             return format!("Would cut off the {}", self.site_name(id));
+        }
+        if let Some((what, id)) = reason.split_once(crate::regions::SHUT_BY) {
+            return format!("{what}{} is in the way", name(id));
         }
         if let Some(id) = reason.strip_prefix("sites require 1.5 m of clearance from ") {
             return format!("Too close to {} · 1.5\u{a0}m gap", self.site_name(id));
@@ -688,6 +693,9 @@ impl Survey {
             {
                 let bounds =
                     super::preview::ghost(p, rect, camera, preview, roads.checking, y as f32);
+                if let Some(goods) = &preview.goods {
+                    super::works::ahead(p, rect, camera, goods, super::preview::CLEAR);
+                }
                 subject = bounds;
                 if bounds.intersects(rect) {
                     anchor = Some(bounds);

@@ -11,6 +11,7 @@ use crate::{
     kit::villagers::Gait,
     network::{EPS, Routing, Stations},
     routes::Ribbon,
+    spatial::Bounds,
     terrain::GROUND,
     traffic,
 };
@@ -26,6 +27,23 @@ const LEAVE: f64 = 1.;
 /// The most places one search looks at before it gives up: more than all of
 /// a valley 384 m wide.
 const LIMIT: usize = 1 << 20;
+
+/// How many places an aim looks at before it asks whether anything waits.
+const LOOKS: usize = 1 << 6;
+
+/// How far from a gate somebody is who goes through it next.
+const THROUGH: f64 = 1.5;
+
+/// The middle of each side of a box, this far off it.
+pub(super) fn beside(b: Bounds, off: f64) -> [DVec2; 4] {
+    let c = 0.5 * (b.min + b.max);
+    [
+        DVec2::new(c.x, b.min.y - off),
+        DVec2::new(c.x, b.max.y + off),
+        DVec2::new(b.min.x - off, c.y),
+        DVec2::new(b.max.x + off, c.y),
+    ]
+}
 
 /// Where a search starts or ends: on a road, on open ground beside one, or
 /// either.
@@ -251,6 +269,7 @@ impl<'a> Map<'a> {
         gait: &Gait,
         ask: impl FnOnce(&mut Survey<'a>, &mut super::Simulation) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.sim.go_on()?;
         let (size, lift) = Motion::body(traffic::SPEED, gait.wide, traffic::HEIGHT)?;
         let body = Body { size, lift };
         let tracts = &mut self.sim.tracts;
@@ -288,6 +307,7 @@ impl<'a> Map<'a> {
         gait: &'static Gait,
         others: &[DVec2],
     ) -> Result<Result<Vec<Turn>, Lost>, String> {
+        self.sim.go_on()?;
         let file = std::mem::take(&mut self.file);
         let mut all = others.to_vec();
         all.extend(&file);
@@ -412,6 +432,9 @@ impl<'a> Map<'a> {
                     return Ok(None);
                 }
                 looked += 1;
+                if looked % LOOKS == 0 {
+                    sim.go_on()?;
+                }
                 if let Some(c) = known.cell(id) {
                     let here = middle(side, c);
                     let free = {
@@ -588,6 +611,76 @@ impl<'a> Map<'a> {
             };
             (crate::RoutePoint { at, level: GROUND }, ribbon)
         })
+    }
+
+    /// What bars the way that the last search did not find, for the player: a
+    /// shut gate that would let them through, or else the last thing on the
+    /// straight line from the goal to all it reached.
+    pub(super) fn shuts_off(&mut self, goal: DVec2, start: DVec2) -> Result<String, String> {
+        let side = self.sim.side;
+        let part = self.sim.closed.as_ref().and_then(|c| c.parts.last());
+        let Some(part) = part else {
+            return Ok("Something is in the way".into());
+        };
+        let gait = part.gait;
+        let steps = (goal.distance(start) / super::super::ground::CELL).ceil();
+        let line = (0..=steps as i32).map(|i| goal.lerp(start, f64::from(i) / steps.max(1.)));
+        let beyond: Vec<_> = line.take_while(|&p| !part.cell(cell(side, p))).collect();
+        let mut gates = Vec::new();
+        for (id, gate) in &self.nav.passages {
+            let sides = beside(gate.padded(0.).bounds(), THROUGH);
+            let (here, there): (Vec<_>, Vec<_>) =
+                sides.into_iter().partition(|&p| part.cell(cell(side, p)));
+            if gate.gate_closed() && !here.is_empty() {
+                gates.push((id, there));
+            }
+        }
+        let open = |at| Spot {
+            road: None,
+            open: Some(at),
+        };
+        for (id, there) in gates {
+            for p in there {
+                if self.seek(open(goal), open(p), gait, &[])?.is_ok() {
+                    return Ok(format!("{}{id}", crate::regions::SHUT_BY));
+                }
+            }
+        }
+        for p in beyond.into_iter().rev() {
+            let bar = self.ask(gait, |land, sim| land.land_bars(sim, p))?;
+            return Ok(match bar {
+                None => continue,
+                Some(Bar::Edge) => "The land ends there".into(),
+                Some(Bar::Water) => "Water is in the way".into(),
+                Some(Bar::Steep) => "The ground there is too steep".into(),
+                Some(Bar::Built) => match self.stands_by(p)? {
+                    Some(id) => format!("{}{id}", crate::regions::SHUT_BY),
+                    None => "Something is in the way".into(),
+                },
+            });
+        }
+        Ok("Somebody stands in between".into())
+    }
+
+    /// The site nearest to a place where one leaves no room.
+    fn stands_by(&mut self, p: DVec2) -> Result<Option<String>, String> {
+        const REACH: f64 = 4.;
+        let mut near: Option<(f64, String)> = None;
+        let keys: std::collections::BTreeSet<_> = [-REACH, 0., REACH]
+            .iter()
+            .flat_map(|&x| [-REACH, 0., REACH].map(|z| p + DVec2::new(x, z)))
+            .map(|at| crate::regions::owner(self.sim.side, at))
+            .collect();
+        for key in keys {
+            for (id, site) in &self.page(key)?.sites {
+                let b = site.padded(0.).bounds();
+                let off = p.distance(p.clamp(b.min, b.max));
+                if off <= REACH && near.as_ref().is_none_or(|n| off < n.0) {
+                    near = Some((off, id.clone()));
+                }
+            }
+        }
+        Ok(near.map(|n| n.1))
     }
 
     /// What keeps someone from standing at a place, for the player.

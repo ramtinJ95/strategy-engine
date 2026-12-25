@@ -62,6 +62,14 @@ impl Leg {
             .chain([self.point(to).0])
             .collect()
     }
+
+    /// The same as it lies on the ground.
+    pub(crate) fn on_ground(&self, from: f64, to: f64) -> Vec<DVec3> {
+        let lift = self.forecast.size.y * 0.5 + crate::geometry::BODY_CLEARANCE;
+        let mut line = self.between_places(from, to);
+        line.iter_mut().for_each(|p| p.y -= lift);
+        line
+    }
 }
 
 /// Ground a carrier still needs from before an edit.
@@ -559,6 +567,7 @@ impl Traffic {
         if !reply.stranded.is_empty() {
             return;
         }
+        relay.past(self.lasting().collect());
         if let Some(board) = &mut self.supply {
             let open = (board.requests.iter_mut().enumerate()).filter(|(_, r)| !r.closed);
             for (id, request) in open {
@@ -567,6 +576,11 @@ impl Traffic {
                 // It may be the first with a way that a crew can go again.
                 board.wake |= std::mem::replace(&mut request.route.barred, barred) && !barred;
                 if barred {
+                    // Something may lie where the goods were to.
+                    let works = board.works.iter_mut();
+                    for b in works.filter(|b| b.requests.contains(&id)) {
+                        b.look_now(self.tick);
+                    }
                     continue;
                 }
                 if let Err((returning, error)) = found {

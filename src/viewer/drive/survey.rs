@@ -1794,7 +1794,8 @@ fn live_crews_leave_the_road_where_it_is_shut() {
                 assert!(says("over open ground · Watch gate was closed"));
             }
             // Round the river and the end of a wall, through its breach, and
-            // round it again once that is mended, which nobody can refuse.
+            // round it again once that is mended, which nobody can refuse,
+            // and they set out anew.
             6..=8 => {
                 assert!(roads.closed_road.as_deref() == Some("bridge"));
                 far.push(flour);
@@ -1807,6 +1808,60 @@ fn live_crews_leave_the_road_where_it_is_shut() {
         far[0] > 250. && far[1] < far[0] && far[2] > far[1],
         "{far:?}"
     );
+}
+
+#[test]
+#[ignore = "timber over open ground to a wall and a breach, and a raid; requires a wgpu adapter"]
+fn live_goods_are_brought_to_the_work_over_open_ground() {
+    use glam::Vec3Swizzles;
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut shot, mut half) = (0, None);
+    for line in include_str!("../../../tests/traces/live-goods-to-work.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        let error = f.view.editor_error;
+        assert!(error.is_none() || shot == 5, "{line}: {error:?}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let roads = f.view.roads.as_ref().unwrap();
+        let t = f.traffic.as_ref().unwrap();
+        let works = t.builds();
+        let stands = |i: usize| works[i].phase.name() == "stands";
+        let off = |p: glam::DVec2| {
+            let far = |line: &crate::Road| crate::routes::closest(p, line).distance(p);
+            roads.lines.values().map(far).fold(f64::INFINITY, f64::min)
+        };
+        match shot {
+            // Where the timber would lie, and that it comes there on foot.
+            1 => {
+                let goods = roads.wall_preview.as_ref().unwrap().preview.goods.as_ref();
+                let goods = goods.unwrap();
+                let end = goods.ways[0].last().unwrap();
+                assert!(off(goods.at) > 10. && goods.at.distance(end.xz()) < 0.1);
+                half = Some(goods.at);
+            }
+            2 => assert!(half == Some(works[0].drop.side) && !stands(0)),
+            3 => assert!(stands(0)),
+            // Beside the breach, with the gate between it and the Store shut.
+            4 => assert!(works[1].drop.side.distance(works[1].spot) < 4. && !stands(1)),
+            5 => assert!(roads.gates["watch-gate1"] && stands(1)),
+            6 => {
+                assert!(error.unwrap().contains("wall2-gate1"), "{error:?}");
+                assert_eq!(works.len(), 2);
+            }
+            // Through the breach, to those who hold the gate.
+            7 => {
+                let at = |who: &str| {
+                    let seat = t.seat(&who.parse().unwrap()).unwrap();
+                    t.agents[seat].at().unwrap()
+                };
+                assert!(at("stranger#1").distance(at("plot4.1")) < 15.);
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 7);
 }
 
 #[test]

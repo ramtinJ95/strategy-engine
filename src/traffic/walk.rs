@@ -775,14 +775,18 @@ impl Agent {
 
     /// Every spot off the roads they stand on, step to or are to stand on.
     fn spots(&self) -> impl Iterator<Item = DVec2> {
+        let walk = (self.walk.as_deref()).filter(|w| w.phase == Phase::Walks);
+        let next = walk.and_then(|w| w.way.room.iter().find(|r| r.0 == w.until));
+        next.map(|room| room.1.xz()).into_iter().chain(self.lasts())
+    }
+
+    /// The same but for where they may have to let someone by further on.
+    fn lasts(&self) -> impl Iterator<Item = DVec2> {
         let recalled = self.recall.as_ref().and_then(|r| r.side());
-        let walk = self.walk.as_deref();
-        let aside = walk.and_then(|w| w.aside.as_ref()).map(|a| a.side);
-        let next = walk.filter(|w| w.phase == Phase::Walks).and_then(|w| {
-            let room = w.way.room.iter().find(|r| r.0 == w.until)?;
-            Some(room.1)
-        });
-        ([recalled, aside, next].into_iter().flatten())
+        let aside = (self.walk.as_deref())
+            .and_then(|w| w.aside.as_ref())
+            .map(|a| a.side);
+        ([recalled, aside].into_iter().flatten())
             .map(|p| p.xz())
             .chain(self.stays())
     }
@@ -1131,8 +1135,7 @@ impl Traffic {
         }
         let mut line = Vec::new();
         let mut add = |leg: &Leg, from: f64, to: f64| {
-            let lift = DVec3::Y * (leg.forecast.size.y * 0.5 + crate::geometry::BODY_CLEARANCE);
-            line.extend(leg.between_places(from, to).into_iter().map(|p| p - lift));
+            line.extend(leg.on_ground(from, to));
         };
         let first = &walk.way.leg;
         let turns = (walk.then.as_ref()).map_or(first.forecast.distance, |next| {
@@ -1466,6 +1469,12 @@ impl Traffic {
     /// way of a crew goes past them.
     pub(crate) fn standing(&self) -> impl Iterator<Item = DVec2> {
         self.agents.iter().flat_map(Agent::spots)
+    }
+
+    /// The same for one that has yet to set out: whoever only walks by is
+    /// gone by then.
+    pub(crate) fn lasting(&self) -> impl Iterator<Item = DVec2> {
+        self.agents.iter().flat_map(Agent::lasts)
     }
 
     /// Every spot off the roads that someone but this one stands on, steps

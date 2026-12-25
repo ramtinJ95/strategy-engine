@@ -255,7 +255,7 @@ impl Map<'_> {
     }
 
     /// Somebody who only stands there goes off this area. Whether they can.
-    fn sends_off(&mut self, t: &mut Traffic, who: usize, at: DVec2, area: Rect) -> bool {
+    pub(super) fn sends_off(&mut self, t: &mut Traffic, who: usize, at: DVec2, area: Rect) -> bool {
         self.cost.visits = 0;
         self.within = Some(Within::Off(area));
         let sent = t.send(who, Place::Ground(at.into()), &mut *self);

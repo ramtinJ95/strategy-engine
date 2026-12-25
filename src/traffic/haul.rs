@@ -301,7 +301,7 @@ impl Traffic {
         let work = self.builds().iter().find(|b| b.id == site);
         work.map_or_else(
             || Place::Site(site.into()),
-            |b| Place::Ground(b.drop.road.into()),
+            |b| Place::Ground(b.drop.side.into()),
         )
     }
 

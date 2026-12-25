@@ -10,7 +10,7 @@ The valley can already be read, shaped, lit, rained on, breached, saved and give
 | **Built. The valley so far** | **11 done** | A streamed, editable river town that reads with roofs on, by day, by lamplight and in rain, and breaks by its supports |
 | **A1. People with day jobs** | **0 of 4 done** | Persons with a home and a workplace, whose absence stops work and whose needs use up goods |
 | **A2. Work that changes the valley** | **0 of 2 done** | Roles and goods as data; building and repair that take goods and labour |
-| **A3. Bodies off the road** | **2 of 4 done** | Any kind of actor on open ground, able to harm actors and parts, ordered as a group |
+| **A3. Bodies off the road** | **3 of 4 done** | Any kind of actor on open ground, able to harm actors and parts, ordered as a group |
 | **A4. Knowing** | **2 of 2 done** | Sight through the real world, and sightings that carry the tick they were seen and the tick they were reported |
 | **A5. Rules in Luau, and saves that survive them** | **3 of 4 done** | Events, queries and commands for scripts; saves that load after a rule changes |
 | **Finish. After the first siege day** | **Deferred** | Painted atlases, HDR, falls and foam, a gorge, planting tools, rain sound |
@@ -61,8 +61,8 @@ A new part may use stand-in looks until the day runs. A second kind of actor can
 ### A3. Bodies off the road
 
 **To build:**
-- [ ] **Open-ground movement:** Any actor can cross walkable ground, not only road centre lines. Water, cliffs, walls, closed gates and rubble bar the way, and a breach opens it. One navigation answer serves routes, previews and scripts.
-  - *In progress.* `Send` takes any ground in the default valley, or the nearest free spot beside it: the way is drawn before the click, goes round water, steep ground, walls and closed gates, and through a breach. An edit under way sends them round, or stops them until another edit opens a way. Scripts ask for the same ways. Crews and laden carriers ask for them too, at the kit's price: they keep to the roads, and leave them where a gate, a wall or a closed road shuts the way. Missing: goods for a repair or a new wall are still set down beside a road.
+- [x] **Open-ground movement:** Any actor can cross walkable ground, not only road centre lines. Water, cliffs, walls, closed gates and rubble bar the way, and a breach opens it. One navigation answer serves routes, previews and scripts.
+  - *Done (#PRNUM).* In the default valley `Send`, scripts, crews and laden carriers ask for the same ways: the player sees theirs before the click, crews keep to the roads at the kit's price, and an edit sends whoever is out round or stops them until a way opens. Goods for work go all the way to it and lie beside it, and work that nothing can be brought to is refused by what shuts it off. In `tests/traces/live-goods-to-work.jsonl` a palisade in the meadow and a breach behind the shut gate are supplied over the grass and stand; then three strangers cross open ground, break a panel, pass the breach and meet the three who hold the gate.
 - [ ] **Actor kinds as data:** An actor is a body with capabilities (carry, work, strike, see) from a kit entry. Run a second kind in the default valley beside the carriers.
   - *In progress.* A kind is a kit entry: a body, a gait, and whether it can carry, work, see or have a house. In the default valley a second kind is put on the ground, picked, sent and removed beside the carriers, takes its own way over open ground, stays out through deliveries and saves, and is refused what it cannot do. Scripts read each person's kind, and the second kind strikes (see Harm).
 - [x] **Harm:** Actors and parts have a condition. A strike is a typed event from an actor to an actor or to a part. A part that fails breaks by the same support rules as `break`. An actor that falls leaves the job, and the load stays where it fell, on record.

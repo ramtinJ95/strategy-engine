@@ -757,6 +757,10 @@ impl Motion {
             }
             Route::Via(points) => route.custom_points(&mut read, y, points.iter().map(|p| p.at))?,
         };
+        // A way over open ground has its own ends in it.
+        if matches!(route, Route::Between { .. } | Route::Walk { .. }) {
+            points.dedup_by(|b, a| a.pos == b.pos);
+        }
         // A streamed entrance may already own the complete relief profile.
         // Keep the road junction (and its incoming ribbon) on the graph;
         // replace only the door side. Never interpolate a chord over a hill.

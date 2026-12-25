@@ -14,6 +14,8 @@ pub(crate) trait Relay {
     fn shut(&self) -> bool {
         false
     }
+    /// Whom the ways asked for from here on go past.
+    fn past(&mut self, _: Vec<DVec2>) {}
     /// How far along a leg something now stops whoever has come so far.
     fn cut(&mut self, _: &Leg, _from: f64) -> Result<Option<f64>, String> {
         Ok(None)
@@ -276,6 +278,8 @@ pub(crate) struct Ahead {
     pub line: Vec<glam::DVec3>,
     /// It leaves the roads still.
     pub open: bool,
+    /// One end of it is where goods for work lie, off the roads.
+    pub work: bool,
     /// The edit that took them off the roads, by what that was made to.
     pub cause: Option<String>,
     /// Their crew sets out by road the next time.
@@ -293,14 +297,16 @@ impl super::Traffic {
         let leg = lane.leg_for(a);
         let trip = &leg.forecast;
         let walked = trip.goal(a.elapsed).min(trip.distance);
+        let (from, to, _) = leg.endpoints();
         let to_come = trip.points.len().min(a.next.max(1))..trip.points.len();
-        let lift = glam::DVec3::Y * (trip.size.y * 0.5 + crate::geometry::BODY_CLEARANCE);
-        let line = leg.between_places(walked, trip.distance);
         Some(Ahead {
-            line: line.into_iter().map(|p| p - lift).collect(),
+            line: leg.on_ground(walked, trip.distance),
             open: to_come
                 .into_iter()
                 .any(|i| trip.ribbon_at(i) == Ribbon::Open),
+            work: [from, to]
+                .iter()
+                .any(|id| id.starts_with(super::build::ORDER)),
             cause: leg.cause.clone(),
             once: !lane.leg.course.open,
             stopped: lane.stops(a),

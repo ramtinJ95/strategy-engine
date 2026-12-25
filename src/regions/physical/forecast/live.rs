@@ -842,7 +842,13 @@ pub(in crate::regions) fn prepare(
         action,
         Action::PreviewSite { ordered: true, .. } | Action::PreviewWall { ordered: true, .. }
     );
-    let prepared = prepared.filter(|_| !ordered);
+    let (carried, prepared) = match ordered {
+        true => (prepared, None),
+        false => (None, prepared),
+    };
+    if ordered || matches!(action, Action::OrderWork { .. }) {
+        super::Closed::keep(&mut sim.closed, nav, revision);
+    }
     if let Action::OrderWork {
         work,
         worker,
@@ -952,12 +958,18 @@ pub(in crate::regions) fn prepare(
             .unwrap_or_default();
         let fit = planned
             .and_then(|plan| plots::preview(&stage, &plan, prepared, sim, store, &mut doors));
+        let goods = fit.and_then(|()| match edit.commit() {
+            Some(action) => build::outlook(&stage, &action, carried, sim, store),
+            None => Ok(None),
+        });
+        let (goods, refusal) = goods.map_or_else(|why| (None, Some(why)), |goods| (goods, None));
         return Ok(Update::WallPreview(Box::new(WallPreview {
             edit: edit.clone(),
-            refusal: fit.err(),
+            refusal,
             doors,
             roads,
             dropped,
+            goods,
         })));
     }
     let inverse = Undo::capture(&action, nav, store, revision);
@@ -968,9 +980,17 @@ pub(in crate::regions) fn prepare(
     } else {
         action
     };
+    let aimed = ordered.then(|| action.clone());
     let mut result = prepare_layout(&mut stage, action, prepared, sim, store);
-    if let Some(mut preview) = stage.preview {
-        preview.refusal = result.err();
+    if let Some(mut preview) = stage.preview.take() {
+        let goods = result.and_then(|_| match &aimed {
+            Some(action) => build::outlook(&stage, action, carried, sim, store),
+            None => Ok(None),
+        });
+        match goods {
+            Ok(goods) => preview.goods = goods,
+            Err(why) => preview.refusal = Some(why),
+        }
         if preview.refusal.is_some() {
             preview.wings_removed.clear();
         }
@@ -1535,6 +1555,7 @@ impl SitePreview {
             wings_removed: Vec::new(),
             bent: BTreeMap::new(),
             reaches: 0,
+            goods: None,
         }
     }
 

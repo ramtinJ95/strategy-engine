@@ -46,6 +46,7 @@
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
 {"op":"wait_for","until":{"state":"work","order":"build#1","phase":"stands"},"max_frames":3600}
+{"op":"advance","frames":180}
 {"op":"control","control":"speed","rate":0}
 {"op":"settle"}
 {"op":"advance","frames":2}

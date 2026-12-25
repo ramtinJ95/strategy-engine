@@ -23,6 +23,7 @@ const LOG: Color32 = Color32::from_rgb(196, 146, 88);
 const PLAN: Color32 = Color32::from_rgb(226, 238, 240);
 /// How near to where an order is worked on somebody is there.
 const BY: f64 = 5.;
+const NO_ROOM: &str = "no room to set the goods down";
 const LOST: &str = "What came for it is lost";
 /// Units drawn at a site before the rest is only counted.
 const LOGS: u32 = 8;
@@ -130,11 +131,15 @@ impl Survey {
         (b.phase == Phase::Gathers).then_some(())?;
         (b.takes.goods.iter().zip(&b.requests)).find_map(|(a, &r)| {
             let row = board.waits_for(t.tick, r)?;
-            let why = super::needs::cause(&row, true, |id| self.site_name(id));
+            let why = match b.crowded {
+                true => NO_ROOM.into(),
+                false => super::needs::cause(&row, true, |id| self.site_name(id)),
+            };
             let come = board.requests[r].delivered;
             let good = &a.good;
             let line = format!("{come} of {} {good} there · {why}", a.units);
             let sign = match row.cause {
+                _ if b.crowded => Sign::Blocked(NO_ROOM.into()),
                 Cause::NothingComing => Sign::Short(good.clone()),
                 Cause::NoCarrier if t.nobody_takes(r) => Sign::Waits("waits for a carrier".into()),
                 Cause::NoWay => Sign::Blocked("no way for the goods".into()),
@@ -303,7 +308,7 @@ impl Survey {
     }
 
     /// Draw every open order: the outline of what will stand, filled from the
-    /// ground up as the work goes on, and by the road one log for each unit
+    /// ground up as the work goes on, and beside it one log for each unit
     /// that came and an empty mark for each that has not. Gold means that it
     /// waits for the player.
     pub(super) fn paint_works(&mut self, p: &egui::Painter, rect: Rect, camera: Camera) {
@@ -333,6 +338,33 @@ impl Survey {
             let units: u32 = b.takes.goods.iter().map(|a| a.units).sum();
             logs(p, at, there, units, stuck.then_some(GOLD));
         }
+    }
+}
+
+/// Where the goods of work that is aimed at would lie, and the way they would
+/// come.
+pub(super) fn ahead(
+    p: &egui::Painter,
+    rect: Rect,
+    camera: Camera,
+    goods: &crate::regions::GoodsAhead,
+    color: Color32,
+) {
+    let scale = rect.size() / Vec2::from(camera.size.map(|n| n as f32));
+    let pixel = |v: glam::DVec3| {
+        let v = camera.project(v.as_vec3());
+        rect.min + Vec2::new(v.x, v.y) * scale
+    };
+    let lines = goods.ways.iter().map(|way| {
+        let line = way.iter().map(|&v| pixel(v + glam::DVec3::Y * 0.1));
+        line.collect::<Vec<_>>()
+    });
+    for line in lines {
+        p.add(egui::Shape::line(line.clone(), Stroke::new(7., INK)));
+        p.add(egui::Shape::line(line, Stroke::new(4., color)));
+    }
+    if let Some(&end) = goods.ways.iter().find_map(|way| way.last()) {
+        logs(p, pixel(end), 0, goods.units, None);
     }
 }
 

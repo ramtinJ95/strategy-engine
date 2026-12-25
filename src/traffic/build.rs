@@ -107,11 +107,14 @@ impl Phase {
     }
 }
 
-/// Where a load is set down: off the road beside a point of it.
+/// Where goods lie: on open ground beside the work.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Drop {
-    pub road: DVec2,
     pub side: DVec2,
+    /// Only from an older save: the place is beside this point of a road, and
+    /// they go on to one by the work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub road: Option<DVec2>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -144,16 +147,24 @@ pub struct Build {
     /// Its orders for goods, in the order of `takes`.
     #[serde(skip)]
     pub(crate) requests: Vec<usize>,
+    /// Something came to lie where its goods were to, and there is no room
+    /// for them elsewhere yet.
+    pub crowded: bool,
 }
 
 state!(plain Job, Phase, Drop);
 state!(Build {
-    kept: id, work, takes, from, drop, spot, worker, ordered, phase, resting, house, look, requests;
+    kept: id, work, takes, from, drop, spot, worker, ordered, phase, resting, house, look, requests,
+        crowded = false;
 });
 
 impl Build {
     pub fn open(&self) -> bool {
         !matches!(self.phase, Phase::Stands { .. } | Phase::Cancelled { .. })
+    }
+
+    pub(super) fn look_now(&mut self, tick: u64) {
+        self.look = tick;
     }
 
     /// The site it is about, which may not stand yet.
@@ -185,11 +196,13 @@ impl Build {
             house,
             look,
             requests,
+            crowded,
         } = self;
         id.feed(out);
         out.blob(&serde_json::to_vec(&(work, takes, worker)).expect("plain data"));
         from.feed(out);
-        [drop.road, drop.side, *spot].feed(out);
+        [drop.side, *spot].feed(out);
+        drop.road.is_some().feed(out);
         ordered.feed(out);
         // Not in what words it was held up.
         let (tag, tick) = match phase {
@@ -206,6 +219,7 @@ impl Build {
         house.feed(out);
         look.feed(out);
         requests.feed(out);
+        crowded.feed(out);
     }
 }
 
@@ -234,7 +248,7 @@ impl Traffic {
         self.supply.as_ref().map_or(&[], |board| &board.works)
     }
 
-    /// Where loads for each piece of work are set down.
+    /// Where the goods for each piece of work lie.
     pub(crate) fn drops(&self) -> BTreeMap<String, Drop> {
         (self.builds().iter())
             .map(|b| (b.id.clone(), b.drop))
@@ -329,6 +343,7 @@ impl Traffic {
             house: None,
             look: tick + AGAIN,
             requests: (first..board.requests.len()).collect(),
+            crowded: false,
         });
         board.wake = true;
         (self.custody.as_mut().expect("supply trial")).more_requests(board.requests.len());
@@ -457,13 +472,32 @@ impl Traffic {
         Some(self.agents[self.seat(person)?].at()?.xz())
     }
 
-    /// The first piece of work that looks again now: for a worker, or for the
-    /// way home of the one it had.
+    /// Whether goods that work still needs have no way to where they are to
+    /// lie, or are to go elsewhere.
+    pub(crate) fn cut_off(&self, b: &Build) -> bool {
+        let board = self.supply.as_ref().expect("supply trial");
+        let short = |&r: &usize| {
+            let r = &board.requests[r];
+            (r.route.barred || b.drop.road.is_some()) && r.delivered < r.demand.units
+        };
+        matches!(b.phase, Phase::Gathers) && b.requests.iter().any(short)
+    }
+
+    /// Where the goods for a piece of work lie from now on, or that there is
+    /// no room for them.
+    pub(crate) fn lay_goods(&mut self, build: usize, drop: Option<Drop>) {
+        let b = &mut self.supply.as_mut().expect("supply trial").works[build];
+        b.crowded = drop.is_none();
+        b.drop = drop.unwrap_or(b.drop);
+    }
+
+    /// The first piece of work that looks again now: for a worker, for where
+    /// its goods can lie, or for the way home of the worker it had.
     pub(crate) fn due_worker(&self) -> Option<usize> {
         (self.builds().iter()).position(|b| {
             b.look <= self.tick
                 && if b.open() {
-                    b.worker.is_none()
+                    b.worker.is_none() || self.cut_off(b)
                 } else {
                     self.strands(b)
                 }

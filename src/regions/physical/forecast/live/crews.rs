@@ -8,7 +8,7 @@ use crate::{
     regions::physical::forecast::open::Spot,
     traffic::{HEIGHT, Leg, SPEED, round::Relay},
 };
-use glam::Vec3Swizzles;
+use glam::{DVec2, Vec3Swizzles};
 use std::sync::Arc;
 
 /// How far behind somebody who turns off the next of the file may be: so
@@ -41,6 +41,10 @@ impl Relay for Profiles<'_, Map<'_>> {
         self.map.shut
     }
 
+    fn past(&mut self, stand: Vec<DVec2>) {
+        self.map.stand = stand;
+    }
+
     fn cut(&mut self, leg: &Leg, from: f64) -> Result<Option<f64>, String> {
         let mut map = &mut *self.map;
         map.cost.visits = 0;
@@ -66,11 +70,14 @@ impl Relay for Profiles<'_, Map<'_>> {
         let map = &mut *self.map;
         (map.shut, map.cost.visits) = (false, 0);
         let (from, to, width) = leg.endpoints();
-        let [out, into] = [map.lead(from)?, map.lead(to)?];
+        let [(out, _), (into, goal)] = [map.lead(from)?, map.lead(to)?];
         let along = |path: &[crate::RoutePoint]| leg.passes(path.last()?.at);
         // On the way from a door there is no turning yet, and none any more
         // on the way to one.
-        let at = at.max(along(&out).ok_or("the way misses its road")? + PAST);
+        let mut at = at;
+        if !out.is_empty() {
+            at = at.max(along(&out).ok_or("the way misses its road")? + PAST);
+        }
         let no_way = || format!("no open way from {from} to {to}");
         if along(&into).is_some_and(|last| at >= last) {
             map.shut = true;
@@ -82,11 +89,11 @@ impl Relay for Profiles<'_, Map<'_>> {
             open: Some(here),
         };
         map.file = leg.file(rear.max(0.), at - TURNS);
-        let way = map.crew_way(start, &into, width);
+        let way = map.crew_way(start, goal, width);
         let file = std::mem::take(&mut map.file);
         let Some(way) = way? else {
             // Only their own people may be in the way.
-            map.shut = file.is_empty() || map.crew_way(start, &into, width)?.is_none();
+            map.shut = file.is_empty() || map.crew_way(start, goal, width)?.is_none();
             return Err(no_way());
         };
         let path = map.lay(&[], &way, &into);

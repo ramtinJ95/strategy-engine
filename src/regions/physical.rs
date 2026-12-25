@@ -349,11 +349,15 @@ pub(super) struct Simulation {
     floods: usize,
     /// What the published layout's regions paint.
     pub(super) laid: Arc<Laid>,
+    /// While it only looks at what the player aims at: what waits for it
+    /// meanwhile, and whether it gave way to that.
+    pub(super) aim: Option<(super::worker::Waiting, bool)>,
 }
 
 impl Simulation {
     pub fn new(header: &Header) -> Result<Self> {
         let mut sim = Self {
+            aim: None,
             side: header.recipe.side.into(),
             revision: header.revision,
             pages: VecDeque::with_capacity(ENTRIES),
@@ -388,6 +392,17 @@ impl Simulation {
             sim.ground = Some(ground);
         }
         Ok(sim)
+    }
+
+    /// An error once anything waits for an aim, which then leaves off.
+    fn go_on(&mut self) -> std::result::Result<(), String> {
+        let Some((waiting, gave_way)) = &mut self.aim else {
+            return Ok(());
+        };
+        *gave_way |= waiting.load(std::sync::atomic::Ordering::Relaxed) > 0;
+        (!*gave_way)
+            .then_some(())
+            .ok_or_else(|| super::GAVE_WAY.into())
     }
 
     pub(super) fn surface(&self) -> Option<&crate::terrain::Field> {

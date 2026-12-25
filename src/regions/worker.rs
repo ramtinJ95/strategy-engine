@@ -13,6 +13,7 @@ use glam::{DVec2, DVec3};
 use std::{
     collections::BTreeSet,
     sync::Arc,
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
     thread,
 };
@@ -79,9 +80,31 @@ enum Job {
     ),
 }
 
+/// The queue of the storage owner, which knows whether anything waits in it.
+#[derive(Clone)]
+struct Jobs(SyncSender<Job>, Waiting);
+
+/// How many jobs are not taken up yet.
+pub(super) type Waiting = Arc<AtomicUsize>;
+
+impl Jobs {
+    fn send(&self, job: Job) -> Result<(), &'static str> {
+        self.1.fetch_add(1, Relaxed);
+        self.0.send(job).map_err(|_| "the region worker stopped")
+    }
+
+    fn try_send(&self, job: Job) -> Result<(), String> {
+        self.1.fetch_add(1, Relaxed);
+        self.0.try_send(job).map_err(|e| {
+            self.1.fetch_sub(1, Relaxed);
+            e.to_string()
+        })
+    }
+}
+
 /// The sight thread's way to the storage owner. It has one request out at a
 /// time, for which the queue keeps a place.
-pub(super) struct Stands(SyncSender<Job>);
+pub(super) struct Stands(Jobs);
 
 impl Ground for Stands {
     fn tile(&mut self, key: Key, asked: &Asked) -> Result<Arc<Tile>, String> {
@@ -122,7 +145,7 @@ pub(super) struct Worker {
     /// Dropped before the storage owner it asks.
     watcher: Option<Watcher>,
     thread: Option<thread::JoinHandle<()>>,
-    jobs: SyncSender<Job>,
+    jobs: Jobs,
     ready: Receiver<Loaded>,
     physical: Receiver<(Result<Reading, String>, Stats)>,
     probing: Option<i64>,
@@ -195,6 +218,8 @@ impl Worker {
         // One load, one edit or probe, one read for sight, and the news of a
         // tick for a rule.
         let (jobs, rx) = mpsc::sync_channel(4);
+        let waiting = Waiting::default();
+        let jobs = Jobs(jobs, waiting.clone());
         let (send, ready) = mpsc::sync_channel(1);
         let (answer, physical) = mpsc::sync_channel(1);
         #[cfg(test)]
@@ -234,6 +259,9 @@ impl Worker {
                     } else {
                         rx.recv().ok()
                     };
+                    if job.is_some() {
+                        waiting.fetch_sub(1, Relaxed);
+                    }
                     match job {
                         None if !sim.busy() => break,
                         None => {}
@@ -263,6 +291,7 @@ impl Worker {
                             let _ = reply.send(started.map(super::physical::Update::Delivery));
                         }
                         Some(Job::Live(revision, action, nav, trial, reply)) => {
+                            sim.aim = action.aims().then(|| (waiting.clone(), false));
                             let update = super::physical::prepare(
                                 action,
                                 trial.map(|p| *p),
@@ -276,7 +305,11 @@ impl Worker {
                                 layout += 1;
                                 sim.laid = nav.laid.clone();
                             }
-                            let _ = reply.send(update);
+                            let gave_way = sim.aim.take().is_some_and(|(_, gave_way)| gave_way);
+                            let _ = reply.send(match gave_way {
+                                true => Err(super::GAVE_WAY.into()),
+                                false => update,
+                            });
                         }
                         Some(Job::Stand(revision, build, nav, trial, reply)) => {
                             let update = super::physical::stand(
@@ -560,7 +593,7 @@ impl Worker {
     }
 
     /// Nothing asked after this is answered before what it returns is dropped.
-    #[cfg(all(test, feature = "luau-dispatch", feature = "viewer"))]
+    #[cfg(test)]
     pub fn hold(&self) -> impl Sized + use<> {
         // With no room for the answer, the worker waits for it to be taken.
         let (tx, rx) = mpsc::sync_channel(0);

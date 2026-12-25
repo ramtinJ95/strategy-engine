@@ -572,6 +572,9 @@ impl Survey {
                 preview::hatch(p, base, BLOCKED);
             }
         }
+        if let Some(goods) = &aim.preview.goods {
+            super::works::ahead(p, rect, camera, goods, CLEAR);
+        }
         // A clear path is worth showing only right beside the line.
         let beside = |path: &[DVec2]| {
             pieces.iter().any(|(_, site)| {

@@ -514,6 +514,7 @@ impl Survey {
                 let closed = roads.closed_road.as_ref() == Some(id);
                 ("Over open ground", self.road_name(id), closed)
             }
+            _ if ahead.work => return "Over open ground · The work is off the road".into(),
             _ => return round.into(),
         };
         match closed {

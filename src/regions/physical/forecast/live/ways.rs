@@ -3,14 +3,15 @@
 use super::{Map, Navigation};
 use crate::{
     Motion, Road,
-    kit::villagers::Kind,
+    kit::villagers::{Gait, Kind},
     motion::{Between, End, Route},
     network::{EPS, Routing},
     regions::physical::{
         forecast::open::{Lost, Spot, Turn},
-        ground::CELL,
+        ground::{CELL, middle},
     },
     routes::{self, Ribbon},
+    spatial::Bounds,
     terrain::GROUND,
     traffic::{
         self,
@@ -18,7 +19,8 @@ use crate::{
         walk::{Claims, PAST, Place, STATION, Way, Ways},
     },
 };
-use glam::{DVec2, DVec3};
+use glam::{DVec2, DVec3, IVec2};
+use std::collections::HashSet;
 
 /// How far along its road from a place someone may stand and be there.
 const NEAR: f64 = 16.;
@@ -68,11 +70,12 @@ impl Navigation {
         }
     }
 
-    /// Whether someone here is off every road and door path, and this far off
-    /// every gate.
-    fn keeps_free(&self, p: DVec2, gates: f64) -> bool {
+    /// Whether someone here is off every road and door path, with this much
+    /// room to spare, and this far off every gate.
+    pub(super) fn keeps_free(&self, p: DVec2, gates: f64, spare: f64) -> bool {
         let off = |line: &[DVec2], width: f64| {
-            routes::closest(p, line).distance(p) >= (width * 0.5 + CLEAR).max(SIDESTEP) - EPS
+            routes::closest(p, line).distance(p)
+                >= (width * 0.5 + CLEAR).max(SIDESTEP) + spare - EPS
         };
         self.roads().all(|(_, road)| off(road, road.width()))
             && (self.paths.values())
@@ -133,7 +136,7 @@ impl Map<'_> {
             let to = to.filter(|to| from.is_some_and(|from| (to - from).abs() <= recall::STEP))?;
             return Some(DVec3::new(side.x, to + lift, side.y));
         }
-        if !self.nav.keeps_free(side, SIDESTEP + CLEAR) {
+        if !self.nav.keeps_free(side, SIDESTEP + CLEAR, 0.) {
             return None;
         }
         let at = DVec3::new(road.x, self.height(road).ok()? + lift, road.y);
@@ -144,6 +147,12 @@ impl Map<'_> {
     fn beside(&mut self, kind: Kind, road: DVec2, out: DVec2, others: &Claims) -> Option<End> {
         let (side, _) = self.spot(kind, road, out)?;
         (others.leave(side, APART)).then_some(End::Beside { road, side })
+    }
+
+    /// Whether a body of this gait has room here, off every road.
+    pub(super) fn fits(&mut self, gait: &Gait, at: DVec2) -> bool {
+        self.nav.keeps_free(at, BY_GATE, 0.)
+            && (self.ask(gait, |land, sim| land.round(sim, at))).is_ok_and(|r| r.is_some())
     }
 
     /// Somewhere to stand on open ground by a point of it.
@@ -163,6 +172,37 @@ impl Map<'_> {
             }
         }
         Err("Too many people stand here".into())
+    }
+
+    /// The cells somebody gets to from here in a few steps that pass through
+    /// none of these.
+    pub(super) fn steps_from(
+        &mut self,
+        gait: &Gait,
+        from: DVec2,
+        works: &[Bounds],
+    ) -> Result<HashSet<IVec2>, String> {
+        let side = self.sim.side;
+        self.ask(gait, |land, sim| {
+            land.pass(&[], from);
+            let mut edge = land.leaves(sim, from)?;
+            let mut known: HashSet<_> = edge.iter().copied().collect();
+            for _ in 0..(AROUND / CELL) as i32 {
+                for c in std::mem::take(&mut edge) {
+                    for d in [IVec2::X, IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y] {
+                        let [here, next] = [c, c + d].map(|c| middle(side, c));
+                        if !known.contains(&(c + d))
+                            && land.free(sim, c + d)?
+                            && !works.iter().any(|b| b.cuts(here, next))
+                        {
+                            known.insert(c + d);
+                            edge.push(c + d);
+                        }
+                    }
+                }
+            }
+            Ok(known)
+        })
     }
 }
 
@@ -266,8 +306,7 @@ impl Ways for Map<'_> {
     }
 
     fn stands(&mut self, kind: Kind, at: DVec2) -> bool {
-        self.nav.keeps_free(at, BY_GATE)
-            && (self.ask(kind.gait(), |land, sim| land.round(sim, at))).is_ok_and(|r| r.is_some())
+        self.fits(kind.gait(), at)
     }
 
     fn leaves(&mut self, kind: Kind, at: DVec2) -> bool {
