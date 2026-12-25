@@ -1,5 +1,3 @@
-//! What the buildings use up: the marks over their roofs, the rows on their
-//! card and the words for a lack. Goods and sites are the delivery's data.
 use super::{GOLD, INK, MUTED, Survey, Ui, controls::Control, controls::Stage, egui};
 use crate::viewer::format::cause;
 use crate::{
@@ -12,19 +10,15 @@ use crate::{
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 use std::collections::BTreeMap;
 
-/// Periods to choose from, in ticks.
 const PERIODS: [u32; 7] = [600, 1200, 1800, 3600, 7200, 10800, 21600];
-/// What a good is used up at when it is first set.
 const FIRST: Schedule = Schedule {
     units: 1,
     ticks: 1800,
 };
-/// Units drawn over a roof before they are only counted as many.
 const PIPS: u32 = 5;
 const PIP: f32 = 4.;
 const HELD: Color32 = Color32::from_rgb(232, 206, 158);
 
-/// Ticks as a player reads them, at normal speed.
 pub(super) fn time(ticks: u64) -> String {
     let seconds = ticks.div_ceil(u64::from(TICK_HZ));
     match (seconds / 60, seconds % 60) {
@@ -34,8 +28,6 @@ pub(super) fn time(ticks: u64) -> String {
     }
 }
 
-/// How many are in a building, and what it holds of the goods it uses up if
-/// it uses up any.
 #[derive(Clone, Copy)]
 pub(super) struct Roof {
     people: u32,
@@ -55,7 +47,6 @@ impl Roof {
         Vec2::new(people + larder, 2. * PIP + 8.)
     }
 
-    /// One small figure for each who is in, and then the goods.
     pub fn paint(self, p: &egui::Painter, plate: Rect) {
         let larder = self.larder.map_or(0., |l| l.size().x);
         p.rect_filled(plate, plate.height() * 0.5, INK);
@@ -83,8 +74,6 @@ impl Larder {
         Vec2::new(n * 2.5 * PIP + PIP + 4., 2. * PIP + 8.)
     }
 
-    /// One filled pip for each unit there, an empty one for none, and a
-    /// gold edge when the site went short.
     pub fn paint(self, p: &egui::Painter, plate: Rect) {
         p.rect_filled(plate, plate.height() * 0.5, INK);
         if self.short {
@@ -105,10 +94,8 @@ impl Larder {
     }
 }
 
-/// The lacks of a delivery in a driver reply.
 #[derive(serde::Serialize)]
 pub(in crate::viewer) struct Unmet<'a> {
-    /// How many came before the latest.
     older: u64,
     latest: Vec<MissRow<'a>>,
 }
@@ -118,13 +105,11 @@ impl Survey {
         self.live.cache.hauling()?.supply.as_deref()
     }
 
-    /// The good a site went short of and still lacks.
     pub(super) fn short_of(&self, id: &str) -> Option<&str> {
         let mut uses = self.board()?.uses(id);
         uses.find(|u| u.short).map(|u| u.need.good.as_str())
     }
 
-    /// Who is in each building now, at home or at work.
     pub fn indoors(&self) -> BTreeMap<String, u32> {
         let mut inside = BTreeMap::new();
         for at in self.live.cache.whereabouts() {
@@ -135,14 +120,12 @@ impl Survey {
         inside
     }
 
-    /// What the roof of a building says, if anything.
     pub(super) fn roof(&self, id: &str, indoors: &BTreeMap<String, u32>) -> Option<Roof> {
         let people = indoors.get(id).copied().unwrap_or(0);
         let larder = self.larder(id);
         (people > 0 || larder.is_some()).then_some(Roof { people, larder })
     }
 
-    /// What a site holds of all it uses up, if it uses up anything.
     fn larder(&self, id: &str) -> Option<Larder> {
         (self.board()?.uses(id)).fold(None, |sum, u| {
             let sum = sum.unwrap_or(Larder {
@@ -161,7 +144,6 @@ impl Survey {
         (!latest.is_empty()).then_some(Unmet { older, latest })
     }
 
-    /// What a short need lacks and what that waits for, both as of now.
     fn lack(&self, need: &Use) -> Option<String> {
         let t = self.live.cache.delivery()?;
         let (row, coming) = t.supply.as_deref()?.lack(t, need);
@@ -179,7 +161,6 @@ impl Survey {
         Some(format!("short of {} · {ordered}{why}", need.good))
     }
 
-    /// Every need that went short and still lacks.
     pub(super) fn short(&self) -> Vec<&Use> {
         let Some(board) = self.board() else {
             return Vec::new();
@@ -191,7 +172,6 @@ impl Survey {
         board.needs.iter().filter(short).collect()
     }
 
-    /// How many use up a good that no order brings them.
     pub(super) fn unserved(&self) -> Option<String> {
         let good = &self.board()?.unserved().next()?.good;
         let of = |n: &&Use| n.good == *good;
@@ -201,8 +181,6 @@ impl Survey {
         })
     }
 
-    /// Who is short and what the first of them waits for. Several short of
-    /// one good are counted.
     pub(super) fn shortfall(&self) -> Option<String> {
         let short = self.short();
         let unhoused: Vec<_> = self.board()?.unhoused().collect();
@@ -224,9 +202,6 @@ impl Survey {
         Some(format!("{who} {are} {lack}"))
     }
 
-    /// What a building loses with its road, its role or itself, as a line of
-    /// its own, if the delivery has to do with it. Its goods stay unless it
-    /// `goes`.
     pub(super) fn loses(&self, id: &str, goes: bool) -> &'static str {
         match (self.live.cache.delivery()).is_some_and(|t| t.references_site(id)) {
             true if goes => "\nIts goods and orders go with it",
@@ -235,8 +210,6 @@ impl Survey {
         }
     }
 
-    /// What a building does by its role, and why it does not. Returns whether
-    /// it could have a part in the work under way and has none.
     pub(super) fn work_card(&self, ui: &mut Ui, id: &str) -> bool {
         let Some(role) = self.live.role(id) else {
             return false;
@@ -310,7 +283,6 @@ impl Survey {
         true
     }
 
-    /// What somebody uses up and how they fared, as rows of their card.
     pub(super) fn needs_rows(&self, person: &crate::PersonId) -> Vec<(&'static str, String)> {
         let Some(t) = self.live.cache.delivery() else {
             return Vec::new();
@@ -335,7 +307,6 @@ impl Survey {
         rows.collect()
     }
 
-    /// What a building uses up, with the controls to change it.
     pub(super) fn needs_card(&self, ui: &mut Ui, id: &str) -> Option<Control> {
         let t = self.live.cache.hauling()?;
         let board = t.supply.as_deref()?;

@@ -1,5 +1,3 @@
-//! Resident river plans. A seed edits the land under the current layout:
-//! authored sites and roads stay and must fit, generated cover follows.
 use super::{Editor, GOLD, MUTED, Ui, Workbench, egui};
 use crate::{Command, Hydrology, PAINTABLE, Relief, Session, Stroke, WaterInput, World};
 use serde::Serialize;
@@ -23,7 +21,6 @@ impl Inputs {
         Self { relief, hydrology }
     }
 
-    /// A draft within the panel's control ranges.
     pub(super) fn check(self) -> Result<Self, String> {
         if !(1.0..=16.).contains(&self.relief.peak)
             || !(4..=18).contains(&self.relief.half_pass)
@@ -44,18 +41,15 @@ fn water_name(water: WaterInput) -> &'static str {
     }
 }
 
-/// Valley controls set by value; omitted values keep the draft.
 #[derive(Clone, Default)]
 pub(super) struct Draft {
     pub seed: Option<u32>,
     pub peak: Option<f32>,
     pub half_pass: Option<u8>,
     pub age: Option<f32>,
-    /// Direct runoff, or rain on soil; at most one.
     pub runoff_mm_day: Option<u16>,
     pub rainfall_mm_day: Option<u16>,
     pub release_lps: Option<u32>,
-    /// A brush stroke painted on the draft's water plan.
     pub paint: Option<Stroke>,
 }
 
@@ -97,8 +91,6 @@ pub(super) enum Edit {
     CopyMap,
 }
 
-/// Where a valley edit is: idle, solving off the frame thread, or holding
-/// a preview. `T` is what a solve answers, `P` what a preview holds.
 #[derive(Serialize)]
 #[serde(
     tag = "phase",
@@ -115,7 +107,6 @@ pub(super) enum State<T, P> {
     Preview(P),
 }
 
-/// A resident preview: the solved session, and how its cover moved.
 #[derive(Serialize)]
 pub(super) struct Held {
     #[serde(skip)]
@@ -123,7 +114,6 @@ pub(super) struct Held {
     cover: Follow,
 }
 
-/// How the generated cover of a preview differs from the committed map.
 #[derive(Clone, Copy, Serialize)]
 pub(super) struct Follow {
     generated: usize,
@@ -145,9 +135,6 @@ impl Follow {
     }
 }
 
-/// The valley panel's edit, the same on a resident plan and a streamed
-/// river: the inputs it opened with, the draft, what undo goes back to,
-/// and the solve under way or the preview it left.
 #[derive(Serialize)]
 #[serde(bound(serialize = "P: Serialize"))]
 pub(super) struct Machine<T, P> {
@@ -159,10 +146,8 @@ pub(super) struct Machine<T, P> {
     pub state: State<T, P>,
 }
 
-/// The resident plan's valley edit.
 pub(super) type Valley = Machine<Box<Session>, Held>;
 
-/// The valley edit of a resident plan that has a river.
 pub(super) fn resident(world: &World) -> Option<Valley> {
     Inputs::read(world).map(Machine::new)
 }
@@ -181,7 +166,6 @@ impl<T: Send + 'static, P> Machine<T, P> {
         matches!(self.state, State::Solving { .. })
     }
 
-    /// Solving or holding a preview: no other edit may start.
     pub fn busy(&self) -> bool {
         !matches!(self.state, State::Idle)
     }
@@ -190,7 +174,6 @@ impl<T: Send + 'static, P> Machine<T, P> {
         matches!(self.state, State::Preview(_))
     }
 
-    /// The inputs an action solves for.
     pub fn inputs(&self, action: Solve) -> Result<Inputs, String> {
         Ok(match action {
             Solve::Preview => self.draft,
@@ -199,7 +182,6 @@ impl<T: Send + 'static, P> Machine<T, P> {
         })
     }
 
-    /// Solve off the frame thread.
     pub fn spawn(
         &mut self,
         action: Solve,
@@ -209,7 +191,6 @@ impl<T: Send + 'static, P> Machine<T, P> {
         std::thread::Builder::new()
             .name("valley".into())
             .spawn(move || {
-                // Nobody listens once the edit was cancelled.
                 let _ = tx.send(job());
             })
             .map_err(|e| format!("Cannot start valley solve: {e}"))?;
@@ -217,8 +198,6 @@ impl<T: Send + 'static, P> Machine<T, P> {
         Ok(())
     }
 
-    /// What the solve answered within `wait`, which ends it. None while it
-    /// still runs, or when nothing is solving.
     pub fn answer(&mut self, wait: Duration) -> Option<(Solve, Result<T, String>)> {
         let State::Solving { action, result } = &self.state else {
             return None;
@@ -270,11 +249,6 @@ pub(super) fn aim(brush: &mut Option<Stroke>, camera: crate::Camera) {
     }
 }
 
-/// The Paint section: an input, radius, strength or erase, painted at the
-/// view's centre into the draft. While it is open and enabled the brush is
-/// returned, so the scene can draw its footprint; a disabled panel cannot
-/// paint, so it shows none. A stroke that cannot apply is disabled with the
-/// reason.
 fn brush(ui: &mut Ui, inputs: &mut Inputs, centre: [f64; 2]) -> Option<Stroke> {
     let id = ui.make_persistent_id("valley brush");
     let mut stroke = ui.data_mut(|d| {
@@ -346,7 +320,6 @@ fn brush(ui: &mut Ui, inputs: &mut Inputs, centre: [f64; 2]) -> Option<Stroke> {
     (open && ui.is_enabled()).then_some(stroke)
 }
 
-/// Where a valley edit stands, as the shared panel shows it.
 #[derive(Clone, Copy)]
 pub(super) enum Phase {
     Idle,
@@ -354,8 +327,6 @@ pub(super) enum Phase {
     Preview(Option<Follow>),
 }
 
-/// The valley controls a resident plan and the streamed valley share. Each
-/// scene solves the edit its own way; the inputs and actions are the same.
 pub(super) struct Panel {
     pub draft: Inputs,
     pub current: Inputs,
@@ -364,13 +335,10 @@ pub(super) struct Panel {
     pub phase: Phase,
     pub trial: bool,
     pub locked: bool,
-    /// Where the brush paints: the view's centre on the ground.
     pub centre: [f64; 2],
 }
 
 impl Panel {
-    /// Draw the inputs and actions: a changed draft, the action asked for,
-    /// and the brush while its section is open.
     pub fn show(self, ui: &mut Ui) -> (Option<Inputs>, Option<Edit>, Option<Stroke>) {
         let mut inputs = self.draft;
         let mut command = None;
@@ -430,7 +398,6 @@ impl Panel {
                             "Hillslope creep in m². Older land has rounder crests and softer ledges.",
                         )
                     });
-                    // Direct runoff, or rain that the soil partly soaks up.
                     let mm = h.water.mm_day();
                     row(ui, "Water", |ui| {
                         egui::ComboBox::from_id_salt("water")

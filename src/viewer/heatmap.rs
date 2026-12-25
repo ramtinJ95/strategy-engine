@@ -1,16 +1,11 @@
-//! One overlay for every scalar land field: a muted colour ramp laid on the
-//! ground. Each field is one row of `FIELDS`, read from what the land model
-//! stores; nothing here recomputes the model. Presentation only.
 use super::geometry::ViewportProjector;
 use super::{Camera, Rect, egui};
 use crate::Hydrology;
 use crate::terrain::{Field, Lattice, Sample};
 use glam::DVec2;
 
-/// Metres between drawn and summarised points.
 const STEP: usize = 2;
 
-/// What the land model stores at one lattice point.
 struct Ground {
     slope: f64,
     rain_mm: Option<f64>,
@@ -18,8 +13,6 @@ struct Ground {
     water: Option<Sample>,
 }
 
-/// id, label, unit, whether the ramp is on ln(1 + value) for a field that
-/// spans orders of magnitude, and the value at one point.
 struct Row(
     &'static str,
     &'static str,
@@ -32,7 +25,6 @@ const FIELDS: [Row; 5] = [
     Row("slope", "Slope", "m/m", false, |g| Some(g.slope)),
     Row("rain", "Rain", "mm/day", false, |g| g.rain_mm),
     Row("soak", "Soil soak", "mm/day", false, |g| g.soak_mm),
-    // Section discharge counts only on wet ground, as the water query has it.
     Row("discharge", "Discharge", "L/s", true, |g| {
         g.water.map(|w| {
             if w.depth > 0. {
@@ -47,12 +39,8 @@ const FIELDS: [Row; 5] = [
     }),
 ];
 
-/// A field, each shown grid's stamp, first point and side, and the plan
-/// whose paint scales the inputs.
 type Key = (&'static str, Vec<(u64, DVec2, usize)>, Option<Hydrology>);
 
-/// The field a scene lays on its ground, and the last range it scanned.
-/// Stamps never repeat, so a hit is that land.
 #[derive(Default)]
 pub(super) struct Heatmap {
     pub field: Option<String>,
@@ -61,9 +49,6 @@ pub(super) struct Heatmap {
     scans: std::cell::Cell<usize>,
 }
 
-/// The shown land: each grid with the square of metre points it owns
-/// (first point and side), the solved relief when the scene keeps its
-/// drainage graph, and the water plan with its painted inputs.
 pub(super) struct Land<'a> {
     pub grids: Vec<(DVec2, usize, &'a Lattice)>,
     pub relief: Option<&'a Field>,
@@ -71,14 +56,12 @@ pub(super) struct Land<'a> {
     pub heatmap: &'a Heatmap,
 }
 
-/// A field over the shown land, as the frame state reports it.
 #[derive(Debug, serde::Serialize)]
 pub(super) struct Summary {
     field: &'static str,
     unit: &'static str,
     min: f64,
     max: f64,
-    /// The lattice point nearest the camera target, and the field there.
     at: [f64; 2],
     value: Option<f64>,
 }
@@ -107,8 +90,6 @@ impl Land<'_> {
         })
     }
 
-    /// The grid that owns lattice point `p`. A point on the far edge of the
-    /// shown land belongs to the grid inside it.
     fn owner(&self, p: DVec2) -> Option<&Lattice> {
         let within = |&&(min, side, _): &&(DVec2, usize, &Lattice), far: f64| {
             let q = p - min;
@@ -121,10 +102,6 @@ impl Land<'_> {
         found.map(|g| g.2)
     }
 
-    /// The field over every lattice point the shown land owns, outer edges
-    /// included; drawing samples more sparsely, but the range is exact.
-    /// Painting and reporting share one scan until the field or a shown
-    /// grid changes.
     fn range(&self, row: &Row) -> Option<[f64; 2]> {
         let key = (
             row.0,
@@ -145,7 +122,6 @@ impl Land<'_> {
         }
         #[cfg(test)]
         self.heatmap.scans.set(self.heatmap.scans.get() + 1);
-        // Each grid's closed square, keeping the points it owns.
         let owned = self.grids.iter().flat_map(|&(min, side, grid)| {
             let n = side + 1;
             (0..n * n)
@@ -161,7 +137,6 @@ impl Land<'_> {
         range
     }
 
-    /// Refuse a field this land does not store anywhere.
     pub(super) fn check(&self, id: &str) -> Result<(), String> {
         let row = row(id)?;
         let missing = || format!("{} is not stored on this land", row.1);
@@ -184,9 +159,6 @@ impl Land<'_> {
         })
     }
 
-    /// Lay the field on the ground as one vertex-coloured mesh over the
-    /// scene, far edges included so neighbouring grids meet. It is not
-    /// depth tested, so whatever stands on the land is tinted with it.
     pub(super) fn paint(&self, painter: &egui::Painter, rect: Rect, camera: Camera, id: &str) {
         let Ok(row) = row(id) else { return };
         let Some([min, max]) = self.range(row) else {
@@ -230,9 +202,6 @@ impl Land<'_> {
 }
 
 impl Land<'_> {
-    /// Outline a brush on the shown ground: the ring where it fades out,
-    /// the ring it paints at full strength inside (when it fades at all),
-    /// and its centre.
     pub(super) fn footprint(
         &self,
         painter: &egui::Painter,
@@ -273,7 +242,6 @@ impl Land<'_> {
     }
 }
 
-/// Slate blue through pale sand to brick, more opaque as it rises.
 fn ramp(t: f32) -> egui::Color32 {
     let t = t.clamp(0., 1.);
     let stops = [[62., 92., 128.], [214., 200., 140.], [168., 72., 48.]];

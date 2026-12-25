@@ -1,7 +1,3 @@
-//! Named saves of the live valley. A load builds the saved valley off the
-//! frame thread, from its own copy of the land. The running one is held from
-//! then on (see `Viewer::gate`): a frame shows the saved one in its place,
-//! or says why it cannot, or the player cancels, and it goes on.
 use super::{MUTED, Survey, Ui, controls::Control, hud::Ask};
 use crate::{
     regions::{SlotReport, view::Live},
@@ -11,7 +7,6 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use std::{sync::mpsc, time::Duration};
 
-/// The slots the Scenario panel offers. A command can name any other.
 const SLOTS: [&str; 3] = ["slot1", "slot2", "slot3"];
 
 /// The last save or load, for the offscreen driver.
@@ -22,7 +17,6 @@ pub(in crate::viewer) enum Outcome {
     Loaded(SlotReport),
 }
 
-/// What takes the place of the running valley.
 pub(super) enum Next {
     Saved(Box<Live>, SlotReport),
     Game(Box<super::game::Game>),
@@ -32,15 +26,11 @@ type Built = Result<Next, String>;
 
 #[derive(Default)]
 pub(super) struct Saves {
-    /// The slot the panel's buttons act on.
     chosen: usize,
-    /// The save or new game asked for, as the player knows it, and the thread
-    /// that builds it.
     loading: Option<(String, mpsc::Receiver<Built>)>,
     outcome: Option<Outcome>,
 }
 
-/// A slot as the panel names it: `slot2` is Slot 2, any other its own name.
 fn label(slot: &str) -> String {
     match SLOTS.iter().position(|name| *name == slot) {
         Some(n) => format!("Slot {}", n + 1),
@@ -53,12 +43,10 @@ impl Survey {
         self.saves.outcome.as_ref()
     }
 
-    /// The save or new game being loaded, as the panel names it.
     pub fn loading(&self) -> Option<String> {
         Some(self.saves.loading.as_ref()?.0.clone())
     }
 
-    /// Why this scene cannot be saved or replaced at all.
     fn slots_open(&self) -> Result<(), String> {
         self.live.locked.map_or(Ok(()), |why| Err(why.into()))
     }
@@ -79,7 +67,6 @@ impl Survey {
         Ok(())
     }
 
-    /// Whether another valley can take the place of this one now.
     pub(super) fn replaceable(&self) -> Result<(), String> {
         self.slots_open()?;
         // The held session has nothing in flight, so replacing it never
@@ -101,7 +88,6 @@ impl Survey {
         })
     }
 
-    /// Build another valley off the frame thread, and hold this one for it.
     pub(super) fn replace_with(
         &mut self,
         name: String,
@@ -118,8 +104,6 @@ impl Survey {
         Ok(())
     }
 
-    /// Forget the save being loaded, if there is one: nobody listens when
-    /// its thread is done.
     pub fn cancel_load(&mut self) {
         self.saves.loading = None;
     }
@@ -129,9 +113,6 @@ impl Survey {
         self.live.roads.toast_start = None;
     }
 
-    /// Take a finished load on the frame thread, which owns the renderer.
-    /// Frames never wait; only the driver's settle barrier does. Whether the
-    /// load has ended, in the saved valley or in an error over this one.
     pub fn poll_load(&mut self, renderer: &Renderer, wait: Duration) -> bool {
         let Some((_, built)) = &self.saves.loading else {
             return false;

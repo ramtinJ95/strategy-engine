@@ -1,6 +1,3 @@
-//! Towed rigid bodies, named. Each is parts in metres: the origin is the
-//! middle of the axle on the ground, +Z points along the shafts to the
-//! puller. A crew with cargo tows the vehicle its road kind names.
 use super::villagers::{Arms, Part, Recipe, VILLAGERS, check_parts};
 use super::{Deserialize, LazyLock};
 use crate::basis::{BODY, Ribbon};
@@ -10,40 +7,27 @@ use std::{collections::BTreeMap, f32::consts::TAU};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Vehicle {
-    /// The road kind it is towed on.
     pub road: Ribbon,
-    /// Straight-line distance from the axle to the puller's grip.
     pub hitch: f64,
-    /// The villager hold that grips the shafts.
     pub hold: String,
     pub parts: Vec<Part>,
     pub bed: Bed,
-    /// Farthest any vertex reaches from the grip, measured from the built
-    /// body and every packed load at kit load.
     #[serde(skip)]
     pub reach: f32,
-    /// Farthest any vertex reaches from the puller on the ground, measured
-    /// the same way.
     #[serde(skip)]
     pub radius: f64,
-    /// Farthest any vertex reaches across the axle, measured the same way.
     #[serde(skip)]
     pub half_width: f64,
 }
 
-/// Loads are packed in rows and layers on the bed, never past its edges.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Bed {
-    /// Centre of the bed floor.
     pub at: [f32; 3],
-    /// Inner width and length.
     pub size: [f32; 2],
-    /// The most copies of one load the bed holds.
     pub most: u8,
 }
 
-/// Keyed by name. The key order is the template order.
 pub(crate) struct Vehicles(pub BTreeMap<String, Vehicle>);
 
 pub(crate) static VEHICLES: LazyLock<Vehicles> = LazyLock::new(|| {
@@ -77,7 +61,6 @@ impl Vehicles {
         Ok(Self(list))
     }
 
-    /// The vehicle towed on this road kind, and its template index.
     pub(crate) fn on(&self, road: Ribbon) -> Option<(usize, &Vehicle)> {
         self.0.values().enumerate().find(|(_, v)| v.road == road)
     }
@@ -91,8 +74,6 @@ impl Vehicles {
     }
 }
 
-/// Reach from the grip, radius on the ground about the grip and half width
-/// of the built body with every load packed on its bed.
 fn measure(name: &str, vehicle: &Vehicle) -> Result<(f32, f64, f64), String> {
     let mut points = Corners::default();
     for part in &vehicle.parts {
@@ -107,17 +88,14 @@ fn measure(name: &str, vehicle: &Vehicle) -> Result<(f32, f64, f64), String> {
     let ground = (points.iter())
         .map(|p| Vec2::new(p.x, p.z).distance(grip))
         .fold(0., f32::max);
-    // The axle is a hitch from the puller's centre, half a body above ground.
     let reach = vehicle.hitch as f32 + BODY.y as f32 * 0.5 + far;
     let across = points.iter().map(|p| p.x.abs()).fold(0., f32::max);
     Ok((reach, f64::from(ground), f64::from(across)))
 }
 
-// Copies fill the bed row by row, then layer by layer, centred on it.
 fn packed(vehicle: &Vehicle, recipe: &Recipe) -> Result<Vec<Vec3>, String> {
     let mut load = Corners::default();
     load.carried(&recipe.parts);
-    // Recipes are authored on the carrier's body. A lying load tips back.
     let body = BODY.as_vec3();
     let bundle: Vec<Vec3> = (load.0.into_iter())
         .map(|p| {
@@ -164,8 +142,6 @@ fn packed(vehicle: &Vehicle, recipe: &Recipe) -> Result<Vec<Vec3>, String> {
 struct Corners(Vec<Vec3>);
 
 impl Corners {
-    // Load parts: blocks hang from the torso, other shapes stand on the
-    // ground.
     fn carried(&mut self, parts: &[Part]) {
         for part in parts {
             if let Part::Block(b) = part {
@@ -219,7 +195,6 @@ impl Corners {
         }
     }
 
-    // Rim segments, spokes and a boss, in the plane across the X axis.
     fn wheel(&mut self, hub: Vec3, radius: f32, width: f32, rim: f32, spokes: u8) {
         let x = Vec3::X * (width * 0.5);
         let ray = |turn: f32| {
@@ -263,7 +238,6 @@ impl Corners {
     }
 }
 
-/// The clipped-corner section of a turned part, as fractions of its radii.
 const RING: [(f32, f32); 8] = [
     (-0.55, -1.),
     (0.55, -1.),
@@ -275,8 +249,6 @@ const RING: [(f32, f32); 8] = [
     (-1., -0.55),
 ];
 
-/// Each corner of each face of a turned box names three offsets from the
-/// centre in [x, y, z, -x, -y, -z], in the order they are summed.
 const FACES: [[[usize; 3]; 4]; 6] = {
     const fn face(axis: usize, u: usize, v: usize) -> [[usize; 3]; 4] {
         [
@@ -296,8 +268,6 @@ const FACES: [[[usize; 3]; 4]; 6] = {
     ]
 };
 
-/// The widths of every body that moves on a leg of this ribbon: a walker,
-/// a walker with a load, and whatever is towed there.
 pub(crate) fn bodies(ribbon: Ribbon) -> impl Iterator<Item = f64> {
     let vehicle = VEHICLES.on(ribbon).map(|(_, v)| 2. * v.half_width);
     [crate::basis::WIDTH, crate::basis::LOADED_WIDTH]

@@ -1,9 +1,6 @@
-//! Where the world falls on the viewport, and points along drawn lines.
 use super::{Camera, Rect, egui};
 use glam::{DVec2, DVec3, Vec3};
 
-/// Places world points on the viewport rectangle that shows a camera's
-/// picture. Every overlay drawn over the scene projects through it.
 #[derive(Clone, Copy)]
 pub(super) struct ViewportProjector {
     camera: Camera,
@@ -30,14 +27,11 @@ impl ViewportProjector {
         self.at(point.as_vec3())
     }
 
-    /// A point of the plan at a height.
     pub fn ground(&self, at: DVec2, y: f32) -> egui::Pos2 {
         self.at(Vec3::new(at.x as f32, y, at.y as f32))
     }
 }
 
-/// The point a fraction `t` of the way along a profile, by ground distance.
-/// It has a height only where both ends of its piece have one.
 pub(super) fn along(profile: &[(DVec2, Option<f64>)], t: f64) -> Option<(DVec2, Option<f64>)> {
     let total: f64 = profile.windows(2).map(|w| w[0].0.distance(w[1].0)).sum();
     let mut left = total * t;

@@ -1,23 +1,3 @@
-//! Yard dressing: kit props (assets/props.json) set out beside buildings.
-//!
-//! One rule places every prop. A building's yard groups take its walls in
-//! turn: the door wall first, flanking the doorstep it must keep clear,
-//! then the two side walls in seeded order, then the back. Each group
-//! stands side by side just outside one wall,
-//! inside the building's own setback, at the first position along the
-//! wall where every prop clears every door apron and leaf swing, road and
-//! path ribbon, the building's own projecting reach (loading canopy,
-//! wheel), anything it builds outside its walls below prop height (a
-//! landing) and every other site. A prop that hangs on its wall follows the
-//! same rule with the ground below it, and leaves the wall to the next group.
-//! What falls of a prop stays in its room: its plot and what is free around
-//! it. No place is ever kept: the same inputs always
-//! give the same yard, however far its doors stand open, and carriers need
-//! no way around it, since it keeps clear of every way they take.
-//!
-//! Commons (a well) stand on open ground at street junctions, one per
-//! junction, by a second rule that reads only the streets, the sites
-//! and the water of the region holding the junction. See [`commons`].
 use crate::basis::{PATH_RADIUS, ROAD_RADIUS, SETBACK, segment_project};
 use crate::geometry::Model;
 use crate::kit::dressing::{DRESSING, KitProp};
@@ -29,63 +9,34 @@ use crate::{Archetype, PlacedSite, Road, Side, Site, basis::Stream};
 use glam::{DVec2, Vec3Swizzles};
 use std::{borrow::Cow, collections::BTreeMap};
 
-/// Between the wall and a prop's back, under the eaves. Posts, quoins and
-/// plinths standing proud of the wall by less than this are the wall.
 const GAP: f64 = 0.15;
-/// Behind a prop that hangs on the wall.
 const FLUSH: f64 = 0.01;
-/// Between neighbouring props in one group.
 const SPACING: f64 = 0.1;
-/// Beyond a ribbon's painted edge.
 const MARGIN: f64 = 0.05;
-/// The room for what falls of a prop grows in steps of this, in centimetres.
 const ROOM_STEP: i8 = 10;
-/// How many of them it may take on each side.
 const ROOM_STEPS: usize = 5;
-/// What a building raises this high or higher over the ground beside a prop
-/// is out of the way of what falls there.
 const FALLEN: f64 = 0.5;
-/// How far a group shifts along the wall between tries.
 const STEP: f64 = 0.25;
 const SLOT: u32 = 0x5941_5244;
-/// Rubble that comes to lie on a prop this high up buries it.
 const BURIED: f32 = 0.3;
-/// Flat ground paint (worn aprons, flagstones) lies below this lift.
 const LIFT: f64 = 0.03;
-/// An outward leaf is at most 1.6 * 0.68 m wide, hinged at one jamb, so at
-/// any angle it stays within this half-width of the doorway's centre line
-/// and twice this out from the wall. Fitted leaves swing inward.
+/// Max outward-leaf swing reach (1.6 * 0.68 m hinged at jamb); fitted leaves swing inward.
 const SWING: f64 = 0.65;
-/// Junctions nearer than this to one already holding a common get none.
 const APART: f64 = 40.;
-/// What the ids of commons begin with, in place of a building's.
 const COMMONS: &str = "commons";
-/// How far out from its junction a common may stand, in [`STEP`]s.
 const REACH: f64 = 8.;
 const COMMON_SLOT: u32 = 0x434f_4d4d;
-/// A common keeps this far from any water.
 const SHORE: f64 = 1.;
-/// A common keeps this far inside its junction's region: no site owned
-/// by a neighbour region reaches further in with its setback, so the
-/// region holding the junction decides the common alone. No yard reaches
-/// further out of its building's region either.
+/// Minimum distance inside a region so neighbour-owned sites cannot overlap.
 pub(crate) const SEAM: f64 = crate::MAX_BAKED_PARCEL * 0.5 + SETBACK;
 
-/// What is broken of every prop, by its id: its building's and its own name
-/// in the kit, as `store/stall`. A yard laid out anew keeps it.
 pub(crate) type Damage = BTreeMap<String, Vec<String>>;
-
-/// A prop where it stands: a site like any other to look at, bump into or
-/// break, whose place is worked out and never kept.
 pub(crate) type Placed = (String, PlacedSite);
 
-/// Whether an id names a prop: no plan may use its slash.
 pub(crate) fn is_prop(id: &str) -> bool {
     id.contains('/')
 }
 
-/// The building whose yard a prop is in; none for a common. An id with no
-/// host names no prop.
 pub(crate) fn host(id: &str) -> Option<&str> {
     let (host, _) = id.split_once('/')?;
     (host != COMMONS).then_some(host)
@@ -95,8 +46,6 @@ pub(crate) fn unknown(id: &str) -> String {
     format!("nothing is set out as {id}")
 }
 
-/// Check the damage of a plan against the kit. Whether the prop is set out
-/// depends on all that is around it, and may change back.
 pub(crate) fn validate(id: &str, broken: &[String]) -> Result<(), String> {
     let (_, name) = id.split_once('/').ok_or_else(|| unknown(id))?;
     let kind = match host(id) {
@@ -113,19 +62,13 @@ pub(crate) fn validate(id: &str, broken: &[String]) -> Result<(), String> {
     site.validate_damage().map_err(|e| format!("{id}: {e}"))
 }
 
-/// Break one part of a prop. Returns what comes down with it, and all that
-/// is then broken of it.
 pub(crate) fn break_part(prop: &Site, part: &str) -> Result<(Vec<String>, Vec<String>), String> {
     let mut prop = prop.clone();
     let dropped = prop.break_part(part)?;
-    // The wall it hangs on is not its own to lose.
     prop.broken.retain(|name| name != WALL);
     Ok((dropped, prop.broken))
 }
 
-/// What comes down in the yard of `host` as it goes from one state of its
-/// damage to the next: the parts of props that hung on a wall it lost, as
-/// `sign/board`.
 pub(crate) fn dropped<'p>(
     host: &str,
     [was, now]: [&Site; 2],
@@ -161,8 +104,6 @@ fn plan(prop: KitProp, at: DVec2, turn: f64, broken: Vec<String>) -> Site {
     plan
 }
 
-/// Build a prop, giving what fell of it as much ground on every side as is
-/// `free`.
 fn placed(
     id: String,
     prop: KitProp,
@@ -196,25 +137,16 @@ fn placed(
     (id, site)
 }
 
-/// Everything a prop must keep clear of besides its own building: the
-/// ground that is painted, built or driven on.
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct Clearance<'a> {
-    /// Centre lines and the half-width each keeps clear.
     pub ribbons: Vec<(Cow<'a, [DVec2]>, f64)>,
-    /// Doorsteps, leaf swings, span shoulders and stairs.
     pub reserved: Vec<Rect>,
-    /// Every site's reserved footprint, by ID.
     pub sites: Vec<(&'a str, Rect)>,
-    /// Street junctions that may each hold a common, in position order.
     pub junctions: Vec<DVec2>,
-    /// Feet of the lamps on every crossing, and the prop each is.
     lamps: Vec<(glam::DVec3, &'static str)>,
 }
 
 impl<'a> Clearance<'a> {
-    /// The same clearance of a layout, before any region adds its sites, to
-    /// keep beyond it.
     pub(crate) fn kept(&self) -> Clearance<'static> {
         debug_assert!(self.sites.is_empty());
         let ribbons = self.ribbons.iter();
@@ -253,10 +185,6 @@ impl<'a> Clearance<'a> {
         }
     }
 
-    /// Every junction of the streets as laid, less any within [`APART`] of
-    /// one taken before it. This reads the streets alone, so every region
-    /// of a package takes the same junctions, and closing a road or a gate
-    /// moves nothing.
     pub(crate) fn junctions(&mut self, streets: &[DVec2]) {
         for &at in streets {
             if self.junctions.iter().all(|j| j.distance(at) >= APART) {
@@ -265,8 +193,6 @@ impl<'a> Clearance<'a> {
         }
     }
 
-    /// The lamps at the corners of each deck or flight whose kit has them.
-    /// `legs` are the ways walked over the land, with their widest bodies.
     pub(crate) fn decks(&mut self, field: &crate::terrain::Field, legs: &[([DVec2; 2], f64)]) {
         for deck in field.decks.iter() {
             if let Some(name) = &deck.kit().lamp {
@@ -281,13 +207,11 @@ impl<'a> Clearance<'a> {
         self.ribbons.push((Cow::Borrowed(path), PATH_RADIUS));
     }
 
-    /// A doorstep and its leaf's swing, from the door's entrance line.
     pub(crate) fn door(&mut self, line: (DVec2, DVec2)) {
         self.reserved.push(crate::routes::apron(line));
         self.reserved.push(swing(line));
     }
 
-    /// A span's ground street, painted under it, its shoulders and stairs.
     pub(crate) fn span(&mut self, span: crate::Span, links: &'a crate::Crossing) {
         self.ribbons
             .push((Cow::Borrowed(&links.ground[..]), ROAD_RADIUS));
@@ -298,8 +222,6 @@ impl<'a> Clearance<'a> {
         }
     }
 
-    /// A flight's treads and the street painted from each end to its
-    /// landing disc.
     pub(crate) fn flight(&mut self, flight: crate::terrain::Flight) {
         self.reserved.push(flight.bounds(0.).into());
         let [top, bottom] = flight.landings();
@@ -317,7 +239,6 @@ impl<'a> Clearance<'a> {
         self.sites.push((id, site.padded(0.)));
     }
 
-    /// What of this can meet anything inside `area`.
     fn near(&self, area: Rect) -> Clearance<'_> {
         let ribbons = self.ribbons.iter().flat_map(|(line, radius)| {
             let keep = area.expanded(radius + MARGIN);
@@ -340,8 +261,6 @@ impl<'a> Clearance<'a> {
         }
     }
 
-    /// Whether a body that reaches `half` to every side stays on one street
-    /// or path from `a` to `b`: nothing is ever set out there.
     pub(crate) fn carries(&self, [a, b]: [DVec2; 2], half: f64) -> bool {
         self.ribbons.iter().any(|(line, radius)| {
             line.windows(2).any(|p| {
@@ -351,9 +270,6 @@ impl<'a> Clearance<'a> {
         })
     }
 
-    /// Every place that sets out a prop of no building, the junctions and
-    /// the feet of the crossings' lamps, with all the ground it may stand
-    /// on. The region of the place holds the prop.
     pub(crate) fn public(&self) -> impl Iterator<Item = (DVec2, Bounds)> {
         let across = |name: &str| {
             let [w, _, d] = DRESSING[name].size.map(f64::from);
@@ -399,26 +315,16 @@ fn around(at: DVec2, reach: f64) -> Bounds {
     }
 }
 
-/// All the ground the yard of a building may take up, from its middle and
-/// its door's entrance line.
 pub(crate) fn yard_ground(center: DVec2, (door, outside): (DVec2, DVec2)) -> Bounds {
     let out = (outside - door).normalize() * SEAM;
     Rect::strip(center - out, center + out, SEAM).bounds()
 }
 
-/// The reach of a door leaf at every angle, so that a yard never depends
-/// on how far a door stands open.
 fn swing((door, start): (DVec2, DVec2)) -> Rect {
     let out = (start - door).normalize() * (SWING - 0.05);
     Rect::strip(door, door + out, 0.).expanded(SWING)
 }
 
-/// The parts a building raises outside its own walls, up to the height of
-/// the tallest prop its yard may hold: a landing, canopy posts, a wheel, low
-/// eaves, whatever stands out of its walls by more than `proud`. Each
-/// keeps its heights above the floor, so that only props that reach them
-/// avoid it.
-/// Door leaves are left to [`swing`]. All lie in the plot's own frame.
 fn low_parts(site: &PlacedSite, floor: f32, proud: f64) -> Vec<(Bounds, [f64; 2])> {
     let floor = f64::from(floor);
     let tall = groups(site)
@@ -446,7 +352,6 @@ fn low_parts(site: &PlacedSite, floor: f32, proud: f64) -> Vec<(Bounds, [f64; 2]
         .collect()
 }
 
-/// Where a broken building's rubble lies high enough to bury a prop.
 fn heaps(site: &PlacedSite, floor: f32) -> Vec<DVec2> {
     let model = &site.model;
     let heaps = (model.sections.iter()).filter(|s| s.part == crate::Part::Rubble);
@@ -458,13 +363,11 @@ fn heaps(site: &PlacedSite, floor: f32) -> Vec<DVec2> {
         .collect()
 }
 
-/// The groups of props a building's shape sets out round it.
 fn groups(site: &Site) -> &'static [Vec<String>] {
     let kit = crate::kit::kit().expect("building kit validated at placement");
     &kit.building(site.shape()).yard
 }
 
-/// Set out the yard of one building standing at `floor`.
 pub(crate) fn yard(
     id: &str,
     site: &PlacedSite,
@@ -621,7 +524,6 @@ pub(crate) fn yard(
     }
 }
 
-/// The square region of streamed terrain holding a point.
 pub(crate) fn region(at: DVec2) -> Bounds {
     let side = f64::from(crate::basis::REGION_SIDE);
     let min = (at / side).floor() * side;
@@ -631,8 +533,6 @@ pub(crate) fn region(at: DVec2) -> Bounds {
     }
 }
 
-/// Everything set out in one streamed region: the yards of its buildings and
-/// the commons whose junction it holds.
 pub(crate) fn region_props<'s>(
     sites: impl Iterator<Item = (&'s String, &'s PlacedSite)> + Clone,
     grid: &crate::terrain::Lattice,
@@ -660,11 +560,6 @@ pub(crate) fn region_props<'s>(
     props
 }
 
-/// Set out a common at each junction whose region `holds`, on open
-/// ground beside it: clear of every street, doorstep and site setback
-/// (trees and rocks included), [`SHORE`] from water and [`SEAM`] inside
-/// the junction's region. Its seed picks the prop and the first of eight
-/// directions to try; each steps out from the junction until it fits.
 pub(crate) fn commons(
     clear: &Clearance,
     grid: Option<&crate::terrain::Lattice>,
@@ -715,8 +610,6 @@ pub(crate) fn commons(
     }
 }
 
-/// Stand the crossings' lamps whose feet the caller holds. A deck has no
-/// free ground beside it, so what falls of one stays on the kerb under it.
 pub(crate) fn lamps(
     clear: &Clearance,
     holds: impl Fn(DVec2) -> bool,
@@ -732,9 +625,6 @@ pub(crate) fn lamps(
     }
 }
 
-/// The resident world's yards, from the same snapshot that paints its
-/// ribbons. Buildings standing on a span deck carry no yard; one under a
-/// deck stands on the ground it is supported by.
 pub(crate) fn resident(scene: &crate::Snapshot) -> Vec<Placed> {
     let world = scene.world;
     let mut clear = Clearance::default();
@@ -782,7 +672,6 @@ pub(crate) fn resident(scene: &crate::Snapshot) -> Vec<Placed> {
     out
 }
 
-/// The ground a building's yard stands on; none for one on a span deck.
 fn floor(world: &crate::World, site: &PlacedSite) -> Option<f32> {
     (site.owner() == crate::basis::GROUND).then(|| {
         let floor = site
@@ -793,10 +682,6 @@ fn floor(world: &crate::World, site: &PlacedSite) -> Option<f32> {
     })
 }
 
-/// What one building's yard reads besides the plots and ribbons around
-/// it: its archetype, its seed, the low parts it builds outside its walls
-/// and what of it broke. A cache keyed on this and the plots re-dresses exactly when
-/// the yard could move, and not on a tree edit or a repaint.
 pub(crate) type YardKey = (Archetype, u32, Vec<(Bounds, [f64; 2])>, Vec<String>);
 
 pub(crate) fn yard_key(world: &crate::World, id: &str, site: &PlacedSite) -> Option<YardKey> {
@@ -807,7 +692,6 @@ pub(crate) fn yard_key(world: &crate::World, id: &str, site: &PlacedSite) -> Opt
     Some((archetype, seed(id, site), parts, site.broken.clone()))
 }
 
-/// A yard's seed: the asset's, or one from its ID for an unseeded site.
 fn seed(id: &str, site: &Site) -> u32 {
     site.asset_seed
         .unwrap_or_else(|| id.bytes().map(u32::from).sum())

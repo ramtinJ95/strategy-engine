@@ -1,4 +1,3 @@
-//! Native placement workbench. egui composites the scene texture on the GPU.
 mod comparison;
 mod controls;
 use controls::Stage;
@@ -237,10 +236,7 @@ struct Viewer {
     stats: crate::DrawStats,
     surface: Option<(Target, egui::TextureId)>,
     screenshot: Option<mpsc::Sender<Result<Arc<egui::ColorImage>, String>>>,
-    /// Draw what moves in the scene as a capture of this tick shows it,
-    /// not at the display clock.
     at_tick: bool,
-    /// Lay frames out and draw none, until `present`. Only the driver does.
     holding: bool,
 }
 
@@ -249,18 +245,12 @@ enum Mode {
     Survey(Box<Survey>),
 }
 
-/// What the viewer asks of the scene it shows, resident or streamed.
 trait SceneHost {
-    /// The shown scene, as the shared view controls see it.
     fn stage(&mut self) -> &mut dyn Stage;
     fn shown(&self) -> &dyn Stage;
-    /// Run a shared control, moving the scene's own camera when it asks.
     fn control(&mut self, control: Control);
     fn effects(&self) -> crate::render::Effects;
-    /// A picture laid out and not drawn, and whether by the last frame.
     fn owed(&self) -> Option<bool>;
-    /// Draw the owed picture as it was laid out, and whether the last frame
-    /// laid it out.
     fn present(
         &mut self,
         renderer: &mut Renderer,
@@ -268,9 +258,7 @@ trait SceneHost {
         recording: &mut recording::Recorder,
     ) -> Option<(crate::DrawStats, bool)>;
     fn last_frame(&self) -> &crate::render::Frame;
-    /// Mean surface speed in m/s, as uploaded.
     fn surface_current(&self) -> f32;
-    /// Rotor pieces that the uploaded water turns.
     fn turning_pieces(&self) -> u32;
 }
 
@@ -347,7 +335,6 @@ impl SceneHost for Survey {
 }
 
 impl Mode {
-    /// The streamed valley, when it is the shown scene.
     fn survey(&self) -> Option<&Survey> {
         match self {
             Self::Survey(s) => Some(s),
@@ -393,17 +380,12 @@ struct Workbench {
     playback: Playback,
     geometry: Option<Geometry>,
     rendered: Option<(Camera, Option<String>, u16)>,
-    /// A picture laid out and not drawn, and whether by the last frame.
     owed: Option<bool>,
     frame: Frame,
     last_frame: Frame,
-    /// The valley brush while its Paint section is open.
     brush: Option<crate::Stroke>,
 }
 
-/// The resident viewer's tools.
-/// Height the F6 and F8 panels leave a resident scene's own controls, down to
-/// its play buttons.
 const SCENE_CONTROLS: f32 = 230.;
 
 fn sidebar_panel() -> egui::Panel {
@@ -1226,12 +1208,10 @@ impl Viewer {
         })
     }
 
-    /// Whether the last frame kept a picture that is not drawn yet.
     fn keeps_owed(&self) -> bool {
         self.mode.host().owed() == Some(false)
     }
 
-    /// Draw the scene as it was last laid out, if that is still owed.
     fn present(&mut self) {
         let Some((target, _)) = &self.surface else {
             return;
@@ -1254,12 +1234,10 @@ impl Viewer {
         }
     }
 
-    /// Mean resident surface speed in m/s, as uploaded.
     fn surface_current(&self) -> f32 {
         self.mode.host().surface_current()
     }
 
-    /// Resident rotor pieces that the uploaded water turns.
     fn turning_pieces(&self) -> u32 {
         self.mode.host().turning_pieces()
     }
@@ -1268,13 +1246,10 @@ impl Viewer {
         self.mode.host().last_frame()
     }
 
-    /// Whether the last drawn view runs the surface clock.
     fn surface_moves(&self) -> bool {
         self.last_frame().surface_moves
     }
 
-    /// Whether water, wind and smoke in the last drawn view, which run on the
-    /// display clock, are not where a capture of its tick shows them.
     fn off_tick(&self) -> bool {
         let trial = self.mode.shown().trial();
         let seconds = trial.map(|t| (t.seconds() % crate::render::MOTION_PERIOD) as f32);
@@ -1537,8 +1512,6 @@ impl Workbench {
         }
     }
 
-    /// Draw the picture that is owed, as it was laid out. Whether the last
-    /// frame laid it out.
     fn present(
         &mut self,
         renderer: &mut Renderer,
@@ -1554,7 +1527,6 @@ impl Workbench {
         Some((stats, last))
     }
 
-    /// Lay the picture out. If it is another one, it is owed until `present`.
     fn lay_out(
         &mut self,
         renderer: &mut Renderer,

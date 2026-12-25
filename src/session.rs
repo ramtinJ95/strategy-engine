@@ -1,5 +1,3 @@
-//! One command stream over a world: the commands, their replies, and the
-//! running trial they drive.
 use crate::{
     Bench, CalmReach, Camera, CandidateEdit, CandidateRoute, Capture, ClosureAction, DeckPlan,
     Doorway, Earthwork, Fingerprint, Hit, Hydrology, Motion, Part, PickCamera, Plan, Pose,
@@ -316,7 +314,6 @@ pub(crate) enum Trial {
     Traffic(Traffic),
 }
 
-/// Why a query that needs a resident session's trial is refused elsewhere.
 pub fn resident_only(query: &str) -> String {
     format!("{query} unsupported outside a resident session")
 }
@@ -351,7 +348,6 @@ impl Trial {
         }
     }
 
-    /// Whether a load is under way or there is work to do.
     pub(crate) fn busy(&self) -> bool {
         match self {
             Self::Solo(m) => m.moving(),
@@ -359,9 +355,6 @@ impl Trial {
         }
     }
 
-    /// How far a step of `ticks` moved the time of day: as far as the delivery
-    /// got before it refused a tick, or all the way. A walk that is over
-    /// holds nothing up.
     pub(crate) fn passed(&self, before: u64, ticks: u32, refused: bool) -> u32 {
         match self {
             Self::Solo(_) if !refused => ticks,
@@ -369,8 +362,6 @@ impl Trial {
         }
     }
 
-    /// What the surface clock reads in any capture of this tick, so one tick
-    /// is one picture however it was reached and shown.
     pub(crate) fn seconds(&self) -> f64 {
         self.tick() as f64 / f64::from(TICK_HZ)
     }
@@ -406,7 +397,6 @@ impl Trial {
     }
 }
 
-/// One isolated command stream. Layout queries never require an adapter.
 #[derive(Default)]
 pub struct Session {
     pub world: World,
@@ -434,7 +424,6 @@ pub enum Reply<'a> {
     Water(Water),
     CalmReach(CalmReach),
     Snapshot(Snapshot<'a>),
-    /// The part that broke, and those that rested on it.
     Broken {
         id: String,
         part: String,
@@ -447,7 +436,6 @@ pub enum Reply<'a> {
     CandidateImpact(traffic::impact::CandidateImpact),
     RoadClosure(RoadClosure),
     GateClosure(RoadClosure),
-    /// The id of a newly fitted opening.
     Opening {
         id: String,
     },
@@ -502,34 +490,21 @@ impl Command {
     }
 }
 
-/// What a command does to a session. Every command is classified here
-/// once: settling an edit, the cover layers, journals and recovery all read it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Effect {
-    /// Starts a traffic or supply trial.
     Start,
-    /// Advances the running trial by this many ticks.
     Step(u32),
-    /// An order to the running trial. `Some` says why a checkpoint cannot
-    /// keep its effect, so only a replay can.
     Order(Option<&'static str>),
-    /// Changes the world and ends the running trial.
     Edit(Edit),
-    /// Starts solo travel in place of any trial.
     Travel,
-    /// Reads the session, or sets a temporary overlay that recordings refuse.
     PassThrough,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Edit {
-    /// A generated or empty world. It drops the road closure.
     New,
-    /// An imported plan: a new world, evaluated layer by layer.
     Import,
-    /// One edit to land, water or an authored place, under the cover.
     Layer,
-    /// Ends the trial and leaves the world as it is.
     ClearMotion,
 }
 
@@ -604,15 +579,12 @@ impl Command {
     }
 }
 
-/// What a step replies with: the whole trial, or only its census.
 #[derive(Clone, Copy)]
 pub(crate) enum StepReply {
     Trial,
     Census,
 }
 
-/// What a committed edit tells: the id of a piece it named for itself, or
-/// what broke and what came down with it.
 enum Made {
     Edit,
     Opening(String),
@@ -665,7 +637,6 @@ impl Session {
         })
     }
 
-    /// Validate the complete edit before replacing any existing geometry.
     pub fn execute(&mut self, command: Command) -> Result<Reply<'_>, String> {
         if self.recorder.is_some() {
             return self.execute_recorded(command);
@@ -673,16 +644,6 @@ impl Session {
         self.apply(command)
     }
 
-    /// The layer rule: the world is always its layers evaluated in order.
-    /// An edit to land, water or an authored place lifts the generated
-    /// cover, applies, and plants the cover again. An imported plan is
-    /// evaluated the same way, so it equals the world its edits produce,
-    /// and a candidate preview runs this very path on a scratch session.
-    ///
-    /// The session rule: an edit is built and admitted in full before it
-    /// touches anything else in the session. Only a committed edit settles
-    /// what it invalidates (closure, the running trial), so a refused
-    /// command leaves the whole session exactly as it was.
     pub(crate) fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
         let Effect::Edit(edit) = command.effect() else {
             return self.apply_edit(command);
@@ -698,8 +659,6 @@ impl Session {
         })
     }
 
-    /// Commit an edit to the world alone, or refuse it with the world as it
-    /// was. Returns what the edit has to tell beyond that.
     fn build(&mut self, command: Command, edit: Edit) -> Result<Made, String> {
         let made = |reply: Reply| match reply {
             Reply::Opening { id } => Made::Opening(id),
@@ -731,8 +690,6 @@ impl Session {
         self.world.commit(candidate).map(|()| made)
     }
 
-    /// What a committed edit invalidates beyond the world it replaced. A
-    /// trial cannot outlive the geometry and derived paths it was built on.
     fn settle(&mut self, edit: Edit) {
         if edit.drops_closure() {
             self.closed_road = None;

@@ -1,6 +1,3 @@
-//! What was ordered to be built and does not stand yet: its outline on the
-//! land, the goods that lie there for it, whom or what it waits for, and the
-//! controls of an order. It all comes from the delivery's own state.
 use super::{
     Camera, GOLD, INK, MUTED, Rect, Survey, Ui,
     controls::{Control, Stage},
@@ -18,30 +15,21 @@ use crate::{
 use egui::{Color32, Stroke, Vec2};
 use glam::Vec3Swizzles;
 
-/// The part that will stand.
 const PLAN: Color32 = Color32::from_rgb(226, 238, 240);
-/// How near to where an order is worked on somebody is there.
 const BY: f64 = 5.;
 const NO_ROOM: &str = "no room to set the goods down";
-/// Said of an edit that would have made something new.
 pub(super) const NOT_BUILT: &str = "Not built";
 const LOST: &str = "What came for it is lost";
-/// Units drawn at a site before each stands for several.
 const PILE: u32 = 8;
 
-/// A good that an order has too little of, and its line on the card.
 struct Lack<'a> {
     good: &'a str,
     line: String,
     cause: Cause,
-    /// It comes only once the player does something.
     stuck: bool,
-    /// The shut gate that leaves it no way.
     gate: Option<String>,
 }
 
-/// One sign for every good that lacks. What the player has to see to comes
-/// first, and says what kind of sign it is.
 fn lack_sign(mut lacks: Vec<Lack>) -> Option<Sign> {
     lacks.sort_by_key(|l| (l.cause != Cause::NothingComing, !l.stuck));
     let (first, stuck) = lacks.first().map(|l| (l.cause, l.stuck))?;
@@ -76,8 +64,6 @@ fn lack_sign(mut lacks: Vec<Lack>) -> Option<Sign> {
     })
 }
 
-/// Every broken part of a site that can stand again, with what comes up with
-/// it: the repair clicked, to be ordered as work.
 pub(super) fn repair_menu(ui: &mut Ui, id: &str, site: &Site) -> Option<Control> {
     if site.broken.is_empty() {
         return None;
@@ -109,7 +95,6 @@ pub(super) fn repair_menu(ui: &mut Ui, id: &str, site: &Site) -> Option<Control>
 }
 
 impl Build {
-    /// Whose card shows it: that of the site under repair, or its own.
     pub(super) fn card(&self) -> &str {
         match &self.work {
             Job::Repair { id, .. } => id,
@@ -117,7 +102,6 @@ impl Build {
         }
     }
 
-    /// Where its sign stands.
     fn at(&self, repaired: Option<&Site>) -> glam::DVec2 {
         match &self.work {
             Job::Repair { .. } => repaired.map_or(self.spot, |site| site.center),
@@ -134,7 +118,6 @@ impl Survey {
         t.builds().iter().find(|b| b.id == order)
     }
 
-    /// What to say of goods that a call-off threw away, if any had come.
     pub(super) fn lost_with(&self, order: &str) -> String {
         let came = (self.build(order)).is_some_and(|b| {
             let board = self.live.cache.delivery().and_then(|t| t.supply.as_ref());
@@ -146,13 +129,11 @@ impl Survey {
         }
     }
 
-    /// Whether somebody has goods for an order in hand.
     pub(super) fn goods_come(&self, order: &str) -> bool {
         let t = self.live.cache.delivery().zip(self.build(order));
         t.is_some_and(|(t, b)| t.goods_come(b))
     }
 
-    /// What an order for work is called, by its site in the delivery.
     pub(super) fn work_name(&self, order: &str) -> Option<String> {
         Some(self.job_name(&self.build(order)?.work))
     }
@@ -172,7 +153,6 @@ impl Survey {
         }
     }
 
-    /// Every good that is not all there, and what the rest of it waits for.
     fn lacks<'a>(&self, b: &'a Build) -> Vec<Lack<'a>> {
         let t = self.live.cache.delivery();
         let board = t.and_then(|t| Some((t, t.supply.as_deref()?)));
@@ -206,8 +186,6 @@ impl Survey {
         goods.filter_map(lack).collect()
     }
 
-    /// What an order waits for or who works on it, and whether it goes on
-    /// only once the player does something.
     pub(super) fn work_state(&self, b: &Build) -> (Vec<String>, bool) {
         let t = self.live.cache.delivery();
         let who = b.worker.as_ref().map(|id| self.person_name(id));
@@ -244,25 +222,21 @@ impl Survey {
         (lines, stuck)
     }
 
-    /// Whether its worker has no way to it.
     fn barred(&self, b: &Build) -> bool {
         let seat = |t: &crate::Traffic| Some(t.no_way_there(t.seat(b.worker.as_ref()?)?));
         self.live.cache.delivery().and_then(seat).unwrap_or(false)
     }
 
-    /// How far its outline is filled, from 0 to 1, as the work goes on.
     fn work_done(&self, b: &Build) -> f32 {
         let tick = self.live.cache.delivery().map_or(0, |t| t.tick);
         let left = match b.phase {
             Phase::Runs { due } => due.saturating_sub(tick),
             Phase::Waits { ticks_left } => ticks_left,
-            // Whoever is in its place shows through.
             _ => return 0.,
         };
         1. - left as f32 / b.takes.ticks.max(1) as f32
     }
 
-    /// The open order whose outline is under a point of the screen.
     pub(super) fn work_at(&self, rect: Rect, camera: Camera, at: egui::Pos2) -> Option<&Build> {
         let mut works = self.live.works();
         works.find(|b| {
@@ -271,8 +245,6 @@ impl Survey {
         })
     }
 
-    /// The open orders with their controls: all, those of one site, or the
-    /// one that a card has as its title.
     pub(super) fn work_rows(&self, ui: &mut Ui, only: Option<&str>) -> Option<Control> {
         let mut control = None;
         for b in self.live.works() {
@@ -317,11 +289,8 @@ impl Survey {
         control
     }
 
-    /// What an open order waits for, the builder and every good, or who is
-    /// at it.
     pub(super) fn work_sign(&self, b: &Build) -> Sign {
         if let Phase::Held { why, .. } = &b.phase {
-            // Who or what is in the way. What to do about it is with the order.
             let why = self.blocker(why);
             let mut parts =
                 (why.split(" · ")).filter(|p| !p.ends_with(" unchanged") && *p != NOT_BUILT);
@@ -346,7 +315,6 @@ impl Survey {
         Sign::Waits(format!("waits for {absent}{goods}"))
     }
 
-    /// Where open orders are, for a pin over the scene.
     pub(super) fn work_places(&self) -> Vec<Place> {
         let place = |b: &Build| {
             let at = b.at(self.live.cache.loaded_site(b.on_site()));
@@ -361,8 +329,6 @@ impl Survey {
         self.live.works().map(place).collect()
     }
 
-    /// Everyone who has a mark over them or is at an open order, whoever works
-    /// there or stands in the way, and whether it is a mark.
     pub(in crate::viewer) fn kept_clear(&self) -> impl Iterator<Item = (glam::DVec3, bool)> {
         let seats = (self.live.cache.delivery().into_iter())
             .flat_map(|t| (0..t.agents.len()).map(move |seat| (t, seat)));
@@ -375,10 +341,6 @@ impl Survey {
         })
     }
 
-    /// Draw every open order: the outline of what will stand, filled from the
-    /// ground up as the work goes on, and beside it a mark for each unit in
-    /// the colour of its load, filled once it came. Gold means that it
-    /// waits for the player.
     pub(super) fn paint_works(&mut self, p: &egui::Painter, rect: Rect, camera: Camera) {
         self.live.keep_drafts();
         let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
@@ -406,8 +368,6 @@ impl Survey {
     }
 }
 
-/// Where the goods of work that is aimed at would lie, and the way they would
-/// come.
 pub(super) fn ahead(
     p: &egui::Painter,
     rect: Rect,
@@ -430,8 +390,6 @@ pub(super) fn ahead(
     }
 }
 
-/// A mark for each unit in the colour of its load, or for several of them, and
-/// whether it is there.
 fn marks(goods: &[crate::traffic::Amount], there: impl Fn(usize) -> u32) -> Vec<(Color32, bool)> {
     let all: u32 = goods.iter().map(|a| a.units).sum();
     let mut marks = Vec::new();
@@ -448,7 +406,6 @@ fn marks(goods: &[crate::traffic::Amount], there: impl Fn(usize) -> u32) -> Vec<
     marks
 }
 
-/// A mark for each unit in its colour, filled if it is there.
 fn pile(p: &egui::Painter, at: egui::Pos2, marks: &[(Color32, bool)], edge: Option<Color32>) {
     let n = marks.len();
     let one = Vec2::new(14., 5.);

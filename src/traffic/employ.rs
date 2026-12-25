@@ -344,26 +344,15 @@ impl Traffic {
         self.head_for(seat, None, door, ways)
     }
 
-    /// Whoever has this seat gets up from it, as one who is on no crew.
     fn rise(&mut self, seat: usize, until: u64) -> Agent {
-        let a = &mut self.agents[seat];
-        debug_assert!(a.lane.is_none() || a.state == State::Idle);
-        let mut gone = Agent {
-            walk: a.walk.take(),
-            person: a.person.take(),
-            ready: std::mem::take(&mut a.ready),
-            fallen: a.fallen.take(),
-            called: a.called.take(),
-            home: a.home.take(),
-            ..Agent::loose(std::mem::take(&mut a.kind), None)
-        };
-        (a.off, a.moves, a.strike) = (true, None, None);
+        let lane = self.agents[seat].lane;
+        let mut gone = self.agents[seat].vacate();
         if let Some(walk) = &mut gone.walk
             && walk.phase == Phase::Pending
         {
             walk.phase = Phase::Waits;
         }
-        if let (Some(_), Some(who)) = (a.lane, &gone.person) {
+        if let (Some(_), Some(who)) = (lane, &gone.person) {
             self.handed.note(Handed {
                 tick: until,
                 seat,
@@ -374,10 +363,7 @@ impl Traffic {
     }
 
     fn sit(&mut self, seat: usize, comes: Agent) {
-        let a = &mut self.agents[seat];
-        debug_assert!(a.person.is_none() && a.state == State::Idle);
-        (a.person, a.kind, a.walk) = (comes.person, comes.kind, comes.walk);
-        (a.ready, a.home, a.off) = (comes.ready, comes.home, false);
+        self.agents[seat].occupy(comes);
     }
 
     fn stand_loose(&mut self, seat: usize, gone: Agent) -> usize {

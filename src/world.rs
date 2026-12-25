@@ -1,5 +1,3 @@
-//! The authored world: placed sites and roads on land and water, and the
-//! snapshot of derived roads and paths every query reads.
 #[cfg(test)]
 use crate::candidate;
 use crate::{
@@ -24,20 +22,15 @@ pub(crate) struct PlacedSite {
 }
 
 impl PlacedSite {
-    /// A site whose rotor runs on a race cuts that race into the ground.
     pub(crate) fn shapes_ground(&self) -> bool {
         self.model.rotors.iter().any(|r| r.race.is_some())
     }
 
-    /// A water drive needs moving water at its paddles, not just a
-    /// nearby river. Use the same immersion and current as the renderer.
     pub(crate) fn stalled(&self, water: impl Fn(DVec2) -> Option<terrain::Water>) -> bool {
         let mut wheels = self.model.rotors.iter().filter(|r| r.race.is_some());
         wheels.clone().next().is_some() && wheels.all(|r| r.rate(&water) == 0.)
     }
 
-    /// Stand each rotor that runs on a race on the `water` under it, or
-    /// at its built height where there is none.
     pub(crate) fn seat(&mut self, water: impl Fn(DVec2) -> Option<terrain::Water>) {
         let hubs: Vec<_> = self
             .model
@@ -61,8 +54,6 @@ impl PlacedSite {
         }
     }
 
-    /// Build a site on `grid`, its rotors standing on the water there:
-    /// every consumer that loads a site sees the same seat.
     pub(crate) fn assemble(
         id: &str,
         plan: Site,
@@ -101,8 +92,6 @@ impl PlacedSite {
         self.level.is_none() || self.owner() == level
     }
 
-    /// Whether this site stands in the way of a resolved road, whichever
-    /// of the two was placed first.
     pub(crate) fn bars(&self, road: &Road) -> bool {
         self.obstacle_on(road.level()) && self.crosses(road)
     }
@@ -132,16 +121,12 @@ pub struct World {
     pub(crate) auto_roads: bool,
     pub(crate) roads: BTreeMap<String, Road>,
     pub(crate) sites: BTreeMap<String, PlacedSite>,
-    /// What is broken of the props set out beside buildings and streets.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) props: dressing::Damage,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) cover: Option<Box<Cover>>,
-    /// A region map's relief plan and bench, when the baked field itself is
-    /// not resident. Door approaches keep off the same ungraded ground.
     #[serde(skip)]
     pub(crate) graded: Option<(Relief, Option<terrain::Bench>)>,
-    /// Deck obstacles in a local edit without a resident field.
     #[serde(skip)]
     pub(crate) streamed_decks: Option<Arc<Vec<terrain::Deck>>>,
 }
@@ -282,8 +267,6 @@ impl World {
         self.insert_road(id, road, reshape, relay)
     }
 
-    /// Lay a road of its own width on level ground, by the same rules as
-    /// one of the common width.
     pub(crate) fn place_sized(
         &mut self,
         id: String,
@@ -355,7 +338,6 @@ impl World {
         }
     }
 
-    /// Refuse a road through a wall, a building, a tree or its setback.
     pub(crate) fn check_barred(&self, road: &Road) -> Result<(), String> {
         match self.sites.values().find(|s| s.bars(road)) {
             None => Ok(()),
@@ -461,8 +443,6 @@ impl World {
         }
     }
 
-    /// Break one part of a building, a wall piece or a prop. Returns what
-    /// comes down with it.
     pub(crate) fn break_part(&mut self, id: &str, part: &str) -> Result<Vec<String>, String> {
         let yards = dressing::resident(&self.snapshot());
         if dressing::is_prop(id) {

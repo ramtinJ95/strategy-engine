@@ -1,5 +1,3 @@
-//! What a plan lays out: sites, their sides and parts, and the rules a
-//! single site must meet wherever it stands.
 use crate::{
     Archetype, Barrier, Bench, Construction, Cover, Environment, Fill, Hydrology, Piece, Relief,
     Road, Role, Roof, Span, Terrace, Top,
@@ -21,14 +19,12 @@ pub enum Side {
 }
 
 impl Side {
-    /// The side whose outward normal is the axis vector `n`.
     pub(crate) fn facing(n: DVec2) -> Self {
         ([Side::North, Side::East, Side::South, Side::West].into_iter())
             .find(|s| s.normal() == n)
             .expect("an axis normal")
     }
 
-    /// Outward unit normal on the ground plane, as (x, z).
     pub(crate) fn normal(self) -> DVec2 {
         match self {
             Side::North => DVec2::new(0., -1.),
@@ -51,9 +47,7 @@ pub enum Part {
     Trunk,
     Foliage,
     Rock,
-    /// What a broken part left on the ground.
     Rubble,
-    /// A stall, a barrel, a trade sign: whatever stands beside a building.
     Prop,
     Relief,
     Terrace,
@@ -82,7 +76,6 @@ pub enum Prop {
     Kit(kit::dressing::KitProp),
 }
 
-/// No site is narrower than this on either side.
 pub(crate) const MIN_SITE: f64 = 1.0;
 /// No baked site is longer than this on either side: a streamed region
 /// reads back only plots this small. A 5 m plot with a 2 m wing fits;
@@ -154,8 +147,6 @@ pub(crate) fn upright(turn: &f64) -> bool {
 crate::state::state!(plain Side, Site);
 
 impl Section {
-    /// The resolved wheel and race of one site, for identities that must
-    /// change with the kit.
     pub(crate) fn rotor(site: &Site) -> Option<String> {
         let mut section = Self::new("rotor");
         site.rotor()?.feed(&mut section);
@@ -194,7 +185,6 @@ impl Site {
                 .is_some_and(|b| b.piece == Piece::Tower)
     }
 
-    /// An open hall and an open fighting top have no roof to lift.
     pub(crate) fn open_roof(&self) -> bool {
         self.construction.is_some_and(|c| c.roof == Roof::Open)
             || self
@@ -203,20 +193,14 @@ impl Site {
                 .is_some_and(|b| b.piece == Piece::Tower && b.top() == Top::Crenellated)
     }
 
-    /// What the building is built as; a plain shell is the first shape.
     pub(crate) fn shape(&self) -> Archetype {
         self.construction.map(|c| c.archetype).unwrap_or_default()
     }
 
-    /// What the building does.
     pub(crate) fn role(&self) -> Role {
         self.role.unwrap_or_else(|| Role::of(self.shape()))
     }
 
-    /// The main body of a building with wings: the parcel less the strip
-    /// each wing stands on, without the wings. The front stays on the
-    /// parcel's front; a side wing moves the door along it. Everything
-    /// that finds the door reads it here. Otherwise the parcel itself.
     pub(crate) fn body(&self) -> std::borrow::Cow<'_, Site> {
         let wings = self.construction.map(|c| c.wings).unwrap_or_default();
         let Some(door) = self.door.filter(|_| !wings.is_empty()) else {
@@ -292,7 +276,6 @@ pub struct SiteSupport {
     pub(crate) cap: Option<usize>,
 }
 
-/// One rule for every scene: only a building or tower with a closed roof can lift it.
 pub(crate) fn check_roof_lift(id: &str, site: Option<&Site>) -> Result<(), String> {
     let Some(site) = site.filter(|s| s.supports_cutaway()) else {
         return Err(format!("cutaway requires a building: {id}"));

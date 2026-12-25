@@ -1,5 +1,3 @@
-//! The valley panel on a streamed river. New land is baked off the frame
-//! thread; the session then takes it with every edit it made, or refuses.
 use super::{Survey, Ui};
 use crate::{
     regions::{Land, view::Live},
@@ -10,11 +8,8 @@ use crate::{
 };
 use std::time::Duration;
 
-/// The streamed river's valley edit. A preview holds the committed
-/// session, trial paused, while the new land is shown.
 pub(super) type Valley = Machine<Land, Box<Live>>;
 
-/// The valley edit of a session whose land can be edited.
 pub(super) fn streamed(live: &Live) -> Option<Valley> {
     live.cache
         .editable_land()
@@ -22,7 +17,6 @@ pub(super) fn streamed(live: &Live) -> Option<Valley> {
 }
 
 impl Survey {
-    /// The committed session: the preview's held one, or the shown one.
     pub(super) fn committed(&self) -> &Live {
         match self.valley.as_ref().map(|valley| &valley.state) {
             Some(State::Preview(committed)) => committed,
@@ -65,7 +59,6 @@ impl Survey {
         Ok(())
     }
 
-    /// Whether the land is no longer the one this valley opened with.
     pub(super) fn land_edited(&self) -> bool {
         let land = self.live.cache.land.map(Inputs::of);
         self.valley
@@ -83,8 +76,6 @@ impl Survey {
         self.show_live(live)
     }
 
-    /// Show another session: its doors, roads and regions replace these,
-    /// and nothing picked in the one before stays picked.
     pub(super) fn show_live(&mut self, live: Live) -> Live {
         let previous = std::mem::replace(&mut self.live, live);
         self.live.roads.as_work = previous.roads.as_work;
@@ -96,8 +87,6 @@ impl Survey {
         previous
     }
 
-    /// Take finished land on the frame thread, which owns the renderer.
-    /// Frames never wait; only the driver's settle barrier does.
     pub fn poll_valley(&mut self, renderer: &Renderer, wait: Duration) {
         // A route check in flight, or a rule at the news of a tick, belongs
         // to the session it was asked of.
@@ -150,7 +139,6 @@ impl Survey {
         })
     }
 
-    /// The panel's state for the offscreen driver, with the committed land.
     pub fn valley_state(&self) -> Option<serde_json::Value> {
         let valley = self.valley.as_ref()?;
         let phase = match valley.state {

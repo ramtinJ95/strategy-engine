@@ -1,4 +1,3 @@
-//! Built-in scenes. Switching parks a whole session, not a save/load.
 use super::{Control, Drawer, Mode, Survey, Viewer, egui, hud};
 use crate::{
     regions::Land,
@@ -49,7 +48,6 @@ impl BuiltinScene {
         }
     }
 
-    /// The kit registry a comparison shows.
     fn registry(self) -> Option<Registry> {
         match self {
             Self::Valley | Self::Terrace => None,
@@ -62,17 +60,13 @@ impl BuiltinScene {
 
 type Kits = Result<(Land, Vec<Exhibit>), String>;
 
-/// The built-in scenes besides the shown one. Each keeps its session, camera
-/// and clock while it is away. A comparison is built when first asked for.
 pub(super) struct Scenes {
     shown: BuiltinScene,
     parked: Vec<(BuiltinScene, Mode)>,
-    /// The comparison asked for, shown once it is built.
     opening: Option<(BuiltinScene, mpsc::Receiver<Kits>)>,
 }
 
 impl Scenes {
-    /// The valley is shown and the Terrace waits.
     pub fn new(terrace: Mode) -> Self {
         Self {
             shown: BuiltinScene::Valley,
@@ -81,7 +75,6 @@ impl Scenes {
         }
     }
 
-    /// The choice of scenes. Returns the one picked.
     pub fn menu(&self, ui: &mut egui::Ui, enabled: bool) -> Option<BuiltinScene> {
         let opening = self.opening.as_ref().map(|o| o.0);
         let mut picked = None;
@@ -108,7 +101,6 @@ pub(super) enum Host {
     Driver,
 }
 
-/// How long a window's frame waits for a rule in Luau. See `Cache::patience`.
 pub(super) const FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(2);
 
 impl Host {
@@ -149,8 +141,6 @@ impl Host {
     }
 }
 
-/// This game's directory under a user directory: the one the variable
-/// names, or its usual place in the home, on macOS or elsewhere.
 fn user_dir(variable: &str, [mac, other]: [&str; 2]) -> Option<PathBuf> {
     std::env::var_os(variable)
         .or_else(|| std::env::var_os("LOCALAPPDATA"))
@@ -172,19 +162,14 @@ impl Viewer {
         self.scenes.as_ref().map(|s| s.shown)
     }
 
-    /// The comparison being built.
     pub(super) fn opening(&self) -> Option<BuiltinScene> {
         self.scenes.as_ref()?.opening.as_ref().map(|o| o.0)
     }
 
-    /// The save being loaded, as the player knows it.
     fn loading(&self) -> Option<String> {
         self.mode.survey().and_then(Survey::loading)
     }
 
-    /// The one gate of a scene about to be left, for another scene or for a
-    /// save of its own: until that one is shown, fails or is cancelled, the
-    /// scene gets no frame, no input and no command.
     pub(super) fn gate(&self) -> Result<(), String> {
         if self.opening().is_some() {
             return Err("wait for the scene to open, or cancel it".into());
@@ -195,8 +180,6 @@ impl Viewer {
         Ok(())
     }
 
-    /// Show what the scene is held for when it is ready, waiting for it up
-    /// to `wait`.
     pub(super) fn poll(&mut self, wait: Duration) -> Result<(), String> {
         if let Mode::Survey(s) = &mut self.mode
             && s.loading().is_some()
@@ -209,7 +192,6 @@ impl Viewer {
         self.poll_scene(wait)
     }
 
-    /// Stay in the held scene, which goes on from where it was.
     fn stay(&mut self) {
         if let Mode::Survey(s) = &mut self.mode {
             s.cancel_load();
@@ -220,7 +202,6 @@ impl Viewer {
         self.resume();
     }
 
-    /// Run a control from outside the scene's own interface.
     pub(super) fn control(&mut self, control: Control) -> Result<(), String> {
         if let Err(held) = self.gate() {
             if control != (Control::CancelWait {}) {
@@ -254,8 +235,6 @@ impl Viewer {
         }
     }
 
-    /// Show another scene; the menu, its key and `--drive` all come here.
-    /// A comparison not built yet follows from [`Self::poll_scene`].
     pub(super) fn select_scene(&mut self, scene: BuiltinScene) -> Result<(), String> {
         // While a scene opens, another pick replaces it.
         if self.opening().is_none() {
@@ -297,8 +276,6 @@ impl Viewer {
         self.mode.stage().set_drawer(None)
     }
 
-    /// Show the comparison being built when it is ready, waiting for it up
-    /// to `wait`.
     fn poll_scene(&mut self, wait: Duration) -> Result<(), String> {
         let Some((scene, rx)) = self.scenes.as_ref().and_then(|s| s.opening.as_ref()) else {
             return Ok(());
@@ -334,7 +311,6 @@ impl Viewer {
         self.resume();
     }
 
-    /// Take up a parked scene where it was left.
     fn resume(&mut self) {
         self.renderer.restart_passes();
         // Every scene draws into the same target. Invalidate the picture,
@@ -374,9 +350,6 @@ impl Viewer {
         }
     }
 
-    /// While the scene is held: its last picture, what it waits for and
-    /// Cancel, with the Scenes menu while one opens. Nothing else reads
-    /// input. `None` once a scene is shown.
     pub(super) fn show_waiting(&mut self, ui: &mut egui::Ui) -> Result<Option<Rect>, String> {
         if self.gate().is_ok() {
             return Ok(None);
@@ -439,7 +412,6 @@ impl Viewer {
         Ok(Some(rect))
     }
 
-    /// The last picture drawn, and over it what it still waits for.
     pub(super) fn paint_picture(&self, ui: &egui::Ui, rect: Rect, waiting: Option<String>) {
         if let Some((_, id)) = &self.surface {
             let whole = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));

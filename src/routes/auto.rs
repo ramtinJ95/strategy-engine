@@ -1,4 +1,3 @@
-//! Grow the road network that connects every entrance.
 #[cfg(test)]
 use super::FEEDER_CHECKS;
 use super::graph::{Link, Visibility, nearest, project};
@@ -481,7 +480,7 @@ pub(super) fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
                 pending.push(Reverse((price.to_bits(), true, i)));
             }
         };
-        drop(route); // Release the borrow of generated before appending.
+        drop(route);
 
         // Update the remaining lower bounds and heapify in linear time.
         let mut keys = pending.into_vec();

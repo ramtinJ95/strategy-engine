@@ -13,15 +13,10 @@ use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Standing to take the load over, before the first step out of the file.
 const HANDOVER: u16 = 90;
-/// From the middle of the road to where a file and its cart pass, at any
-/// angle of the road: bodies keep apart along the map's axes.
 pub(crate) const SIDESTEP: f64 = 1.25;
 const CLEAR: u16 = HANDOVER + (SIDESTEP / SPEED * crate::TICK_HZ as f64) as u16 + 1;
-/// How far apart the spots tried along the road are, in ticks of walking.
 const TRY: usize = 15;
-/// The most the ground may rise or fall on the way out of the file.
 pub(crate) const STEP: f64 = 0.3;
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -29,15 +24,11 @@ pub(crate) const STEP: f64 = 0.3;
 pub struct Recall {
     #[serde(flatten)]
     pub phase: Phase,
-    /// They were the nth of the crew to leave the file, from 1. All there is
-    /// to know of who has a vehicle: see `Member::shafts`.
+    /// 1-based order in which this carrier left the file (see `Member::shafts`).
     #[serde(skip)]
     pub(super) order: u16,
-    /// How far they had come when they left the file.
     #[serde(skip)]
     pub(super) from: u64,
-    /// Whether someone out alone still comes up behind them, or one of the
-    /// crew is yet to clear the ground they come back over, by the tick.
     #[serde(skip)]
     pub(super) trailed: bool,
 }
@@ -46,13 +37,9 @@ pub struct Recall {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum Phase {
-    /// In the file still, as far as the spot with room.
     On { turn: u64, side: DVec3 },
-    /// Out of the file, or stepping out of it or back onto the road.
     Aside { side: DVec3, stepped: u16 },
-    /// Back the way they came.
     Home,
-    /// Home, their load in the source. The crew's trip is not over.
     Back,
 }
 
@@ -88,18 +75,12 @@ pub struct Duty {
     pub ticket: Option<custody::Ticket>,
 }
 
-/// Someone standing where they left the file, for whoever draws them and the
-/// next in it.
 #[derive(Clone, Copy)]
 pub(super) struct Turn {
-    /// How far along the leg.
     pub at: f64,
     pub side: DVec3,
-    /// How far the load and the shafts have changed hands, and how far they
-    /// have turned round, from 0 to 1.
     pub done: f64,
     pub swung: f64,
-    /// Off the middle of the road.
     pub out: bool,
 }
 
@@ -122,24 +103,20 @@ impl Recall {
 }
 
 impl Agent {
-    /// Whether they no longer walk in the crew's file.
     pub(super) fn withdrawn(&self) -> bool {
         (self.recall.as_ref()).is_some_and(|r| !matches!(r.phase, Phase::On { .. }))
     }
 
-    /// Whether they stand beside the file, or step out of it or back in.
     pub(super) fn turned_aside(&self) -> bool {
         (self.recall.as_ref()).is_some_and(|r| matches!(r.phase, Phase::Aside { .. }))
     }
 
-    /// Where on the leg someone is who still walks it to its end: None for
-    /// one still behind the door, who comes after everyone out on the road.
+    /// `None` if behind the door (comes after everyone already on the road).
     fn coming(&self) -> Option<Option<u64>> {
         (matches!(self.state, State::Queued | State::Walking | State::Waiting) && !self.withdrawn())
             .then(|| self.position.map(|_| self.elapsed))
     }
 
-    /// The last one of a crew still on the way out, if anyone withdraws.
     pub(super) fn last_coming(people: &[Self]) -> Option<Option<u64>> {
         if !people.iter().any(Self::withdrawn) {
             return None;
@@ -147,12 +124,10 @@ impl Agent {
         people.iter().filter_map(Self::coming).min()
     }
 
-    /// Which one of their crew they were to leave the file, if they did.
     pub(super) fn left_as(&self) -> Option<u16> {
         (self.recall.as_ref().filter(|_| self.withdrawn())).map(|r| r.order)
     }
 
-    /// Which one the next of this crew to leave the file will be.
     pub(super) fn next_to_leave(people: &[Self]) -> u16 {
         people.iter().filter_map(Self::left_as).max().unwrap_or(0) + 1
     }
@@ -577,8 +552,8 @@ impl Traffic {
             .unwrap();
     }
 
-    /// Whoever came home with a load this tick puts it back where it came
-    /// from, for the next carrier. Called after the movement barrier.
+    /// Whoever came home with a load this tick returns it to its source bin.
+    /// Called after the movement barrier.
     pub(super) fn take_back(&mut self) {
         let mut any = false;
         let mut rerouted = false;
@@ -594,26 +569,9 @@ impl Traffic {
                 }
                 recall.phase = Phase::Back;
                 any = true;
-                a.state = State::Idle;
-                a.wait_ticks = 0;
-                if let Some(name) = a.level.take() {
-                    lane.level_names[slot] = name;
-                }
-                if let Some(tail) = a.tail.take() {
-                    lane.tails[tail].remaining -= 1;
-                    lane.tails[tail].count -= 1;
-                }
-                let board = self.supply.as_mut().expect("supply trial");
-                let request = &mut board.requests[lane.delivery.as_ref().expect("load").request];
-                request.unclaimed += 1;
-                let bin = request.source;
-                board.put_back(bin);
-                lane.manifest.as_mut().expect("load").carried -= 1;
-                lane.active -= 1;
-                if lane.active == 0 {
-                    lane.tails.clear();
-                    rerouted |= lane.disband(self.tick);
-                }
+                let request = lane.delivery.as_ref().expect("load").request;
+                self.supply.as_mut().expect("supply trial").unclaim(request);
+                rerouted |= lane.leave_slot(slot, a, true, self.tick);
                 (self.custody.as_mut().expect("supply trial")).give_back(self.tick, first + slot);
             }
             first += n;

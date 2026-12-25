@@ -155,7 +155,6 @@ impl super::controls::Stage for Editor {
     }
 }
 
-/// A move is reversible until release, including a suspended travel trial.
 pub(super) struct Editor {
     pub saved: Option<Box<Saved>>,
     pub title: &'static str,
@@ -168,17 +167,12 @@ pub(super) struct Editor {
     pub dirty: bool,
     pub recipe: Option<Recipe>,
     pub wall: Option<Vec<[i32; 2]>>,
-    /// Fit a gate wherever the drawn line crosses an authored road.
     pub wall_gates: bool,
-    /// The barrier kit the next drawn line is laid from.
     pub wall_kit: crate::barrier::KitName,
-    /// The laid line the next click fits an opening into.
     pub opening: Option<String>,
-    /// The drawer open in the sidebar: the Scenes menu or none.
     pub drawer: Option<super::Drawer>,
     pub valley: Option<super::valley::Valley>,
     pub road_draft: Option<Vec<[f64; 2]>>,
-    /// The crossing kit that carries the drafted road over water, if any.
     pub road_deck: Option<&'static str>,
     initial_recipe: Option<Recipe>,
     drag: Option<Drag>,
@@ -403,7 +397,6 @@ impl Editor {
         p
     }
 
-    /// The laid line the selected barrier piece belongs to.
     pub fn selected_line(&self) -> Option<String> {
         let id = self.selected.as_deref()?;
         let world = &self.session.world;
@@ -561,7 +554,6 @@ impl Editor {
         result
     }
 
-    /// Keep the selection and cutaway only while the world still has them.
     pub fn resolve(&mut self) {
         let world = &self.session.world;
         self.selected = self

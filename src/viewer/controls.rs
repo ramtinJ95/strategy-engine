@@ -1,6 +1,3 @@
-//! View controls shared by every scene. A control is one typed command,
-//! applied by one handler to whichever stage is shown; the sidebar, keys and
-//! `--drive` all reach it here, so a new control lands in every scene.
 use super::{GOLD, MUTED, Ui, egui};
 use crate::render::{EFFECTS, Effect, Effects, Skips};
 use crate::{Environment, PersonId, Piece, Prop, Quantity, Site, Trial, environment::Key};
@@ -251,44 +248,30 @@ pub enum Control {
     },
 }
 
-/// Only the clock's length can be cleared.
 pub(super) const NO_TIME: &str = "set a minute";
 
-/// A camera move a control asks of the scene that shows it. Each scene
-/// owns its camera, so the caller applies it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Look {
     pub target: [f32; 2],
     pub elevation: f32,
 }
 
-/// What a scene exposes to the shared controls. The resident editor and the
-/// streamed valley each implement it over their own session.
 pub(super) trait Stage {
     fn environment(&self) -> Environment;
-    /// Run the scene's own typed command for one dial of its environment.
     fn dial(&mut self, key: Key, value: Option<u16>) -> Result<(), String>;
-    /// An unfinished edit owns the clock and selection until it ends.
     fn busy(&self) -> bool;
-    /// A placed site, or None when it is unknown or not loaded.
     fn site(&self, id: &str) -> Option<&Site>;
-    /// Where the camera goes to show a site, which need not be loaded yet.
     fn stands_at(&self, id: &str) -> Option<glam::DVec2> {
         self.site(id).map(|site| site.center)
     }
-    /// Height the camera should rest on for a loaded site.
     fn elevation(&self, id: &str) -> f32;
-    /// What can be heard where the camera looks.
     fn levels(&self) -> crate::sound::Levels {
         Default::default()
     }
-    /// The scene's delivery or walk, when one is loaded.
     fn trial(&self) -> Option<&Trial>;
-    /// What a text calls a person. Without a register it is the id.
     fn called(&self, id: &PersonId) -> String {
         id.to_string()
     }
-    /// Whether playing would move the scene's clock on.
     fn advances(&self) -> bool {
         self.trial().is_some()
     }
@@ -296,11 +279,9 @@ pub(super) trait Stage {
         false
     }
     fn selected(&self) -> Option<&str>;
-    /// Whether this is an order for work that is still open.
     fn open_order(&self, _id: &str) -> bool {
         false
     }
-    /// The open drawer.
     fn drawer(&self) -> Option<Drawer>;
     fn set_drawer(&mut self, panel: Option<Drawer>) -> Result<(), String>;
     fn site_name(&self, id: &str) -> String {
@@ -309,24 +290,18 @@ pub(super) trait Stage {
     fn cutaway(&self) -> Option<&str>;
     fn set_selected(&mut self, id: Option<String>);
     fn set_cutaway(&mut self, id: Option<String>);
-    /// Effects this scene draws. Presentation only.
     fn effects(&mut self) -> &mut Effects;
     fn report(&mut self, error: Option<String>);
-    /// The shown land, the preview's while one is held.
     fn land(&self) -> super::heatmap::Land<'_>;
     fn heatmap(&self) -> Option<&str>;
     fn set_heatmap(&mut self, field: Option<String>);
-    /// Put units of a good into a building's stock, out of nothing.
     fn restock(&mut self, stock: crate::traffic::Stock) -> Result<(), String>;
-    /// Add units to a request of the delivery, by its place in the plan.
     fn reorder(&mut self, request: usize, units: u32) -> Result<(), String>;
-    /// The streamed valley, which alone takes the live controls.
     fn live(&mut self) -> Option<&mut super::survey::Survey> {
         None
     }
 }
 
-/// The single handler. A refusal leaves the stage unchanged.
 pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Look>, String> {
     // Effects and the heatmap change only the picture, so an edit in
     // progress can't conflict.
@@ -398,7 +373,6 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
     Ok(None)
 }
 
-/// A control's name as `--drive` writes it.
 fn tag(control: &Control) -> String {
     let debug = format!("{control:?}");
     let name = debug.split([' ', '{']).next().unwrap_or_default();
@@ -411,8 +385,6 @@ fn tag(control: &Control) -> String {
     })
 }
 
-/// Apply from the UI or driver and show the outcome in the scene's error line.
-/// The caller moves its own camera for a returned look.
 pub(super) fn run(stage: &mut dyn Stage, control: Control) -> Option<Look> {
     let result = apply(stage, control);
     let look = result.as_ref().ok().copied().flatten();
@@ -420,7 +392,6 @@ pub(super) fn run(stage: &mut dyn Stage, control: Control) -> Option<Look> {
     look
 }
 
-/// View-control keys, read once per frame for whichever stage is shown.
 pub(super) fn keys(ui: &Ui, stage: &mut dyn Stage) {
     let typing = ui.ctx().text_edit_focused();
     if !typing && ui.input(|i| super::hud::ROOF.hit(i)) && !stage.busy() {
@@ -430,7 +401,6 @@ pub(super) fn keys(ui: &Ui, stage: &mut dyn Stage) {
     }
 }
 
-/// L: lift the selected building's roof, or lower whatever is lifted.
 pub(super) fn toggle_roof(stage: &dyn Stage) -> Control {
     let id = stage
         .selected()
@@ -441,7 +411,6 @@ pub(super) fn toggle_roof(stage: &dyn Stage) -> Control {
     }
 }
 
-/// Lift or lower one building's roof. Open halls have nothing to lift.
 pub(super) fn roof_button(ui: &mut Ui, stage: &dyn Stage, id: &str) -> Option<Control> {
     let site = stage.site(id).filter(|s| s.supports_cutaway())?;
     if site.open_roof() {
@@ -458,7 +427,6 @@ pub(super) fn roof_button(ui: &mut Ui, stage: &dyn Stage, id: &str) -> Option<Co
         })
 }
 
-/// Choose the land field laid on the ground, or none.
 pub(super) fn heatmap_row(ui: &mut Ui, stage: &dyn Stage) -> Option<Control> {
     let shown = stage.heatmap();
     let mut chosen = shown;
@@ -480,7 +448,6 @@ pub(super) fn heatmap_row(ui: &mut Ui, stage: &dyn Stage) -> Option<Control> {
     })
 }
 
-/// Keep a roof lifted elsewhere visible and reversible.
 pub(super) fn lower_other_roof(ui: &mut Ui, stage: &dyn Stage) -> Option<Control> {
     let id = stage.cutaway()?;
     (stage.selected() != Some(id)
@@ -491,8 +458,6 @@ pub(super) fn lower_other_roof(ui: &mut Ui, stage: &dyn Stage) -> Option<Control
     .then_some(Control::Cutaway { id: None })
 }
 
-/// A selected site's details and work, with the controls every scene
-/// shares. Scene-specific edits follow it in the scene's own sidebar.
 pub(super) fn inspector(ui: &mut Ui, stage: &dyn Stage, id: &str) -> Option<Control> {
     let mut control = None;
     ui.horizontal(|ui| {
@@ -566,14 +531,12 @@ pub(super) fn details(ui: &mut Ui, stage: &dyn Stage, id: &str, site: &Site) {
         });
 }
 
-/// Degrees clockwise from north that a door faces.
 pub(super) fn compass(door: crate::Side, turn: f64) -> f64 {
     let n = door.normal();
     let tenths = (n.x.atan2(-n.y).to_degrees() + turn) * 10.;
     tenths.round().rem_euclid(3600.) / 10.
 }
 
-/// Where a door faces: its side, or the nearest wind and the compass angle.
 pub(super) fn bearing(door: crate::Side, turn: f64) -> String {
     if turn == 0. {
         return format!("{door:?}");
@@ -607,7 +570,6 @@ pub(super) fn kind(site: &Site) -> &'static str {
     }
 }
 
-/// The F8 graphics panel, identical in every scene: one switch per effect.
 pub(super) fn graphics(ui: &mut Ui, stage: &mut dyn Stage) {
     ui.label(super::heading_text("GRAPHICS"));
     ui.add_space(6.);
@@ -650,8 +612,6 @@ fn set(key: Key, value: Option<u16>) -> Control {
     }
 }
 
-/// The F6 time and light panel, identical in every scene: one row for each
-/// dial the environment describes, whatever it is.
 pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui, u16) + use<> {
     let state = stage.environment();
     let advances = stage.advances();
@@ -659,7 +619,6 @@ pub(super) fn environment(ui: &mut Ui, stage: &mut dyn Stage) -> impl FnOnce(&Ui
     let mut unread = None;
     let mut clock = None;
     ui.add_enabled_ui(!stage.busy(), |ui| {
-        // One line for each row, or two in a narrow sidebar.
         let width = ui.available_width();
         let gap = ui.spacing().item_spacing.x;
         let [reading, switch] = [66., 48.];

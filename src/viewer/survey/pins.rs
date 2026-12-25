@@ -1,7 +1,3 @@
-//! Name pins over a wide view of the valley: one per building, gate and
-//! crossing, from the same list the Map panel shows, and one for whatever
-//! the engine reports as stopped. The selected thing keeps an arrow at the
-//! edge while it is out of view.
 use super::{
     GOLD, INK, Rect, Survey, Ui,
     controls::{Control, Stage},
@@ -14,19 +10,14 @@ use crate::viewer::hud::{ACCENT, MARGIN, SMALL};
 use egui::{Color32, Pos2, Stroke, Vec2};
 use glam::Vec3Swizzles;
 
-/// Metres across the view beyond which names help.
 const NEAR: f32 = 40.;
-/// How far a name stands above what it names, in points, nearest first.
 const STEMS: [f32; 3] = [12., 30., 48.];
 const PADDING: Vec2 = Vec2::new(7., 3.);
-/// Room for the state glyph before the name.
 const GLYPH: f32 = 16.;
 const DOT: f32 = 3.;
 
-/// What a pin covers, its name to a screen reader and what a click runs.
 pub(super) type Pin = (Rect, String, Control);
 
-/// A notched arrowhead, `size` points from its middle to its tip.
 pub(super) fn arrowhead(p: &egui::Painter, at: Pos2, way: Vec2, size: f32, color: Color32) {
     let v = |along: f32, across: f32| at + (way * along + way.rot90() * across) * size;
     // Two halves, as the notch makes it concave.
@@ -53,7 +44,6 @@ pub(super) fn glyph(p: &egui::Painter, at: Pos2, sign: &Sign) {
         return;
     }
     if matches!(sign, Sign::Breached) {
-        // A crack from top to bottom.
         p.circle_filled(at, 6.5, BLOCKED);
         let crack = [(1.5, -6.), (-2., -1.8), (2., 1.6), (-1.5, 6.)];
         p.line(crack.map(|(x, y)| at + Vec2::new(x, y)).to_vec(), line);
@@ -61,7 +51,6 @@ pub(super) fn glyph(p: &egui::Painter, at: Pos2, sign: &Sign) {
     }
     p.circle_filled(at, 6.5, GOLD);
     if matches!(sign, Sign::Waits(_)) {
-        // The outline of whoever is not there.
         let line = Stroke::new(1.5, INK);
         p.circle_stroke(at - Vec2::new(0., 2.4), 1.8, line);
         let shoulders = [(-3.2, 4.2), (-2.2, 1.2), (2.2, 1.2), (3.2, 4.2)];
@@ -76,8 +65,6 @@ pub(super) fn glyph(p: &egui::Painter, at: Pos2, sign: &Sign) {
     }
 }
 
-/// Where the line from the middle of `safe` to a point outside it leaves
-/// it, or further in where a panel covers that.
 fn edge(safe: Rect, to: Pos2, panels: &[Rect]) -> Pos2 {
     let from = safe.center();
     let way = to - from;
@@ -92,8 +79,6 @@ fn edge(safe: Rect, to: Pos2, panels: &[Rect]) -> Pos2 {
 }
 
 impl Survey {
-    /// What a click on a place's pin does: select what is loaded and can be
-    /// selected, otherwise go there.
     fn pick(&self, place: &Place) -> Control {
         match &place.thing {
             Thing::Site(id) if self.site(id).is_some() || self.open_order(id) => Control::Select {
@@ -111,7 +96,6 @@ impl Survey {
         }
     }
 
-    /// Run the pin a click chose, where the last frame painted them.
     pub(super) fn click_pins(&mut self, ui: &Ui) {
         let enabled = ui.ctx().current_pass_index() == 0 && !self.busy() && !self.live.committing();
         for (rect, action, control) in std::mem::take(&mut self.hud.pins) {
@@ -126,7 +110,6 @@ impl Survey {
         }
     }
 
-    /// Paint the pins. `subject` is what the scene outlines as selected.
     pub(super) fn pins(&mut self, ui: &Ui, rect: Rect, subject: Rect) {
         let mut pins: Vec<Pin> = Vec::new();
         self.hud.pins.clear();
@@ -138,7 +121,6 @@ impl Survey {
         }
         let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
         let pixel = |at: glam::Vec2, y: f32| projector.at(glam::vec3(at.x, y, at.y));
-        // Names stand on the roof, not in the doorway.
         let point = |place: &Place| {
             let model = match &place.thing {
                 Thing::Site(id) => self.live.cache.visible_model(id),
@@ -149,11 +131,9 @@ impl Survey {
                 .map(|m| m.bounds[1].y as f32)
                 .or_else(ground)
                 .unwrap_or(camera.target_y);
-            // Clear of the head of whoever walks there.
             let head = matches!(place.thing, Thing::Carrier(_)).then_some(2.);
             pixel(place.at, top + head.unwrap_or(0.))
         };
-        // Any stretch of a road in view is the road in view.
         let road_seen = roads.selected.as_ref().is_some_and(|id| {
             let edges = roads
                 .lines
@@ -179,15 +159,12 @@ impl Survey {
                 (point(&place), selected, place)
             })
             .collect();
-        // Who keeps a name where there is no room for all.
         spots.sort_by_key(|(_, selected, place)| (!selected, place.rank(), place.minor()));
         let p = ui.painter_at(rect);
         let safe = rect.shrink(MARGIN);
         let hover = ui.input(|i| i.pointer.hover_pos());
         let over = |r: Rect| hover.is_some_and(|at| r.contains(at));
         let mut taken = self.hud.panels.clone();
-        // No name covers whoever has a mark, works on an order or stands in
-        // its way.
         let people = self.kept_clear().map(|(at, marked)| {
             let [feet, head] = [-1., 1.].map(|y| pixel(at.xz().as_vec2(), at.y as f32 + y));
             let mut body = Rect::from_two_pos(feet, head);
@@ -198,8 +175,6 @@ impl Survey {
             body
         });
         let people: Vec<_> = people.collect();
-        // Who is in and what a site has of the goods it uses up stand on its
-        // roof.
         let indoors = self.indoors();
         let mut roofs = Vec::new();
 
@@ -221,7 +196,6 @@ impl Survey {
         }
 
         spots.retain(|(at, selected, place)| {
-            // Close in, whom the player picked is still one of many alike.
             let picked = *selected && matches!(place.thing, Thing::Carrier(_));
             (camera.span > NEAR || picked || place.breached()) && rect.contains(*at)
         });
@@ -247,31 +221,24 @@ impl Survey {
                 (*at, text, lead, size)
             })
             .collect();
-        // A name's plate off its place, kept in the safe area.
         let half = |size: Vec2| Rect::from_min_max(safe.min + 0.5 * size, safe.max - 0.5 * size);
         let plate = |at: Pos2, way: Vec2, stem: f32, size: Vec2| {
             let off = way * (Vec2::splat(stem) + 0.5 * size);
             Rect::from_center_size(half(size).clamp(at + off), size)
         };
         let free = |taken: &[Rect], r: &Rect| !taken.iter().any(|t| t.intersects(r.expand(1.)));
-        // Names take their room first, in order of who needs one most.
         let plates: Vec<_> = (spots.iter().zip(&names))
             .map(|((at, selected, place), name)| {
-                // A long stem crosses its neighbours, so only few take one.
                 let mut few = *selected || place.sign.is_some() || !place.minor();
-                // A name stands clear of its own pips.
                 few |= matches!(&place.thing, Thing::Site(id) if self.roof(id, &indoors).is_some());
                 let lengths = &STEMS[..if few { STEMS.len() } else { 1 }];
                 let off = |way| lengths.iter().map(move |&stem| (way, stem));
-                // What is wrong there is told in any case: beside a crowd
-                // where there is no room over it.
                 let sides = [Vec2::Y, Vec2::X, -Vec2::X].into_iter();
                 let sides = sides.filter(|_| place.sign.is_some()).flat_map(off);
                 let ways = off(-Vec2::Y).chain(sides);
                 let mut open = ways
                     .map(|(way, stem)| plate(*at, way, stem, name.3))
                     .filter(|r| free(&taken, r));
-                // But old news gives way to whoever is there now.
                 let now = place.sign.is_some() && !matches!(place.sign, Some(Sign::Seen { .. }));
                 let first = open.clone().next().filter(|_| now);
                 let spot = open.find(|r| free(&people, r)).or(first);
@@ -280,8 +247,6 @@ impl Survey {
             })
             .collect();
         taken.extend(people);
-        // Any other place is a dot, unless a name covers it. What is painted
-        // later lies on top and takes the click.
         let named = plates.iter().flatten().any(|r| over(*r));
         let mut asked = None;
         for (at, plate) in names.iter().map(|n| n.0).zip(&plates) {
@@ -290,7 +255,6 @@ impl Survey {
                 p.circle_filled(at, 2., INK);
             }
         }
-        // The name of whoever the next click sends is not in its way.
         let sent = self.sending().and_then(|seat| self.person(seat)).cloned();
         let takes = |place: &Place| match &place.thing {
             Thing::Carrier(id) => !self.sending_group() && sent.as_ref() != Some(id),
@@ -345,8 +309,6 @@ impl Survey {
                 }
             }
         }
-        // A dot gives up its name under the pointer, beside the names that
-        // stand already.
         if let Some(i) = asked {
             let (at, _, _, size) = names[i];
             let ways = [-Vec2::Y, Vec2::Y, Vec2::X, -Vec2::X];

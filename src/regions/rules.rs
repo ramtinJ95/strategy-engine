@@ -14,7 +14,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// The answer, if it comes in time. Without a limit it is waited for.
 pub(super) fn within<T>(
     answer: &Receiver<Result<T, String>>,
     patience: Option<Duration>,
@@ -30,27 +29,23 @@ pub(super) fn within<T>(
     }
 }
 
-/// What the delivery stands still for at its tick.
+pub(super) fn recv<T>(answer: &Receiver<Result<T, String>>) -> Result<T, String> {
+    within(answer, None).expect("blocking wait")
+}
+
 pub(super) struct Awaited {
     since: Instant,
-    /// Frames that began since.
     frames: u32,
     what: What,
 }
 
 enum What {
-    /// The rule hears the news.
     Heard(Receiver<worker::Heard>),
-    /// A piece of work that is done is put up, with the edit it ends in.
     Stood(Receiver<worker::LiveResult>),
-    /// Places at work that nobody had yet find their people.
     Staffed(Receiver<worker::FollowResult>),
 }
 
 impl Cache {
-    /// Whatever has to be over before the delivery goes on from its tick, or
-    /// takes an order. The order is the same in a replay, which has what a
-    /// rule ordered in its log.
     fn next_awaited(&mut self) -> Result<Option<Awaited>, String> {
         let Some(Trial::Traffic(t)) = self.prepared.as_ref().map(|p| &p.trial) else {
             // With no delivery there is still somebody to tell.
@@ -86,8 +81,6 @@ impl Cache {
         }))
     }
 
-    /// What the rule is to hear: what this tick brought and what was told on
-    /// it. What it orders holds from the next tick on.
     fn hearing(&self, told: Vec<Report>) -> Result<Option<worker::Hearing>, String> {
         let Some(Trial::Traffic(t)) = self.prepared.as_ref().map(|p| &p.trial) else {
             return Ok(None);
@@ -134,10 +127,6 @@ impl Cache {
         }))
     }
 
-    /// Go on from what the delivery stands still for, if that is through: a
-    /// way for whoever follows somebody first.
-    /// Whether nothing is left of it. Each part of it is waited for this long
-    /// at most, or until it is there.
     pub(crate) fn hear_out(&mut self, patience: Option<Duration>) -> Result<bool, String> {
         // A hold that is counted in frames is as long on any machine: what a
         // rule says is left alone until they are over, and all else is waited
@@ -214,8 +203,6 @@ impl Cache {
         }
     }
 
-    /// Take a road or a gate that a rule closed or opened, as the player's.
-    /// The delivery has gone round it already.
     fn close(
         &mut self,
         order: Action,
@@ -241,13 +228,10 @@ impl Cache {
         }))
     }
 
-    /// Whether the delivery stands still at its tick for something.
     pub(crate) fn waits(&self) -> bool {
         self.awaited.is_some() || self.untold || self.follows()
     }
 
-    /// Leave nothing half done on the land: a part that is being put up
-    /// stands first.
     pub(super) fn let_stand(&mut self) -> Result<(), String> {
         self.follow_out(None)?;
         let due = match (&self.awaited, self.prepared.as_ref().map(|p| &p.trial)) {
@@ -261,7 +245,6 @@ impl Cache {
         Ok(())
     }
 
-    /// A frame begins, for a hold that is counted in frames.
     #[cfg(feature = "viewer")]
     pub(crate) fn frame(&mut self) {
         if let Some(awaited) = &mut self.awaited {
@@ -269,30 +252,24 @@ impl Cache {
         }
     }
 
-    /// How long the rule has been hearing the news of this tick.
     pub(crate) fn hearing_for(&self) -> Option<Duration> {
         let heard = |a: &&Awaited| matches!(a.what, What::Heard(_));
         (self.awaited.as_ref().filter(heard)).map(|a| a.since.elapsed())
     }
 
-    /// Every order this delivery took, oldest first. The log holds the
-    /// layout edits made under it as well.
     pub(crate) fn orders(&self) -> impl DoubleEndedIterator<Item = Ordered<'_>> {
         let log = self.played.iter().flat_map(|played| played.orders());
         log.filter(|o| o.order.logged())
     }
 
-    /// Who last closed or opened a gate or a road, of the orders that no Undo
-    /// took back, or None if nobody did. In a save from before that was kept
-    /// it was the player, as no script could.
+    /// Who last closed or opened a gate or a road (None if never turned;
+    /// `Some(None)` for the player, including pre-script saves).
     pub(crate) fn turned_by(&self, id: &str) -> Option<Option<&Giver>> {
         let last = self.turned.get(id).and_then(|turned| turned.by.last());
         let edited = |(edit, _): &(Action, _)| edit.closes().is_some_and(|gate| gate == id);
         (last.map(Option::as_ref)).or_else(|| self.edits.iter().any(edited).then_some(None))
     }
 
-    /// Who gave everyone the last order they had, as their card says it, and
-    /// every order for work or for a gate or a road.
     fn tellers(&self) -> Tellers {
         let named = |by: Option<&Giver>| by.map_or("player", |by| &by.script).to_owned();
         let mut tellers = Tellers::default();

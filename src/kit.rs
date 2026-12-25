@@ -1,5 +1,3 @@
-//! The embedded kit describes choices, not a save format. A placed building
-//! needs only its Site and the shared part definitions, never a random stream.
 use crate::{
     Landmark, Role, Side, Site,
     basis::{Few, Stream},
@@ -120,13 +118,10 @@ pub enum Finish {
     Ember,
 }
 
-/// assets/buildings.json, parsed once for the shape ids and the kit.
 static SOURCE: LazyLock<Result<serde_json::Value, String>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../assets/buildings.json")).map_err(|e| e.to_string())
 });
 
-/// The ids of the shapes, in the order of the kit. Read on their own: the kit
-/// names goods and roles, and the book of those names shapes.
 static IDS: LazyLock<Vec<String>> = LazyLock::new(|| {
     #[derive(Deserialize)]
     struct Kit {
@@ -163,7 +158,6 @@ impl Archetype {
     }
 }
 
-/// A shape by the id it has in the kit.
 #[cfg(test)]
 pub(crate) fn shape(id: &str) -> Archetype {
     Archetype::try_from(id.to_owned()).unwrap()
@@ -244,7 +238,6 @@ pub enum Flank {
 }
 
 impl Flank {
-    /// The outward normal of this wall on the ground plane, as (x, z).
     pub(crate) fn normal(self, door: Side) -> DVec2 {
         let front = door.normal();
         let right = DVec2::new(-front.y, front.x);
@@ -302,12 +295,10 @@ impl Wing {
         self.plan
     }
 
-    /// Its side, offset, width and depth.
     pub(crate) fn parts(self) -> (Flank, f32, f32, f32) {
         (self.side, self.offset, self.width, self.depth)
     }
 
-    /// How far the wing reaches out from the body, in metres.
     pub(crate) fn depth(self) -> f32 {
         self.depth
     }
@@ -316,15 +307,10 @@ impl Wing {
         self.side
     }
 
-    /// The form whose eave lip the wing's roof takes, whatever the body's
-    /// roll. A round end's cone carries a gable's lip.
     pub(crate) fn roof(self) -> Roof {
         Roof::Gable
     }
 
-    /// Wall height and roof rise for a wing joined to `body`. A wing
-    /// takes the body's pitch across its own width and sets its ridge
-    /// 0.3 m under the body's eaves. Validation measures the built roofs.
     pub(crate) fn walls(self, body: &Site) -> (f32, f32) {
         let width = self.width;
         let wall = body.wall_height.unwrap_or(3.);
@@ -336,7 +322,6 @@ impl Wing {
         (wall - rise - 0.3, rise)
     }
 
-    /// Width along its wall and offset from the wall's centre.
     pub(crate) fn span(self) -> (f32, f32) {
         (self.width, self.offset)
     }
@@ -392,10 +377,8 @@ pub(crate) struct Rotor {
 }
 
 impl Rotor {
-    /// How far the axle runs on beyond the hub.
     pub(crate) const TIP: f64 = 0.3;
 
-    /// Reach out from the wall to the axle tip, rounded out.
     pub(crate) fn reach(&self) -> f64 {
         f64::from(self.axle_cm) / 100. + Self::TIP + 0.01
     }
@@ -466,8 +449,6 @@ pub(crate) enum Fixture {
 }
 
 impl Fixture {
-    /// The lowest wall and the least rise it is built on, and whether only a
-    /// gabled roof bears it.
     fn needs(&self) -> (f32, f32, bool) {
         match self {
             Self::Wheel { .. } => (4., 0., false),
@@ -477,14 +458,11 @@ impl Fixture {
         }
     }
 
-    /// Whether the hearth's smoke leaves by it.
     pub(crate) fn vents(&self) -> bool {
         matches!(self, Self::Flue | Self::Stack { .. })
     }
 }
 
-/// The kit parts on each side of a building, seen from before its door:
-/// front, back, left and right.
 pub(crate) type Sides = [&'static str; 4];
 pub(crate) const WALLS: Sides = ["wall_front", "wall_back", "wall_left", "wall_right"];
 pub(crate) const ROOFS: Sides = ["roof_front", "roof_back", "roof_left", "roof_right"];
@@ -497,10 +475,8 @@ pub(crate) const WING_ROOFS: Sides = [
     "wing_roof_right",
 ];
 pub(crate) const STACKS: Sides = ["stack_front", "stack_back", "stack_left", "stack_right"];
-/// What sits astride a ridge along the front, and one running back from it.
 pub(crate) const TURRETS: [&str; 2] = ["turret", "turret_deep"];
 
-/// Every part a building can draw, for its kit to say what holds it up.
 pub(crate) fn building_parts() -> Vec<&'static str> {
     let sides = [WALLS, ROOFS, WHEELS, WINGS, WING_ROOFS, STACKS]
         .into_iter()
@@ -515,7 +491,6 @@ pub(crate) fn bays(length: f32) -> u32 {
     ((length / 2.).round() as u32).clamp(1, 11) | 1
 }
 
-/// The lowest wall that takes a loading bay under its lintel.
 const LOADING_WALL: f32 = 3.75;
 
 /// The entrance a shape gets when it is fitted for a role: another bay, and a
@@ -658,8 +633,6 @@ impl Building {
         }
     }
 
-    /// Whether a body with such a roof, front and side bay, wall and rise
-    /// bears what this shape carries.
     fn bears(
         &self,
         roof: Roof,
@@ -693,7 +666,6 @@ impl Building {
         Ok(())
     }
 
-    /// The name of the wheel it carries, and its shape where none turns.
     fn wheel(&self) -> Option<(&str, Option<Archetype>)> {
         self.carries.iter().find_map(|part| match part {
             Fixture::Wheel { rotor, dry } => Some((rotor.as_str(), *dry)),
@@ -933,17 +905,14 @@ impl BuildingKit {
         &self.shapes[usize::from(archetype.0)]
     }
 
-    /// The role of the building on plot `i` of a generated river valley.
     pub(crate) fn valley(&self, i: usize) -> Role {
         self.valley[i.min(self.valley.len() - 1)]
     }
 
-    /// The shape of the building on plot `i` of a generated town's ward.
     pub(crate) fn ward(&self, i: usize) -> Archetype {
         self.ward[i.min(self.ward.len() - 1)]
     }
 
-    /// Width (X) and depth (Z) of a new building of this shape behind `door`.
     pub(crate) fn plot(&self, archetype: Archetype, door: Side) -> [f64; 2] {
         let [width, depth] = self.building(archetype).size;
         match door {
@@ -952,18 +921,10 @@ impl BuildingKit {
         }
     }
 
-    /// The wings a generated building of this kind may grow.
     pub(crate) fn wings(&self, archetype: Archetype) -> &[WingSize] {
         &self.building(archetype).wings
     }
 
-    /// A wingless `plot` grown by one wing of its kind on each side, in a
-    /// seeded order of sides and with a seeded size, snapped to the bays
-    /// of the wall it joins (see [`on_bays`]). The parcel grows
-    /// out on the wing's side, so its body stays the plot and its door
-    /// stays put. A side wing stands flush with the back wall. Candidates longer
-    /// than `longest` are left out; placement decides which of the others
-    /// has room.
     pub(crate) fn grown(&self, plot: &Site, longest: f64, roll: &mut Stream) -> Vec<Site> {
         let Some(c) = plot.construction else {
             return Vec::new();
@@ -988,9 +949,6 @@ impl BuildingKit {
         out
     }
 
-    /// Every body a generated building of this kind can have: each roof,
-    /// plain and with each wing. Heights and finishes are a seed's own roll,
-    /// the first that builds the body and repeats the fewest finishes.
     #[cfg(feature = "viewer")]
     pub(crate) fn variants(
         &self,
@@ -1061,13 +1019,11 @@ impl BuildingKit {
         Ok(out)
     }
 
-    /// The rotor every building of this kind carries, if any.
     pub(crate) fn rotor(&self, archetype: Archetype) -> Option<&Rotor> {
         let (name, _) = self.building(archetype).wheel()?;
         Some(&self.rotors[name])
     }
 
-    /// What such a building is built as where no water turns its wheel.
     pub(crate) fn dry(&self, archetype: Archetype) -> Option<Archetype> {
         self.building(archetype).wheel()?.1
     }
@@ -1110,7 +1066,6 @@ impl BuildingKit {
         }
     }
 
-    /// Build `site` anew for a role, in that role's shape.
     pub(crate) fn fit(&self, site: &mut Site, role: Role, seed: u32) {
         let shape = role.entry().shape;
         self.roll_fitted(site, shape, seed);
@@ -1119,8 +1074,6 @@ impl BuildingKit {
         site.role = Some(role).filter(|role| role.id() != shape.id());
     }
 
-    /// A building's plan by the kit's own rules; `validate` adds the roofs
-    /// and parts its wings build.
     pub(crate) fn validate_plan(
         &self,
         site: &Site,
@@ -1203,12 +1156,9 @@ impl BuildingKit {
     }
 }
 
-/// `plot` grown by one wing of this size on `side`, on that wall's bays.
-/// None without a door.
 fn winged(plot: &Site, WingSize { plan, width, depth }: WingSize, side: Flank) -> Option<Site> {
     let door = plot.door?;
     let n = side.normal(door);
-    // The direction a positive offset moves the wing along its wall.
     let along = DVec2::new(n.y, -n.x);
     let wall = n.perp().abs().dot(plot.size) as f32;
     let back = along.dot(-door.normal()) > 0.;
@@ -1216,8 +1166,6 @@ fn winged(plot: &Site, WingSize { plan, width, depth }: WingSize, side: Flank) -
     Some(joined(plot, Wing::new(plan, side, offset, width, depth), n))
 }
 
-/// `site` with `wing` joined outside its body on the wall facing `n`: the
-/// parcel grows out on that side by the wing's depth.
 fn joined(site: &Site, wing: Wing, n: DVec2) -> Site {
     let mut grown = site.clone();
     grown.center += site.frame().turn(n * f64::from(wing.depth() * 0.5));
@@ -1228,11 +1176,6 @@ fn joined(site: &Site, wing: Wing, n: DVec2) -> Site {
     grown
 }
 
-/// A refitted `site` with `wing`, which stood on the wall facing `n`, on
-/// that same wall: its side follows the new door, its place along the wall
-/// stays. With `snap`, the wall may have changed length, and the wing
-/// takes its generated place on the wall's bays again. None when that wall
-/// now holds the door or the wing no longer fits.
 pub(crate) fn rejoin(site: &Site, wing: Wing, n: DVec2, snap: bool) -> Option<Site> {
     let door = site.door?;
     let side = [Flank::Back, Flank::Left, Flank::Right]
@@ -1259,20 +1202,9 @@ pub(crate) fn rejoin(site: &Site, wing: Wing, n: DVec2, snap: bool) -> Option<Si
         .then_some(grown)
 }
 
-/// The narrowest wing, along its wall.
 const WING_WIDTH: f32 = 2.5;
-
-/// The shortest straight walls between the body and a round end.
 pub(crate) const ROUND_NECK: f32 = 0.5;
 
-/// A generated wing's width and offset along a body wall of length `wall`,
-/// snapped so each of its edges falls on a post or the middle of one of
-/// that wall's bays. Any bay it reaches it covers at least to the middle,
-/// where the opening is, so it never takes a window it only grazes. It
-/// takes the whole number of half bays nearest `width`, and at least
-/// [`WING_WIDTH`]. A back wing stands as near the
-/// wall's middle as that allows; a side wing stands flush with the back
-/// wall, at the wall's positive end if `back`.
 fn on_bays(wall: f32, width: f32, side: Flank, back: bool) -> (f32, f32) {
     let halves = 2 * bays(wall);
     let half = wall / halves as f32;

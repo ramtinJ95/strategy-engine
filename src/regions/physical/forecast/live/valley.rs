@@ -2,8 +2,8 @@
 //! runs on the region worker, where the land is: a search for a way reads
 //! that, and takes too long for a frame.
 use super::{
-    Closure, Given, Hearing, Map, NOBODY, Navigation, Prepared, Stage, build, carrier_order,
-    closure,
+    Closure, Given, Hearing, LayoutTx, Map, NOBODY, Navigation, Prepared, Stage, build,
+    carrier_order, closure,
 };
 use crate::{
     At, Kind, PersonId, Trial,
@@ -67,52 +67,39 @@ pub(crate) struct Valley<'a> {
     asked: Option<Asked>,
 }
 
-/// The land on the region worker, with every closure of this hearing so far
-/// in its store. They are taken out again at the end: the session puts them
-/// there once it takes the orders.
 struct Land<'a> {
     sim: &'a mut Simulation,
     store: &'a mut Store,
     header: &'a Header,
     revision: i64,
     owners: Owners,
-    /// In the order they were given.
     closures: Vec<Closure>,
+    tx: LayoutTx,
 }
 
 impl Land<'_> {
-    /// Reads of this layout for a question, which leaves no trace: the
-    /// delivery does not depend on what was looked at.
     fn map<'m>(&'m mut self, nav: &'m Navigation) -> Map<'m> {
         let owners = self.owners.clone();
         Map::new(self.sim, self.store, nav, self.revision, owners)
     }
 
-    /// Do this with these closures in the store, and take them out again with
-    /// whatever else it put there, also if it panics.
     fn with<T>(&mut self, tried: &mut Tried, run: impl FnOnce(&mut Self, &mut Tried) -> T) -> T {
-        let before = self.store.plots.clone();
-        tried
-            .closures
-            .iter()
-            .for_each(|c| c.lay(self.sim, self.store));
+        let mut tx = LayoutTx::empty();
+        for c in &tried.closures {
+            tx.push(self.sim, self.store, &c.plots, &c.dirty);
+        }
         let done = catch_unwind(AssertUnwindSafe(|| run(self, tried)));
-        self.store.plots = before;
         match done {
             Ok(done) => {
-                self.forget(&tried.closures);
+                tx.rollback(self.sim, self.store);
                 done
             }
             Err(panic) => {
+                tx.rollback(self.sim, self.store);
                 self.sim.pages.clear();
                 resume_unwind(panic)
             }
         }
-    }
-
-    fn forget(&mut self, closures: &[Closure]) {
-        let pages = &mut self.sim.pages;
-        pages.retain(|p| !closures.iter().any(|c| c.dirty.contains(&p.key)));
     }
 }
 
@@ -400,7 +387,9 @@ impl<'a> Valley<'a> {
             return;
         };
         let land = land.get_mut();
-        (taken.closures.iter()).for_each(|c| c.lay(land.sim, land.store));
+        for c in &taken.closures {
+            land.tx.push(land.sim, land.store, &c.plots, &c.dirty);
+        }
         land.closures.extend(taken.closures);
         Closed::keep(&mut land.sim.closed, &taken.nav, land.revision);
         if let Some(asked) = &mut self.asked {
@@ -603,7 +592,6 @@ pub(super) fn hear(
         return Err("stale physical read".into());
     }
     Closed::keep(&mut sim.closed, &asked.layout, revision);
-    let before = store.plots.clone();
     let mut valley = Valley {
         traffic,
         people: Cow::Owned(people),
@@ -620,6 +608,7 @@ pub(super) fn hear(
             revision,
             owners: (*prepared.owners).clone(),
             closures: Vec::new(),
+            tx: LayoutTx::empty(),
         })),
         asked: Some(asked),
     };
@@ -648,8 +637,7 @@ pub(super) fn hear(
     let heard = hear_all();
     let mut land = valley.land.expect("the land").into_inner();
     let closures = std::mem::take(&mut land.closures);
-    land.store.plots = before;
-    land.forget(&closures);
+    land.tx.rollback(land.sim, land.store);
     heard?;
     Ok(Heard {
         prepared: Prepared {

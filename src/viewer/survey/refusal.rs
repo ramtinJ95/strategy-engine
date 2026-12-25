@@ -1,5 +1,3 @@
-//! Engine refusals in the player's words. Every rule the engine names in
-//! English is read here, once, with the names the player knows.
 use super::{Survey, controls::Stage as _, works::NOT_BUILT};
 use crate::regions::{WallEdit, view::SiteTool};
 use crate::traffic::{
@@ -9,9 +7,6 @@ use crate::traffic::{
 use crate::viewer::hud::{APPLY, ROTATE};
 use crate::wall::line_of;
 
-/// What the player calls each id a refusal names: walls, gates and people
-/// by their cards, roads and buildings by theirs. Inside the refusal of an
-/// edit, all but ordered work is the edited thing.
 struct DisplayNames<'a> {
     survey: &'a Survey,
     edited: Option<String>,
@@ -182,8 +177,6 @@ impl Survey {
         .to_owned()
     }
 
-    /// A wall refusal in the player's words. The tool knows which line it
-    /// draws, so a line in its own way reads differently from a neighbour.
     pub(super) fn wall_blocker(&self, edit: &WallEdit, reason: &str) -> String {
         if let (WallEdit::Wall { id, .. }, Some(other)) = (
             edit,
@@ -204,13 +197,11 @@ impl Survey {
         self.blocker(reason)
     }
 
-    /// The same from the engine's text of a refused order.
     pub(super) fn group_blocker(&self, text: &str) -> String {
         format!("Nobody was ordered\n{}", self.refused(&refusals(text)))
     }
 }
 
-/// A refusal over someone in the way, by the name on their card.
 fn in_the_way(reason: &str) -> Option<String> {
     let rest = reason.rsplit(": ").next()?;
     let rest = rest.strip_prefix("wait for ").unwrap_or(rest);
@@ -238,8 +229,6 @@ fn in_the_way(reason: &str) -> Option<String> {
     .find_map(|(what, says)| Some(format!("{} {says}", rest.strip_suffix(what)?)))
 }
 
-/// Refusals of the wall and work rules in the player's words, or None for
-/// a rule that is not about walls.
 fn rule(reason: &str, names: &DisplayNames) -> Option<String> {
     let has = |text: &str| reason.contains(text);
     if let Some((id, why)) =
@@ -355,7 +344,6 @@ fn rule(reason: &str, names: &DisplayNames) -> Option<String> {
     Some(words.into())
 }
 
-/// Who cannot follow an order, from the engine's text of its refusal.
 pub(super) fn refusals(text: &str) -> Vec<Refused> {
     let mut refused: Vec<Refused> = Vec::new();
     for part in text.split(NEXT_REASON) {
@@ -374,7 +362,6 @@ pub(super) fn refusals(text: &str) -> Vec<Refused> {
     refused
 }
 
-/// What is wrong with a script, in the panel's words.
 pub(super) fn explain(reason: &str) -> String {
     let said = match reason {
         "expected --!strict" => "The first line must be --!strict",
@@ -391,7 +378,6 @@ pub(super) fn explain(reason: &str) -> String {
     said.into()
 }
 
-/// Why a land of another seed was not taken, in the panel's words.
 pub(super) fn unfit_seed(error: &str, draft: impl std::fmt::Display) -> String {
     if error.starts_with("spillway cannot sustain") {
         format!(

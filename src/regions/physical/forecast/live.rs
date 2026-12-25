@@ -1,7 +1,7 @@
 //! Stage one edit against a held tick on the exclusive storage owner.
 //! Neither camera eviction nor a refused route can publish half a layout.
 mod ground;
-use super::{Map, Navigation, Owners, Prepared, Profiles, Simulation, Store};
+use super::{Map, Navigation, Owners, PlanCtx, Prepared, Profiles, SearchMap, Simulation, Store};
 use crate::{
     Command, PersonId, RoadClosure, Session, Trial,
     admission::Footing,
@@ -36,11 +36,39 @@ mod undo;
 mod valley;
 mod ways;
 pub(in crate::regions) use build::stand;
-use plots::Plots;
+#[cfg(feature = "viewer")]
+pub(in crate::regions) use build::{DraftSite, draft_sites};
+use crews::Relayer;
+use plots::{LayoutGuard, LayoutTx, Plots};
 pub(in crate::regions) use town::{Stood, Town};
 pub(in crate::regions) use undo::Undo;
 pub(in crate::regions) use valley::Heard;
 pub(crate) use valley::Valley;
+
+pub(super) enum RoomRefusal {
+    BlocksApproach(String),
+    Other(String),
+}
+
+impl RoomRefusal {
+    pub(super) fn into_string(self) -> String {
+        match self {
+            Self::BlocksApproach(why) | Self::Other(why) => why,
+        }
+    }
+}
+
+impl From<String> for RoomRefusal {
+    fn from(why: String) -> Self {
+        Self::Other(why)
+    }
+}
+
+impl From<&str> for RoomRefusal {
+    fn from(why: &str) -> Self {
+        Self::Other(why.into())
+    }
+}
 
 const MAX_PARCEL: f64 = 6.;
 const ROAD_PAD: f64 = crate::MAX_BAKED_PARCEL * 0.5
@@ -55,10 +83,8 @@ pub(in crate::regions) enum SiteChange {
         turn: f64,
         size: [f64; 2],
         shell: crate::Archetype,
-        /// The walls whose wings the refit took off.
         wings_removed: Vec<crate::Side>,
     },
-    /// Where it stands now, and how far turned.
     Move([f64; 2], f64),
     Place(crate::Role, [f64; 2], f64),
     Vacate,
@@ -74,28 +100,18 @@ pub(in crate::regions) enum RoadChange {
 
 pub(in crate::regions) enum Update {
     Delivery(Prepared),
-    /// The delivery with one carrier taken off the job or put back.
     Duty(Prepared, PersonId, crate::traffic::recall::Duty),
-    /// The delivery with one of them at another job, or about to be.
     Employed(Prepared, PersonId, crate::traffic::employ::Employed),
-    /// The delivery with one of those off the job sent somewhere.
     Send(Prepared, PersonId, crate::traffic::walk::Sent),
-    /// The delivery with an order for work taken.
     Ordered(Prepared, crate::traffic::build::Taken),
-    /// The delivery with this order for work ended.
     Cancelled(Prepared, String),
-    /// The delivery with a piece of work that is done but cannot stand yet.
     Held(Prepared),
-    /// The delivery with one of them ordered to strike, or to stop.
     Strike(Prepared, PersonId, crate::traffic::strike::Order),
     TakeLoad(Prepared, PersonId, crate::traffic::haul::Taking),
     OrderedGood(Prepared),
-    /// The delivery with one order given to these people.
     Group(Prepared, Vec<PersonId>, crate::traffic::group::Grouped),
     GroupPreview(Box<crate::traffic::group::GroupOutlook>),
-    /// The delivery with somebody new of a kind on the ground, and where.
     Put(Prepared, crate::Kind, crate::motion::End),
-    /// The way someone would take, or why they would not.
     SendPreview(Box<crate::traffic::walk::Outlook>),
     PutPreview(Box<crate::traffic::walk::Landing>),
     Preview(Box<SitePreview>),
@@ -126,10 +142,8 @@ pub(in crate::regions) enum Update {
         prepared: Option<Prepared>,
         id: String,
         change: SiteChange,
-        /// Itself, if it no longer stands or was built anew.
         rebuilt: Vec<String>,
         plot_reach: f32,
-        /// Why the site's wheel runs without the race its kit cuts, if so.
         dry: Option<String>,
     },
     Edit {
@@ -137,34 +151,25 @@ pub(in crate::regions) enum Update {
         prepared: Option<Prepared>,
         report: RoadClosure,
         change: RoadChange,
-        /// Regions that draw a gate, road or deck differently now.
         dirty: Vec<crate::regions::Key>,
     },
-    /// One edit over several plots, published together.
     Plots {
         navigation: Arc<Navigation>,
         prepared: Option<Prepared>,
         added: Vec<String>,
         removed: Vec<String>,
-        /// The part a break took out and what came down with it.
         broken: Option<Broken>,
-        /// The carriers the edit sent another way.
         report: RoadClosure,
         dirty: Vec<crate::regions::Key>,
         plot_reach: f32,
     },
 }
 
-/// What the worker made of an action, with the action as it was asked.
 pub(in crate::regions) struct Answer {
     pub action: Action,
     pub update: Update,
 }
 
-/// What the session does by itself, never a command: for whoever is out of
-/// reach of what they strike or has come to a load, for everyone free and
-/// not at their place, for places at work that nobody had yet, and for
-/// everyone who stands where a part of a site comes down.
 pub(in crate::regions) enum FollowUp {
     Seek { seat: usize },
     Disperse,
@@ -172,14 +177,11 @@ pub(in crate::regions) enum FollowUp {
     StandClear { id: String },
 }
 
-/// The delivery after a follow-up, with whoever it put to work.
 pub(in crate::regions) struct Followed {
     pub prepared: Prepared,
     pub hired: Vec<(PersonId, crate::people::Job)>,
 }
 
-/// One part lost to a break command or put up again by a repair, and the
-/// parts that rest on it.
 #[derive(Clone, Debug)]
 pub(in crate::regions) struct Broken {
     pub part: String,
@@ -188,7 +190,6 @@ pub(in crate::regions) struct Broken {
 }
 
 impl Update {
-    /// The layout this publishes, when any region draws it differently.
     pub(in crate::regions) fn repaints(&self) -> Option<&Arc<Navigation>> {
         match self {
             Self::Site { navigation, .. }
@@ -239,8 +240,20 @@ impl Map<'_> {
         id: &str,
         plan: &mut crate::Site,
         snap: bool,
-        mut preview: Option<&mut SitePreview>,
+        preview: Option<&mut SitePreview>,
     ) -> Result<Navigation, String> {
+        self.refit_site_classified(header, id, plan, snap, preview)
+            .map_err(RoomRefusal::into_string)
+    }
+
+    fn refit_site_classified(
+        &mut self,
+        header: &Header,
+        id: &str,
+        plan: &mut crate::Site,
+        snap: bool,
+        mut preview: Option<&mut SitePreview>,
+    ) -> Result<Navigation, RoomRefusal> {
         let relief = header.relief();
         let side = self.sim.side;
         let mut world = self.edit_world();
@@ -303,7 +316,9 @@ impl Map<'_> {
         for (other, entry) in &paths {
             let path = entry.road.as_deref();
             if other != id && path.is_some_and(|p| plan.obstructs(p, routes::PATH_RADIUS)) {
-                return Err(format!("building would block the approach to {other}"));
+                return Err(RoomRefusal::BlocksApproach(format!(
+                    "building would block the approach to {other}"
+                )));
             }
         }
         let foundation = if natural {
@@ -330,7 +345,7 @@ impl Map<'_> {
                 || old
                     .any(|pad| pad.crowds(plan.setback()) || supports().any(|new| pad.crowds(new)))
             {
-                return Err(format!("sites require 1.5 m of clearance from {name}"));
+                return Err(format!("sites require 1.5 m of clearance from {name}").into());
             }
         }
         let straight = foundation.as_ref().map_or(0., |f| f.landing(f.steps));
@@ -344,7 +359,6 @@ impl Map<'_> {
             .transpose()?;
         if let Some(p) = preview.as_deref_mut() {
             p.foundation = foundation.clone();
-            // What a disconnected door gives up, so the player sees it go.
             let shown = path
                 .as_ref()
                 .or_else(|| self.nav.paths.get(id)?.road.as_ref())
@@ -370,6 +384,21 @@ impl Map<'_> {
         let approach = foundation
             .map(|base| self.approach(base, line, path.as_deref()).map(Arc::new))
             .transpose()?;
+        if let Some(approach) = &approach
+            && let Some((other, _)) = paths.iter().find(|(other, e)| {
+                *other != id
+                    && e.road.as_ref().is_some_and(|p| {
+                        approach.base.footprints(line).any(|area| {
+                            let b = area.expanded(routes::PATH_RADIUS);
+                            p.windows(2).any(|s| b.cuts(s[0], s[1]))
+                        })
+                    })
+            })
+        {
+            return Err(RoomRefusal::BlocksApproach(format!(
+                "building would block the approach to {other}"
+            )));
+        }
         let mut entry = crate::regions::navigation::Entrance::fitted(plan, path, key);
         entry.approach = approach;
         paths.insert(id.into(), entry);
@@ -381,7 +410,7 @@ impl Map<'_> {
             p.reaches = reaches;
         }
         if reaches == 0 && !plan.disconnected {
-            return Err(format!("{id} would have no route to another building"));
+            return Err(format!("{id} would have no route to another building").into());
         }
         Ok(next)
     }
@@ -1029,25 +1058,16 @@ pub(in crate::regions) struct Closure {
 }
 
 impl Closure {
-    /// Put it in the store, as the player's own edit is.
     pub(in crate::regions) fn publish(self, sim: &mut Simulation, store: &mut Store) {
-        self.lay(sim, store);
+        let _ = LayoutTx::stage_dirty(sim, store, &self.plots, self.dirty).commit();
         self.undo.record(store);
-    }
-
-    fn lay(&self, sim: &mut Simulation, store: &mut Store) {
-        store.swap_plots(&self.plots);
-        sim.pages.retain(|p| !self.dirty.contains(&p.key));
     }
 }
 
-/// Why nothing comes of an edit that somebody is in the way of.
 fn cannot_edit(id: &str, no: &crate::closure::Stranded) -> Denied {
     (no.error.clone()).within(|why| format!("cannot edit {id}: {why}"))
 }
 
-/// Close or open a road or a gate as the player would, and leave the store
-/// with what it had: whoever calls puts that back.
 fn closure(
     stage: &mut Stage<'_>,
     nav: &Arc<Navigation>,
@@ -1073,6 +1093,7 @@ fn closure(
         return Err(cannot_edit(&report.id, no));
     }
     let plots = vec![(report.id.clone(), store.plots.get(&report.id).cloned())];
+    LayoutTx::rollback_layer(sim, store, &undo.plots, &dirty);
     let closure = Closure {
         navigation,
         report,
@@ -1083,11 +1104,8 @@ fn closure(
     Ok((prepared, closure))
 }
 
-/// Why an order to several people without any is refused.
 const NOBODY: &str = "Choose somebody first";
 
-/// An order to several people on this copy of the delivery, or everyone who
-/// cannot follow it.
 fn group_order(
     people: &[crate::PersonId],
     order: &GroupOrder,
@@ -1196,21 +1214,17 @@ fn on_delivery<T>(
     Ok((prepared, given))
 }
 
-/// What became of an order to one person.
 enum Given {
     Duty(PersonId, crate::traffic::recall::Duty),
     Employed(PersonId, crate::traffic::employ::Employed),
     Send(PersonId, crate::traffic::walk::Sent),
-    /// Somebody new of a kind on the ground, and where.
     Put(crate::Kind, crate::motion::End),
-    /// This order for work is over.
     Cancelled(String),
     Strike(PersonId, crate::traffic::strike::Order),
     TakeLoad(PersonId, crate::traffic::haul::Taking),
     OrderedGood,
 }
 
-/// Take an order to one person, whoever gives it.
 fn carrier_order(
     t: &mut crate::traffic::Traffic,
     map: &mut Map<'_>,
@@ -1360,7 +1374,7 @@ fn follow_order(
         }
         FollowUp::Seek { seat } => {
             if !t.gives_up(*seat, map) {
-                let found = map.reach_for(t, *seat);
+                let found = map.reach_for(t, *seat, false);
                 let (sent, waits) = found.unwrap_or((None, Some(Wait::Way)));
                 t.sought(*seat, sent.is_some(), waits);
             }
@@ -1619,15 +1633,18 @@ fn prepare_layout(
             }
         }
     }
-    // Only the storage owner can observe this candidate. Compile every
-    // profile against it, then publish once or restore the previous plot.
-    let old = store.plots.insert(id.clone(), plot);
-    sim.pages.retain(|p| p.key != key && p.key != previous);
-    let mut result = prepare_edit(stage, action, prepared, sim, store);
+    let dirty = if key == previous {
+        vec![key]
+    } else {
+        vec![previous, key]
+    };
+    let staged = vec![(id.clone(), Some(plot))];
+    let tx = LayoutGuard::stage_dirty(sim, store, &staged, dirty);
+    let mut result = prepare_edit(stage, action, prepared, tx.sim, tx.store);
     // The streamed ground stays as baked: say so when the edit leaves a
     // wheel that runs on a race with no water to turn it, as built.
     if matches!(result, Ok(Update::Site { .. })) {
-        match sim.stands_still(store, key, revision, &id) {
+        match tx.sim.stands_still(tx.store, key, revision, &id) {
             Err(e) => result = Err(e.to_string().into()),
             Ok(still) => {
                 if let Ok(Update::Site { dry, change, .. }) = &mut result {
@@ -1652,22 +1669,24 @@ fn prepare_layout(
         && stage.preview.is_none()
         && report.stranded.is_empty()
     {
+        let plan = tx.store.plots[&id].site().expect("a gate");
+        let matches_baked =
+            tx.store.as_baked(&id).map_err(|e| e.to_string())?.as_ref() == Some(plan);
+        let _ = tx.commit();
         dirty.push(key);
-        let plan = store.plots[&id].site().expect("a gate");
-        if (store.as_baked(&id)).map_err(|e| e.to_string())?.as_ref() == Some(plan) {
+        if matches_baked {
             store.plots.remove(&id);
         }
-    } else if stage.preview.is_some() || !matches!(result, Ok(Update::Site { .. })) {
-        store.plots.remove(&id);
-        if let Some(old) = old {
-            store.plots.insert(id, old);
+    } else if stage.preview.is_none() && matches!(result, Ok(Update::Site { .. })) {
+        let (old_plots, _) = tx.commit();
+        if matches!(
+            old_plots.first().and_then(|(_, p)| p.as_ref()),
+            Some(Plot::Building { baked: None, .. })
+        ) && matches!(store.plots[&id], Plot::Vacant)
+        {
+            // Only a baked building needs a tombstone.
+            store.plots.remove(&id);
         }
-        sim.pages.retain(|p| p.key != key && p.key != previous);
-    } else if matches!(old, Some(Plot::Building { baked: None, .. }))
-        && matches!(store.plots[&id], Plot::Vacant)
-    {
-        // Only a baked building needs a tombstone.
-        store.plots.remove(&id);
     }
     result
 }
@@ -1970,45 +1989,49 @@ fn migrate(
             super::Closed::keep(&mut map.sim.closed, next, map.revision);
             before
         });
-        map.drops = t.drops();
-        map.stand = t.standing().collect();
-        map.edit.clone_from(&report.id);
         map.sim.hold(super::super::WAY);
-        let mut relay = Profiles::new(map);
-        let joined = joins.map_or(Ok(()), |joins| join::follow(&mut relay, t, nav, joins));
-        if let Err(why) = joined {
-            map.sim.hold(super::super::ENTRIES);
-            if before.is_some() {
-                map.sim.closed = before;
+        let run = (|| -> Result<(), Denied> {
+            let crews = {
+                let mut ctx = PlanCtx {
+                    drops: t.drops(),
+                    stand: t.standing().collect(),
+                    works: Vec::new(),
+                    keep_off: Vec::new(),
+                };
+                let mut search = SearchMap::new(map, &mut ctx);
+                let mut relay = Relayer::new(&mut search, &report.id);
+                if let Some(joins) = joins {
+                    join::follow(&mut relay, t, nav, navigation, joins)?;
+                }
+                let crews = t.crew_legs();
+                t.migrate(navigation.closed.as_deref(), report, must, relay);
+                crews
+            };
+            if let Some(gate) = gate {
+                t.check_gate(gate, report);
             }
-            return Err(why.into());
-        }
-        let crews = t.crew_legs();
-        t.migrate(navigation.closed.as_deref(), report, must, relay);
-        if let Some(gate) = gate {
-            t.check_gate(gate, report);
-        }
-        if report.stranded.is_empty() {
-            t.turn_anew(map);
-            if let Err((id, error)) = t.rewalk(&crews, map) {
-                report.stranded.push(t.left_out(id, error));
+            if report.stranded.is_empty() {
+                t.turn_anew(map);
+                if let Err((id, error)) = t.rewalk(&crews, map) {
+                    report.stranded.push(t.left_out(id, error));
+                }
             }
-        }
-        *owners = map.owners.clone().into();
-        let previous = nav.passages.get(&report.id).map_or_else(
-            || nav.closed.as_ref() == Some(&report.id),
-            |g| g.gate_closed(),
-        );
-        report.accepted(previous);
-        let yards = match report.stranded.is_empty() {
-            true => map.check_yards(t),
-            false => Ok(()),
-        };
+            *owners = map.owners.clone().into();
+            let previous = nav.passages.get(&report.id).map_or_else(
+                || nav.closed.as_ref() == Some(&report.id),
+                |g| g.gate_closed(),
+            );
+            report.accepted(previous);
+            if report.stranded.is_empty() {
+                map.check_yards(t)?;
+            }
+            Ok(())
+        })();
         map.sim.hold(super::super::ENTRIES);
         if before.is_some() {
             map.sim.closed = before;
         }
-        yards?;
+        run?;
     }
     Ok(())
 }

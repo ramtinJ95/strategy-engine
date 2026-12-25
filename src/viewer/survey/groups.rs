@@ -1,6 +1,3 @@
-//! Several people chosen for one order: the box that chooses them, what the
-//! order would do before the click, the marks over whoever follows one, and
-//! the list of who left which work.
 use super::{
     Camera, GOLD, INK, MUTED, Rect, Survey, Ui,
     controls::{Control, Stage},
@@ -24,33 +21,22 @@ use egui::{Color32, Painter, Pos2, Stroke};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// What a click on somebody does.
 pub(super) const PICK: &str = "Click for details · Shift-click for a group";
-/// How many a line names before it only counts them.
 const NAMED: usize = 3;
 
-/// The people the player chose, which is view state: the engine only hears
-/// of them with an order.
 #[derive(Default)]
 pub(super) struct Choice {
     dragged: Option<Dragged>,
-    /// Who could not follow the order that was aimed or given last. It stays
-    /// while people are taken out of the choice, until the next order.
     refused: Vec<Refused>,
-    /// The news of people leaving their group that the player has read.
     read: Vec<Parted>,
-    /// The same of who left which work.
     pub left: Vec<super::jobs::LeftWork>,
 }
 
-/// A line over the ground, with its height where the land is loaded.
 type Profile = [(DVec2, Option<f64>)];
 
-/// A box on screen that chooses who is in it.
 struct Dragged {
     from: Pos2,
     to: Pos2,
-    /// To those chosen already.
     adds: bool,
 }
 
@@ -80,7 +66,6 @@ fn people(n: usize) -> String {
     }
 }
 
-/// One person is a pick, with their own card.
 fn choice(mut people: Vec<PersonId>) -> Control {
     match people.len() {
         1 => Control::SelectCarrier {
@@ -90,14 +75,11 @@ fn choice(mut people: Vec<PersonId>) -> Control {
     }
 }
 
-/// How far somebody is with what they were ordered, the furthest first: the
-/// one answer that their mark, the cards and the notices give.
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum Follows {
     Strikes(Closing),
     Holds,
     Comes,
-    /// They have no way there.
     Stopped,
     Nothing,
     Fallen,
@@ -108,7 +90,6 @@ impl Follows {
         let a = &t.agents[seat];
         match () {
             () if a.fallen.is_some() => Self::Fallen,
-            // Nobody who strikes is of a group.
             () if a.strikes() => Self::Strikes(t.closing(seat)),
             () if a.called.is_none() => Self::Nothing,
             () if t.no_way_there(seat) => Self::Stopped,
@@ -117,7 +98,6 @@ impl Follows {
         }
     }
 
-    /// They are not there yet, and can get there as far as anyone knows.
     fn comes(self) -> bool {
         match self {
             Self::Strikes(Closing::Strikes | Closing::Looks) => false,
@@ -133,7 +113,6 @@ impl Follows {
         )
     }
 
-    /// What one of them does, and what several do.
     fn words(self) -> [&'static str; 2] {
         match self {
             Self::Strikes(Closing::Strikes) => ["strikes", "strike"],
@@ -157,18 +136,14 @@ impl Follows {
     }
 }
 
-/// What stands over somebody: the shape and color of their kind, and how far
-/// they are with an order.
 #[derive(Clone, Copy)]
 pub(super) struct Mark {
     kind: Kind,
     follows: Follows,
-    /// They have no house and went without what they need.
     without: bool,
 }
 
 impl Mark {
-    /// Who has a mark, and what it says.
     pub fn of(t: &Traffic, seat: usize) -> Option<Self> {
         let (kind, follows) = (t.agents[seat].kind, Follows::of(t, seat));
         let mut unhoused = t.supply.iter().flat_map(|b| b.unhoused());
@@ -185,7 +160,6 @@ impl Mark {
         })
     }
 
-    /// One for each kind among them, for whoever is the furthest.
     fn each(of: &[(Kind, Follows)]) -> Vec<Self> {
         let mut first = BTreeMap::new();
         for &(kind, follows) in of.iter().filter(|who| who.1 < Follows::Nothing) {
@@ -200,15 +174,10 @@ impl Mark {
         first.into_iter().map(mark).collect()
     }
 
-    /// What it covers over a head.
     pub fn over(head: Pos2) -> Rect {
         Rect::from_center_size(head - egui::vec2(0., 16.), egui::Vec2::splat(24.))
     }
 
-    /// Filled for whoever is there, hollow for whoever comes, with a red core
-    /// for whoever cannot, before two blades for whoever strikes, and small
-    /// for whoever has no order. A gold edge, as on a roof, for whoever went
-    /// without.
     pub fn paint(self, p: &Painter, at: Pos2) {
         let crate::kit::villagers::Mark { color, corners, .. } = self.kind.mark();
         let [r, g, b] = color;
@@ -247,24 +216,20 @@ impl Mark {
         }
     }
 
-    /// The same in a line of text.
     fn show(self, ui: &mut Ui) {
         let (_, room) = ui.allocate_space(egui::Vec2::splat(24.));
         self.paint(ui.painter(), room.center());
     }
 }
 
-/// A line of the notice that stays for as long as what it says does.
 pub(super) struct Pressing {
     pub marks: Vec<Mark>,
     pub place: String,
     pub text: String,
-    /// What a click on the place runs.
     pub go: Vec<Control>,
 }
 
 impl Pressing {
-    /// Its row, and whether the place was clicked.
     pub fn show(&self, ui: &mut Ui) -> bool {
         ui.horizontal(|ui| {
             for mark in &self.marks {
@@ -279,8 +244,6 @@ impl Pressing {
 }
 
 impl Survey {
-    /// Who strikes what now or is on the way to it, a line for each target,
-    /// and apart from them the lines of whoever cannot get to theirs.
     pub(super) fn strikes(&self) -> (Vec<Pressing>, Vec<Pressing>) {
         let Some(t) = self.live.cache.delivery() else {
             return Default::default();
@@ -322,8 +285,6 @@ impl Survey {
         (lines(near), lines(out))
     }
 
-    /// What brings somebody into view, with their card. The view stays with
-    /// them, as they may be on the move.
     fn show_person(&self, who: &PersonId) -> Vec<Control> {
         let id = who.clone();
         let seat = self.live.cache.delivery().and_then(|t| t.seat(who));
@@ -339,12 +300,10 @@ impl Survey {
         seat.map_or(Follows::Nothing, |(t, seat)| Follows::of(t, seat))
     }
 
-    /// Who the list says cannot follow the last order, and why.
     pub fn refused_last(&self) -> &[Refused] {
         &self.group.refused
     }
 
-    /// Keep who cannot follow the order in hand or the one just refused.
     pub(super) fn note_refused(&mut self) {
         let aim = self.live.roads.group_preview.as_ref();
         if let Some(aim) = aim.filter(|aim| aim.found) {
@@ -354,13 +313,11 @@ impl Survey {
         }
     }
 
-    /// Everyone a delivery took out of a group.
     fn parted(&self) -> Vec<Parted> {
         let groups = self.live.cache.groups().into_iter();
         groups.flat_map(|g| g.parted).collect()
     }
 
-    /// Whether the notice still has news of people leaving their group.
     pub fn parted_unread(&self) -> bool {
         let parted = self.parted();
         !parted.is_empty() && parted != self.group.read
@@ -394,7 +351,6 @@ impl Survey {
         Ok(())
     }
 
-    /// Who another one is added to.
     pub(super) fn chosen_so_far(&self) -> Vec<PersonId> {
         if self.chosen().is_empty() {
             let picked = self.carrier().and_then(|seat| self.person(seat));
@@ -403,8 +359,6 @@ impl Survey {
         self.chosen().to_vec()
     }
 
-    /// What a click on somebody asks for: their card, or with Shift that they
-    /// are one of the chosen, or no longer.
     pub(super) fn pick_or_add(&self, ctx: &egui::Context, id: PersonId) -> Control {
         if !ctx.input(|i| i.modifiers.contains(REPEAT.1)) {
             return Control::SelectCarrier { id };
@@ -417,7 +371,6 @@ impl Survey {
         choice(people)
     }
 
-    /// Nobody stays chosen once they are gone.
     pub(super) fn check_group(&mut self) {
         let t = self.live.cache.delivery();
         let here = |id: &PersonId| t.is_some_and(|t| t.seat(id).is_some());
@@ -432,8 +385,6 @@ impl Survey {
         }
     }
 
-    /// Where everyone is drawn, by seat: the ground under them, or the
-    /// middle of the building they are in.
     fn whereabouts(&self) -> Vec<(usize, DVec3, bool)> {
         let cache = &self.live.cache;
         let Some(t) = cache.delivery() else {
@@ -451,8 +402,6 @@ impl Survey {
         (0..t.agents.len()).filter_map(at).collect()
     }
 
-    /// Drag the box on, and choose who is in it once it is let go. Whether
-    /// there is one.
     pub(super) fn box_input(
         &mut self,
         response: &egui::Response,
@@ -503,7 +452,6 @@ impl Survey {
         true
     }
 
-    /// The pointer while the next click sends the chosen somewhere.
     pub(super) fn group_input(
         &mut self,
         response: &egui::Response,
@@ -532,7 +480,6 @@ impl Survey {
         }
     }
 
-    /// The chosen as a line has them.
     pub(super) fn chosen_called(&self) -> String {
         match self.chosen() {
             [one] => self.carrier_called(one),
@@ -540,7 +487,6 @@ impl Survey {
         }
     }
 
-    /// Their names, or the first of them and how many more.
     fn listed<'a>(&self, who: impl IntoIterator<Item = &'a PersonId>, most: usize) -> String {
         shortened(
             who.into_iter().map(|id| self.carrier_called(id)).collect(),
@@ -548,7 +494,6 @@ impl Survey {
         )
     }
 
-    /// Who cannot follow an order, a line for each reason.
     pub(super) fn refused(&self, refused: &[Refused]) -> String {
         let mut why: Vec<&str> = Vec::new();
         for r in refused {
@@ -564,8 +509,6 @@ impl Survey {
         why.into_iter().map(line).collect::<Vec<_>>().join("\n")
     }
 
-    /// The box, the marks of the chosen and of whoever is in a group, and
-    /// what the order in hand would do, with its caption.
     pub(super) fn group_overlay(
         &self,
         p: &Painter,
@@ -706,7 +649,6 @@ impl Survey {
         }
     }
 
-    /// The way from somebody's card to those they are ordered with.
     pub(super) fn group_button(&mut self, ui: &mut Ui, seat: usize) {
         let t = self.live.cache.delivery();
         let called = t.and_then(|t| t.agents.get(seat)?.called.as_ref());
@@ -730,7 +672,6 @@ impl Survey {
         }
     }
 
-    /// The chosen: one order for all of them, and what each left.
     pub(super) fn group_card(&mut self, ui: &mut Ui) {
         let Some(t) = self.live.cache.delivery() else {
             return;
@@ -872,8 +813,6 @@ impl Survey {
         }
     }
 
-    /// Every group there is, what waits for its people, and who a delivery
-    /// took out of one, until the player has read it.
     pub(super) fn group_notice(&mut self, ui: &Ui, rect: Rect) {
         if self.hud.drawer.is_some() {
             return;
@@ -963,14 +902,11 @@ impl Survey {
     }
 }
 
-/// What stands still because somebody left. Orders for one good from one
-/// place share a line: together they wait for no more than `lies` there.
 fn wait_lines<'a>(
     waits: impl IntoIterator<Item = &'a Waits>,
     lies: impl Fn(&str, &str) -> u32,
     name: impl Fn(&str) -> String,
 ) -> Vec<String> {
-    /// A line: a good, where it lies, and who waits for how much of it.
     enum Line<'a> {
         Said(String),
         Left(&'a str, &'a str, Vec<&'a str>, u32),
@@ -1014,7 +950,6 @@ fn wait_lines<'a>(
     lines.into_iter().map(say).collect()
 }
 
-/// A metre to the right on screen.
 fn camera_right(camera: Camera) -> DVec3 {
     let eye = camera.direction();
     glam::Vec3::Y
@@ -1040,8 +975,6 @@ fn state(who: &Mustered, ordered: bool, off: bool) -> &'static str {
     }
 }
 
-/// How many of each kind strike, hold, come and have not been ordered. The
-/// kind is said once where they are all of one.
 fn tally(people: &[(Kind, Follows)]) -> String {
     let mut by: BTreeMap<_, BTreeMap<Kind, usize>> = BTreeMap::new();
     for &(kind, follows) in people {

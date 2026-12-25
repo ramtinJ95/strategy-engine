@@ -6,7 +6,7 @@ use super::{
     harm::Part,
     physical::{Answer, Owners, Prepared, Request, Simulation, Stats, Stood, Town},
     sight::{Asked, Ground, Watcher},
-    storage::{Header, Store},
+    storage::{Header, PartState, Store},
 };
 use crate::{render::RegionMeshes, sight::Tile, state::Held};
 use glam::{DVec2, DVec3};
@@ -33,7 +33,6 @@ enum Job {
     Probe(i64, Probe, Option<Arc<super::Navigation>>),
     Copy(std::path::PathBuf, SyncSender<Result<(), String>>),
     Prepare(i64, Request, Arc<super::Navigation>, SyncSender<Setup>),
-    /// A delivery that starts while frames go on.
     Start(
         i64,
         Request,
@@ -48,7 +47,6 @@ enum Job {
         Option<Box<Prepared>>,
         SyncSender<LiveResult>,
     ),
-    /// What follows from a tick, by the session itself.
     FollowUp(
         i64,
         super::physical::FollowUp,
@@ -56,7 +54,6 @@ enum Job {
         Option<Box<Prepared>>,
         SyncSender<FollowResult>,
     ),
-    /// Ordered work that is done, and is to stand, as this edit.
     Stand(
         i64,
         usize,
@@ -65,10 +62,7 @@ enum Job {
         Box<Prepared>,
         SyncSender<LiveResult>,
     ),
-    /// What a tick brought, for the rule to hear.
     Hear(Box<Hearing>, SyncSender<Heard>),
-    /// A road or a gate that the rule closed or opened then, and the session
-    /// took.
     Publish(Box<super::physical::Closure>),
     Save(
         Vec<Change>,
@@ -76,13 +70,12 @@ enum Job {
         Option<Arc<super::Navigation>>,
         SyncSender<Saved>,
     ),
-    /// The town with this layout, for a save.
     Town(Arc<super::Navigation>, SyncSender<Result<Town, String>>),
-    /// A saved town, to stand in place of the package's own.
     Settle(Box<Town>, SyncSender<Result<Stood, String>>),
-    /// Whether what stands has these parts.
-    Parts(Vec<Part>, SyncSender<Result<Vec<Part>, String>>),
-    /// What stands in one region, for sight.
+    Parts(
+        Vec<Part>,
+        SyncSender<Result<Vec<(Part, PartState)>, String>>,
+    ),
     Tile(
         Key,
         Arc<super::Navigation>,
@@ -96,11 +89,9 @@ enum Job {
     ),
 }
 
-/// The queue of the storage owner, which knows whether anything waits in it.
 #[derive(Clone)]
 struct Jobs(SyncSender<Job>, Waiting);
 
-/// How many jobs are not taken up yet.
 pub(super) type Waiting = Arc<AtomicUsize>;
 
 impl Jobs {
@@ -142,14 +133,11 @@ impl Stands {
 
 pub(super) type Heard = Result<super::physical::Heard, String>;
 
-/// A tick with news, and the rule that is to hear it.
 pub(super) struct Hearing {
     pub news: Vec<crate::script::News>,
     pub slot: crate::script::Slot,
     pub prepared: Prepared,
     pub people: crate::people::People,
-    /// The valley's time, what it was told by then, and the layout and the
-    /// air that anybody looks at.
     pub now: crate::sightings::Moment,
     pub book: crate::sightings::Book,
     pub tellers: crate::script::Tellers,
@@ -158,7 +146,7 @@ pub(super) struct Hearing {
 }
 
 pub(super) struct Worker {
-    /// Dropped before the storage owner it asks.
+    // Dropped before the storage owner it queries.
     watcher: Option<Watcher>,
     thread: Option<thread::JoinHandle<()>>,
     jobs: Jobs,
@@ -170,12 +158,9 @@ pub(super) struct Worker {
     staged: Option<Loaded>,
     pub pending: Option<(Key, i64)>,
     pub navigation: Option<Arc<super::Navigation>>,
-    /// The package's road beds and decks as baked. Navigation carries what
-    /// play has laid since; a package without one keeps these.
+    /// The package's road beds and decks as baked; packages without navigation keep these.
     pub laid: Arc<super::navigation::Laid>,
-    /// How far the widest plot of a loaded town reaches.
     pub reach: f32,
-    /// How many edits can be undone.
     pub undos: usize,
     #[cfg(test)]
     pub requests: u64,
@@ -391,14 +376,11 @@ impl Worker {
                             let _ = reply.send(stood);
                         }
                         Some(Job::Parts(parts, reply)) => {
-                            let gone = (parts.into_iter())
-                                .filter_map(|at| match store.has_part(&at) {
-                                    Ok(true) => None,
-                                    Ok(false) => Some(Ok(at)),
-                                    Err(e) => Some(Err(e)),
-                                })
+                            let states = parts
+                                .into_iter()
+                                .map(|at| store.part_state(&at).map(|state| (at, state)))
                                 .collect();
-                            let _ = reply.send(gone);
+                            let _ = reply.send(states);
                         }
                         Some(Job::Tower(id, revision, reply)) => {
                             let _ = reply.send(sim.tower(&store, &id, revision));
@@ -453,12 +435,10 @@ impl Worker {
         Ok(worker)
     }
 
-    /// Ask the storage owner, and wait for the answer.
     fn ask<T>(&self, job: impl FnOnce(SyncSender<Result<T, String>>) -> Job) -> Result<T, String> {
         Stands(self.jobs.clone()).get(job)
     }
 
-    /// Whoever works out what is seen, from the first question on.
     pub fn watcher(&mut self, side: i32) -> Result<&Watcher, String> {
         if self.watcher.is_none() {
             self.watcher = Some(Watcher::spawn(side, Stands(self.jobs.clone()))?);
@@ -466,7 +446,6 @@ impl Worker {
         Ok(self.watcher.as_ref().expect("just started"))
     }
 
-    /// Where a tower stands. Waits for the storage owner.
     #[cfg(feature = "viewer")]
     pub fn tower(&self, id: &str, revision: i64) -> Result<Option<(DVec2, DVec2)>, String> {
         Stands(self.jobs.clone()).tower(id, revision)
@@ -596,8 +575,7 @@ impl Worker {
         self.request_setup(|nav, tx| Job::Stand(revision, build, edit, nav, prepared, tx))
     }
 
-    /// The answer to what follows from a tick, after all that was asked
-    /// before it: a preview that is still out must not change what happens.
+    /// Queues after prior work so an in-flight preview cannot alter the outcome.
     pub fn follow_up(
         &self,
         revision: i64,
@@ -608,7 +586,6 @@ impl Worker {
         self.after_tick(|nav, tx| Job::Live(revision, action, nav, prepared, tx))
     }
 
-    /// The same for what the session does by itself.
     pub fn derive(
         &self,
         revision: i64,
@@ -629,7 +606,6 @@ impl Worker {
         Ok(rx)
     }
 
-    /// Do this where the land is.
     #[cfg(test)]
     pub fn run<T: Send + 'static>(
         &self,
@@ -643,7 +619,6 @@ impl Worker {
         rx.recv().unwrap()
     }
 
-    /// Nothing asked after this is answered before what it returns is dropped.
     #[cfg(test)]
     pub fn hold(&self) -> impl Sized + use<> {
         // With no room for the answer, the worker waits for it to be taken.
@@ -658,7 +633,6 @@ impl Worker {
         Ok(rx)
     }
 
-    /// Everything asked after this finds it closed or opened.
     pub fn publish(&self, closure: super::physical::Closure) -> Result<(), String> {
         (self.jobs.send(Job::Publish(Box::new(closure)))).map_err(|e| e.to_string())
     }
@@ -681,10 +655,20 @@ impl Worker {
         Ok(rx)
     }
 
-    /// Those of these parts under whose site's name nothing stands. A site
-    /// that stands and has no such part, by its kit, is refused.
-    pub fn gone(&self, parts: Vec<Part>) -> Result<Vec<Part>, String> {
+    pub fn part_states(&self, parts: Vec<Part>) -> Result<Vec<(Part, PartState)>, String> {
         self.ask(|tx| Job::Parts(parts, tx))
+    }
+
+    pub fn gone(&self, parts: Vec<Part>) -> Result<Vec<Part>, String> {
+        let mut gone = Vec::new();
+        for (part, state) in self.part_states(parts)? {
+            match state {
+                PartState::Present => {}
+                PartState::SiteGone => gone.push(part),
+                PartState::UnknownPart(why) => return Err(why),
+            }
+        }
+        Ok(gone)
     }
 
     /// Copy the package as saved to a new file. The worker holds the only

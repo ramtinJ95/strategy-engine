@@ -189,40 +189,29 @@ impl From<SiteEdit> for Action {
 pub struct SitePreview {
     pub edit: SiteEdit,
     pub plan: Option<Site>,
-    /// The corners of the plot with its setback, in order round it.
     pub reserved: Option<[DVec2; 4]>,
     pub path: Vec<DVec2>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) foundation: Option<crate::geometry::Foundation>,
     pub loaded: Option<crate::Motion>,
     pub refusal: Option<String>,
-    /// The walls whose wings a refit would take off.
     pub wings_removed: Vec<crate::Side>,
-    /// Unpinned roads that would bend round the plot, as they would lie.
     pub bent: BTreeMap<String, Vec<DVec2>>,
-    /// Other buildings a carrier could walk to from the door.
     pub reaches: usize,
     pub goods: Option<GoodsAhead>,
 }
 
-/// The answer to an aim that left off for what waited for the land.
 pub(crate) const GAVE_WAY: &str = "the aim gave way";
 
-/// Before the site that shuts off a place where goods are to go, at the end
-/// of a refusal.
 pub(crate) const SHUT_BY: &str = "Shut off by ";
 
-/// The goods of work that is only aimed at yet.
 #[derive(Clone, Debug, Serialize)]
 pub struct GoodsAhead {
-    /// Where they would lie.
     pub at: DVec2,
     pub goods: Vec<crate::traffic::Amount>,
-    /// The way that each of them would come, on the ground.
     pub ways: Vec<Vec<glam::DVec3>>,
 }
 
-/// Why a damaged building is neither moved nor refitted.
 pub(crate) fn built_anew(id: &str) -> String {
     format!("{id} is broken and cannot be built anew")
 }
@@ -320,16 +309,12 @@ impl WallEdit {
     }
 }
 
-/// What a wall edit would do. Nothing of it is published.
 #[derive(Debug, Serialize)]
 pub struct WallPreview {
     pub edit: WallEdit,
     pub refusal: Option<String>,
-    /// The door paths near the line, and whether a loaded cart still gets in.
     pub doors: Vec<DoorPath>,
-    /// Roads the line would cut without a gate.
     pub roads: Vec<String>,
-    /// The parts that would come down with a broken one.
     pub dropped: Vec<String>,
     pub goods: Option<GoodsAhead>,
 }
@@ -351,7 +336,6 @@ pub struct Crossing {
     pub kit: Option<String>,
 }
 
-/// The crossing of a previewed road: its kit and the top of each deck.
 #[derive(Debug, Serialize)]
 pub struct Carried {
     pub kit: String,
@@ -760,19 +744,14 @@ pub(super) fn route_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String,
     Ok(id.into_owned())
 }
 
-/// How the live worker takes an action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LiveKind {
-    /// An edit of the layout, published with the routes it changes.
     Layout,
-    /// An order on the running delivery.
     Order,
-    /// A look at what the player aims at. Nothing of it is published.
     Aim,
 }
 
 impl Action {
-    /// How the live worker takes it, or None if the session does it alone.
     pub(crate) fn live(&self) -> Option<LiveKind> {
         match self {
             Self::PlaceSite { .. }
@@ -848,12 +827,10 @@ impl Action {
         }
     }
 
-    /// Whether it only looks at what the player aims at.
     pub(crate) fn aims(&self) -> bool {
         self.live() == Some(LiveKind::Aim)
     }
 
-    /// Whether it is an order the delivery takes and keeps in its log.
     pub(crate) fn logged(&self) -> bool {
         self.live() == Some(LiveKind::Order)
             || self.closes().is_some()
@@ -867,8 +844,6 @@ impl Action {
             )
     }
 
-    /// Whether everybody needs a seat in the delivery first: it orders, or
-    /// looks at the way of, people who may have none yet.
     pub(crate) fn seats(&self) -> bool {
         matches!(
             self,
@@ -883,8 +858,6 @@ impl Action {
         )
     }
 
-    /// All that was worked out of an order for work goes on record, whatever
-    /// the kits say by then.
     pub(crate) fn settle(&mut self, taken: &traffic::build::Taken) {
         if let Self::OrderWork {
             work,
@@ -899,7 +872,6 @@ impl Action {
         }
     }
 
-    /// Whom an order gives which job, and who leaves it to them.
     pub(crate) fn job(&self) -> Option<(&PersonId, crate::people::Job, Option<&PersonId>)> {
         let Self::Employ {
             resident,
@@ -915,8 +887,6 @@ impl Action {
         Some((resident, job, instead_of.as_ref()))
     }
 
-    /// Everyone an order is about: one person, a group, whoever gets a job and
-    /// whoever loses it to them, or nobody.
     pub(crate) fn told(&self) -> Vec<&PersonId> {
         match self {
             Self::Employ {
@@ -933,7 +903,6 @@ impl Action {
         }
     }
 
-    /// The gate or the road that it closes or opens.
     pub(crate) fn closes(&self) -> Option<&String> {
         match self {
             Self::GateClosure { id, .. } | Self::RoadClosure { id, .. } => Some(id),

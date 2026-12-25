@@ -1,6 +1,3 @@
-//! A private, offscreen host for the real viewer. Input enters through egui;
-//! named numeric drafts and view controls share the sidebar handler.
-//! Only the viewer can commit.
 #[cfg(test)]
 use super::open;
 use super::survey::Survey;
@@ -417,7 +414,6 @@ struct View<'a> {
     result: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     scene: Option<BuiltinScene>,
-    /// The scene being built; `scene` waits parked meanwhile.
     #[serde(skip_serializing_if = "Option::is_none")]
     opening: Option<BuiltinScene>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -437,76 +433,50 @@ struct View<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     hovered: Option<&'a str>,
     cutaway: Option<&'a str>,
-    /// Presentation effects the shown scene has switched off.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     effects_off: Vec<crate::render::Effect>,
     #[serde(skip_serializing_if = "Option::is_none")]
     heatmap: Option<super::heatmap::Summary>,
-    /// What the shown person or tower sees, while the overlay is on.
     #[serde(skip_serializing_if = "Option::is_none")]
     sight: Option<super::survey::Shown<'a>>,
-    /// The answer to a `sight` question.
     #[serde(skip_serializing_if = "Option::is_none")]
     sees: Option<serde_json::Value>,
-    /// The answer to a `sightings` question.
     #[serde(skip_serializing_if = "Option::is_none")]
     sightings: Option<crate::Told>,
-    /// Whether the ground is shaded by who has told of it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     reports: bool,
-    /// The valley brush while its Paint section is open: where a stroke
-    /// would land, drawn on the ground as its footprint.
     #[serde(skip_serializing_if = "Option::is_none")]
     brush: Option<&'a crate::Stroke>,
-    /// The shown scene's civil minute.
     minute: u16,
-    /// Its clock, light and air, and which of them are held.
     environment: crate::environment::Report,
-    /// The sound switches, where it plays, and how loud each source is where
-    /// the camera looks.
     sound: super::sound::Report,
     playing: bool,
-    /// Ticks played for each tick of display time.
     speed: u32,
-    /// The picked carrier of the live valley's delivery.
     #[serde(skip_serializing_if = "Option::is_none")]
     carrier: Option<super::survey::Picked<'a>>,
-    /// Whom the player chose for one order.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     chosen: &'a [crate::PersonId],
-    /// Who the list says cannot follow the last order to several people.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     refused: &'a [crate::traffic::group::Refused],
-    /// Whether the notice of who left their group was not read yet.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     parted_unread: bool,
-    /// Who left which work, until the player has read it.
     left_work: Vec<super::survey::LeftWork>,
-    /// The live valley's groups, with who left which work and what waits.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     groups: Vec<crate::traffic::group::Group>,
-    /// Who lives and works in the live valley's selected building.
     #[serde(skip_serializing_if = "Option::is_none")]
     household: Option<super::survey::Household>,
-    /// The live valley's census, on inspect: everyone, their home, their
-    /// work and where they are. Whoever has no work is not walked.
     #[serde(skip_serializing_if = "Option::is_none")]
     people: Option<Vec<crate::Listed>>,
     profiler: bool,
-    /// What went wrong, with ids as commands take them.
     editor_error: Option<&'a str>,
-    /// The same as the live valley's player reads it, with names.
     #[serde(skip_serializing_if = "Option::is_none")]
     refusal: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     saved: Option<&'a super::editor::Saved>,
-    /// The live valley's last save or load, and the plan it runs on.
     #[serde(skip_serializing_if = "Option::is_none")]
     slot: Option<&'a super::survey::SlotOutcome>,
-    /// The live valley's crew rule, and the last script it refused.
     #[serde(skip_serializing_if = "Option::is_none")]
     script: Option<super::survey::ScriptState<'a>>,
-    /// What the live valley's sites were to use up and did not have.
     #[serde(skip_serializing_if = "Option::is_none")]
     unmet: Option<super::survey::Unmet<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -517,21 +487,14 @@ struct View<'a> {
     copied_text: Option<&'a str>,
     labels: &'a [(String, [f32; 2])],
     stats: DrawStats,
-    /// Mean solved surface speed over the resident water, in m/s, as
-    /// uploaded to the renderer. Zero leaves the surface clock stopped.
     surface_current_mps: f32,
-    /// Resident rotor pieces (waterwheels) that the uploaded water turns.
     turning_pieces: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     gpu: Option<&'a Probes>,
-    /// GPU time per scene pass, on `gpu_status` only.
     #[serde(skip_serializing_if = "Option::is_none")]
     passes: Option<crate::render::timestamps::GpuPasses>,
-    /// How many frames were drawn since the viewer opened, on `gpu_status` only.
     #[serde(skip_serializing_if = "Option::is_none")]
     drawn: Option<u64>,
-    /// The scene's samples per pixel and why it runs fewer than 8, on
-    /// `gpu_status` only.
     #[serde(skip_serializing_if = "Option::is_none")]
     msaa: Option<crate::render::Multisample>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -650,21 +613,14 @@ pub struct Driver {
     clock: DisplayTime,
     viewport: Rect,
     labels: Vec<(String, [f32; 2])>,
-    /// Controls from egui's accessibility tree, for click and set.
     controls: Vec<Widget>,
     copied: Option<String>,
-    /// What a listener would hear, and the samples kept while one listens.
     mix: crate::sound::Mix,
     heard: Option<Vec<f32>>,
-    /// Draw every frame, not only the one an action replies with.
     every_frame: bool,
-    /// How many frames were drawn.
     drawn: u64,
-    /// Between the frames of an action: lay each out, draw none.
     holding: bool,
-    /// The interface of a frame that was laid out and not drawn.
     held: Option<Laid>,
-    /// Textures that frame was the last to use.
     freed: Vec<egui::TextureId>,
 }
 
@@ -673,7 +629,6 @@ struct Laid {
     screen: egui_wgpu::ScreenDescriptor,
 }
 
-/// What an action leaves for its reply.
 enum Answer {
     ProfileStart,
     ProfileRead(u64),
@@ -822,15 +777,12 @@ impl Driver {
         Ok(driver)
     }
 
-    /// Wait for a comparison being built or a save being loaded, if any.
     fn finish_waiting(&mut self) -> Result<(), String> {
         const WAIT: std::time::Duration = std::time::Duration::from_secs(120);
         self.viewer.poll(WAIT)?;
         (self.viewer.gate()).map_err(|_| format!("still not ready after {} s", WAIT.as_secs()))
     }
 
-    /// Wait for a script being checked, so that it takes over on the tick
-    /// it was asked for.
     fn finish_script(&mut self) {
         if let Mode::Survey(s) = &mut self.viewer.mode {
             s.poll_script(std::time::Duration::from_secs(20));
@@ -1572,7 +1524,6 @@ impl Driver {
         Ok(())
     }
 
-    /// Draw the frame that was laid out last, unless it is drawn.
     fn present(&mut self) -> Result<(), String> {
         if self.held.is_none() {
             return Ok(());
@@ -1583,7 +1534,6 @@ impl Driver {
         Ok(())
     }
 
-    /// The scene's picture under the interface.
     fn composite(&mut self) -> Option<render::timestamps::GpuSample> {
         let Laid { jobs, screen } = self.held.take()?;
         let renderer = &self.viewer.renderer;

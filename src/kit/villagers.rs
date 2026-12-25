@@ -1,6 +1,3 @@
-//! Who there is, as data: each kind of body, what it wears and what it can do.
-//! The same recipe is rolled by resident ID on both sides of a stream seam.
-//! A carried good is data: a list of parts and the arms that hold them.
 use super::{Deserialize, LazyLock, Stream};
 use crate::traffic::Schedule;
 use schemars::JsonSchema;
@@ -13,23 +10,18 @@ crate::state::state!(plain Kind);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct VillagerKit {
-    /// What there is to be. Whoever is registered for a house or a crew is of
-    /// the first, and so is everyone in a save from before there were others.
     #[serde(deserialize_with = "named")]
     kinds: Vec<Entry>,
     pub gaits: Gaits,
     pub sleeve: Block,
     pub hand: Block,
-    /// Arm poses that hold something: straps, or a cart's shafts.
     pub holds: BTreeMap<String, Vec<Part>>,
     pub leg: Block,
     pub harness: Vec<Part>,
-    /// Keyed by good. Any other good shows the unknown load, never nothing.
     pub loads: BTreeMap<String, Recipe>,
     pub unknown: Recipe,
 }
 
-/// Each kind by itself, so that what is wrong with one says whose it is.
 fn named<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Entry>, D::Error> {
     let kinds = Vec::<serde_json::Value>::deserialize(from)?;
     let kind = |kind: serde_json::Value| {
@@ -47,17 +39,12 @@ fn named<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<Entry>, D::Err
 #[serde(deny_unknown_fields)]
 struct Entry {
     name: String,
-    /// What several of them are called.
     many: String,
     mark: Mark,
     can: Can,
-    /// How much harm a body takes before it falls.
     takes: NonZeroU32,
-    /// How they get better, if they do. Whoever has fallen does not.
     heals: Option<Heals>,
-    /// What each of them uses up where they live. Empty for nothing.
     needs: Vec<Needs>,
-    /// Out alone with nothing to carry.
     gait: Gait,
     tunics: Vec<Dye>,
     caps: Vec<Dye>,
@@ -65,8 +52,6 @@ struct Entry {
     cap: Vec<Part>,
 }
 
-/// What stands over one of a kind. The shape alone tells the kinds apart: a
-/// regular one, with a corner down at whom it is over.
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Mark {
@@ -76,17 +61,13 @@ pub(crate) struct Mark {
     pub shows: Shows,
 }
 
-/// Who of a kind has its mark, as long as they are on their feet.
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Shows {
-    /// Whoever follows an order.
     UnderOrders,
-    /// Everyone, so that nobody takes them for another kind.
     Always,
 }
 
-/// What a body of a kind is able to do. Whoever has to know asks [`Kind`].
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Can {
@@ -95,33 +76,23 @@ struct Can {
     home: bool,
     strike: Option<Strike>,
     see: bool,
-    /// The valley hears from them what they saw. It has to be told of whoever
-    /// does not.
     tell: bool,
 }
 
-/// What a blow of a kind's bare hands or arms is.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Strike {
-    /// From the middle of the body to the nearest of what it hits, in metres.
     pub reach: f64,
-    /// The harm one blow does.
     pub force: NonZeroU32,
-    /// From one blow to the next.
     pub ticks: NonZeroU32,
 }
 
-/// A good that somebody uses up, however many live with them.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Needs {
     pub good: String,
-    /// So many units at once, and how often.
     pub units: NonZeroU32,
     pub ticks: NonZeroU32,
-    /// How many times that is ordered for them when work starts, whatever lies
-    /// there. From then on more is ordered once less is there or on its way.
     pub ahead: NonZeroU32,
 }
 
@@ -134,11 +105,9 @@ impl Needs {
     }
 }
 
-/// How whoever is hurt gets better.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Heals {
-    /// The harm that goes at once, and how often it does.
     pub harm: NonZeroU32,
     pub ticks: NonZeroU32,
     pub when: When,
@@ -148,19 +117,16 @@ pub(crate) struct Heals {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum When {
     Always,
-    /// While they have no work to do, nothing to bring and nobody to strike.
     OffTheJob,
 }
 
 impl Heals {
-    /// How much harm goes on this tick.
     pub(crate) fn on(&self, tick: u64, off_the_job: bool) -> u32 {
         let due = tick.is_multiple_of(self.ticks.get().into());
         let fits = self.when == When::Always || off_the_job;
         if due && fits { self.harm.get() } else { 0 }
     }
 
-    /// The next tick after this one on which any may go.
     pub(crate) fn next(&self, tick: u64) -> u64 {
         let every = u64::from(self.ticks.get());
         (tick / every + 1) * every
@@ -198,7 +164,6 @@ impl Kind {
         self.0.into()
     }
 
-    /// What so many of them are called.
     #[cfg(feature = "viewer")]
     pub(crate) fn called(self, n: usize) -> &'static str {
         let entry = self.entry();
@@ -210,33 +175,26 @@ impl Kind {
         self.entry().mark
     }
 
-    /// Whether they take loads, alone or with a crew.
     pub(crate) fn carries(self) -> bool {
         self.entry().can.carry
     }
 
-    /// Whether they make things at a building.
     pub(crate) fn works(self) -> bool {
         self.entry().can.work
     }
 
-    /// Whether anyone can ask what they see.
     pub(crate) fn sees(self) -> bool {
         self.entry().can.see
     }
 
-    /// Whether they tell the valley what they saw. Whoever does not is who it
-    /// wants to be told of.
     pub(crate) fn tells(self) -> bool {
         self.entry().can.tell
     }
 
-    /// Whether they have a home in a house with room.
     pub(crate) fn lives_in_houses(self) -> bool {
         self.entry().can.home
     }
 
-    /// How they strike, if they can.
     pub(crate) fn strike(self) -> Option<&'static Strike> {
         self.entry().can.strike.as_ref()
     }
@@ -253,12 +211,10 @@ impl Kind {
         &self.entry().needs
     }
 
-    /// The ground they cross when they are out alone.
     pub(crate) fn gait(self) -> &'static Gait {
         &self.entry().gait
     }
 
-    /// What they wear, and what they have on their head.
     pub(crate) fn clothes(self) -> [&'static [Part]; 2] {
         let entry = self.entry();
         [&entry.outfit, &entry.cap]
@@ -278,8 +234,6 @@ fn packed(dye: Dye) -> u32 {
     r | g << 5 | b << 10
 }
 
-/// An outfit on whoever is hurt, of any kind: a bandage for a cap, and blood
-/// on the tunic.
 pub(crate) fn bandaged(outfit: u32) -> u32 {
     packed([150, 28, 24]) | packed([248, 244, 232]) << 15 | (outfit >> 30) << 30
 }
@@ -304,26 +258,19 @@ impl crate::fingerprint::Canonical for Kind {
     }
 }
 
-/// How a crew gets about, whoever is in it: they walk in one file.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Gaits {
-    /// Without a load, and with one or a cart.
     pub crew: Gait,
     pub laden: Gait,
 }
 
-/// What ground a body crosses, and at what price. A metre of road is 1.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Gait {
-    /// How wide they are, with what they carry.
     pub wide: f64,
-    /// The steepest open ground they take, as rise per metre.
     pub slope: f64,
-    /// A metre of open ground. None: they keep to the roads.
     pub open: Option<f64>,
-    /// A metre of steps on a road.
     pub steps: f64,
 }
 
@@ -346,12 +293,10 @@ impl Gait {
 pub(crate) struct Recipe {
     pub arms: Arms,
     pub parts: Vec<Part>,
-    /// In a cart bed the load rests on its back, along the bed.
     #[serde(default)]
     pub lie: bool,
 }
 
-/// "swing" for free arms that swing with the stride, otherwise a hold.
 #[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(from = "String")]
 pub(crate) enum Arms {
@@ -378,19 +323,15 @@ pub(crate) enum Part {
     Wheel(Wheel),
 }
 
-/// A squared timber between two points, e.g. a shaft or a strut.
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Beam {
     pub from: [f32; 3],
     pub to: [f32; 3],
-    /// Width, then depth, across the beam.
     pub size: [f32; 2],
     pub paint: Swatch,
 }
 
-/// A spoked wheel turning about the X axis through `hub`. It rolls on
-/// the ground, so its radius is the hub height.
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Wheel {
@@ -407,7 +348,6 @@ pub(crate) struct Block {
     pub at: [f64; 3],
     pub size: [f32; 3],
     pub paint: Swatch,
-    /// Cloth that hangs from its top edge, on a person, moves in the wind.
     #[serde(default)]
     pub hangs: bool,
 }
@@ -415,7 +355,6 @@ pub(crate) struct Block {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Turned {
-    // Centre (x, height above ground, z), then two horizontal radii.
     pub rings: Vec<[f32; 5]>,
     pub paint: Swatch,
 }
@@ -483,7 +422,6 @@ impl VillagerKit {
         }
     }
 
-    /// The unknown load first, then every good in key order.
     pub(crate) fn recipes(&self) -> impl Iterator<Item = (&str, &Recipe)> {
         std::iter::once(("unknown", &self.unknown))
             .chain(self.loads.iter().map(|(good, r)| (good.as_str(), r)))
@@ -496,7 +434,6 @@ impl Entry {
             return Err("tunics and caps need at least one dye".into());
         }
         let Mark { color, corners, .. } = self.mark;
-        // With more of them they all read as a disc, and in the dark as none.
         if !(3..=6).contains(&corners) || color.iter().all(|c| *c < 128) || self.many.is_empty() {
             return Err(
                 "a mark needs 3 to 6 corners and a light color, and a kind a plural".into(),
@@ -509,7 +446,6 @@ impl Entry {
                 return Err(format!("it needs {} twice", need.good));
             }
         }
-        // Two bodies never come nearer than this.
         let near = crate::traffic::walk::PAST;
         if (self.can.strike.as_ref()).is_some_and(|s| !(near..=16.).contains(&s.reach)) {
             return Err("a strike has to reach past the bodies, and no farther than 16 m".into());
@@ -519,7 +455,6 @@ impl Entry {
     }
 }
 
-/// Every list of parts must draw something, and every shape must close.
 pub(crate) fn check_parts(name: &str, parts: &[Part]) -> Result<(), String> {
     if parts.is_empty() {
         return Err(format!("{name} has no parts"));

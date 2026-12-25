@@ -13,22 +13,17 @@ use crate::{
 };
 use glam::DVec2;
 
-/// Ground that something painted or built on the land rests on: a line
-/// with its half width, or an area and the races that may cut it. Resident
-/// and streamed edits judge beds and races against the same footings.
 #[derive(Clone, Copy)]
 pub(crate) enum Footing<'a> {
     Line(&'a [DVec2], f64),
     Area(Rect, Cut<'a>),
 }
 
-/// Which races may cut an area's ground: no bed may.
+/// Which races may cut an area's ground; no bed may.
 #[derive(Clone, Copy)]
 pub(crate) enum Cut<'a> {
     None,
-    /// Only this site's own race, beside its walls.
     Own(&'a str),
-    /// Any race.
     Races,
 }
 
@@ -45,8 +40,7 @@ impl<'a> Footing<'a> {
         Self::Area(area.into(), Cut::None)
     }
 
-    /// A rigid plot with its doorstep: its own race may run beside it,
-    /// never under its walls.
+    /// A site's own race may run beside its doorstep, never under its walls.
     pub(crate) fn site(id: &'a str, site: &crate::Site) -> [Self; 2] {
         [
             Self::Area(site.parcel(0.), Cut::None),
@@ -54,7 +48,6 @@ impl<'a> Footing<'a> {
         ]
     }
 
-    /// The bed or race that moved this footing's ground.
     pub(crate) fn moved(self, field: &Field) -> Option<&Mover> {
         match self {
             Self::Line(line, reach) => field.moved_near(line, reach),
@@ -88,7 +81,6 @@ impl crate::Snapshot<'_> {
 
 pub(crate) type WalkedLeg = ([DVec2; 2], crate::routes::Ribbon);
 
-/// The same for any layout, resident or streamed.
 pub(crate) fn walked_legs<'a, 'p>(
     layout: &impl crate::network::Routing<'a>,
     paths: impl Iterator<Item = &'p crate::Road>,
@@ -302,7 +294,6 @@ impl World {
     }
 }
 
-/// The one refusal for anything standing on ground a road bed moved.
 pub(crate) fn moved_under(bed: &Mover, what: &str) -> String {
     format!("{bed} would move the ground under {what}")
 }

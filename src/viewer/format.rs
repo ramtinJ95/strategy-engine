@@ -1,13 +1,9 @@
-//! Words for what people and stations do, shared by every panel, card and
-//! driver reply that tells of them.
 use crate::PersonId;
 use crate::traffic::{
     Does, Station, Supply, Traffic,
     needs::{Cause, MissRow},
 };
 
-/// Of the processes at a site the one that says most about it: one that
-/// waits for somebody, then one at work, then one short of a good.
 pub(super) fn station_at<'a>(site: &str, t: &'a Traffic) -> Option<&'a Station> {
     let board = t.supply.as_ref()?;
     (board
@@ -23,8 +19,6 @@ pub(super) fn station_at<'a>(site: &str, t: &'a Traffic) -> Option<&'a Station> 
     })
 }
 
-/// Whom a process waits for, as `who` calls them, or who fell and leaves it
-/// standing still.
 pub(super) fn missing_hands(
     job: &Station,
     t: &Traffic,
@@ -49,7 +43,6 @@ pub(super) fn missing_hands(
     (!missing.is_empty()).then(|| format!("waits for {}", names(&missing)))
 }
 
-/// What a station is doing, in the words every text about it uses.
 pub(super) fn activity(
     job: &Station,
     board: &Supply,
@@ -65,7 +58,6 @@ pub(super) fn activity(
     }
 }
 
-/// One station's batch count and what it is doing, as every panel shows it.
 pub(super) fn station_state(
     job: &Station,
     board: &Supply,
@@ -85,8 +77,6 @@ pub(super) fn station_state(
     )
 }
 
-/// What a missing good waits for now, or waited for when it was missed, with
-/// each site by its name.
 pub(super) fn cause(miss: &MissRow<'_>, now: bool, name: impl Fn(&str) -> String) -> String {
     let (good, site) = (
         miss.cause_good,
@@ -110,7 +100,6 @@ pub(super) fn cause(miss: &MissRow<'_>, now: bool, name: impl Fn(&str) -> String
     }
 }
 
-/// `wall12` as the player reads it: "Wall 12".
 pub(super) fn title(id: &str) -> String {
     let name = id.trim_end_matches(|c: char| c.is_ascii_digit());
     let number = &id[name.len()..];
@@ -125,7 +114,6 @@ pub(super) fn title(id: &str) -> String {
     }
 }
 
-/// A word at the start of a line.
 pub(super) fn capital(word: &str) -> String {
     let mut rest = word.chars();
     let first = rest.next().map(|c| c.to_uppercase().to_string());
@@ -136,7 +124,6 @@ pub(super) fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
-/// All of these names, or the first of them and how many more.
 pub(super) fn shortened(names: Vec<String>, most: usize) -> String {
     match names.len() {
         n if n > most + 1 => format!("{} and {} more", names[..most].join(", "), n - most),

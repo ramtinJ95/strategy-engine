@@ -6,8 +6,6 @@
 //! place they live in serves it. What that place asks for is the sum of theirs.
 //! A site that houses nobody can use something up by itself, as nobody in
 //! particular would there.
-#[cfg(feature = "viewer")]
-use super::Station;
 use super::{Candidate, MAX_BINS, MAX_FLOWS, Request, Supply, bin, production::Does};
 use crate::{
     PersonId,
@@ -19,7 +17,6 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The latest unmet needs a delivery keeps.
 pub(crate) const MISSES: usize = 256;
 
 /// So many units, every so many ticks.
@@ -54,57 +51,36 @@ fn none(units: &u32) -> bool {
     *units == 0
 }
 
-/// A good that is used up at a site, and how it fared there. One that ended
-/// keeps its place and its counts.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Use {
     pub site: String,
     pub good: String,
-    /// What was set here: for the site, or in a house for each who lives there.
     pub schedule: Option<Schedule>,
-    /// Whether it is for the people of a house. Nobody else uses it up then,
-    /// also once the house is gone or something else.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub homes: bool,
-    /// Whether that goes for them, and not what their kind needs. It holds
-    /// for whoever moves in, too.
     #[serde(skip)]
     pub(super) set: bool,
-    /// The tick the next units are taken on, or 0 while none are.
     pub due: u64,
-    /// How many times someone got all they take, and how many times not.
     pub met: u32,
     pub missed: u32,
-    /// The units taken.
     pub used: u64,
-    /// Whether it went short the last time.
     pub lacked: bool,
-    /// The units a site asks to have there or on the way for its own use, or
-    /// what it takes at once if that is more.
     #[serde(skip_serializing_if = "none")]
     pub(super) keeps: u32,
     #[serde(skip)]
     pub(in crate::traffic) bin: usize,
 }
 
-/// Whoever uses a good up, by a clock of their own. It goes with them
-/// wherever they live. Nobody's place here is given to another.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Eater {
-    /// None for a site that uses it up by itself.
     pub person: Option<PersonId>,
     pub good: String,
-    /// Where it comes from, by its place among the uses. None: they have no
-    /// home, and nothing serves them.
     pub at: Option<usize>,
-    /// None while they need none.
     pub schedule: Option<Schedule>,
-    /// The units asked for ahead.
     pub keeps: u32,
     pub due: u64,
     pub met: u32,
     pub missed: u32,
-    /// The tick they went short on, until they get all they take.
     pub short: Option<u64>,
 }
 
@@ -141,21 +117,15 @@ pub enum Cause {
     NoHome,
 }
 
-/// Units that somebody did not get. Sites and goods go by their bin.
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Miss {
     pub tick: u64,
-    /// Who, by their place among the eaters. Not known in an older save.
     pub by: Option<usize>,
-    /// None for whoever has no home.
     pub bin: Option<usize>,
     pub units: u32,
-    /// The order that brings the good there, as `bringing` picks it.
     pub order: Option<usize>,
-    /// The order where the goods stood still, up the chain from there.
     pub stopped: Option<usize>,
-    /// What they stood still for: which good, and where.
     pub at: Option<usize>,
     pub cause: Cause,
 }
@@ -204,7 +174,6 @@ impl Eater {
     }
 }
 
-/// What somebody is to take, or a site by itself.
 struct Takes {
     person: Option<PersonId>,
     good: String,
@@ -214,14 +183,12 @@ struct Takes {
 }
 
 impl Request {
-    /// Units ordered and not yet there.
-    fn coming(&self) -> u32 {
+    pub(in crate::traffic) fn coming(&self) -> u32 {
         self.demand.units - self.delivered
     }
 }
 
 impl Candidate {
-    /// Take what is due at this tick from what is there.
     pub(super) fn use_up(&mut self, tick: u64, board: &Supply) {
         if board.next_need != Some(tick) {
             return;
@@ -318,14 +285,12 @@ impl Supply {
         Some(self.needs.len() - 1)
     }
 
-    /// Everyone who takes something, each with the bin it comes from.
-    pub(super) fn eating(&self) -> impl Iterator<Item = (&Eater, Option<usize>)> {
+    pub(in crate::traffic) fn eating(&self) -> impl Iterator<Item = (&Eater, Option<usize>)> {
         let eats = self.eaters.iter().filter(|e| e.schedule.is_some());
         eats.map(|e| (e, e.at.map(|at| self.needs[at].bin)))
     }
 
-    /// Those who use up this.
-    pub(super) fn eats(&self, of: &Use) -> impl Iterator<Item = &Eater> {
+    pub(in crate::traffic) fn eats(&self, of: &Use) -> impl Iterator<Item = &Eater> {
         let bin = of.bin;
         (self.eating()).filter_map(move |(e, from)| (from == Some(bin)).then_some(e))
     }
@@ -627,9 +592,7 @@ impl Supply {
         self.plan_needs();
     }
 
-    /// The open order that brings goods to a bin: the first in the plan with a
-    /// carrier on it, or else the first with units to come, or else the last.
-    fn bringing(&self, bin: usize) -> Option<usize> {
+    pub(in crate::traffic) fn bringing(&self, bin: usize) -> Option<usize> {
         let open = |r: &Request| r.target == bin && !r.closed;
         let to = || (self.requests.iter().enumerate()).filter(|(_, r)| open(r));
         (to().find(|(_, r)| r.coming() > r.unclaimed))
@@ -638,9 +601,14 @@ impl Supply {
             .map(|(i, _)| i)
     }
 
-    /// Follow a lack from an empty bin to the one before it, up to where
-    /// goods stand still. With no `people` named everyone counts as there.
-    pub(super) fn trace(&self, tick: u64, bin: usize, units: u32, people: &[Agent]) -> Miss {
+    /// Follow a lack from an empty bin up the chain to where goods stand still.
+    pub(in crate::traffic) fn trace(
+        &self,
+        tick: u64,
+        bin: usize,
+        units: u32,
+        people: &[Agent],
+    ) -> Miss {
         let mut at = bin;
         let mut miss = Miss {
             tick,
@@ -700,19 +668,6 @@ impl Supply {
         miss
     }
 
-    /// What a process lacks for its next batch, if none of it is coming.
-    #[cfg(feature = "viewer")]
-    pub(crate) fn runs_out_of<'a>(&self, tick: u64, job: &'a Station) -> Option<&'a super::Amount> {
-        job.missing(&self.stock)?;
-        let inputs = job.process.inputs.iter().zip(&job.inputs);
-        let mut short = inputs.filter(|(item, bin)| self.stock[**bin].units < item.units);
-        let dry = |bin, units| self.trace(tick, bin, units, &[]).cause == Cause::NothingComing;
-        short
-            .find(|(item, bin)| dry(**bin, item.units))
-            .map(|(item, _)| item)
-    }
-
-    /// The needs that went short on this tick.
     fn missed(&self, tick: u64) -> &[Miss] {
         &self.misses[self.misses.partition_point(|m| m.tick < tick)..]
     }
@@ -721,13 +676,11 @@ impl Supply {
         !self.missed(tick).is_empty()
     }
 
-    /// Units ordered to a bin and not yet there.
-    fn coming_to(&self, bin: usize) -> u32 {
+    pub(in crate::traffic) fn coming_to(&self, bin: usize) -> u32 {
         let to = self.requests.iter().filter(|r| r.target == bin);
         to.fold(0, |n, r| n.saturating_add(r.coming()))
     }
 
-    /// The good that a lack is of.
     fn lacked_good(&self, m: &Miss) -> &str {
         let theirs = || m.by.map(|id| &*self.eaters[id].good);
         (m.bin.map(|bin| &*self.stock[bin].good))
@@ -841,14 +794,13 @@ pub struct MissRow<'a> {
 }
 
 impl Supply {
-    /// The latest misses, oldest first, and how many came before them.
     pub(crate) fn miss_rows(&self, limit: usize) -> (u64, Vec<MissRow<'_>>) {
         let skip = self.misses.len().saturating_sub(limit);
         let rows = self.misses[skip..].iter().map(|m| self.cited(m));
         (self.misses_dropped + skip as u64, rows.collect())
     }
 
-    fn cited(&self, m: &Miss) -> MissRow<'_> {
+    pub(in crate::traffic) fn cited(&self, m: &Miss) -> MissRow<'_> {
         let good = self.lacked_good(m);
         MissRow {
             tick: m.tick,
@@ -863,80 +815,5 @@ impl Supply {
             cause_site: m.at.map(|at| &*self.stock[at].site),
             shut_by: (m.stopped).and_then(|i| self.requests[i].shut_by.as_deref()),
         }
-    }
-}
-
-/// What is used up at a site, as its card tells it.
-#[cfg(feature = "viewer")]
-pub(crate) struct Uses<'a> {
-    pub need: &'a Use,
-    /// How many people take it. None for the site's own use.
-    pub people: Option<usize>,
-    /// What each of them takes, if they all take the same.
-    pub each: Option<Schedule>,
-    /// What it asks to have there or on the way.
-    pub asks: u32,
-    /// The units there.
-    pub units: u32,
-    /// Whether it went short the last time and what lacked is still not there.
-    pub short: bool,
-}
-
-#[cfg(feature = "viewer")]
-impl Supply {
-    /// What is taken there at once, the most of all who take any.
-    fn at_once(&self, need: &Use) -> u32 {
-        let takes = self.eats(need).filter_map(|e| e.schedule);
-        takes.map(|s| s.units).max().unwrap_or(0)
-    }
-
-    /// What a need waits for at this tick, as if it went short now, and the
-    /// units on order for it.
-    pub(crate) fn lack(&self, t: &Traffic, need: &Use) -> (MissRow<'_>, u32) {
-        let units = (self.at_once(need)).saturating_sub(self.stock[need.bin].units);
-        let now = self.trace(t.tick, need.bin, units, &t.agents);
-        (self.cited(&now), self.coming_to(need.bin))
-    }
-
-    /// Whoever has no house and went without the last time.
-    pub(crate) fn unhoused(&self) -> impl Iterator<Item = &Eater> {
-        let short = |(e, from): &(&Eater, Option<usize>)| from.is_none() && e.short.is_some();
-        self.eating().filter(short).map(|(e, _)| e)
-    }
-
-    /// The needs that no open order brings anything for.
-    pub(crate) fn unserved(&self) -> impl Iterator<Item = &Use> {
-        let mut on = (self.needs.iter()).filter(|n| self.eats(n).next().is_some());
-        std::iter::from_fn(move || on.find(|n| self.bringing(n.bin).is_none()))
-    }
-
-    /// The first order with units to come, and what those wait for. One for a
-    /// site that uses the good up goes before any that feeds a process.
-    pub(crate) fn waits(&self, t: &Traffic) -> Option<MissRow<'_>> {
-        let open = (self.requests.iter()).filter(|r| !r.closed && r.coming() != 0);
-        let r = open.min_by_key(|r| !self.used_up(r.target))?;
-        Some(self.cited(&self.trace(t.tick, r.target, r.coming(), &t.agents)))
-    }
-
-    /// What the units still to come by an order wait for. None once all came.
-    pub(crate) fn waits_for(&self, t: &Traffic, order: usize) -> Option<MissRow<'_>> {
-        let r = &self.requests[order];
-        (r.coming() != 0).then(|| self.cited(&self.trace(t.tick, r.target, r.coming(), &t.agents)))
-    }
-
-    /// What is used up at a site now.
-    pub(crate) fn uses(&self, site: &str) -> impl Iterator<Item = Uses<'_>> {
-        (self.needs.iter().filter(move |n| n.site == site)).filter_map(|need| {
-            let first = self.eats(need).next()?.schedule;
-            let units = self.stock[need.bin].units;
-            Some(Uses {
-                need,
-                people: need.homes.then(|| self.eats(need).count()),
-                each: first.filter(|_| self.eats(need).all(|e| e.schedule == first)),
-                asks: self.eats(need).map(|e| e.keeps).sum(),
-                units,
-                short: need.lacked && units < self.at_once(need),
-            })
-        })
     }
 }

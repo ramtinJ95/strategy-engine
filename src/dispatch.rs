@@ -24,19 +24,16 @@ mod check;
 mod vm;
 use check::abi;
 
-/// The version of the API that a script is written for.
 pub(crate) const API: u32 = api::VERSION;
 #[cfg(feature = "viewer")]
 pub(crate) use api::definitions;
 
-/// Luau instructions for all loads of one tick, and as many again for all
-/// news of one tick. `api` says what a host function costs.
 const STEPS_PER_TICK: u64 = 32_768;
 const CAP: usize = 1 << 20;
 
-/// The script as the checker sees it: a function that returns `Rules`. The
-/// VM compiled the script on its own first, so it cannot end this function
-/// early, and every line keeps its number.
+/// Wrap source in a function returning `Rules` for type checking while
+/// preserving line numbers. The VM compiled the script first so it cannot
+/// end this function early.
 fn typed(source: &str) -> Result<String, &'static str> {
     let body = (source.strip_prefix("--!strict"))
         .and_then(|rest| rest.strip_prefix("\r\n").or(rest.strip_prefix('\n')))
@@ -46,7 +43,6 @@ fn typed(source: &str) -> Result<String, &'static str> {
     ))
 }
 
-/// The same for a text that may be a script here.
 fn module(source: &str) -> Result<String, String> {
     if source.len() > MAX_SOURCE {
         return Err(format!("longer than {MAX_SOURCE} bytes"));
@@ -117,18 +113,12 @@ pub(crate) fn checker() -> Result<PathBuf, NoChecker> {
         .ok_or(NoChecker::Missing)
 }
 
-/// The most often that a script can hear the time: once a second of play.
 const EVERY: u32 = crate::TICK_HZ;
-
-/// The most voices of a module. They share its steps.
 const VOICES: usize = 4;
 
-/// The handlers of a module, or of one of its voices, and for whom they
-/// speak.
 struct Speaker {
     voice: Voice,
     handlers: Vec<&'static CStr>,
-    /// What they took of the steps of this tick.
     spent: u64,
 }
 
@@ -160,21 +150,15 @@ impl Speaker {
 }
 
 pub(crate) struct Draft {
-    /// The file a draft session rereads.
     path: Option<PathBuf>,
-    /// As in `Rule`. A save keeps it: a script that comes with the game may
-    /// have another text by the time it is loaded.
     pub(crate) name: String,
     source: String,
     vm: vm::Vm,
-    /// The module's own handlers, then those of its voices.
     speakers: Vec<Speaker>,
-    /// How many ticks of a delivery lie between two that it hears of.
     every: Option<u32>,
     loads: vm::Budget,
     news: vm::Budget,
     pub(crate) rejected: Option<String>,
-    /// Whether it has made a decision, or heard news without a mistake.
     pub(crate) decided: bool,
     #[cfg(test)]
     pub(crate) attempts: usize,
@@ -353,23 +337,19 @@ impl Draft {
         &self.source
     }
 
-    /// Whether it decides loads. Without, the built-in rule does.
     pub(crate) fn loads(&self) -> bool {
         self.speakers[0].handlers.contains(&api::LOAD)
     }
 
-    /// Whether there is any news it wants to hear.
     pub(crate) fn listens(&self) -> bool {
         let mut handlers = self.speakers.iter().flat_map(|s| &s.handlers);
         handlers.any(|h| *h != api::LOAD)
     }
 
-    /// How many ticks lie between two that it wants to hear of, if any.
     pub(crate) fn every(&self) -> Option<u32> {
         self.every
     }
 
-    /// Whether it wants to hear this.
     pub(crate) fn hears(&self, news: &News) -> bool {
         let due = match news {
             News::Tick(now) => (self.every).is_some_and(|n| now.tick.is_multiple_of(n.into())),
@@ -379,7 +359,6 @@ impl Draft {
         due && self.speakers.iter().any(|s| s.handlers.contains(&handler))
     }
 
-    /// Start a tick's loads on a full budget.
     pub(crate) fn begin_loads(&mut self) {
         self.loads = full();
     }

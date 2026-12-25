@@ -1,4 +1,3 @@
-//! Shared shortcuts and type scale for the live view.
 use super::{Color32, Key, Ui, egui, pressed_once};
 
 pub(super) const MARGIN: f32 = 16.;
@@ -61,7 +60,6 @@ impl Binding {
 pub(super) const REPEAT: (&str, egui::Modifiers) = ("Shift", egui::Modifiers::SHIFT);
 pub(super) const CANCEL: Binding = Binding::new(Key::Escape);
 pub(super) const ROTATE: Binding = Binding::new(Key::R);
-/// Held with shift, the whole building turns by a step.
 pub(super) const TURN: Binding = Binding {
     shift: true,
     ..ROTATE

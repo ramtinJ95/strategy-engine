@@ -1,5 +1,3 @@
-//! The viewer's own sound switches, the same in every scene. What there is to
-//! hear follows from the shown scene; see [`crate::sound`].
 use super::{Control, MUTED, Ui, egui, speaker::Speaker};
 use crate::sound::Levels;
 use serde::Serialize;
@@ -7,10 +5,7 @@ use std::collections::BTreeMap;
 
 pub(super) struct Sound {
     on: bool,
-    /// In percent.
     volume: u8,
-    /// Opened by the first frame of a window that has sound on. A script
-    /// asks for samples instead.
     speaker: Option<Speaker>,
 }
 
@@ -24,21 +19,16 @@ impl Default for Sound {
     }
 }
 
-/// The switches, where it plays, and each source's level in dB below full
-/// output before the volume; null where it is silent.
 #[derive(Default, Serialize)]
 pub(super) struct Report {
     on: bool,
     volume: u8,
     output: String,
-    /// Samples that were no number and were left out. More than 0 is a bug.
     faults: u32,
     levels_db: BTreeMap<&'static str, Option<f32>>,
 }
 
 impl Sound {
-    /// Take a control if it is about sound. The panel and the driver both
-    /// come here.
     pub fn set(&mut self, control: &Control) -> Result<bool, String> {
         match *control {
             Control::Sound { on } => {
@@ -57,12 +47,10 @@ impl Sound {
         Ok(true)
     }
 
-    /// The share of the mix that is let through.
     pub fn master(&self) -> f32 {
         f32::from(u8::from(self.on) * self.volume) / 100.
     }
 
-    /// Let the window's device play this from now on.
     pub fn play(&mut self, levels: Levels) {
         let master = self.master();
         if self.on && self.speaker.is_none() {
@@ -77,7 +65,6 @@ impl Sound {
         (self.speaker.as_ref()).map_or(super::speaker::NO_OUTPUT, Speaker::says)
     }
 
-    /// `faults` are those of the mix that a script listens to.
     pub fn report(&self, levels: &Levels, faults: u32) -> Report {
         Report {
             on: self.on,
@@ -101,7 +88,6 @@ impl Sound {
         self.speaker.as_ref()
     }
 
-    /// The rows under the time and light panel.
     pub fn rows(&mut self, ui: &mut Ui) {
         let mut change = None;
         ui.horizontal(|ui| {

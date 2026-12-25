@@ -222,21 +222,18 @@ impl<'a> Map<'a> {
         closed.is_some_and(|c| std::ptr::eq(&*c.nav, self.nav) && c.revision == self.revision)
     }
 
-    /// Whether an earlier search shows that there is no way. The start has
-    /// to be in what that one reached, and the goal nowhere near it. `others`
-    /// are None where one stands so near the start that it makes a difference.
     fn closed(
         &mut self,
         roads: &Stations,
         [(start, from), (goal, to)]: [(Spot, &[usize]); 2],
         gait: &Gait,
         others: Option<&[DVec2]>,
+        works: &[Rect],
     ) -> Result<bool, String> {
         if !self.keeps_closed() {
             return Ok(false);
         }
         let side = self.sim.side;
-        // The stations one step from an end, and where cells are.
         let near = |spot: Spot, on: &[usize]| {
             let next = on.iter().flat_map(|&i| &roads.next[i]);
             let next: Vec<_> = next.map(|n| roads.at[n.0]).collect();
@@ -244,7 +241,7 @@ impl<'a> Map<'a> {
             (next, stops)
         };
         let ((leave, stops), (come, ends)) = (near(start, from), near(goal, to));
-        let out = self.ask(gait, |land, sim| {
+        let out = self.ask_with_works(gait, works, |land, sim| {
             let mut cells = vec![];
             for p in stops {
                 cells.extend(land.round(sim, p)?.into_iter().flatten());
@@ -260,7 +257,7 @@ impl<'a> Map<'a> {
         let shows = parts.iter().position(|part| {
             std::ptr::eq(part.gait, gait)
                 && (part.others.is_empty() || others == Some(&part.others))
-                && (part.works.is_empty() || self.works == part.works)
+                && (part.works.is_empty() || works == part.works.as_slice())
                 && leave.iter().all(|&p| part.road(p))
                 && out.iter().all(|&c| part.cell(c))
                 && !come.iter().chain(&ends).any(|&p| part.road(p))
@@ -272,10 +269,10 @@ impl<'a> Map<'a> {
         Ok(shows.is_some())
     }
 
-    /// Ask about the ground under someone of this gait.
-    pub(super) fn ask<T>(
+    pub(super) fn ask_with_works<T>(
         &mut self,
         gait: &Gait,
+        works: &[Rect],
         ask: impl FnOnce(&mut Survey<'a>, &mut super::Simulation) -> Result<T, String>,
     ) -> Result<T, String> {
         self.sim.go_on()?;
@@ -302,37 +299,39 @@ impl<'a> Map<'a> {
             }
         };
         survey.pass(&[], DVec2::ZERO);
-        survey.works.clone_from(&self.works);
+        survey.works.clear();
+        survey.works.extend_from_slice(works);
         let answer = ask(&mut survey, &mut *self.sim);
         self.survey.push((asks, survey));
         answer
     }
 
-    /// The cheapest way for someone of this gait. The first place is where
-    /// they leave their start: the road, or the open ground they stand on.
-    pub(super) fn seek(
+    pub(super) fn seek_with(
         &mut self,
         start: Spot,
         goal: Spot,
         gait: &'static Gait,
         others: &[DVec2],
+        file: &[DVec2],
+        works: &[Rect],
     ) -> Result<Result<Vec<Turn>, Lost>, String> {
         self.sim.go_on()?;
-        let file = std::mem::take(&mut self.file);
-        let mut all = others.to_vec();
-        all.extend(&file);
-        let found = self.seek_past(start, goal, gait, [&all, &file]);
-        self.file = file;
-        found
+        if file.is_empty() {
+            self.seek_past(start, goal, gait, [others, file], works)
+        } else {
+            let mut all = others.to_vec();
+            all.extend_from_slice(file);
+            self.seek_past(start, goal, gait, [&all, file], works)
+        }
     }
 
-    /// The same past `others`. Those of a file are on a road too.
     fn seek_past(
         &mut self,
         start: Spot,
         goal: Spot,
         gait: &'static Gait,
         [others, file]: [&[DVec2]; 2],
+        works: &[Rect],
     ) -> Result<Result<Vec<Turn>, Lost>, String> {
         let ends: Vec<DVec2> = [start.road, goal.road].into_iter().flatten().collect();
         let step = gait.open.map_or(f64::INFINITY, |_| LEAVE);
@@ -344,12 +343,13 @@ impl<'a> Map<'a> {
         let source = (start.open.or(start.road)).ok_or("a way needs a start")?;
         let far = |p: &DVec2| (p - source).abs().max_element() >= traffic::walk::PAST;
         let stand = others.iter().all(far).then_some(others);
-        let works = self.works.clone();
         let free = |p: DVec2| {
             let near = |q: &DVec2| (p - q).abs().max_element() < traffic::walk::PAST;
             !file.iter().any(near) && !works.iter().any(|w| w.contains(p))
         };
-        if file.is_empty() && self.closed(&roads, [(start, from), (goal, to)], gait, stand)? {
+        if file.is_empty()
+            && self.closed(&roads, [(start, from), (goal, to)], gait, stand, works)?
+        {
             return Ok(Err(Lost::NoWay));
         }
         let n = roads.at.len();
@@ -364,7 +364,7 @@ impl<'a> Map<'a> {
         let mut lost = Lost::NoWay;
         let keeps = file.is_empty() && self.keeps_closed();
         let mut shut = None;
-        let trail = self.ask(gait, |land, sim| {
+        let trail = self.ask_with_works(gait, works, |land, sim| {
             land.pass(others, source);
             let open = gait.open.unwrap_or(f64::INFINITY);
             let least = open.min(1.);
@@ -406,10 +406,10 @@ impl<'a> Map<'a> {
                         return Ok(None);
                     }
                     if past || others.is_empty() {
-                        shut = Some(Part::of(&known, &roads, gait, (&[], &works)));
+                        shut = Some(Part::of(&known, &roads, gait, (&[], works)));
                         return Ok(None);
                     }
-                    shut = stand.map(|others| Part::of(&known, &roads, gait, (others, &works)));
+                    shut = stand.map(|others| Part::of(&known, &roads, gait, (others, works)));
                     past = true;
                     land.pass(&[], source);
                     for id in known.beside(others, &roads.at) {
@@ -528,7 +528,8 @@ impl<'a> Map<'a> {
         })?;
         let found = match trail {
             Some(trail) => {
-                let way = self.straighten(&trail, &known, &roads, [source, aim], gait, others)?;
+                let way =
+                    self.straighten(&trail, &known, &roads, [source, aim], gait, (others, works))?;
                 Ok(way)
             }
             None => {
@@ -541,8 +542,6 @@ impl<'a> Map<'a> {
         Ok(found)
     }
 
-    /// The places where a trail turns. Over open ground they walk straight
-    /// for as long as nothing is in between.
     fn straighten(
         &mut self,
         trail: &[Id],
@@ -550,7 +549,7 @@ impl<'a> Map<'a> {
         roads: &Stations,
         [source, aim]: [DVec2; 2],
         gait: &Gait,
-        others: &[DVec2],
+        (others, works): (&[DVec2], &[Rect]),
     ) -> Result<Vec<Turn>, String> {
         let n = roads.at.len();
         let road = |id: Id| (id as usize) < n;
@@ -589,7 +588,7 @@ impl<'a> Map<'a> {
                 end += 1;
             }
             let start = at(trail[i]);
-            let far = self.ask(gait, |land, sim| {
+            let far = self.ask_with_works(gait, works, |land, sim| {
                 land.pass(others, source);
                 let mut far = i + 1;
                 // Nearly always all of it, or as far as the next corner.
@@ -628,9 +627,11 @@ impl<'a> Map<'a> {
         })
     }
 
-    /// The shut gate that would open the way to a place that the last search
-    /// did not find, for the player. None if no gate alone would.
-    pub(super) fn shuts_off(&mut self, goal: Spot) -> Result<Option<String>, String> {
+    pub(super) fn shuts_off(
+        &mut self,
+        goal: Spot,
+        works: &[Rect],
+    ) -> Result<Option<String>, String> {
         let side = self.sim.side;
         let part = self.sim.closed.as_ref().and_then(|c| c.parts.last());
         let Some(part) = part else {
@@ -652,7 +653,10 @@ impl<'a> Map<'a> {
         };
         for (id, there) in gates {
             for p in there {
-                if self.seek(goal, open(p), gait, &[])?.is_ok() {
+                if self
+                    .seek_with(goal, open(p), gait, &[], &[], works)?
+                    .is_ok()
+                {
                     return Ok(Some(id.clone()));
                 }
             }
@@ -660,22 +664,32 @@ impl<'a> Map<'a> {
         Ok(None)
     }
 
-    /// What of the land or on it leaves no room at a place, for the player.
-    pub(super) fn in_the_way(&mut self, gait: &Gait, p: DVec2) -> Result<Option<String>, String> {
-        let bar = self.ask(gait, |land, sim| land.land_bars(sim, p))?;
-        Ok(Some(match bar {
-            None => return Ok(None),
-            Some(Bar::Edge) => "The land ends there".into(),
-            Some(Bar::Water) => "Water is in the way".into(),
-            Some(Bar::Steep) => "The ground there is too steep".into(),
-            Some(Bar::Built) => match self.stands_by(p)? {
+    pub(super) fn bar_reason(
+        &mut self,
+        gait: &Gait,
+        p: DVec2,
+        works: &[Rect],
+        named_built: bool,
+    ) -> Result<Option<String>, String> {
+        let Some(bar) = self.ask_with_works(gait, works, |land, sim| land.land_bars(sim, p))?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(match (bar, named_built) {
+            (Bar::Edge, true) => "The land ends there".into(),
+            (Bar::Edge, false) => "The land ends here".into(),
+            (Bar::Water, true) => "Water is in the way".into(),
+            (Bar::Water, false) => "There is water here".into(),
+            (Bar::Steep, true) => "The ground there is too steep".into(),
+            (Bar::Steep, false) => "It is too steep here".into(),
+            (Bar::Built, true) => match self.stands_by(p)? {
                 Some(id) => format!("{}{id}", crate::regions::SHUT_BY),
                 None => "Something is in the way".into(),
             },
+            (Bar::Built, false) => "Something stands in the way here".into(),
         }))
     }
 
-    /// The site nearest to a place where one leaves no room.
     fn stands_by(&mut self, p: DVec2) -> Result<Option<String>, String> {
         const REACH: f64 = 4.;
         let mut near: Option<(f64, String)> = None;
@@ -694,16 +708,5 @@ impl<'a> Map<'a> {
             }
         }
         Ok(near.map(|n| n.1))
-    }
-
-    /// What keeps someone from standing at a place, for the player.
-    pub(super) fn bars(&mut self, gait: &Gait, p: DVec2) -> Result<Option<&'static str>, String> {
-        let bar = self.ask(gait, |land, sim| land.land_bars(sim, p))?;
-        Ok(bar.map(|bar| match bar {
-            Bar::Edge => "The land ends here",
-            Bar::Water => "There is water here",
-            Bar::Steep => "It is too steep here",
-            Bar::Built => "Something stands in the way here",
-        }))
     }
 }

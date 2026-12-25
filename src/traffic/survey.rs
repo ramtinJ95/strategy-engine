@@ -318,3 +318,91 @@ impl Traffic {
         row
     }
 }
+
+impl Loss {
+    pub(crate) fn goes_to(&self) -> Option<&str> {
+        match &self.now {
+            Now::Carried { to, .. } => Some(to),
+            _ => None,
+        }
+    }
+}
+
+impl Agent {
+    pub(crate) fn strikes_at(&self) -> Option<&Target> {
+        self.strike.as_ref()?.now()
+    }
+}
+
+pub(crate) struct Uses<'a> {
+    pub need: &'a Use,
+    pub people: Option<usize>,
+    pub each: Option<Schedule>,
+    pub asks: u32,
+    pub units: u32,
+    pub short: bool,
+}
+
+impl Supply {
+    pub(crate) fn bins(&self, request: usize) -> (&Stock, &Stock) {
+        let r = &self.requests[request];
+        (&self.stock[r.source], &self.stock[r.target])
+    }
+
+    pub(crate) fn runs_out_of<'a>(&self, tick: u64, job: &'a Station) -> Option<&'a Amount> {
+        job.missing(&self.stock)?;
+        let inputs = job.process.inputs.iter().zip(&job.inputs);
+        let mut short = inputs.filter(|(item, bin)| self.stock[**bin].units < item.units);
+        let dry = |bin, units| self.trace(tick, bin, units, &[]).cause == Cause::NothingComing;
+        short
+            .find(|(item, bin)| dry(**bin, item.units))
+            .map(|(item, _)| item)
+    }
+
+    fn at_once(&self, need: &Use) -> u32 {
+        let takes = self.eats(need).filter_map(|e| e.schedule);
+        takes.map(|s| s.units).max().unwrap_or(0)
+    }
+
+    pub(crate) fn lack(&self, t: &Traffic, need: &Use) -> (MissRow<'_>, u32) {
+        let units = (self.at_once(need)).saturating_sub(self.stock[need.bin].units);
+        let now = self.trace(t.tick, need.bin, units, &t.agents);
+        (self.cited(&now), self.coming_to(need.bin))
+    }
+
+    pub(crate) fn unhoused(&self) -> impl Iterator<Item = &Eater> {
+        let short = |(e, from): &(&Eater, Option<usize>)| from.is_none() && e.short.is_some();
+        self.eating().filter(short).map(|(e, _)| e)
+    }
+
+    pub(crate) fn unserved(&self) -> impl Iterator<Item = &Use> {
+        let mut on = (self.needs.iter()).filter(|n| self.eats(n).next().is_some());
+        std::iter::from_fn(move || on.find(|n| self.bringing(n.bin).is_none()))
+    }
+
+    pub(crate) fn waits(&self, t: &Traffic) -> Option<MissRow<'_>> {
+        let open = (self.requests.iter()).filter(|r| !r.closed && r.coming() != 0);
+        let r = open.min_by_key(|r| !self.used_up(r.target))?;
+        Some(self.cited(&self.trace(t.tick, r.target, r.coming(), &t.agents)))
+    }
+
+    pub(crate) fn waits_for(&self, t: &Traffic, order: usize) -> Option<MissRow<'_>> {
+        let r = &self.requests[order];
+        (r.coming() != 0).then(|| self.cited(&self.trace(t.tick, r.target, r.coming(), &t.agents)))
+    }
+
+    pub(crate) fn uses(&self, site: &str) -> impl Iterator<Item = Uses<'_>> {
+        (self.needs.iter().filter(move |n| n.site == site)).filter_map(|need| {
+            let first = self.eats(need).next()?.schedule;
+            let units = self.stock[need.bin].units;
+            Some(Uses {
+                need,
+                people: need.homes.then(|| self.eats(need).count()),
+                each: first.filter(|_| self.eats(need).all(|e| e.schedule == first)),
+                asks: self.eats(need).map(|e| e.keeps).sum(),
+                units,
+                short: need.lacked && units < self.at_once(need),
+            })
+        })
+    }
+}

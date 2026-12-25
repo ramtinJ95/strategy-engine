@@ -1,11 +1,11 @@
 //! The delivery that runs follows an edit of the layout: what came to stand
 //! has its part in it, and what an undo takes away has it no more.
-use super::{Map, Navigation, Profiles};
+use super::{Map, Navigation};
 use crate::{
     people::{Job, PersonId},
     roles,
     traffic::{
-        SupplyPlan, Traffic,
+        SupplyMap, SupplyPlan, Traffic,
         join::{Joins, Layout, Unjoined},
     },
 };
@@ -24,17 +24,16 @@ pub(super) fn comes(was: &Navigation, now: &Navigation, id: &str) -> bool {
     now.is_some_and(|(role, road)| was.is_none_or(|w| w.0 != role || road && !w.1))
 }
 
-/// Bring the delivery in line with the layout that comes after `was`.
 pub(super) fn follow(
-    ways: &mut Profiles<'_, Map<'_>>,
+    ways: &mut impl SupplyMap,
     t: &mut Traffic,
     was: &Navigation,
+    nav: &Navigation,
     joins: Joins<'_>,
 ) -> Result<(), String> {
     if !t.has_work() {
         return Ok(());
     }
-    let nav = ways.map.nav;
     // Who lives where is settled once the edit stands. Whoever moves in asks
     // from the start.
     let live = t.asked();

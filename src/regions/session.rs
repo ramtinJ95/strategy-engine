@@ -32,40 +32,23 @@ pub(crate) struct Cache {
     pub(super) navigation_enabled: bool,
     pub(super) prepared: Option<physical::Prepared>,
     pub(super) people: People,
-    /// What is left of the parts that were hit.
     pub(super) harm: harm::Harm,
-    /// Whether what is done now follows from an order on record.
     pub(super) derives: bool,
-    /// How `prepared` was played, unless it is a solo walk.
     pub(super) played: Option<saves::Played>,
-    /// Decides what every crew loads. Not part of the delivery itself, so
-    /// it changes between two ticks and outlives a delivery.
+    /// Outlives individual deliveries and takes effect between ticks.
     pub(super) slot: crate::script::Slot,
-    /// A part is put up on the tick the delivery is at, or the rule hears
-    /// the news of it. It goes on from there with what comes back, and until
-    /// then nothing changes it.
     pub(super) awaited: Option<rules::Awaited>,
-    /// What the clock put up, until whoever shows it has taken note.
     pub(super) stood: Vec<Reply<'static>>,
     pub(super) following: Option<harm::Following>,
-    /// Nobody has told yet what they saw by the last tick, nor has the rule
-    /// heard of it.
     pub(super) untold: bool,
-    /// How long a step waits for that before it leaves the rest to a later
-    /// one. None is until it is there: only a window has frames to draw.
+    /// Blocking wait when `None`; bounded in windowed frames.
     pub(crate) patience: Option<std::time::Duration>,
-    /// Frames for which a rule's answer is left alone. 0 takes it once it is
-    /// there.
     pub(crate) held_frames: u32,
-    /// Whom a delivery took out of their group as it ended or began.
     pub(super) parted: Vec<traffic::group::Parted>,
-    /// Who gives the orders taken now, when it is not the player.
     pub(super) giver: Option<crate::script::Giver>,
-    /// Where this valley's named saves are kept.
     pub(crate) saves: Option<std::path::PathBuf>,
-    /// Session lighting. The package stays read only; reopening starts at noon.
+    /// Session lighting (the package file stays read-only).
     pub(crate) environment: crate::Environment,
-    /// The valley's own time, what its people saw and what it was told.
     pub(super) sightings: sightings::Sightings,
     #[cfg(feature = "viewer")]
     pub(super) overview: storage::Overview,
@@ -83,35 +66,22 @@ pub(crate) struct Cache {
     pub(super) evicted: u64,
     pub(super) discarded: u64,
     pub(super) layout: u64,
-    /// Unique per opened cache; a replacement's counters start at zero.
     #[cfg(feature = "viewer")]
     pub(super) id: u64,
-    /// The package source: its recipe and the layers laid on it.
     pub(super) source: (Recipe, Vec<crate::Command>),
-    /// The relief and river under the package, when it has a river.
     pub(crate) land: Option<(crate::Relief, crate::Hydrology)>,
-    /// That land with its trees and rocks, by what it is.
     pub(super) digest: Option<String>,
-    /// Committed session edits in order, taken again by new land, each with
-    /// what it changed in the register.
     pub(super) edits: Vec<(Action, Moved)>,
-    /// Every gate and road that an edit closed or opened, by id.
     pub(super) turned: BTreeMap<String, Turned>,
-    /// A live request is out, and what it makes is not taken yet.
     pub(super) requested: bool,
-    /// Overrides saved in the opened package file. New land takes them
-    /// again before this session's edits.
     pub(super) persisted: Vec<Change>,
     // Last: an edited package's directory outlives the worker reading it.
     pub(super) scratch: Option<storage::Temporary>,
 }
 
-/// What a gate or a road has been through.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Turned {
-    /// The valley's time when it last closed or opened, also by an Undo.
     pub(super) since: f64,
-    /// Who gave each order for it that no Undo took back, the oldest first.
     pub(super) by: Vec<Option<crate::script::Giver>>,
 }
 
@@ -260,7 +230,6 @@ impl Cache {
         Ok(cache)
     }
 
-    /// Bring the register in line with the buildings that stand now.
     fn settle_people(&mut self) -> Result<(), String> {
         let Some(nav) = self.worker.navigation.as_deref() else {
             return Ok(());
@@ -270,14 +239,11 @@ impl Cache {
         Ok(())
     }
 
-    /// Take a register as it was, with these edits just taken again. What
-    /// they change in a new one is not what they changed in this one.
     fn populate(&mut self, people: People, edits: Vec<(Action, Moved)>) -> Result<(), String> {
         (self.people, self.edits) = (people, edits);
         self.settle_people()
     }
 
-    /// Every building with its role, in the order of their numbered names.
     pub(crate) fn roles(&self) -> Vec<(&str, crate::Role)> {
         (self.worker.navigation.as_deref()).map_or_else(Vec::new, Navigation::roles)
     }
@@ -289,26 +255,22 @@ impl Cache {
         })
     }
 
-    /// The first good a building needs and no other here has or makes.
     #[cfg(feature = "viewer")]
     pub(crate) fn unsupplied(&self, id: &str) -> Option<&'static crate::roles::Good> {
         crate::roles::unsupplied(id, &self.roles(), &self.people.asked())
     }
 
-    /// Every building, and how many people it has room for.
     fn housing(nav: &Navigation, seed: u32) -> BTreeMap<&str, u16> {
         (nav.paths.iter())
             .map(|(id, door)| (id.as_str(), door.role.household(seed, id)))
             .collect()
     }
 
-    /// Everyone, where they are by now.
     pub(super) fn everyone(&self) -> People {
         let mut people = self.people.clone();
         if let Some(t) = self.walked().filter(|t| t.supply.is_some()) {
             people.note(|id| t.out(id));
             for a in &t.agents {
-                // Somebody may have taken up the load beside them.
                 if let Some(id) = a.person.as_ref().filter(|id| self.people.get(id).is_some()) {
                     people.lie_as(id, a.fallen.as_deref());
                 }
@@ -317,7 +279,6 @@ impl Cache {
         people
     }
 
-    /// Everybody in the register has a seat in the delivery that runs.
     pub(super) fn settle_in(&mut self) {
         if let Some(nav) = self.worker.navigation.as_deref()
             && let Some(Trial::Traffic(t)) = self.prepared.as_mut().map(|p| &mut p.trial)
@@ -326,7 +287,6 @@ impl Cache {
         }
     }
 
-    /// Everybody has a seat, also with nothing going on.
     pub(crate) fn seat_all(&mut self) -> Result<(), String> {
         if self.prepared.is_none() {
             let plan = traffic::SupplyPlan::nobody();
@@ -338,7 +298,6 @@ impl Cache {
         Ok(())
     }
 
-    /// Whoever is ordered about has a seat first.
     fn begin_for(&mut self, action: &Action) -> Result<(), String> {
         if action.seats() {
             self.seat_all()
@@ -347,16 +306,13 @@ impl Cache {
         }
     }
 
-    /// Refuse to end a delivery while somebody has a load in hand that lay on
-    /// the ground. It is in no stock, and who is on a crew leaves the ground
-    /// with the delivery: the load would be gone.
+    /// Refuse ending a delivery while someone holds a ground load (which is not in any stock).
     pub(crate) fn hands_free(&self) -> Result<(), String> {
         let full =
             (self.walked()).and_then(|t| (0..t.agents.len()).find_map(|seat| t.hands_full(seat)));
         full.map_or(Ok(()), Err)
     }
 
-    /// Who the next trial starts with.
     fn folk(&self) -> Result<physical::Folk, String> {
         self.hands_free()?;
         let walks = self.prepared.as_ref().and_then(|p| match &p.trial {
@@ -428,7 +384,6 @@ impl Cache {
         })
     }
 
-    /// The census: everyone who lives or works here, by id.
     pub(crate) fn listing(&self) -> Result<Vec<Listed>, String> {
         Self::census(&self.people, self.walked())
     }
@@ -466,18 +421,15 @@ impl Cache {
         }
     }
 
-    /// What to call a person wherever a player reads of them.
     pub(crate) fn name(&self, id: &PersonId) -> Option<&str> {
         self.people.name(id)
     }
 
-    /// Whether [`Action::RemovePerson`] would take them away.
     #[cfg(feature = "viewer")]
     pub(crate) fn can_leave(&self, id: &PersonId) -> bool {
         self.people.can_leave(id).is_ok()
     }
 
-    /// What someone is who is only out on the ground, and has nothing to do.
     #[cfg(feature = "viewer")]
     pub(crate) fn out_as(&self, id: &PersonId) -> Option<crate::Kind> {
         let t = self.walked()?;
@@ -733,7 +685,6 @@ impl Cache {
         Ok(pending)
     }
 
-    /// Take over what came of a live request.
     pub(super) fn apply_live(
         &mut self,
         answer: worker::LiveResult,
@@ -742,8 +693,6 @@ impl Cache {
         self.apply(answer)
     }
 
-    /// Take over what the worker made of an action. Whoever an edit left
-    /// without their house, or gave one, goes to their place at once.
     pub(super) fn apply(
         &mut self,
         answer: worker::LiveResult,
@@ -751,12 +700,11 @@ impl Cache {
         let layout = self.layout;
         let reply = self.publish(answer);
         if self.layout != layout {
-            self.send_strays();
+            self.send_strays()?;
         }
         reply
     }
 
-    /// The delivery gave somebody a job, by an order of the player or a rule.
     pub(super) fn job_given(&mut self, order: &Action) {
         if let Some((who, job, instead_of)) = order.job() {
             self.people.job_given(who, job, instead_of);
@@ -764,8 +712,6 @@ impl Cache {
         }
     }
 
-    /// Both the CLI barrier and viewer poll publish a complete snapshot. None
-    /// if the delivery itself is all there is to tell.
     fn publish(&mut self, answer: worker::LiveResult) -> Result<Option<Reply<'static>>, String> {
         let physical::Answer { mut action, update } = answer?;
         Ok(Some(match update {
@@ -893,7 +839,7 @@ impl Cache {
                 rebuilt,
                 remaining,
             } => {
-                self.commit(navigation, prepared, action, &rebuilt);
+                self.commit(navigation, prepared, action, &rebuilt)?;
                 self.retain(|key| !dirty.contains(key));
                 self.layout += 1;
                 Reply::LayoutUndone {
@@ -992,7 +938,7 @@ impl Cache {
                         }),
                     ),
                 };
-                self.commit(navigation, prepared, action, &rebuilt);
+                self.commit(navigation, prepared, action, &rebuilt)?;
                 self.retain(|k| *k != key && Some(*k) != previous);
                 // Region reach already pads for eaves; keep it conservative
                 // for attachments projecting beyond a session building.
@@ -1009,7 +955,7 @@ impl Cache {
             } => {
                 let gate = navigation.passages.contains_key(&report.id);
                 if report.stranded.is_empty() {
-                    self.commit(navigation, prepared, action, &[]);
+                    self.commit(navigation, prepared, action, &[])?;
                     if !dirty.is_empty() {
                         self.retain(|k| !dirty.contains(k));
                         self.layout += 1;
@@ -1040,7 +986,7 @@ impl Cache {
                     .filter(|_| broken.is_none())
                     .cloned()
                     .collect();
-                self.commit(navigation, prepared, action, &rebuilt);
+                self.commit(navigation, prepared, action, &rebuilt)?;
                 self.retain(|key| !dirty.contains(key));
                 self.window.plot = self.window.plot.max(2. * plot_reach);
                 self.layout += 1;
@@ -1066,16 +1012,13 @@ impl Cache {
         }))
     }
 
-    /// Publish a layout edit, or the undo of the last one, with what it
-    /// made of the delivery. `rebuilt` names every building and piece that no
-    /// longer stands or stands anew.
     fn commit(
         &mut self,
         navigation: std::sync::Arc<Navigation>,
         prepared: Option<physical::Prepared>,
         action: Action,
         rebuilt: &[String],
-    ) {
+    ) -> Result<(), String> {
         let seed = self.source.0.seed;
         let undo = matches!(action, Action::UndoLayout {});
         let housing = Self::housing(&navigation, seed);
@@ -1125,8 +1068,9 @@ impl Cache {
         }
         self.worker.navigation = Some(navigation);
         self.settle_in();
-        self.rebuilt(rebuilt, self.edits.len() + usize::from(undo), undo);
+        self.rebuilt(rebuilt, self.edits.len() + usize::from(undo), undo)?;
         self.strike();
+        Ok(())
     }
 
     /// These people had one order: news of a group that stood down, or whose
@@ -1162,8 +1106,6 @@ impl Cache {
         groups
     }
 
-    /// Note who is in a group now and not in the trial after this one: their
-    /// seat was in the delivery that ends.
     fn part(&mut self, next: Option<&traffic::Traffic>) {
         let stay: BTreeSet<_> = (next.into_iter().flat_map(|t| t.called()))
             .map(|(who, ..)| who)
@@ -1183,7 +1125,6 @@ impl Cache {
         self.parted.extend(gone);
     }
 
-    /// Note a command the delivery took, on the tick it took it.
     pub(super) fn ordered(&mut self, action: &Action) {
         if self.derives {
             return;
@@ -1220,8 +1161,6 @@ impl Cache {
         self.gather(true);
     }
 
-    /// Load by another rule from the next tick on, or from the start of the
-    /// next delivery. The one way a session's rule changes.
     pub(crate) fn apply_rule(&mut self, rule: traffic::Dispatcher) -> crate::Rule {
         let now = self.trial_tick();
         if self.slot.apply(rule, now) {
@@ -1236,27 +1175,21 @@ impl Cache {
         }
     }
 
-    /// The scripts of a loaded save that were refused, until another rule is
-    /// applied.
     #[cfg(feature = "viewer")]
     pub(crate) fn rules_unfit(&self) -> &[crate::script::Unfit] {
         self.slot.unfit()
     }
 
-    /// The last script that failed, until another rule is applied or a
-    /// delivery starts.
     #[cfg(feature = "viewer")]
     pub(crate) fn rule_failed(&self) -> Option<&crate::script::Failed> {
         self.slot.failed()
     }
 
-    /// The last orders of the running script that were refused.
     #[cfg(feature = "viewer")]
     pub(crate) fn order_refused(&self) -> Option<&crate::script::Refused> {
         self.slot.refused()
     }
 
-    /// What there is to try a script on before it is applied.
     pub(crate) fn tryout(&self) -> Option<traffic::Tryout> {
         Some(traffic::Tryout {
             traffic: Box::new(self.walked()?.clone()),
@@ -1267,16 +1200,12 @@ impl Cache {
         })
     }
 
-    /// The rule in force, with the text it was applied from.
     pub(crate) fn rule(&self) -> crate::Rule {
         let mut rule = self.slot.rule();
         rule.tick = rule.tick.filter(|_| self.prepared.is_some());
         rule
     }
 
-    /// New land under the package as one session edit. The edited source is
-    /// baked and this session's edits replayed on it before anything here
-    /// changes, so a refusal leaves the session exactly as it was.
     fn terrain(
         &mut self,
         relief: crate::Relief,
@@ -1288,8 +1217,6 @@ impl Cache {
         Ok(())
     }
 
-    /// The land a terrain edit can replace: a river package's relief and
-    /// water, when this session routes on it.
     #[cfg(feature = "viewer")]
     pub(crate) fn editable_land(&self) -> Option<(crate::Relief, crate::Hydrology)> {
         self.land.filter(|_| self.navigation_enabled)

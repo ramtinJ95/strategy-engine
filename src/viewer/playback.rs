@@ -1,5 +1,3 @@
-//! The viewer supplies time, never a variable physics delta. A trace opens
-//! paused at its recorded tick. Losing focus never queues a burst of ticks.
 pub(super) mod custody;
 #[cfg(test)]
 mod slot;
@@ -37,19 +35,15 @@ impl Time {
     }
 }
 
-// Both viewers drive the same clock, including stall/focus pauses and
-// partial steps. Each target owns the typed commands and its error display.
 pub(super) trait PlaybackTarget {
     fn trial(&self) -> Option<&Trial>;
     fn dragging(&self) -> bool {
         false
     }
-    /// Whether there is a clock to run, which the player starts and pauses.
     fn has_clock(&self) -> bool;
     fn step(&mut self, ticks: u32) -> Result<(), String>;
     fn clear(&mut self);
     fn show_error(&mut self, error: String);
-    /// The orders the delivery took, oldest first, where they are kept.
     fn orders(&self) -> Vec<Ordered<'_>> {
         Vec::new()
     }
@@ -62,7 +56,6 @@ impl PlaybackTarget for Editor {
     fn dragging(&self) -> bool {
         self.dragging()
     }
-    // A resident scene shows its clock with a trial only.
     fn has_clock(&self) -> bool {
         self.session.trial.is_some()
     }
@@ -78,8 +71,6 @@ impl PlaybackTarget for Editor {
     }
 }
 
-/// Ticks played for each tick of display time. The tick itself never
-/// changes, so every rate plays the same delivery.
 #[derive(Clone, Copy)]
 struct Rate(u32);
 
@@ -99,7 +90,6 @@ pub(super) struct Playback {
     // ends meanwhile has a tick of its own and changes nothing here.
     started: Option<(Time, u64)>,
     rate: Rate,
-    /// Display time of the frame being built.
     seen: Option<Time>,
     pub(super) display_time: Option<DisplayTime>,
     pub step_time: Duration,
@@ -177,14 +167,11 @@ fn a_stall_and_a_lost_focus_pause_without_playing_the_gap() {
     assert_eq!(frame(10., 10.05, false), (false, tick));
 }
 
-/// The orders that still take units, by their place in the plan.
 fn open_orders(board: &crate::traffic::Supply) -> Vec<usize> {
     let open = (board.requests.iter().enumerate()).filter(|(_, r)| !r.closed);
     open.map(|(i, _)| i).collect()
 }
 
-/// The source's Restock and the request's Order buttons, as the control
-/// either asks for.
 fn order_buttons(ui: &mut Ui, source: &Stock, request: usize, more: bool) -> Option<Control> {
     ui.horizontal(|ui| {
         let restock = ui
@@ -203,7 +190,6 @@ fn order_buttons(ui: &mut Ui, source: &Stock, request: usize, more: bool) -> Opt
     .inner
 }
 
-/// Restock one unit of a good at a site.
 fn one(site: &str, good: &str) -> Control {
     let stock = Stock {
         site: site.into(),
@@ -213,7 +199,6 @@ fn one(site: &str, good: &str) -> Control {
     Control::Restock { stock }
 }
 
-/// The good a station lacks while the delivery is short of it.
 fn lacking<'a>(
     job: &'a crate::traffic::Station,
     board: &crate::traffic::Supply,
@@ -240,7 +225,6 @@ impl Playback {
         self.rate.0
     }
 
-    /// Play at a rate from this frame on, or pause with 0.
     pub fn set_rate(&mut self, rate: u32) -> Result<(), String> {
         if rate == 0 {
             self.pause();
@@ -255,7 +239,6 @@ impl Playback {
         Ok(())
     }
 
-    /// The top bar's button: the rate now, and the next one when clicked.
     pub fn rate_button(&self, ui: &mut Ui) -> Option<u32> {
         let at = RATES.iter().position(|r| *r == self.rate.0).unwrap_or(0);
         let next = RATES[(at + 1) % RATES.len()];
@@ -310,8 +293,6 @@ impl Playback {
             .map_or_else(|| Time::Native(ui.input(|i| i.time)), Time::Driven)
     }
 
-    /// Presentation seconds on the same display clock that paces play.
-    /// Moving surfaces read it; it never steps the simulation.
     pub fn seconds(&self, ui: &Ui) -> f64 {
         match self.now(ui) {
             Time::Native(seconds) => seconds,
@@ -703,7 +684,6 @@ impl Playback {
         }
     }
 
-    /// The play and step keys, with or without their buttons on screen.
     pub fn clock_keys(
         &mut self,
         ui: &Ui,
@@ -775,8 +755,6 @@ impl Playback {
         });
     }
 
-    /// The player picks a delivery by its goods and destination. The full
-    /// request ledger and custody trace are developer tools.
     pub fn orders<'a>(
         &mut self,
         ui: &mut Ui,
@@ -844,8 +822,6 @@ impl Playback {
         control
     }
 
-    /// The delivery's supply board and its open orders, with one of them
-    /// chosen, or why there is none.
     fn open_order<'t>(
         &mut self,
         ui: &mut Ui,

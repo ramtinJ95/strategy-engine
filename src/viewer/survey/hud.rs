@@ -1,7 +1,3 @@
-//! Live valley chrome. The strips own fixed space. Opening a drawer never
-//! changes the world viewport, the hit transform or the other controls.
-//! Panels that open over the scene take a spot clear of each other and of
-//! what the player is working on, and keep it until that spot is covered.
 use super::{
     GOLD, INK, MUTED, Rect, Survey, Ui,
     controls::{self, Stage},
@@ -19,7 +15,6 @@ use crate::{
 
 use controls::{Control, Drawer};
 
-/// A click that would discard something, held until it is confirmed.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Ask {
     Clear,
@@ -30,8 +25,6 @@ pub(super) enum Ask {
 }
 
 impl Hud {
-    /// A button that asks before it acts; true once confirmed. The row keeps
-    /// its place, and a second click in the same spot cancels.
     pub(super) fn ask(&mut self, ui: &mut Ui, ask: Ask, open: &str, why: &str, yes: &str) -> bool {
         let sure = ui.horizontal(|ui| {
             if self.asking != Some(ask) {
@@ -55,34 +48,21 @@ impl Hud {
 #[derive(Default)]
 pub(super) struct Hud {
     pub(super) drawer: Option<Drawer>,
-    /// What the Scenario panel or a card is asking the player to confirm.
     pub(super) asking: Option<Ask>,
     pub(super) debug_map: bool,
-    /// Panels already drawn over the scene in this pass.
     pub(super) panels: Vec<Rect>,
-    /// Index into [`CARD`] of the selection card's corner.
     pub(super) card: usize,
-    /// Where the selection card was last drawn.
     pub(super) selection: Option<Rect>,
-    /// The names and dots on the map, as last painted.
     pub(super) marks: Vec<super::map::Mark>,
-    /// Middle and side of the land the map shows once the player moved it.
     pub(super) map: Option<(glam::Vec2, f32)>,
-    /// The pins over the scene, as last painted.
     pub(super) pins: Vec<super::pins::Pin>,
-    /// Only the scene is drawn, and only the camera answers.
     pub(super) hidden: bool,
-    /// The breaches the player has looked at, by having them selected.
     pub(super) looked: std::collections::BTreeSet<String>,
-    /// When the hint that says how to bring the interface back came up.
     pub(super) hint_start: Option<f64>,
 }
 
-/// The selection card with its frame, in points.
 pub(super) const CARD_WIDTH: f32 = 352.;
-/// Space inside a drawer's frame.
 pub(super) const PAD: f32 = 14.;
-/// Selection card corners, in order of preference.
 pub(super) const CARD: [egui::Align2; 4] = [
     egui::Align2::LEFT_BOTTOM,
     egui::Align2::LEFT_TOP,
@@ -90,14 +70,11 @@ pub(super) const CARD: [egui::Align2; 4] = [
     egui::Align2::RIGHT_TOP,
 ];
 
-/// How a drawer opens: the corners it tries in turn, and its width. The map
-/// sizes itself to the window.
 fn drawer_look(drawer: Drawer) -> (&'static [egui::Align2], Option<f32>) {
     const RIGHT_BOTTOM: &[egui::Align2] = &[egui::Align2::RIGHT_BOTTOM];
     match drawer {
         Drawer::Clock => (&CLOCK_SPOTS, Some(370.)),
         Drawer::Map => (&[egui::Align2::RIGHT_TOP], None),
-        // The longest line of a script that comes with the game.
         Drawer::Script => (RIGHT_BOTTOM, Some(470.)),
         Drawer::View | Drawer::Overlays | Drawer::Scenario | Drawer::Scenes => {
             (RIGHT_BOTTOM, Some(288.))
@@ -105,25 +82,20 @@ fn drawer_look(drawer: Drawer) -> (&'static [egui::Align2], Option<f32>) {
     }
 }
 
-/// Spots of the time and air panel, in order of preference.
 const CLOCK_SPOTS: [egui::Align2; 3] = [
     egui::Align2::CENTER_TOP,
     egui::Align2::RIGHT_TOP,
     egui::Align2::LEFT_TOP,
 ];
 
-/// Notice spots, in order of preference.
 const NOTICE: [egui::Align2; 3] = [
     egui::Align2::RIGHT_TOP,
     egui::Align2::CENTER_TOP,
     egui::Align2::LEFT_TOP,
 ];
 
-/// How many pressing lines a notice has room for.
 const PRESSING: usize = 4;
 
-/// Where a panel of `size` goes in `rect`: `keep` while nothing in `avoid`
-/// is under it, otherwise the first spot that covers the least of `avoid`.
 pub(super) fn clear_spot(
     rect: Rect,
     size: egui::Vec2,
@@ -150,10 +122,6 @@ pub(super) fn clear_spot(
     }
 }
 
-/// A notice in the scene's top edge, clear of the open panels so it never
-/// hides or swallows clicks meant for their controls.
-/// The dark frame every notice stands in, shown in `area`. Its rect, for
-/// the panels after it to keep clear of.
 pub(super) fn framed(area: egui::Area, ui: &Ui, body: impl FnOnce(&mut Ui)) -> Rect {
     let shown = area.show(ui.ctx(), |ui| {
         hud::style(ui);
@@ -163,13 +131,9 @@ pub(super) fn framed(area: egui::Area, ui: &Ui, body: impl FnOnce(&mut Ui)) -> R
     shown.response.rect
 }
 
-/// What is left of a notice shown for a while of display time, not ticks,
-/// so a pause never pins it. It fades over its last third of a second.
 pub(super) struct Fade(f64);
 
 impl Fade {
-    /// A notice of `seconds` shown since `start`, which its first frame
-    /// sets. None once it is over.
     pub fn of(ui: &Ui, start: &mut Option<f64>, seconds: f64) -> Option<Self> {
         let now = ui.input(|i| i.time);
         let left = seconds - (now - *start.get_or_insert(now));
@@ -180,7 +144,6 @@ impl Fade {
         (self.0 * 3.).min(1.) as f32
     }
 
-    /// Wake again as it starts to fade.
     pub fn repaint(&self, ui: &Ui) {
         let wake = std::time::Duration::from_secs_f64((self.0 - 0.35).max(0.));
         ui.ctx().request_repaint_after(wake);
@@ -201,8 +164,6 @@ pub(super) fn notice(ui: &Ui, id: egui::Id, rect: Rect, panels: &[Rect]) -> egui
         .fade_in(false)
 }
 
-/// What the delivery waits for, and who has to go back for it: why, their
-/// name and id.
 struct Waits {
     text: String,
     color: egui::Color32,
@@ -210,10 +171,6 @@ struct Waits {
 }
 
 impl Survey {
-    /// What stands first in the notice, whatever else it says: who strikes,
-    /// then which breaches the player has not looked at, then who cannot get
-    /// to what they are to strike. Below them stands what just happened, for a
-    /// moment, and then what the delivery waits for.
     pub(super) fn pressing(&self) -> Vec<Pressing> {
         let (mut lines, shut_out) = self.strikes();
         lines.extend(self.unseen_breaches());
@@ -221,7 +178,6 @@ impl Survey {
         lines
     }
 
-    /// Whoever has a breach selected has looked at it.
     pub(super) fn look_at_breaches(&mut self) {
         let breached = &self.live.roads.breached;
         let looks = (self.selected_site()).filter(|id| breached.contains_key(*id));
@@ -230,8 +186,6 @@ impl Survey {
         self.hud.looked.extend(looks);
     }
 
-    /// What brings a piece of a wall into view, with its card if its land is
-    /// loaded.
     pub(super) fn show_site(&self, id: &str) -> Vec<Control> {
         let mut show = vec![Control::Focus { id: id.into() }];
         if self.site(id).is_some() {
@@ -241,7 +195,6 @@ impl Survey {
         show
     }
 
-    /// The panel of the notice: the pressing lines, and `rest` below them.
     pub(super) fn notice_panel(
         &mut self,
         ui: &Ui,
@@ -270,13 +223,9 @@ impl Survey {
         self.hud.panels.push(shown);
     }
 
-    /// Running deliveries need no extra HUD. One that is done, short or
-    /// stuck, an order whose carriers are all off the job, or someone left
-    /// off it by a script that no longer runs, should say why, even when the camera is nowhere near.
     fn waits(&self) -> Option<Waits> {
         use crate::traffic::TrafficStatus;
         let t = self.live.cache.delivery()?;
-        // Not whoever is only on the way there.
         let mut missing = Vec::new();
         let lacks = |site: String, seat: usize| {
             if t.agents[seat].fallen.is_some() {
@@ -285,8 +234,6 @@ impl Survey {
                 format!("{site} waits for")
             }
         };
-        // The notice of a group says what waits for its people, but not
-        // that nobody can bring one of them back.
         let alone = |seat: &usize| {
             let a = &t.agents[*seat];
             a.called.is_none() || a.fallen.is_some()
@@ -322,12 +269,10 @@ impl Survey {
         }
         let held_up = t.holds_up().is_some();
         let text = match t.status {
-            // Nothing gets by until the player acts, whatever else waits.
             _ if let Some(id) = t.holds_up() => {
                 format!("{} is held up · Send them elsewhere", self.carrier_name(id))
             }
             _ if let Some(waits) = waits => waits,
-            // Nothing else is wrong while nobody carries.
             _ if self.live.cache.hauling().is_none() => return None,
             TrafficStatus::Running | TrafficStatus::Complete | TrafficStatus::Shortage
                 if let Some(short) = self.shortfall() =>
@@ -336,7 +281,6 @@ impl Survey {
             }
             _ if !missing.is_empty() => String::new(),
             TrafficStatus::Running => return None,
-            // Before an order that only fills up a store.
             TrafficStatus::Shortage => (self.live.works())
                 .find(|b| b.phase == crate::traffic::build::Phase::Gathers)
                 .map(|b| format!("{} · {}", self.job_name(&b.work), self.work_sign(b).says()))
@@ -349,7 +293,6 @@ impl Survey {
                 .unwrap_or_else(|| "Delivery short of supplies".into()),
             TrafficStatus::Stalled => "Delivery blocked".into(),
             TrafficStatus::Complete if let Some(unserved) = self.unserved() => unserved,
-            // Time runs on after it, so this one goes once the player knows.
             TrafficStatus::Complete if self.live.result_seen => return None,
             TrafficStatus::Complete => "Delivery complete".into(),
         };
@@ -369,7 +312,6 @@ impl Survey {
         })
     }
 
-    /// The notice while nothing has just happened.
     pub(super) fn delivery_notice(&mut self, ui: &Ui, rect: Rect) {
         if self.hud.drawer.is_some() {
             return;
@@ -379,7 +321,6 @@ impl Survey {
             return;
         }
         self.notice_panel(ui, "delivery status", rect, pressing, |s, ui| {
-            // Beside a selection card as tall as the scene.
             ui.set_max_width(rect.width() - CARD_WIDTH - 3. * MARGIN - 20.);
             let Some(waits) = waits else { return };
             if !waits.text.is_empty() {
@@ -390,7 +331,6 @@ impl Survey {
                     }
                 });
             }
-            // Their card has the way back to work.
             for (site, name, id) in waits.missing {
                 ui.horizontal(|ui| {
                     ui.colored_label(GOLD, site);
@@ -402,7 +342,6 @@ impl Survey {
         });
     }
 
-    /// With the interface hidden, say for a moment how to bring it back.
     pub(super) fn way_back(&mut self, ui: &Ui, rect: Rect) {
         let Some(fade) = Fade::of(ui, &mut self.hud.hint_start, 4.) else {
             return;
@@ -462,7 +401,6 @@ impl Survey {
             ui.add(egui::Label::new(&self.title).truncate());
             return;
         };
-        // What lies at whoever keeps it, not at whoever works with it.
         let roles = self.live.cache.roles();
         for good in crate::roles::goods() {
             let keeps = |id: &str| {
@@ -472,8 +410,6 @@ impl Survey {
             let mut kept = (board.stock.iter())
                 .filter(|b| b.good == good.id && keeps(&b.site))
                 .peekable();
-            // A good that nobody has a use for or starts with is not counted,
-            // which is not the same as none.
             let starts = |(id, role): &(&str, crate::Role)| {
                 keeps(id) && role.entry().stock.iter().any(|a| a.good == good.id)
             };
@@ -547,8 +483,6 @@ impl Survey {
         if keys && ui.input(|i| HOME.hit(i)) {
             self.control(Control::Home {});
         }
-        // With nothing on screen only the camera and clock keys act. Every
-        // other key is read below here, or not at all.
         if self.hud.hidden {
             if keys && !self.busy() && !self.live.committing() {
                 self.playback.clock_keys(ui, &mut self.live, recording);
@@ -577,8 +511,6 @@ impl Survey {
                 let text = ui.visuals().text_color();
                 let hour = CLOCK.label(&clock(now.minute()));
                 label.append(&hour, 0., line(hud::BODY, text));
-                // What a player set aside from the running clock, so a dark
-                // noon explains itself with the panel closed.
                 let aside =
                     (self.thinking().map(str::to_owned)).or_else(|| now.aside(self.advances()));
                 if let Some(aside) = &aside {
@@ -622,7 +554,6 @@ impl Survey {
                 for (drawer, name) in [
                     (Drawer::Overlays, "Overlays".to_owned()),
                     (Drawer::View, VIEW.label("View")),
-                    // Nothing is delivered between kits.
                     match self.kits.is_empty() {
                         true => (Drawer::Scenario, "Scenario".to_owned()),
                         false => (Drawer::Scenes, SCENES.label("Scenes")),
@@ -663,7 +594,6 @@ impl Survey {
                         ));
                     }
                     if self.hud.debug_map {
-                        // The grid names no places.
                         let _ = self.overview(ui, 180.);
                         ui.allocate_space(egui::vec2(210., 62.));
                     }
@@ -704,7 +634,6 @@ impl Survey {
                 rect.height(),
                 |ui| match drawer {
                     Drawer::Clock => {
-                        // All its rows fit the window at its first size.
                         ui.spacing_mut().item_spacing.y = 4.;
                         let _refresh = controls::environment(ui, self);
                         sound.rows(ui);
@@ -772,7 +701,6 @@ impl Survey {
                         for (id, name) in std::iter::once((None, "None")).chain(
                             crate::viewer::heatmap::choices().map(|(id, name)| (Some(id), name)),
                         ) {
-                            // None is nothing at all, what someone sees included.
                             let clear = id.is_none();
                             let other = self.sighted().is_some() || self.reports.shown;
                             let on = self.heatmap() == id && !(clear && other);
@@ -795,7 +723,6 @@ impl Survey {
                     }
                     Drawer::Script => self.script_panel(ui),
                     Drawer::Scenario => {
-                        // Hold the same space through dispatch, work and shortages.
                         ui.set_min_height(216.);
                         ui.heading("Scenario");
                         if self.entrances.len() >= 2 {
@@ -832,8 +759,6 @@ impl Survey {
     }
 }
 
-/// The live view's frame with only a menu in it, where the drawer that
-/// asked was, while the scene that owns the controls is held.
 pub(in crate::viewer) fn waiting<T>(
     ui: &mut Ui,
     drawer: Drawer,

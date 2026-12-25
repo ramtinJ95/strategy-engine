@@ -46,24 +46,134 @@ impl Planned {
     }
 }
 
-/// The plots of an edit in place on the storage owner, and what they
-/// replaced. Nobody else sees them until the edit is published.
-struct Staged {
-    previous: Plots,
+/// Staged plot overlay layers on `(Store, Simulation)` with page-cache eviction
+/// and LIFO rollback.
+pub(super) struct LayoutTx {
+    layers: Vec<Plots>,
     dirty: Vec<Key>,
 }
 
-impl Staged {
-    fn put(plots: &Plots, sim: &mut Simulation, store: &mut Store) -> Result<Self, String> {
-        let dirty = store.plot_owners(sim.side, plots)?;
-        let previous = store.swap_plots(plots);
-        sim.pages.retain(|p| !dirty.contains(&p.key));
-        Ok(Self { previous, dirty })
+impl LayoutTx {
+    pub(super) fn empty() -> Self {
+        Self {
+            layers: Vec::new(),
+            dirty: Vec::new(),
+        }
     }
 
-    fn restore(self, sim: &mut Simulation, store: &mut Store) {
-        store.swap_plots(&self.previous);
+    pub(super) fn stage(
+        sim: &mut Simulation,
+        store: &mut Store,
+        plots: &Plots,
+    ) -> Result<Self, String> {
+        let dirty = store.plot_owners(sim.side, plots)?;
+        Ok(Self::stage_dirty(sim, store, plots, dirty))
+    }
+
+    pub(super) fn stage_dirty(
+        sim: &mut Simulation,
+        store: &mut Store,
+        plots: &Plots,
+        dirty: Vec<Key>,
+    ) -> Self {
+        let mut tx = Self::empty();
+        tx.push(sim, store, plots, &dirty);
+        tx
+    }
+
+    pub(super) fn push(
+        &mut self,
+        sim: &mut Simulation,
+        store: &mut Store,
+        plots: &Plots,
+        dirty: &[Key],
+    ) {
+        let previous = store.swap_plots(plots);
+        sim.pages.retain(|p| !dirty.contains(&p.key));
+        self.layers.push(previous);
+        self.dirty.extend_from_slice(dirty);
+    }
+
+    pub(super) fn previous(&self) -> &Plots {
+        self.layers.first().expect("staged layer")
+    }
+
+    pub(super) fn commit(mut self) -> (Plots, Vec<Key>) {
+        let previous = if self.layers.is_empty() {
+            Vec::new()
+        } else {
+            self.layers.remove(0)
+        };
+        (previous, self.dirty)
+    }
+
+    pub(super) fn rollback(self, sim: &mut Simulation, store: &mut Store) {
+        for layer in self.layers.into_iter().rev() {
+            store.swap_plots(&layer);
+        }
         sim.pages.retain(|p| !self.dirty.contains(&p.key));
+    }
+
+    pub(super) fn rollback_layer(
+        sim: &mut Simulation,
+        store: &mut Store,
+        previous: &Plots,
+        dirty: &[Key],
+    ) {
+        store.swap_plots(previous);
+        sim.pages.retain(|p| !dirty.contains(&p.key));
+    }
+}
+
+/// RAII guard around `LayoutTx`: rolls back automatically on drop unless committed.
+pub(super) struct LayoutGuard<'a> {
+    tx: Option<LayoutTx>,
+    pub(super) sim: &'a mut Simulation,
+    pub(super) store: &'a mut Store,
+}
+
+impl<'a> LayoutGuard<'a> {
+    pub(super) fn stage(
+        sim: &'a mut Simulation,
+        store: &'a mut Store,
+        plots: &Plots,
+    ) -> Result<Self, String> {
+        let tx = LayoutTx::stage(sim, store, plots)?;
+        Ok(Self {
+            tx: Some(tx),
+            sim,
+            store,
+        })
+    }
+
+    pub(super) fn stage_dirty(
+        sim: &'a mut Simulation,
+        store: &'a mut Store,
+        plots: &Plots,
+        dirty: Vec<Key>,
+    ) -> Self {
+        let tx = LayoutTx::stage_dirty(sim, store, plots, dirty);
+        Self {
+            tx: Some(tx),
+            sim,
+            store,
+        }
+    }
+
+    pub(super) fn previous(&self) -> &Plots {
+        self.tx.as_ref().expect("active tx").previous()
+    }
+
+    pub(super) fn commit(mut self) -> (Plots, Vec<Key>) {
+        self.tx.take().expect("active tx").commit()
+    }
+}
+
+impl Drop for LayoutGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            tx.rollback(self.sim, self.store);
+        }
     }
 }
 
@@ -205,8 +315,6 @@ fn check(
     Ok((next, report))
 }
 
-/// Stage and check a planned edit exactly as publishing it would, then
-/// always put everything back. Records no undo.
 pub(super) fn preview(
     stage: &Stage<'_>,
     planned: &Planned,
@@ -215,22 +323,20 @@ pub(super) fn preview(
     store: &mut Store,
     doors: &mut Vec<DoorPath>,
 ) -> Result<(), String> {
-    let staged = Staged::put(&planned.plots, sim, store)?;
-    let result = check(
+    let tx = LayoutGuard::stage(sim, store, &planned.plots)?;
+    let previous = tx.previous().clone();
+    check(
         stage,
         planned,
-        &staged.previous,
+        &previous,
         &mut prepared,
-        sim,
-        store,
+        tx.sim,
+        tx.store,
         doors,
-    );
-    staged.restore(sim, store);
-    result.map(drop)
+    )
+    .map(drop)
 }
 
-/// Stage a planned edit, compile the delivery against it and publish it,
-/// or restore every plot and every page it touched.
 pub(super) fn publish(
     stage: &Stage<'_>,
     before: &Arc<Navigation>,
@@ -239,28 +345,22 @@ pub(super) fn publish(
     sim: &mut Simulation,
     store: &mut Store,
 ) -> Result<(Update, Undo), String> {
-    let staged = Staged::put(&planned.plots, sim, store)?;
-    let result = check(
+    let tx = LayoutGuard::stage(sim, store, &planned.plots)?;
+    let previous = tx.previous().clone();
+    let (navigation, report) = check(
         stage,
         &planned,
-        &staged.previous,
+        &previous,
         &mut prepared,
-        sim,
-        store,
+        tx.sim,
+        tx.store,
         &mut Vec::new(),
-    );
-    let (navigation, report) = match result {
-        Ok(made) => made,
-        Err(error) => {
-            staged.restore(sim, store);
-            return Err(error);
-        }
-    };
+    )?;
     let reach = planned
         .standing()
         .map(|s| 0.5 * s.size.max_element() as f32)
         .fold(0., f32::max);
-    let Staged { previous, dirty } = staged;
+    let (previous, dirty) = tx.commit();
     let Planned {
         id,
         added,

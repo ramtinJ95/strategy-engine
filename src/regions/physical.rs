@@ -30,6 +30,8 @@ pub(super) use forecast::live::{
     Answer, Broken, Closure, FollowUp, Followed, Heard, RoadChange, SiteChange, Stood, Town, Undo,
     Update, follow_up, hear, prepare, stand,
 };
+#[cfg(feature = "viewer")]
+pub(super) use forecast::live::{DraftSite, draft_sites};
 pub(super) use forecast::{Folk, Request, Walks, probe_props, settle_in};
 #[cfg(test)]
 mod tests;

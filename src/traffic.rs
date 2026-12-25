@@ -32,15 +32,17 @@ use stand::Member;
 mod supply;
 pub mod walk;
 pub(crate) use denied::Denied;
+#[cfg(feature = "luau-dispatch")]
+pub(crate) use supply::Job;
 pub use supply::{
     Amount, Batch, Crew, Demand, Need, Process, Schedule, Serves, Station, Stock, Supply,
     SupplyPlan, SupplyTotals, Use,
 };
-pub(crate) use supply::{Bound, Dispatcher, Job, MAX_BINS, Reason, Refusal, SupplyMap, Tryout};
-#[cfg(feature = "viewer")]
-pub(crate) use supply::{Does, needs::Uses};
+pub(crate) use supply::{Bound, Dispatcher, MAX_BINS, Reason, Refusal, SupplyMap, Tryout};
 pub(crate) use supply::{join, needs};
 pub use walk::Doing;
+#[cfg(feature = "viewer")]
+pub(crate) use {supply::Does, survey::Uses};
 mod work;
 use crate::{
     Kind, Motion, MotionStatus, Route, TICK_HZ, World,
@@ -384,26 +386,40 @@ impl Lane {
                 set_off += 1;
                 set_off - 1
             };
-            let mut next = self.agent(a.lane.expect("a crew"), place);
-            next.kind = a.kind;
-            next.off = a.off;
-            next.walk = a.walk.take();
-            next.called = a.called.take();
-            next.person = a.person.take();
-            next.home = a.home.take();
-            next.strike = a.strike.take();
-            next.ready = a.ready;
-            next.fallen = a.fallen.take();
-            next.moves = a.moves;
-            if keep_roster {
-                next.state = if a.state == State::Arrived {
+            let template = self.agent(a.lane.expect("a crew"), place);
+            let state = if keep_roster {
+                if a.state == State::Arrived {
                     State::Queued
                 } else {
                     State::Idle
-                };
-            }
-            *a = next;
+                }
+            } else {
+                template.state
+            };
+            a.reset_for_leg(template.release, template.task, state);
         }
+    }
+
+    /// Remove an agent from an active trip mid-way (recall arrival or fall).
+    /// Returns whether disbanding an empty lane rerouted it.
+    fn leave_slot(&mut self, slot: usize, a: &mut Agent, drop_carried: bool, tick: u64) -> bool {
+        (a.state, a.wait_ticks) = (State::Idle, 0);
+        if let Some(name) = a.level.take() {
+            self.level_names[slot] = name;
+        }
+        if let Some(tail) = a.tail.take() {
+            self.tails[tail].remaining -= 1;
+            self.tails[tail].count -= 1;
+        }
+        self.active -= 1;
+        if drop_carried {
+            self.manifest.as_mut().expect("load").carried -= 1;
+            if self.active == 0 {
+                self.tails.clear();
+                return self.disband(tick);
+            }
+        }
+        false
     }
 
     fn arrive(&mut self, a: &Agent, tick: u64) {
@@ -998,6 +1014,66 @@ state!(Agent {
         home = None, free = false;
 });
 
+impl Agent {
+    fn reset_for_leg(&mut self, release: u64, task: Option<Assignment>, state: State) {
+        self.release = release;
+        self.task = task;
+        self.state = state;
+        self.position = None;
+        self.level = None;
+        self.wait_ticks = 0;
+        self.arrived_at = None;
+        self.elapsed = 0;
+        self.next = 1;
+        self.tail = None;
+        self.recall = None;
+        self.free = false;
+    }
+
+    pub(super) fn vacate(&mut self) -> Self {
+        debug_assert!(self.lane.is_none() || self.state == State::Idle);
+        let gone = Self {
+            walk: self.walk.take(),
+            person: self.person.take(),
+            ready: std::mem::take(&mut self.ready),
+            fallen: self.fallen.take(),
+            called: self.called.take(),
+            home: self.home.take(),
+            ..Self::loose(std::mem::take(&mut self.kind), None)
+        };
+        (self.off, self.moves, self.strike) = (true, None, None);
+        gone
+    }
+
+    pub(super) fn occupy(&mut self, comes: Self) {
+        debug_assert!(self.person.is_none() && self.state == State::Idle);
+        (self.person, self.kind, self.walk) = (comes.person, comes.kind, comes.walk);
+        (self.ready, self.home, self.off) = (comes.ready, comes.home, false);
+    }
+
+    pub(super) fn into_loose(self, walk: walk::Walk, ordered: bool) -> Self {
+        Self {
+            walk: Some(Box::new(walk)),
+            person: self.person,
+            home: self.home,
+            ready: self.ready,
+            strike: self.strike.filter(|_| ordered),
+            free: !ordered,
+            ..Self::loose(self.kind, None)
+        }
+    }
+
+    pub(super) fn clear_crew_slot(&mut self) {
+        (self.lane, self.task, self.release) = (None, None, 0);
+    }
+
+    pub(super) fn mark_fallen(&mut self, fallen: strike::Fallen) {
+        self.fallen = Some(Box::new(fallen));
+        (self.off, self.strike, self.walk, self.moves, self.recall) =
+            (true, None, None, None, None);
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrafficStatus {
@@ -1569,20 +1645,20 @@ impl Traffic {
     ) -> Result<(), supply::Refusal> {
         for _ in 0..ticks {
             self.update(self.tick + 1, parallel, rule)?;
-            // What the rule orders on this news counts from the next tick.
-            if rule.listens() && self.supply.as_ref().is_some_and(|b| b.news(self.tick)) {
-                break;
-            }
-            // Whoever keeps the layout puts it up before the next one.
-            if self.struck()
-                || self.due_build().or_else(|| self.due_worker()).is_some()
-                || self.due_hire().is_some()
-                || self.looks_again()
-            {
+            if self.needs_attention(rule) {
                 break;
             }
         }
         Ok(())
+    }
+
+    fn needs_attention(&self, rule: &Dispatcher) -> bool {
+        (rule.listens() && self.supply.as_ref().is_some_and(|b| b.news(self.tick)))
+            || self.struck()
+            || self.due_build().is_some()
+            || self.due_worker().is_some()
+            || self.due_hire().is_some()
+            || self.looks_again()
     }
 
     fn update(

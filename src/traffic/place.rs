@@ -122,17 +122,13 @@ impl Traffic {
         self.follow_needs();
     }
 
-    /// What everybody on their feet asks for where they live.
     pub(crate) fn asked(&self) -> crate::roles::Asked<'_> {
-        let mut all = crate::roles::Asked::new();
-        let up = self
-            .agents
-            .iter()
-            .filter(|a| a.fallen.is_none() && a.person.is_some());
-        for (a, home) in up.filter_map(|a| Some((a, a.home.as_ref()?))) {
-            crate::roles::ask(&mut all, home, a.kind, 1);
-        }
-        all
+        crate::roles::asked(
+            self.agents
+                .iter()
+                .filter(|a| a.fallen.is_none() && a.person.is_some())
+                .filter_map(|a| Some((a.home.as_deref()?, a.kind))),
+        )
     }
 
     /// Nothing holds somebody any more, and they go to their place. Without a

@@ -120,19 +120,17 @@ pub struct Request {
     pub demand: Demand,
     pub unclaimed: u32,
     pub delivered: u32,
-    /// Where it went is gone or does something else now. It keeps its place.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub closed: bool,
     // Reorders change demand.units, not the original order.
     #[serde(skip)]
     initial_units: u32,
     #[serde(skip)]
-    pub(super) source: usize,
+    pub(in crate::traffic) source: usize,
     #[serde(skip)]
-    pub(super) target: usize,
+    pub(in crate::traffic) target: usize,
     #[serde(skip)]
     pub(super) route: Lane,
-    /// The gate that shuts its way off, once it has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shut_by: Option<String>,
 }
@@ -309,20 +307,15 @@ pub(crate) const MAX_BINS: usize = MAX_FLOWS * (2 + 8 + 1 + 1);
 // on the stack, not in the trial, its clones or its fingerprint.
 struct Candidate {
     free: ArrayVec<u32, MAX_BINS>,
-    /// Units that go over from one order to another, by their places.
     moves: Vec<(usize, usize, u32)>,
-    /// Units to add to each order, and with both what each comes to and what
-    /// nobody has claimed of it.
     more: ArrayVec<u32, MAX_FLOWS>,
     units: ArrayVec<u32, MAX_FLOWS>,
     unclaimed: ArrayVec<u32, MAX_FLOWS>,
-    /// The batches each process is asked for beside the one under way.
     asked: ArrayVec<u32, MAX_FLOWS>,
     batches: ArrayVec<(u32, Option<Batch>), MAX_FLOWS>,
     next_due: Option<u64>,
     pending_output: u32,
     total: u32,
-    /// The units of each bin that were used up.
     eaten: ArrayVec<u32, MAX_BINS>,
 }
 
@@ -389,7 +382,6 @@ pub struct Supply {
     // Preserve the initializer without hashing on every supply start.
     #[serde(skip)]
     pub(super) initial_stock: Vec<Stock>,
-    /// The units brought to each bin from outside since.
     #[serde(skip)]
     pub(super) restocked: BTreeMap<usize, u64>,
     pub stock: Vec<Stock>,
@@ -398,20 +390,15 @@ pub struct Supply {
     pub production: Vec<Station>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<Use>,
-    /// Who is not given what their kind needs, as long as they live in this
-    /// house. None until the people of a plan by hand have settled in.
+    /// Residents excluded from kind-based needs while living at this house.
     #[serde(skip)]
     pub(super) unfed: Option<BTreeMap<PersonId, String>>,
-    /// Whoever uses any of it up, each by their own clock.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub eaters: Vec<Eater>,
-    /// What was ordered to be built, the oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub works: Vec<super::build::Build>,
-    /// The first tick that a need is due on.
     #[serde(skip)]
     next_need: Option<u64>,
-    /// The latest lacks, oldest first, and how many older ones are gone.
     #[serde(skip)]
     pub(crate) misses: ArrayVec<Miss, MISSES>,
     #[serde(skip)]
@@ -420,36 +407,26 @@ pub struct Supply {
     next_due: Option<u64>,
     #[serde(skip)]
     pending_output: u32,
-    /// The requests each crew of carriers can take. People who stay at a
-    /// process take none.
     #[serde(skip)]
     pub(super) choices: Vec<Vec<usize>>,
-    /// What edits took out, the latest last.
     #[serde(skip)]
     pub(super) released: Vec<Released>,
-    /// Where an edit has just opened orders, until its people have settled.
     #[serde(skip)]
     pub(super) reopened: Option<String>,
-    /// The units of each bin that went with an edit nobody can take back.
     #[serde(skip)]
     pub(super) discarded: BTreeMap<usize, u64>,
     #[serde(skip)]
     pub(super) wake: bool,
     #[serde(skip)]
     pub(super) total: u32,
-    /// Whether a script ever decided a load here.
     #[serde(skip)]
     pub(crate) scripted: bool,
-    /// Scripts that failed at a decision, which the rule before them made.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) rule_failures: Vec<crate::script::Failure>,
-    /// The latest orders of a script that the engine refused.
     #[serde(skip_serializing_if = "VecDeque::is_empty")]
     pub(crate) rule_refusals: VecDeque<crate::script::Refused>,
-    /// The request and units of each load credited on the last tick.
     #[serde(skip)]
     pub(super) arrived: ArrayVec<(usize, u32), MAX_FLOWS>,
-    /// The loads that whoever carried them let fall.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) lost: Vec<super::haul::Loss>,
 }
@@ -506,12 +483,28 @@ impl Lane {
 }
 
 impl Request {
-    /// No more is asked for than came or is on its way.
-    pub(super) fn drop_unclaimed(&mut self) {
-        self.demand.units -= std::mem::take(&mut self.unclaimed);
+    pub(in crate::traffic) fn drop_unclaimed(&mut self) -> u32 {
+        let units = std::mem::take(&mut self.unclaimed);
+        self.demand.units -= units;
+        units
     }
 
-    /// An order with its way there and back.
+    pub(in crate::traffic) fn close(&mut self) -> u32 {
+        let dropped = self.drop_unclaimed();
+        self.closed = true;
+        dropped
+    }
+
+    pub(super) fn add_units(&mut self, units: u32) -> Result<(), String> {
+        self.demand.units = self
+            .demand
+            .units
+            .checked_add(units)
+            .ok_or("too many units requested")?;
+        self.unclaimed += units;
+        Ok(())
+    }
+
     pub(super) fn compile(
         demand: Demand,
         stock: &mut Vec<Stock>,
@@ -910,10 +903,8 @@ impl Traffic {
             if !known || !crews_at.contains(&item.site) {
                 return Err(format!("nobody carries {} from {}", item.good, item.site));
             }
-            let units = board.total.checked_add(item.units);
-            board.total = units.ok_or("too many stocked units")?;
             let bin = bin(&mut board.stock, &item.site, &item.good);
-            board.stock[bin].units += item.units;
+            board.credit_bin(bin, item.units)?;
             board.initial_stock.push(item);
         }
         board.pending_output = board.look_asked().pending_output;
@@ -991,15 +982,12 @@ impl Traffic {
             lane.detour = None;
         }
         for r in (board.requests.iter_mut()).filter(|r| r.demand.to == id) {
-            r.drop_unclaimed();
-            r.closed = true;
+            r.close();
         }
-        for ids in &mut board.choices {
-            ids.retain(|&order| !board.requests[order].closed);
-        }
+        board.prune_choices();
         board.end_needs(id, self.tick, &self.agents);
-        for bin in (board.stock.iter_mut()).filter(|bin| !stands && bin.site == id) {
-            board.total -= std::mem::take(&mut bin.units);
+        if !stands {
+            board.clear_site_stock(id);
         }
         board.wake = true;
         if !next.is_empty() {
@@ -1047,17 +1035,14 @@ impl Traffic {
             // taken out, nor is now.
             let since = r.delivered - (units - unclaimed);
             let more = unclaimed.saturating_sub(since);
-            let units = r.demand.units.checked_add(more);
-            r.demand.units = units.ok_or("too many units requested")?;
-            r.unclaimed += more;
+            r.add_units(more)?;
             r.closed = false;
             board.reopened = Some(r.demand.to.clone());
         }
         board.choose(&self.lanes);
         board.resume_needs(was.needs, self.tick, self.tick - was.tick, &self.agents);
         for (bin, units) in was.stock {
-            board.total = (board.total.checked_add(units)).ok_or("too many stocked units")?;
-            board.stock[bin].units += units;
+            board.credit_bin(bin, units)?;
         }
         board.wake = true;
         self.status = TrafficStatus::Running;
@@ -1124,12 +1109,10 @@ impl Traffic {
         }
 
         custody.release(self.tick, resident, released);
-        board.stock[source].units += 1;
-        board.requests[released.request].unclaimed += 1;
+        board.unclaim(released.request);
         let reserved = if let Some(id) = request {
-            let r = &mut board.requests[id];
-            board.stock[r.source].units -= 1;
-            r.unclaimed -= 1;
+            board.claim_one(id);
+            let r = &board.requests[id];
             lane.started_at = self.tick;
             let rerouted = lane.assign(id, r, 1);
             *agent = lane.agent(crew, 0);
@@ -1415,26 +1398,16 @@ impl Supply {
         Ok(None)
     }
 
-    #[cfg(feature = "viewer")]
-    pub(crate) fn bins(&self, request: usize) -> (&Stock, &Stock) {
-        let r = &self.requests[request];
-        (&self.stock[r.source], &self.stock[r.target])
-    }
-
-    /// Whether there is news of this tick, the last one played.
     pub(super) fn news(&self, tick: u64) -> bool {
         !self.arrived.is_empty() || self.missed_on(tick)
     }
 
-    /// The units of a good at a site that no crew has claimed, if the plan
-    /// brings it there or takes it from there.
     #[cfg(feature = "luau-dispatch")]
     pub(crate) fn held(&self, site: &str, good: &str) -> Option<u32> {
         let bin = |s: &&Stock| s.site == site && s.good == good;
         self.stock.iter().find(bin).map(|s| s.units)
     }
 
-    /// What the goods of a request are for, by what its site does with them.
     fn serves(&self, request: usize) -> Serves {
         let r = &self.requests[request];
         if self.for_work(request) {
@@ -1452,16 +1425,14 @@ impl Supply {
         self.works.iter().any(|b| b.requests.contains(&request))
     }
 
-    /// How many units came for a piece of work, used by now or not.
     #[cfg(any(feature = "viewer", feature = "luau-dispatch"))]
     pub(crate) fn came_for(&self, b: &super::build::Build) -> u32 {
         let came = b.requests.iter().map(|&r| self.requests[r].delivered);
         came.sum()
     }
 
-    /// Whether more can be ordered on a request. Work has all that it needs on
-    /// order from the start, and a load that is lost is brought again: more
-    /// would still be on the way when the work is done.
+    /// Work has all that it needs on order from the start, and a lost load is
+    /// brought again; ordering more would leave excess arriving after completion.
     pub(crate) fn takes_more(&self, request: usize) -> bool {
         !self.for_work(request) && self.requests.get(request).is_some_and(|r| !r.closed)
     }
@@ -1475,19 +1446,17 @@ impl Supply {
         if !takes_more {
             return Err(format!("{} takes no more orders", r.demand.to));
         }
-        r.demand.units = r
-            .demand
-            .units
-            .checked_add(units)
-            .ok_or("too many units requested")?;
-        r.unclaimed += units;
+        r.add_units(units)?;
         self.wake = true;
         Ok(())
     }
 
-    /// Tell each crew of the open orders from where it fetches, in the order
-    /// they were given. One that opens again is not known to any before this,
-    /// nor is any to a new crew. Whoever stays at a process fetches nothing.
+    pub(in crate::traffic) fn prune_choices(&mut self) {
+        for ids in &mut self.choices {
+            ids.retain(|&order| !self.requests[order].closed);
+        }
+    }
+
     fn choose(&mut self, lanes: &[Lane]) {
         let open = |lane: &Lane| {
             (self.requests.iter().enumerate())
@@ -1498,8 +1467,6 @@ impl Supply {
         self.choices = lanes.iter().map(open).collect();
     }
 
-    /// Hand units that nobody has claimed from one order on to another for the
-    /// same place. Nothing else takes any off an open order.
     fn move_units(&mut self, from: usize, to: usize, units: u32) {
         let [a, b] = (self.requests.get_disjoint_mut([from, to])).expect("two orders");
         a.demand.units -= units;
@@ -1508,14 +1475,11 @@ impl Supply {
         b.unclaimed += units;
     }
 
-    /// Whether a request or a process takes from a bin or brings to it.
     pub(super) fn works(&self, bin: usize) -> bool {
         (self.requests.iter()).any(|r| !r.closed && (r.source == bin || r.target == bin))
             || (self.production.iter()).any(|p| p.output == bin || p.inputs.contains(&bin))
     }
 
-    /// Whether a bin is there for work alone, which takes what it needs and no
-    /// more. The rest would lie there.
     fn only_for_work(&self, bin: usize) -> bool {
         let used = |(n, r): (usize, &Request)| {
             !r.closed && (r.source == bin || r.target == bin && !self.for_work(n))
@@ -1528,20 +1492,16 @@ impl Supply {
             && !self.requests.iter().enumerate().any(used)
     }
 
-    pub(super) fn used_up(&self, bin: usize) -> bool {
+    pub(in crate::traffic) fn used_up(&self, bin: usize) -> bool {
         self.eating().any(|(_, from)| from == Some(bin))
     }
 
-    /// Whether the delivery has to do with a site. A need that ended lets go
-    /// of it.
     pub(super) fn holds(&self, site: &str) -> bool {
         (self.stock.iter().enumerate())
             .any(|(i, bin)| bin.site == site && (bin.units != 0 || self.works(i)))
             || (self.needs.iter()).any(|n| n.site == site && self.eats(n).next().is_some())
     }
 
-    /// The order each crew that would next go to `site` goes for instead, or
-    /// None if one of them has no other.
     pub(super) fn elsewhere(&self, lanes: &[Lane], site: &str) -> Option<Vec<(usize, usize)>> {
         (lanes.iter().zip(&self.choices).enumerate())
             .filter(|(_, (lane, _))| lane.flow.to == site)
@@ -1552,6 +1512,39 @@ impl Supply {
                 Some((crew, *next?))
             })
             .collect()
+    }
+
+    pub(super) fn credit_bin(&mut self, bin: usize, units: u32) -> Result<(), String> {
+        self.total = self
+            .total
+            .checked_add(units)
+            .ok_or("too many stocked units")?;
+        self.stock[bin].units += units;
+        Ok(())
+    }
+
+    pub(in crate::traffic) fn spend_bin(&mut self, bin: usize, units: u32) {
+        self.stock[bin].units -= units;
+        self.total -= units;
+    }
+
+    pub(in crate::traffic) fn clear_site_stock(&mut self, site: &str) {
+        for bin in self.stock.iter_mut().filter(|bin| bin.site == site) {
+            self.total -= std::mem::take(&mut bin.units);
+        }
+    }
+
+    pub(in crate::traffic) fn unclaim(&mut self, request: usize) {
+        let r = &mut self.requests[request];
+        r.unclaimed += 1;
+        let bin = r.source;
+        self.put_back(bin);
+    }
+
+    pub(in crate::traffic) fn claim_one(&mut self, request: usize) {
+        let r = &mut self.requests[request];
+        r.unclaimed -= 1;
+        self.stock[r.source].units -= 1;
     }
 
     fn add_stock(&mut self, item: &Stock, kept: bool) -> Result<usize, String> {
@@ -1567,17 +1560,11 @@ impl Supply {
         if !kept && there.is_some_and(|bin| self.only_for_work(bin)) {
             return Err(format!("{} takes no more than it needs", item.site));
         }
-        self.total = self
-            .total
-            .checked_add(item.units)
-            .ok_or("too many stocked units")?;
         let index = there.unwrap_or_else(|| bin(&mut self.stock, &item.site, &item.good));
-        self.stock[index].units += item.units;
+        self.credit_bin(index, item.units)?;
         Ok(index)
     }
 
-    /// One unit is lost on the way. If it was for a request, that one is to
-    /// be brought again.
     pub(super) fn lose(&mut self, request: Option<usize>) {
         self.total -= 1;
         if let Some(id) = request {
@@ -1585,7 +1572,6 @@ impl Supply {
         }
     }
 
-    /// Somebody has one in hand again that was lost.
     pub(super) fn find(&mut self, request: Option<usize>) {
         self.total += 1;
         if let Some(id) = request {
@@ -1593,7 +1579,6 @@ impl Supply {
         }
     }
 
-    /// So much of a request has come.
     pub(super) fn receive(&mut self, request: usize, n: u32) {
         let r = &mut self.requests[request];
         r.delivered += n;
@@ -1605,7 +1590,6 @@ impl Supply {
         }
     }
 
-    /// One unit is back in the bin it came out of.
     pub(super) fn put_back(&mut self, bin: usize) {
         self.stock[bin].units += 1;
         self.wake = true;

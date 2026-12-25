@@ -22,7 +22,6 @@ static BOOK: LazyLock<Book> = LazyLock::new(|| {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Book {
-    /// Every good there is, in the order menus and plans go by.
     goods: Vec<Good>,
     roles: Vec<Entry>,
 }
@@ -34,54 +33,38 @@ pub(crate) struct Good {
     pub name: String,
 }
 
-/// What a building of one role is and does.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Entry {
     pub id: String,
-    /// What a player calls it.
     pub name: String,
     pub shape: Archetype,
-    /// The menu of the build bar it is found under.
     pub group: String,
-    /// What it is for, in a player's words.
     pub purpose: String,
-    /// Fewest and most people who live in one; nobody when absent.
     #[serde(default)]
     household: Option<[u16; 2]>,
-    /// Whoever comes here tells what they have seen.
     #[serde(default)]
     pub reports: bool,
-    /// Whoever has no home stays by the door of the first of these.
     #[serde(default)]
     pub gathers: bool,
-    /// Goods it takes in from whoever makes them and hands on to whoever
-    /// needs them.
     #[serde(default)]
     pub keeps: Vec<String>,
-    /// What lies there when work starts.
     #[serde(default)]
     pub stock: Vec<Amount>,
     #[serde(default)]
     pub makes: Option<Makes>,
-    /// What it uses up by itself. In one that houses people only they do, by
-    /// their kind.
     #[serde(default)]
     pub uses: Vec<Uses>,
-    /// Who carries its goods out.
     #[serde(default)]
     pub carriers: u16,
 }
 
-/// A process, wherever its role stands.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Makes {
     pub inputs: Vec<Amount>,
     pub output: Amount,
     pub ticks: u32,
-    /// The batches it keeps inputs for, there and on order. The stores order
-    /// as many of what it makes when work starts, and no more by themselves.
     batches: u32,
     pub workers: u16,
 }
@@ -91,8 +74,6 @@ pub(crate) struct Makes {
 pub(crate) struct Uses {
     pub good: String,
     pub schedule: Schedule,
-    /// The units it orders when work starts, and keeps ahead from then on:
-    /// never less than it uses up at once.
     order: u32,
 }
 
@@ -182,25 +163,23 @@ impl Entry {
 }
 
 impl Entry {
-    /// Whether there is a place for a good: it is kept, used up, worked or made.
     pub fn holds(&self, good: &str) -> bool {
         let makes = self.makes.as_ref();
         let worked = makes.is_some_and(|m| {
             m.output.good == good || m.inputs.iter().any(|input| input.good == good)
         });
-        worked
-            || self.keeps.iter().any(|keeps| keeps == good)
-            || self.uses.iter().any(|uses| uses.good == good)
+        worked || self.keeps_good(good) || self.uses.iter().any(|uses| uses.good == good)
     }
 
-    /// How much of a good lies there when work starts.
+    pub(crate) fn keeps_good(&self, good: &str) -> bool {
+        self.keeps.iter().any(|k| k == good)
+    }
+
     fn starts(&self, good: &str) -> u32 {
         let stock = self.stock.iter().filter(|a| a.good == good);
         stock.map(|a| a.units).sum()
     }
 
-    /// How much of a good it orders when it has so much, and how much of it
-    /// is of use at once.
     fn wants(&self, good: &str, has: u32) -> (u32, u32) {
         let inputs = self.makes.iter().flat_map(|m| {
             (m.inputs.iter()).map(|a| (&a.good, a.units.saturating_mul(m.batches), a.units))
@@ -243,20 +222,20 @@ impl Role {
         &self.entry().id
     }
 
-    /// Whether people live in one.
+    pub(crate) fn keeps(self, good: &str) -> bool {
+        self.entry().keeps_good(good)
+    }
+
     pub(crate) fn houses(self) -> bool {
         self.entry().household.is_some()
     }
 
-    /// Whether there is a place for a good: in the building, or with those who
-    /// live there.
     pub(crate) fn holds(self, good: &str) -> bool {
         let mut kinds = crate::Kind::all().filter(|kind| self.houses() && kind.lives_in_houses());
         self.entry().holds(good) || kinds.any(|k| k.needs().iter().any(|n| n.good == good))
     }
 
-    /// How many people live in the building `id` of this role in a valley of
-    /// this seed. On a stream of its own, so that it moves no other roll.
+    /// On a stream of its own, so that it moves no other roll.
     pub(crate) fn household(self, seed: u32, id: &str) -> u16 {
         let Some([min, max]) = self.entry().household else {
             return 0;
@@ -264,7 +243,6 @@ impl Role {
         min + Stream::named(seed, id).pick(u32::from(max - min) + 1) as u16
     }
 
-    /// Whether there is this work in it: to make a good, or to carry.
     pub(crate) fn employs(self, makes: Option<&str>) -> bool {
         let role = self.entry();
         match makes {
@@ -309,7 +287,6 @@ pub(crate) fn goods() -> &'static [Good] {
     &BOOK.goods
 }
 
-/// A good by its id, or that there is none.
 pub(crate) fn good(id: &str) -> Result<&'static Good, String> {
     (goods().iter().find(|g| g.id == id)).ok_or_else(|| unknown(id))
 }
@@ -364,11 +341,8 @@ pub(crate) fn deal<K: Copy + Ord>(
     shares
 }
 
-/// The units that are ordered when work starts for those who live in a
-/// building, whatever lies there, by its id and the good.
 pub(crate) type Asked<'a> = BTreeMap<(&'a str, &'a str), u32>;
 
-/// So many people of a kind ask for what they need where they live.
 pub(crate) fn ask<'a>(all: &mut Asked<'a>, home: &'a str, kind: crate::Kind, people: u16) {
     for need in kind.needs().iter().filter(|_| people != 0) {
         let units = need.units.get().saturating_mul(need.ahead.get());
@@ -377,30 +351,52 @@ pub(crate) fn ask<'a>(all: &mut Asked<'a>, home: &'a str, kind: crate::Kind, peo
     }
 }
 
+pub(crate) fn asked<'a>(residents: impl IntoIterator<Item = (&'a str, crate::Kind)>) -> Asked<'a> {
+    let mut all = Asked::new();
+    for (home, kind) in residents {
+        ask(&mut all, home, kind, 1);
+    }
+    all
+}
+
 /// Orders of a good that make up for each other.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum Share {
-    /// Whoever keeps it takes what is made at a place.
     Made(String, String),
-    /// A place that needs it takes it from any that has it.
     Needed(String, String),
 }
 
-/// What is left of the work once a delivery runs.
+impl Share {
+    pub(crate) fn for_demand(d: &Demand, to_keeps: bool) -> Self {
+        if to_keeps {
+            Self::Made(d.from.clone(), d.good.clone())
+        } else {
+            Self::Needed(d.to.clone(), d.good.clone())
+        }
+    }
+
+    pub(crate) fn site(&self) -> &str {
+        match self {
+            Self::Made(site, _) | Self::Needed(site, _) => site,
+        }
+    }
+
+    pub(crate) fn counterpart<'a>(&self, d: &'a Demand) -> &'a str {
+        match self {
+            Self::Made(..) => &d.to,
+            Self::Needed(..) => &d.from,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Left {
-    /// What lies at a place, or comes there, that no other order takes.
     pub has: BTreeMap<(String, String), u32>,
-    /// What is still to be ordered, unless it is all that a role says.
     pub units: BTreeMap<Share, u32>,
-    /// Orders that stay as they are: how much from or to whom.
     pub stays: BTreeMap<Share, Vec<(String, u32)>>,
-    /// From whom to whom a good goes when work starts: who is asked for it
-    /// once there is none left anywhere.
     pub gives: BTreeSet<[String; 3]>,
 }
 
-/// The ways from each building to the others, the nearest first.
 type Near<'a> = BTreeMap<&'a str, Vec<(f64, &'a str, &'static Entry)>>;
 
 fn near<'a>(
@@ -419,7 +415,6 @@ fn near<'a>(
     near
 }
 
-/// The orders of [`plan`] for what is `left`.
 pub(crate) fn orders(
     buildings: &[(&str, Role)],
     people: &Asked,
@@ -429,7 +424,6 @@ pub(crate) fn orders(
     share(buildings, people, &near(buildings, far), Some(left))
 }
 
-/// Without a delivery each place has what its role starts with.
 fn share(
     buildings: &[(&str, Role)],
     people: &Asked,
@@ -461,7 +455,7 @@ fn share(
         });
     };
     for good in goods() {
-        let keeps = |role: &Entry| role.keeps.contains(&good.id);
+        let keeps = |role: &Entry| role.keeps_good(&good.id);
         let makes = |role: &Entry| {
             let output = role.makes.as_ref().map(|m| &m.output);
             output.is_some_and(|output| output.good == good.id)

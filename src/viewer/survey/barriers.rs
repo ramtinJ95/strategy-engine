@@ -1,6 +1,3 @@
-//! Walls and gates in the live view: the Wall and Gate tools, the ghost
-//! they aim, the card of a standing piece and the names both go by. Every
-//! size comes from the kit and every verdict from the storage owner.
 use super::{
     Camera, GOLD, INK, MUTED, Rect, Survey, Ui,
     controls::{Control, Stage as _, kind},
@@ -17,17 +14,11 @@ use crate::{
 };
 use glam::{DVec2, Vec3Swizzles};
 
-/// How close in image pixels the cursor must come to a wall to aim a gate at it.
 const GATE_REACH: f32 = 60.;
-/// Metres along a wall within which a gate takes the place a road points at.
 const ROAD_PULL: i32 = 2;
-/// How near a door path runs to a ghost piece to be drawn while it is clear.
 const DOOR_BESIDE: f64 = 5.;
-/// The part of a wall's height the cursor can point at, in metres.
 const WALL_HEIGHT: f32 = 4.;
 
-/// Parts as the player reads them. A prop that came off a wall of `site`, as
-/// `sign/board`, goes by its own name, however many parts it had.
 fn part_list(cache: &Cache, id: &str, site: &Site, parts: &[String]) -> String {
     let mut names: Vec<String> = Vec::new();
     for part in parts {
@@ -44,7 +35,6 @@ fn part_list(cache: &Cache, id: &str, site: &Site, parts: &[String]) -> String {
     names.join(", ")
 }
 
-/// What a player sees of a piece: a gate's leaves, or that it is damaged.
 pub(super) fn state(site: &Site) -> Option<&'static str> {
     Some(if site.broken.is_empty() {
         match (site.gate(), site.gate_closed()) {
@@ -76,8 +66,12 @@ pub(super) fn line_name(line: &str) -> String {
     }
 }
 
-/// Every standing part of a site to break, with what comes down with it: the
-/// break clicked, and the parts of the entry under the cursor by their site.
+pub(super) fn focus_button(ui: &mut Ui, id: &str) -> Option<Control> {
+    ui.button("Focus")
+        .clicked()
+        .then(|| Control::Focus { id: id.into() })
+}
+
 pub(super) fn break_menu(
     ui: &mut Ui,
     cache: &Cache,
@@ -120,8 +114,17 @@ pub(super) fn break_menu(
 }
 
 impl Survey {
-    /// A piece by the line it stands in, so a gate keeps its name when
-    /// another wall goes up or comes down.
+    pub(super) fn break_repair_menus(
+        &self,
+        ui: &mut Ui,
+        id: &str,
+        site: &Site,
+    ) -> (Option<Control>, Vec<(String, String)>) {
+        let (broken, falling) = break_menu(ui, &self.live.cache, id, site);
+        let mended = super::works::repair_menu(ui, id, site);
+        (mended.or(broken), falling)
+    }
+
     pub(super) fn barrier_name(&self, id: &str) -> String {
         let (line, piece) = line_of(id);
         match piece {
@@ -140,8 +143,6 @@ impl Survey {
         }
     }
 
-    /// The gate whose passage is under the cursor: through its open leaves
-    /// a click would otherwise only find the road.
     pub(super) fn gate_at(&self, camera: Camera, pixel: DVec2) -> Option<String> {
         let ground = self.live.cache.ground_pick(camera, pixel)?;
         let at = glam::dvec2(ground.x, ground.z);
@@ -161,7 +162,6 @@ impl Survey {
         site.is_some_and(|site| site.dressing().is_some())
     }
 
-    /// What the last wall edit did, for the notice.
     pub(super) fn wall_outcome(&self) -> Option<String> {
         if let Some(taken) = &self.live.roads.last_order {
             let who = match &taken.worker {
@@ -213,7 +213,6 @@ impl Survey {
             ));
         }
         let change = self.live.roads.last_wall.as_ref()?;
-        // Only a new line lays a tower; a gate re-lays the panels beside it.
         let tower = change.added.iter().find(|id| line_of(id).1.is_none());
         if let Some(tower) = tower {
             let gates = change.added.iter().filter(|id| gate(id)).count();
@@ -234,77 +233,31 @@ impl Survey {
         })
     }
 
-    /// The whole line of a standing piece and the piece itself come down
-    /// from here, and a gate shuts and opens.
-    pub(super) fn barrier_controls(&mut self, ui: &mut Ui, id: &str) {
-        self.card_title(ui, self.barrier_name(id));
+    fn piece_card(
+        &mut self,
+        ui: &mut Ui,
+        id: &str,
+        heading: String,
+        subtitle: impl FnOnce(&Self, &Site) -> String,
+        with_roof: bool,
+        extra: impl FnOnce(&mut Self, &mut Ui, &Site) -> Option<Control>,
+    ) {
+        self.card_title(ui, heading);
         let Some(site) = self.live.cache.loaded_site(id).cloned() else {
             return;
         };
-        let kit = site.barrier.as_ref().map_or("", |b| b.kit.name());
-        let (is_gate, closed) = (site.gate(), site.gate_closed());
-        let hung = !is_gate || site.can_close();
         let state = state(&site).map_or_else(String::new, |s| format!(" · {s}"));
-        ui.colored_label(MUTED, format!("{}{state}", title(kit)));
+        ui.colored_label(MUTED, format!("{}{state}", subtitle(self, &site)));
         self.harm_lines(ui, id);
-        let line = line_of(id).0;
-        let shut = |id: &str| self.live.roads.gates.get(id) == Some(&true);
-        let line_shut = (self.live.roads.gates.keys()).any(|g| line_of(g).0 == line && shut(g));
-        let (mut control, mut falling) = (None, Vec::new());
-        if is_gate && hung {
-            let (label, action) = if closed {
-                ("Reopen gate", ClosureAction::Open)
-            } else {
-                ("Close gate · carriers detour", ClosureAction::Close)
-            };
-            let primary = egui::Button::new(label).fill(egui::Color32::from_rgb(32, 99, 90));
-            if ui.add(primary).clicked() {
-                control = Some(Control::Gate {
-                    id: id.into(),
-                    action,
-                });
-            }
-            if let Some(by) = self.closed_by(id) {
-                ui.colored_label(MUTED, format!("Told by {by}"));
-            }
-        }
+        let mut control = extra(self, ui, &site);
+        let mut falling = Vec::new();
         ui.horizontal(|ui| {
-            for (label, help, whole, blocked) in [
-                (
-                    VACATE.label("Remove piece"),
-                    "Take down only this piece",
-                    false,
-                    closed,
-                ),
-                (
-                    "Remove wall".into(),
-                    "Take down the whole line with its tower and gates",
-                    true,
-                    line_shut,
-                ),
-            ] {
-                if ui
-                    .add_enabled(!blocked, egui::Button::new(label))
-                    .on_hover_text(help)
-                    .on_disabled_hover_text("Reopen the gate first")
-                    .clicked()
-                {
-                    control = Some(Control::RemoveWall {
-                        id: id.into(),
-                        line: whole,
-                    });
-                }
+            if with_roof {
+                control = super::controls::roof_button(ui, self, id).or(control.take());
             }
-        });
-        ui.horizontal(|ui| {
-            control = super::controls::roof_button(ui, self, id).or(control.take());
-            let (broken, aimed) = break_menu(ui, &self.live.cache, id, &site);
-            (control, falling) = (broken.or(control.take()), aimed);
-            let mended = super::works::repair_menu(ui, id, &site);
-            control = mended.or(control.take());
-            if ui.button("Focus").clicked() {
-                control = Some(Control::Focus { id: id.into() });
-            }
+            let (action, aimed) = self.break_repair_menus(ui, id, &site);
+            (control, falling) = (action.or(control.take()), aimed);
+            control = focus_button(ui, id).or(control.take());
         });
         control = self.work_rows(ui, Some(id)).or(control);
         if site.tower() {
@@ -318,8 +271,73 @@ impl Survey {
         }
     }
 
-    /// Every part of a site that was hit and stands: what is left of it, who
-    /// struck it last, and why it does not come down when nothing is.
+    pub(super) fn barrier_controls(&mut self, ui: &mut Ui, id: &str) {
+        let heading = self.barrier_name(id);
+        self.piece_card(
+            ui,
+            id,
+            heading,
+            |_, site| title(site.barrier.as_ref().map_or("", |b| b.kit.name())),
+            true,
+            |s, ui, site| {
+                let (is_gate, closed) = (site.gate(), site.gate_closed());
+                let hung = !is_gate || site.can_close();
+                let line = line_of(id).0;
+                let shut = |id: &str| s.live.roads.gates.get(id) == Some(&true);
+                let line_shut =
+                    (s.live.roads.gates.keys()).any(|g| line_of(g).0 == line && shut(g));
+                let mut control = None;
+                if is_gate && hung {
+                    let (label, action) = if closed {
+                        ("Reopen gate", ClosureAction::Open)
+                    } else {
+                        ("Close gate · carriers detour", ClosureAction::Close)
+                    };
+                    let primary =
+                        egui::Button::new(label).fill(egui::Color32::from_rgb(32, 99, 90));
+                    if ui.add(primary).clicked() {
+                        control = Some(Control::Gate {
+                            id: id.into(),
+                            action,
+                        });
+                    }
+                    if let Some(by) = s.closed_by(id) {
+                        ui.colored_label(MUTED, format!("Told by {by}"));
+                    }
+                }
+                ui.horizontal(|ui| {
+                    for (label, help, whole, blocked) in [
+                        (
+                            VACATE.label("Remove piece"),
+                            "Take down only this piece",
+                            false,
+                            closed,
+                        ),
+                        (
+                            "Remove wall".into(),
+                            "Take down the whole line with its tower and gates",
+                            true,
+                            line_shut,
+                        ),
+                    ] {
+                        if ui
+                            .add_enabled(!blocked, egui::Button::new(label))
+                            .on_hover_text(help)
+                            .on_disabled_hover_text("Reopen the gate first")
+                            .clicked()
+                        {
+                            control = Some(Control::RemoveWall {
+                                id: id.into(),
+                                line: whole,
+                            });
+                        }
+                    }
+                });
+                control
+            },
+        );
+    }
+
     pub(super) fn harm_lines(&self, ui: &mut Ui, id: &str) {
         let Some(plan) = self.live.cache.loaded_site(id) else {
             return;
@@ -334,37 +352,23 @@ impl Survey {
         }
     }
 
-    /// What is set out beside a building or a street, to look at and break.
     pub(super) fn prop_controls(&mut self, ui: &mut Ui, id: &str) {
-        self.card_title(ui, self.site_name(id));
-        let Some(site) = self.live.cache.loaded_site(id) else {
-            return;
-        };
-        let beside = crate::dressing::host(id).map_or_else(
-            || "By the street".into(),
-            |host| format!("Beside {}", self.site_name(host)),
+        let heading = self.site_name(id);
+        self.piece_card(
+            ui,
+            id,
+            heading,
+            |s, _| {
+                crate::dressing::host(id).map_or_else(
+                    || "By the street".into(),
+                    |host| format!("Beside {}", s.site_name(host)),
+                )
+            },
+            false,
+            |_, _, _| None,
         );
-        let state = state(site).map_or_else(String::new, |s| format!(" · {s}"));
-        ui.colored_label(MUTED, format!("{beside}{state}"));
-        self.harm_lines(ui, id);
-        let (mut control, mut falling) = (None, Vec::new());
-        ui.horizontal(|ui| {
-            (control, falling) = break_menu(ui, &self.live.cache, id, site);
-            let mended = super::works::repair_menu(ui, id, site);
-            control = mended.or(control.take());
-            if ui.button("Focus").clicked() {
-                control = Some(Control::Focus { id: id.into() });
-            }
-        });
-        control = self.work_rows(ui, Some(id)).or(control);
-        self.aim_break(ui, falling);
-        if let Some(control) = control {
-            self.control(control);
-            ui.ctx().request_repaint();
-        }
     }
 
-    /// Show on the model what the menu entry under the cursor brings down.
     pub(super) fn aim_break(&mut self, ui: &Ui, falling: Vec<(String, String)>) {
         if self.falling != falling {
             self.falling = falling;
@@ -372,7 +376,6 @@ impl Survey {
         }
     }
 
-    /// The Wall tool's own choices, above Back and Cancel.
     pub(super) fn wall_choices(&mut self, ui: &mut Ui) {
         let Some(SiteTool::Wall { kit, gates, .. }) = &mut self.live.roads.tool else {
             return;
@@ -391,8 +394,6 @@ impl Survey {
         });
     }
 
-    /// Aim the active barrier tool under the cursor. `click` holds whether
-    /// the click also keeps the tool.
     pub(super) fn barrier_input(
         &mut self,
         camera: Camera,
@@ -400,7 +401,6 @@ impl Survey {
         click: Option<bool>,
     ) {
         let gate = matches!(self.live.roads.tool, Some(SiteTool::Gate { .. }));
-        // A pinned aim is being checked: only a wall's next click matters.
         if self.live.roads.confirming && (gate || click.is_none()) {
             return;
         }
@@ -428,11 +428,7 @@ impl Survey {
         }
     }
 
-    /// The gate the cursor asks for: the whole metre of the nearest drawn
-    /// wall, or the place beside it that a road points at.
     fn gate_under(&self, camera: Camera, at: glam::Vec2) -> Option<(WallEdit, (String, Site))> {
-        // Measure on screen against the full height of the wall, so its
-        // face, its top and the ground before it all aim at it.
         let far = |spot: [i32; 2], site: &Site| -> Option<f32> {
             let foot = self.ground_y(site.center)?;
             let p = |y| camera.project(glam::vec3(spot[0] as f32, y, spot[1] as f32));
@@ -470,7 +466,6 @@ impl Survey {
         Some(y? as f32)
     }
 
-    /// Draw the active barrier tool. Returns what it covers on screen.
     pub(super) fn barrier_overlay(
         &self,
         p: &egui::Painter,
@@ -549,7 +544,6 @@ impl Survey {
         if let Some(goods) = &aim.preview.goods {
             super::works::ahead(p, rect, camera, goods, CLEAR);
         }
-        // A clear path is worth showing only right beside the line.
         let beside = |path: &[DVec2]| {
             pieces.iter().any(|(_, site)| {
                 let plot = site.parcel(DOOR_BESIDE);
@@ -617,7 +611,6 @@ impl Survey {
         } else {
             String::new()
         };
-        // Keep the words off the cursor and the stretch just drawn.
         let mut anchor = Rect::from_center_size(center, egui::Vec2::ZERO);
         if let Some(at) = cursor {
             anchor.extend_with(at);
@@ -637,7 +630,6 @@ impl Survey {
         bounds
     }
 
-    /// Whether a wall or a gate is being aimed.
     pub(super) fn barrier_tool(&self) -> bool {
         matches!(
             self.live.roads.tool,

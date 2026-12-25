@@ -1,6 +1,3 @@
-//! Defensive lines as data. A kit in `assets/barriers.json` names its
-//! palette, the plot of each piece and the courses of a straight section;
-//! a site carries one barrier piece of one kit.
 use crate::{
     basis::{Paint, Pigment},
     support::Parts,
@@ -14,7 +11,6 @@ pub(crate) mod seat;
 pub use crate::kit::rubble::Takes;
 pub(crate) use crate::kit::rubble::{Rubble, check_rubble};
 
-/// The kit a line uses when its command names none.
 pub(crate) const DEFAULT_KIT: &str = "stone";
 /// The longest panel, tower or opening of a wall line. Streamed regions
 /// read back wall pieces as plots; they keep the 5 m plot they had before
@@ -29,8 +25,6 @@ pub(crate) fn is_default_kit(kit: &str) -> bool {
     kit == DEFAULT_KIT
 }
 
-/// A loaded kit, stored by its place in the kit file and written by name,
-/// so every site keeps the size it had before kits were data.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(into = "String", try_from = "String")]
 pub struct KitName(u8);
@@ -116,16 +110,11 @@ pub(crate) struct Kit {
     pub tower: Tower,
     pub opening: Opening,
     pub section: Courses,
-    /// What the parts of its pieces come down as.
     pub rubble: BTreeMap<String, Rubble>,
-    /// How its pieces stand on ground nobody levelled. A kit without this
-    /// keeps to graded ground.
     #[serde(default)]
     pub seating: Option<Seating>,
 }
 
-/// The courses of a straight section, in order, with the part each run of
-/// them belongs to.
 #[derive(Debug, Deserialize)]
 #[serde(from = "Vec<Run>")]
 pub(crate) struct Courses {
@@ -152,34 +141,17 @@ impl From<Vec<Run>> for Courses {
     }
 }
 
-/// How the pieces of a line meet sloping ground, and how much of it they
-/// take. Heights are in metres.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Seating {
-    /// Every piece stands level on the highest ground under it, so the line
-    /// goes downhill in steps, and its footing runs down to the lowest.
-    Steps {
-        /// The most the ground may fall under one piece.
-        fall: f32,
-    },
-    /// Panels rake along the ground from joint to joint on plumb stakes;
-    /// towers stand level on stakes cut to the ground.
-    Follows {
-        /// The steepest rake of a panel, as rise over run.
-        slope: f32,
-        /// The most the ground may leave a panel's straight rake.
-        bow: f32,
-        /// The most the ground may fall under a tower.
-        fall: f32,
-    },
+    Steps { fall: f32 },
+    Follows { slope: f32, bow: f32, fall: f32 },
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Panel {
     pub thickness: f64,
-    /// Shortest and longest panel in whole metres.
     pub length: [u8; 2],
     pub parts: Parts,
 }
@@ -189,7 +161,6 @@ pub(crate) struct Panel {
 pub(crate) struct Tower {
     pub size: f64,
     pub form: TowerForm,
-    /// The top a tower of this kit gets unless its line asks for another.
     pub top: Top,
     pub parts: Parts,
 }
@@ -209,15 +180,11 @@ impl Top {
     pub(crate) const ALL: [Self; 2] = [Self::Roofed, Self::Crenellated];
 }
 
-/// The shortest line that shows every piece of a kit: a longest panel, the
-/// tower, then a gate between two shortest panels. Whole metres.
 #[cfg(feature = "viewer")]
 #[derive(Clone, Copy)]
 pub(crate) struct Sample {
     pub arms: [i32; 2],
-    /// The gate's centre from the tower's, on the second arm.
     pub gate: i32,
-    /// The widest piece across the line.
     pub across: f64,
 }
 
@@ -245,10 +212,7 @@ impl Barrier {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum TowerForm {
-    /// The dressed tower with a tiled spire, fitted to a 4 m plot.
     Masonry,
-    /// The kit's own section wrapped round the plot, corner posts up to a
-    /// deck with a breastwork, and a pyramid roof on the posts.
     Frame(TowerFrame),
 }
 
@@ -257,30 +221,20 @@ pub(crate) enum TowerForm {
 pub(crate) struct TowerFrame {
     pub post: f32,
     pub deck: f32,
-    /// Height of the roof eaves above the deck.
     pub eave: f32,
-    /// Rise of the roof from the eaves to the apex.
     pub roof: f32,
-    /// Layers along each face of the deck, from the deck up.
     pub breastwork: Vec<Layer>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Opening {
-    /// Along the line.
     pub width: f64,
-    /// Across the line, along the road.
     pub depth: f64,
-    /// The most the ground may rise or fall within the bay, so that leaves
-    /// hung level still meet the road.
     #[serde(default)]
     pub rise: f32,
     pub form: OpeningForm,
     pub parts: Parts,
-    /// Lamps hung on both faces of either post, as the parts `lamp_a` and
-    /// `lamp_b`. `at` is along the line from the middle of the road, up from
-    /// the ground, and out along the road to the face it hangs on.
     #[serde(default)]
     pub lamps: Vec<crate::kit::parts::Fitting>,
 }
@@ -288,9 +242,7 @@ pub(crate) struct Opening {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum OpeningForm {
-    /// A vaulted stone bay, fitted to a 4 x 3 m plot.
     Arch,
-    /// Two gate posts carrying a walk over flat leaves.
     Frame(OpeningFrame),
 }
 
@@ -300,7 +252,6 @@ pub(crate) struct OpeningFrame {
     pub post: f32,
     pub height: f32,
     pub walk: f32,
-    /// Layers along the walk, from the walk up.
     pub top: Vec<Layer>,
 }
 
@@ -330,28 +281,24 @@ struct Palette {
     leaf_shade: Pigment,
 }
 
-/// Section layers in local metres, drawn in order along the panel.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Layer {
-    /// A full-length block centred at height y.
     Course {
         y: f32,
         height: f32,
         depth: f32,
         paint: Role,
     },
-    /// Sloped footing faces from the toe (height, half depth) up to the
-    /// shoulder, closed at both ends.
     Batter {
         toe: [f32; 2],
         shoulder: [f32; 2],
         paint: Role,
     },
-    /// Repeated pieces on bays of about `spacing` metres.
-    Bays { spacing: f32, pieces: Vec<BayPiece> },
-    /// Square posts about `spacing` apart, each shortened by up to `vary`
-    /// metres and sharpened to a `point` in the `tip` paint.
+    Bays {
+        spacing: f32,
+        pieces: Vec<BayPiece>,
+    },
     Stakes {
         spacing: f32,
         width: f32,
@@ -377,12 +324,10 @@ pub(crate) struct BayPiece {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Width {
     Metres(f32),
-    /// A fraction of the bay.
     Share(f32),
 }
 
 impl Kit {
-    /// The parts of one of its pieces, with what holds each up.
     pub(crate) fn parts(&self, piece: Piece) -> &Parts {
         match piece {
             Piece::Panel => &self.panel.parts,
@@ -509,7 +454,6 @@ impl Kit {
 static KITS: LazyLock<Result<Vec<(String, Kit)>, String>> =
     LazyLock::new(|| load(include_str!("../assets/barriers.json")));
 
-/// Read and check a kit file.
 pub(crate) fn load(text: &str) -> Result<Vec<(String, Kit)>, String> {
     let kits: BTreeMap<String, Kit> = serde_json::from_str(text).map_err(|e| e.to_string())?;
     if kits.len() > usize::from(u8::MAX) {
@@ -521,7 +465,6 @@ pub(crate) fn load(text: &str) -> Result<Vec<(String, Kit)>, String> {
     Ok(kits.into_iter().collect())
 }
 
-/// Every kit name, in the order a picker lists them.
 pub fn kit_names() -> impl Iterator<Item = &'static str> {
     kits()
         .unwrap_or_default()

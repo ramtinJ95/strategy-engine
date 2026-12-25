@@ -48,7 +48,6 @@ pub struct PersonId {
     n: u16,
 }
 
-/// What someone was registered under.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Origin {
     Site(Arc<str>),
@@ -56,10 +55,9 @@ enum Origin {
 }
 
 impl PersonId {
-    /// A number that goes with them for good, to pick their clothes by.
     pub(crate) fn look(&self) -> usize {
         match &self.origin {
-            // The first few of every house would all look the same.
+            // Hash the site name so the first few residents of each house don't share clothes.
             Origin::Site(site) => (site.bytes()).fold(usize::from(self.n), |sum, b| {
                 sum.wrapping_mul(31).wrapping_add(b.into())
             }),
@@ -67,7 +65,6 @@ impl PersonId {
         }
     }
 
-    /// Whether this building is why they are in the valley.
     pub(crate) fn came_with(&self, building: &str) -> bool {
         matches!(&self.origin, Origin::Site(site) if **site == *building)
     }
@@ -135,43 +132,29 @@ impl Canonical for PersonId {
     }
 }
 
-/// What someone's work is: at which site, and what they make there.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Job {
     pub site: String,
-    /// The good a process there turns out. None for whoever carries.
     pub makes: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Person {
-    /// What they are, for good.
     pub kind: Kind,
-    /// What everyone calls them, given once when they are registered. A
-    /// command that renames someone would set this and nothing else.
     pub name: String,
     pub home: Option<String>,
     pub work: Option<Job>,
-    /// Where they are if it is not indoors at home. A trial that runs knows
-    /// better where they are by now.
     pub out: Option<Out>,
-    /// The harm done to them. Whoever has taken all that their kind takes has
-    /// fallen, and lies where `out` says.
     pub hurt: u32,
-    /// Who struck them last.
     pub struck_by: Option<PersonId>,
-    /// How they lie once they have fallen.
     pub lies: Option<Box<Fallen>>,
 }
 
-/// Where someone is, and where they are on their way to.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Out {
     pub at: End,
     pub to: Option<Place>,
-    /// The group they are of, if they were ordered with others.
     pub called: Option<Called>,
-    /// Nothing holds them there, see [`crate::traffic::Agent::free`].
     pub free: bool,
 }
 
@@ -185,7 +168,6 @@ impl Out {
         }
     }
 
-    /// None behind a door.
     pub(crate) fn point(&self) -> Option<DVec2> {
         match self.at {
             End::Beside { side: at, .. } | End::At(at) | End::Here(at) => Some(at),
@@ -199,8 +181,6 @@ impl Person {
         Condition::after(self.hurt, self.kind.takes())
     }
 
-    /// Whether they lie on the ground. They keep their name, their house and
-    /// what their work was, and nobody counts on them for it.
     pub(crate) fn fallen(&self) -> bool {
         self.condition().spent()
     }
@@ -349,26 +329,22 @@ state!(around Moved, People);
 state!(plain PersonId);
 
 impl People {
-    /// What is ordered when work starts for all who live in a building.
     pub(crate) fn asked(&self) -> crate::roles::Asked<'_> {
-        let mut all = crate::roles::Asked::new();
-        for (_, p) in self.iter().filter(|(_, p)| !p.fallen()) {
-            let Some(home) = &p.home else { continue };
-            crate::roles::ask(&mut all, home, p.kind, 1);
-        }
-        all
+        crate::roles::asked(
+            self.iter()
+                .filter(|(_, p)| !p.fallen())
+                .filter_map(|(_, p)| Some((p.home.as_deref()?, p.kind))),
+        )
     }
 
     pub(crate) fn get(&self, id: &PersonId) -> Option<&Person> {
         self.0.get(id)
     }
 
-    /// Everyone there is, by id.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&PersonId, &Person)> {
         self.0.iter()
     }
 
-    /// Somebody new of a kind, who stands here. `seed` is for their name.
     pub(crate) fn put(&mut self, kind: Kind, at: End, seed: u32) -> PersonId {
         let origin = Origin::Kind(kind);
         let id = (1..)
@@ -382,7 +358,6 @@ impl People {
         id
     }
 
-    /// One of a kind to try a script on, whose id is nobody's here.
     #[cfg(feature = "luau-dispatch")]
     pub(crate) fn imagine(&mut self, kind: Kind) -> PersonId {
         let origin = Origin::Kind(kind);
@@ -394,17 +369,14 @@ impl People {
         id
     }
 
-    /// Everyone who is not indoors at home, by id.
     pub(crate) fn out(&self) -> impl Iterator<Item = (&PersonId, Kind, &Out)> {
         (self.0.iter()).filter_map(|(id, p)| Some((id, p.kind, p.out.as_ref()?)))
     }
 
-    /// Everyone has come this far. None is indoors at home.
     pub(crate) fn note(&mut self, out: impl Fn(&PersonId) -> Option<Out>) {
         self.0.iter_mut().for_each(|(id, p)| p.out = out(id));
     }
 
-    /// Where everyone lives who has a house.
     pub(crate) fn homes(&self) -> BTreeMap<PersonId, String> {
         (self.0.iter())
             .filter_map(|(id, p)| Some((id.clone(), p.home.clone()?)))
@@ -445,7 +417,6 @@ impl People {
         }
     }
 
-    /// Harm to someone here, and what it leaves of them.
     pub(crate) fn hurt(&mut self, id: &PersonId, harm: u32, by: PersonId) -> Condition {
         let person = self.0.get_mut(id).expect("someone here");
         person.hurt = person.hurt.saturating_add(harm);
@@ -453,14 +424,12 @@ impl People {
         person.condition()
     }
 
-    /// Everyone who is hurt and gets better by themselves, with how.
     pub(crate) fn mending(&self) -> impl Iterator<Item = (&PersonId, &'static Heals)> {
         (self.0.iter())
             .filter(|(_, p)| p.hurt > 0 && !p.fallen())
             .filter_map(|(id, p)| Some((id, p.kind.heals()?)))
     }
 
-    /// So much of the harm to someone is gone. Nobody struck whoever is whole.
     pub(crate) fn heal(&mut self, id: &PersonId, harm: u32) {
         let person = self.0.get_mut(id).expect("someone here");
         person.hurt = person.hurt.saturating_sub(harm);
@@ -469,7 +438,6 @@ impl People {
         }
     }
 
-    /// They lie there from now on, whatever is delivered.
     pub(crate) fn lay(&mut self, id: &PersonId, fallen: &Fallen, called: Option<Called>) {
         let person = self.0.get_mut(id).expect("someone here");
         person.out = Some(Out {
@@ -479,13 +447,11 @@ impl People {
         person.lies = Some(Box::new(fallen.clone()));
     }
 
-    /// They lie as the delivery has them, if they fell.
     pub(crate) fn lie_as(&mut self, id: &PersonId, fallen: Option<&Fallen>) {
         self.0.get_mut(id).expect("someone here").lies = fallen.cloned().map(Box::new);
     }
 
-    /// The delivery gave somebody a job. Whoever had it and fell keeps the name
-    /// of the work they had.
+    /// Whoever had the job and fell keeps the name of the work they had.
     pub(crate) fn job_given(&mut self, who: &PersonId, job: Job, instead_of: Option<&PersonId>) {
         let loses = instead_of.filter(|id| self.get(id).is_some_and(|p| !p.fallen()));
         if let Some(id) = loses {
@@ -494,45 +460,35 @@ impl People {
         self.employ(who, job);
     }
 
-    /// They have this job from now on, wherever they were before.
     pub(crate) fn employ(&mut self, id: &PersonId, job: Job) {
         let person = self.0.get_mut(id).expect("someone here");
         (person.work, person.out) = (Some(job), None);
     }
 
-    /// Somebody else has their job.
     fn let_go(&mut self, id: &PersonId) {
         self.0.get_mut(id).expect("someone here").work = None;
     }
 
-    /// As if they had never been put here.
     pub(crate) fn remove(&mut self, id: &PersonId) {
         self.0.remove(id);
     }
 
-    /// Everyone is where the other register has them on the ground.
     pub(crate) fn note_as_in(&mut self, other: &Self) {
         for (id, person) in &mut self.0 {
             person.out = other.get(id).and_then(|p| p.out.clone());
         }
     }
 
-    /// The one answer to what a person is called.
     pub(crate) fn name(&self, id: &PersonId) -> Option<&str> {
         self.0.get(id).map(|p| p.name.as_str())
     }
 
-    /// What everyone registered is called and what they are, also whoever
-    /// is away by now: news of them, or that they told, outlasts their stay.
+    /// Includes residents who are away: sightings outlast their stay.
     pub(crate) fn called(&self, id: &PersonId) -> Result<(&str, Kind), String> {
         let known = self.0.get(id).map(|p| (p.name.as_str(), p.kind));
         known.ok_or_else(|| format!("nobody is known as {id}"))
     }
 
-    /// A name for someone new from `list`. The seed and their id say where
-    /// in it to start, and the first name that nobody registered has is
-    /// theirs, so nobody is ever renamed for them. Once every name is given
-    /// the list goes round again as "Alda 2", then "Alda 3".
     fn pick(&self, list: &[String], id: &PersonId, seed: u32) -> String {
         let taken: HashSet<&str> = self.0.values().map(|p| p.name.as_str()).collect();
         let start = Stream::named(seed, &id.to_string()).pick(list.len() as u32) as usize;
@@ -547,7 +503,6 @@ impl People {
             .expect("more rounds than people")
     }
 
-    /// The record of a person, made and named if they are new.
     fn register(&mut self, id: &PersonId, seed: u32) -> &mut Person {
         if !self.0.contains_key(id) {
             let person = Person {
@@ -568,7 +523,6 @@ impl People {
         self.0.get_mut(id).expect("registered")
     }
 
-    /// What everyone registered is called.
     pub(crate) fn names(&self) -> BTreeMap<&PersonId, &str> {
         (self.0.iter())
             .map(|(id, p)| (id, p.name.as_str()))

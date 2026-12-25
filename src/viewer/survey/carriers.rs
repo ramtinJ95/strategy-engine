@@ -1,6 +1,3 @@
-//! A carrier the player picked: what they carry and for whom, where they
-//! are going, what they wait for, and a view that stays on them. It all
-//! comes from the delivery's own state; goods and places are its data.
 use super::{
     MUTED, Survey, Ui,
     controls::{Control, Stage},
@@ -21,34 +18,27 @@ use crate::{At, Kind, Listed, PersonId};
 use glam::Vec2;
 use serde::Serialize;
 
-/// The picked carrier in a driver reply.
 #[derive(Serialize)]
 pub(in crate::viewer) struct Picked<'a> {
     name: String,
-    /// Whether the view stays on them.
     following: bool,
     person: Listed,
     resident: Resident<'a>,
 }
 
-/// Who lives in a building and who works from it, as its card says.
 #[derive(Serialize)]
 pub(in crate::viewer) struct Household {
     pub lives: Vec<Listed>,
     pub works: Vec<Listed>,
-    /// Whom the work here waits for.
     pub waits_for: Vec<PersonId>,
-    /// The work here that can be given to somebody.
     pub vacancies: Vec<super::jobs::Vacancy>,
 }
 
 impl Survey {
-    /// The seat of whom the player picked, while they carry in a delivery.
     pub(super) fn carrier(&self) -> Option<usize> {
         self.live.cache.delivery()?.seat(self.picked_id()?)
     }
 
-    /// Who has a seat in the delivery.
     pub(super) fn person(&self, seat: usize) -> Option<&PersonId> {
         let t = self.live.cache.delivery()?;
         t.agents.get(seat)?.person.as_ref()
@@ -59,8 +49,6 @@ impl Survey {
         person.map_or("Carrier".into(), |id| self.carrier_called(id))
     }
 
-    /// The one answer to what the player calls a person: what they do here,
-    /// or what they are if they are only out on the ground, and their name.
     pub(super) fn carrier_called(&self, id: &PersonId) -> String {
         let t = self.live.cache.delivery();
         let builds = t.is_some_and(|t| t.builds_on(id).is_some());
@@ -80,12 +68,10 @@ impl Survey {
         name.map_or(what.clone(), |name| format!("{what} {name}"))
     }
 
-    /// Their name alone, where the line says what they do.
     pub(super) fn person_name(&self, id: &PersonId) -> String {
         self.live.cache.name(id).unwrap_or("someone").into()
     }
 
-    /// What the player calls each building and person here, by id.
     pub(super) fn names(&self) -> Names {
         let sites = (self.entrances.iter()).map(|id| (id.clone(), self.site_name(id)));
         let cache = &self.live.cache;
@@ -102,8 +88,6 @@ impl Survey {
         Names(Some(places.chain(cache.names()).collect()))
     }
 
-    /// An engine text about people, with what their cards call them for
-    /// their ids.
     pub(super) fn with_names(&self, text: &str) -> String {
         let named = text.split(' ').map(|word| {
             let bare = word.trim_end_matches([',', ':']);
@@ -119,7 +103,6 @@ impl Survey {
         named.collect::<Vec<_>>().join(" ")
     }
 
-    /// An engine text about buildings, with their names for their ids.
     pub(super) fn with_sites(&self, text: &str) -> String {
         let named = text.split(' ').map(|word| {
             let id = word.trim_end_matches([',', ':']);
@@ -132,8 +115,6 @@ impl Survey {
         named.collect::<Vec<_>>().join(" ")
     }
 
-    /// A button for each kind there is: the next click on the ground puts one
-    /// of them there.
     pub(super) fn put_buttons(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.colored_label(MUTED, "Put on the ground");
@@ -183,7 +164,6 @@ impl Survey {
         })
     }
 
-    /// The people of the selected building, each of whom can be picked.
     pub(super) fn household_lines(&self, ui: &mut Ui) -> Option<Control> {
         let Household {
             lives,
@@ -260,7 +240,6 @@ impl Survey {
         self.vacancy_lines(ui, site).or(control)
     }
 
-    /// Whom the next click on the map sends somewhere.
     pub(super) fn sending(&self) -> Option<usize> {
         match &self.tool {
             super::Tool::Send { who, .. } if self.picked_id() == Some(who) => self.carrier(),
@@ -268,8 +247,6 @@ impl Survey {
         }
     }
 
-    /// Put the Send tool down, and with it the way it shows. Whether it was
-    /// in hand.
     pub(super) fn stop_sending(&mut self) -> bool {
         self.live.roads.send_preview = None;
         self.live.roads.put_preview = None;
@@ -278,7 +255,6 @@ impl Survey {
         std::mem::replace(&mut self.tool, super::Tool::Pointer) != super::Tool::Pointer
     }
 
-    /// The place a click there names: a building, or a point of the ground.
     pub(super) fn place_at(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<Place> {
         let cache = &self.live.cache;
         let site = cache.pick_site(camera, pixel, self.cutaway.as_deref());
@@ -288,15 +264,12 @@ impl Survey {
         self.ground_at(camera, pixel).map(Place::Ground)
     }
 
-    /// The point of the ground a click there names.
     pub(super) fn ground_at(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<[f64; 2]> {
         let ground = self.live.cache.ground_pick(camera, pixel)?;
-        // One place for a hand that is not quite still.
         let near = |x: f64| (x * 4.).round() / 4.;
         Some([near(ground.x), near(ground.z)])
     }
 
-    /// What there is to say of the place somebody would be put.
     pub(super) fn put_text(&self, aim: &crate::regions::view::PutAim) -> String {
         let kind = aim.landing.kind;
         match &aim.landing.refusal {
@@ -316,7 +289,6 @@ impl Survey {
         })
     }
 
-    /// Where a carrier is seen, or the building they are in.
     pub(super) fn carrier_at(&self, id: usize) -> Option<Vec2> {
         let t = self.live.cache.delivery()?;
         if let Some((_, at, _)) = t.figures().find(|f| f.0 == id) {
@@ -342,7 +314,6 @@ impl Survey {
         Ok(seat)
     }
 
-    /// Keep the view on a carrier until the player moves it, or let go.
     pub(super) fn follow_carrier(&mut self, id: Option<PersonId>) -> Result<(), String> {
         let Some(id) = id else {
             self.navigation.release();
@@ -356,7 +327,6 @@ impl Survey {
         Ok(())
     }
 
-    /// Move the view along with whom it follows, before input is read.
     pub(super) fn lead_view(&mut self) {
         if self.navigation.leading()
             && let Some(at) = self.carrier().and_then(|id| self.carrier_at(id))
@@ -365,7 +335,6 @@ impl Survey {
         }
     }
 
-    /// What there is to say of the way someone would take.
     pub(super) fn send_text(&self, aim: &crate::regions::view::SendAim) -> String {
         use super::controls::Stage;
         let who = self.carrier_called(&aim.way.resident);
@@ -385,7 +354,6 @@ impl Survey {
         format!("{place}Click to send {who} here\n{far:.0} m on foot")
     }
 
-    /// The click that sent someone has its answer.
     pub(super) fn check_order(&mut self) {
         self.note_refused();
         if self.ordered && !self.live.answering() {
@@ -396,7 +364,6 @@ impl Survey {
         }
     }
 
-    /// Nobody stays picked once their delivery is gone.
     pub(super) fn check_carrier(&mut self) {
         if self.picked_id().is_some() && self.carrier().is_none() {
             super::controls::Stage::set_selected(self, None);
@@ -404,7 +371,6 @@ impl Survey {
         self.check_group();
     }
 
-    /// What a carrier's card says, a label and its text on each row.
     fn carrier_facts(&self, id: usize) -> Option<Vec<(&'static str, String)>> {
         let mut facts = self.errand(id)?;
         let agent = &self.live.cache.delivery()?.agents[id];
@@ -430,13 +396,11 @@ impl Survey {
         Some(facts)
     }
 
-    /// What is left of somebody or something that was hit, and by whom last.
     pub(super) fn condition(&self, left: Condition, by: Option<&PersonId>) -> String {
         let by = by.map(|by| format!(" · Last struck by {}", self.carrier_called(by)));
         format!("{} of {}{}", left.left, left.of, by.unwrap_or_default())
     }
 
-    /// What somebody strikes is called.
     pub(super) fn struck_name(&self, site: &str) -> String {
         if self.is_barrier(site) {
             self.barrier_name(site)
@@ -460,8 +424,6 @@ impl Survey {
         }
     }
 
-    /// Whom or what a click there would strike: whoever is under the pointer,
-    /// or the nearest part that stands on the ground by itself.
     pub(super) fn target_at(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<Target> {
         let cache = &self.live.cache;
         let cutaway = self.cutaway.as_deref();
@@ -480,7 +442,6 @@ impl Survey {
         self.part_of(site)
     }
 
-    /// The part of a site that whoever is sent would strike.
     fn part_of(&self, site: String) -> Option<Target> {
         let cache = &self.live.cache;
         let plan = cache.loaded_site(&site)?;
@@ -497,7 +458,6 @@ impl Survey {
         Some(Target::Part { site, part })
     }
 
-    /// What a place someone is sent to is called.
     pub(super) fn place_name(&self, to: &Place) -> String {
         match to {
             // A building may be gone since. Its road is not.
@@ -510,7 +470,6 @@ impl Survey {
         }
     }
 
-    /// Why somebody's way leaves the roads, as far as it was an edit.
     fn why_open(&self, ahead: &Ahead) -> String {
         let roads = &self.live.roads;
         let gate = |id| Some((id, *roads.gates.get(id)?));
@@ -533,11 +492,9 @@ impl Survey {
         }
     }
 
-    /// Whom or what somebody strikes, and how far they are with it.
     pub(super) fn strike_now(&self, seat: usize) -> Option<(&Target, String)> {
         let t = self.live.cache.delivery()?;
         let strike = t.agents.get(seat)?.strike.as_deref()?;
-        // Who looks out for somebody has only the kinds they were given.
         let struck = strike.now().unwrap_or(&strike.target);
         let target = self.target_name(struck);
         let now = match t.closing(seat) {
@@ -556,7 +513,6 @@ impl Survey {
         Some((struck, now))
     }
 
-    /// What they are doing now.
     fn errand(&self, id: usize) -> Option<Vec<(&'static str, String)>> {
         let name = |id| self.carrier_name(id);
         let t = self.live.cache.delivery()?;

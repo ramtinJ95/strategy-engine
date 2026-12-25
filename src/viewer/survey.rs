@@ -1,5 +1,3 @@
-//! A live moving lens over a baked map. The scene uses the viewer's
-//! existing device and texture; the grid shows residency, not a second map.
 mod barriers;
 mod carriers;
 mod commands;
@@ -49,9 +47,7 @@ use crate::{
 use egui::Color32;
 use std::path::Path;
 
-/// Why a kit comparison takes no edit.
 const LOOK: &str = "Kits are only for looking at · Build in the Live valley";
-/// Comparisons open from the east, turned to show each kit's front and side.
 const KITS_YAW: f32 = 74.;
 
 const LOADED: Color32 = Color32::from_rgb(79, 159, 144);
@@ -63,7 +59,6 @@ pub(super) fn package_name(path: &Path) -> String {
         .into_owned()
 }
 
-/// What starting work again costs.
 const AGAIN: &str = "Discards stock, needs, counts and ordered work · Everyone goes back to work";
 
 impl Stage for Survey {
@@ -79,7 +74,6 @@ impl Stage for Survey {
             (Key::Quantity(quantity), value) => Action::Hold { quantity, value },
         })
     }
-    // A valley edit holds the session, as it does the resident editor.
     fn busy(&self) -> bool {
         self.valley.as_ref().is_some_and(land::Valley::busy)
     }
@@ -110,8 +104,6 @@ impl Stage for Survey {
     }
     fn levels(&self) -> crate::sound::Levels {
         let camera = self.navigation.camera();
-        // The ear hangs over the middle of the picture, higher the more of
-        // the land it shows.
         let up = camera.target_y + camera.span * crate::sound::EAR;
         let ear = glam::Vec3::new(camera.target[0], up, camera.target[1]);
         let water = &self.live.cache.overview().water;
@@ -160,7 +152,6 @@ impl Stage for Survey {
         self.hud.drawer
     }
     fn set_drawer(&mut self, panel: Option<controls::Drawer>) -> Result<(), String> {
-        // Asking for a panel asks to see it.
         self.hud.hidden &= panel.is_none();
         if self.hud.drawer != panel {
             self.hud.map = None;
@@ -225,7 +216,6 @@ impl PlaybackTarget for Live {
     fn trial(&self) -> Option<&Trial> {
         self.cache.trial()
     }
-    // A scene that is only there to look at stands still.
     fn has_clock(&self) -> bool {
         self.locked.is_none()
     }
@@ -244,53 +234,34 @@ impl PlaybackTarget for Live {
     }
 }
 
-/// Whom or what the player picked. One at a time: a pick replaces any other.
 enum Selection {
     Nothing,
-    /// A site or an open order, and whether its refit tools are out.
-    Site {
-        id: String,
-        refitting: bool,
-    },
-    /// Somebody who carries in the delivery, with their own card.
+    Site { id: String, refitting: bool },
     Carrier(PersonId),
-    /// Several people chosen for one order to all of them. Never empty.
     Group(Vec<PersonId>),
 }
 
-/// What the next click on the ground does. One tool at a time.
 #[derive(PartialEq)]
 enum Tool {
     Pointer,
-    /// Send the picked person there, or have them strike what is hit.
-    Send {
-        who: PersonId,
-        strike: bool,
-    },
-    /// Send the chosen people there.
+    Send { who: PersonId, strike: bool },
     SendGroup,
-    /// Put somebody new of a kind on the ground.
     Put(crate::Kind),
 }
 
-/// What is under the pointer and would answer a click.
 enum Hover {
     Nothing,
     Site(String),
-    /// Somebody in the delivery, by seat.
     Carrier(usize),
 }
 
 pub(super) struct Survey {
     pub live: Live,
     valley: Option<land::Valley>,
-    /// Why the last valley edit was refused; the session is unchanged.
     valley_error: Option<String>,
     saves: saves::Saves,
     scripts: script::Scripts,
-    /// What this game was started on, in the live valley.
     began: Option<game::Began>,
-    /// The revision the Scenario panel would start a new game on.
     chosen: Option<String>,
     // Drop after Live has joined the region worker.
     lease: Option<Lease>,
@@ -303,15 +274,11 @@ pub(super) struct Survey {
     to: usize,
     frame: Frame,
     last_frame: Frame,
-    /// Never beside a selected road.
     selection: Selection,
     tool: Tool,
     group: groups::Choice,
-    /// Their order is on its way. A refusal leaves the tool in hand.
     ordered: bool,
     hover: Hover,
-    /// The parts that the menu entry under the pointer would drop, each by
-    /// its site.
     pub(super) falling: Vec<(String, String)>,
     cutaway: Option<String>,
     pub(super) effects: crate::render::Effects,
@@ -319,25 +286,16 @@ pub(super) struct Survey {
     sight: sight::Sight,
     reports: sightings::Reports,
     scene_dirty: bool,
-    /// A picture laid out and not drawn, and whether by the last frame.
     pub owed: Option<bool>,
     pub navigation: Navigation,
     pub status: Option<Status>,
     pub displayed: Option<Camera>,
     pub(super) panel: Option<(egui::Painter, Rect)>,
-    /// The valley brush while its Paint section is open.
     pub(super) brush: Option<crate::Stroke>,
-    /// What a kit comparison shows. Such a scene is only looked at.
     kits: Vec<crate::showcase::Exhibit>,
-    /// Whether the first frame, which knows the view's size, still has to
-    /// go Home.
     unframed: bool,
-    /// How long a frame waits for a rule to hear out the news of a tick.
-    /// None is until it has.
     pub(super) patience: Option<std::time::Duration>,
-    /// See `Cache::held_frames`.
     pub(super) held_frames: u32,
-    /// The map image and the cache it shows.
     relief: Option<(u64, egui::TextureHandle)>,
     moving: bool,
 }
@@ -359,8 +317,6 @@ impl Survey {
         ))
     }
 
-    /// A kit comparison: the valley's own view of what stands on `land`,
-    /// with nothing to edit, deliver or solve.
     pub fn kits(
         land: crate::regions::Land,
         kits: Vec<crate::showcase::Exhibit>,
@@ -376,7 +332,6 @@ impl Survey {
         Ok(survey)
     }
 
-    /// The kit a site, a piece of its line or a road belongs to.
     fn exhibit(&self, id: &str) -> Option<&crate::showcase::Exhibit> {
         let line = crate::wall::line_of(id).0;
         self.kits.iter().find(|kit| kit.id == line)
@@ -447,7 +402,6 @@ impl Survey {
         }
     }
 
-    /// Whether the selected building shows its refit tools.
     fn refitting(&self) -> bool {
         matches!(
             self.selection,
@@ -464,7 +418,6 @@ impl Survey {
         }
     }
 
-    /// The site under the pointer.
     pub fn hovered(&self) -> Option<&String> {
         match &self.hover {
             Hover::Site(id) => Some(id),
@@ -472,7 +425,6 @@ impl Survey {
         }
     }
 
-    /// Who the player picked, while still picked.
     fn picked_id(&self) -> Option<&PersonId> {
         match &self.selection {
             Selection::Carrier(id) => Some(id),
@@ -480,7 +432,6 @@ impl Survey {
         }
     }
 
-    /// The people chosen for one order.
     pub fn chosen(&self) -> &[PersonId] {
         match &self.selection {
             Selection::Group(people) => people,
@@ -488,12 +439,10 @@ impl Survey {
         }
     }
 
-    /// Whether the next click sends the picked person to strike.
     fn striking(&self) -> bool {
         self.striker().is_some()
     }
 
-    /// Who the next click sends to strike.
     fn striker(&self) -> Option<&PersonId> {
         match &self.tool {
             Tool::Send { who, strike: true } => Some(who),
@@ -501,12 +450,10 @@ impl Survey {
         }
     }
 
-    /// Whether the next click sends the chosen people.
     fn sending_group(&self) -> bool {
         self.tool == Tool::SendGroup
     }
 
-    /// The kind the next click puts on the ground.
     fn putting(&self) -> Option<crate::Kind> {
         match self.tool {
             Tool::Put(kind) => Some(kind),
@@ -514,7 +461,6 @@ impl Survey {
         }
     }
 
-    /// Whether the scene shows which ground was told of.
     pub fn reports_shown(&self) -> bool {
         self.reports.shown
     }
@@ -523,13 +469,11 @@ impl Survey {
         self.hud.hidden
     }
 
-    /// What each pin over the scene covers, in paint order.
     #[cfg(test)]
     pub fn pinned(&self) -> impl Iterator<Item = Rect> + Clone {
         self.hud.pins.iter().map(|pin| pin.0)
     }
 
-    /// Where a point of the land is on the open map, when it is in view.
     pub fn map_point(&self, at: [f32; 2]) -> Option<egui::Pos2> {
         let (_, map) = self.panel.as_ref()?;
         Some(self.on_map(*map, at.into())).filter(|at| map.contains(*at))
@@ -574,14 +518,12 @@ impl Survey {
         self.check_carrier();
         self.check_order();
         self.poll_script(std::time::Duration::ZERO);
-        // What a script did on news is said below it.
         self.tell_news();
         self.tell_trouble();
         if self.checking_script() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(50));
         }
-        // What is gone keeps no selection or lifted roof.
         for id in std::mem::take(&mut self.live.removed) {
             if self.selected_site() == Some(&id) {
                 self.selection = Selection::Nothing;
@@ -590,7 +532,6 @@ impl Survey {
                 self.set_cutaway(None);
             }
         }
-        // Nor does an order that is no longer open.
         let order =
             (self.selected_site()).filter(|id| id.starts_with(crate::traffic::build::ORDER));
         if order.is_some_and(|id| !self.live.works().any(|b| b.id == *id)) {
@@ -619,8 +560,6 @@ impl Survey {
         self.live.cache.fixed_geometry_bytes()
     }
 
-    /// Whether a frame waits for what the workers were asked before it. In a
-    /// window it does not, nor in the driver that keeps a window's pace.
     pub fn waits_for_workers(&self) -> bool {
         self.patience.is_none() || self.held_frames > 0
     }
@@ -722,13 +661,11 @@ impl Survey {
         &self.last_frame
     }
 
-    /// The surface clock the last drawn view used.
     #[cfg(test)]
     pub fn surface_seconds(&self) -> f32 {
         self.last_frame.seconds
     }
 
-    /// Lay the picture out. If it is another one, it is owed until `present`.
     pub fn lay_out(
         &mut self,
         renderer: &Renderer,
@@ -753,8 +690,6 @@ impl Survey {
         stats
     }
 
-    /// Draw the picture that is owed, as it was laid out. Whether the last
-    /// frame laid it out.
     pub fn present(
         &mut self,
         renderer: &mut Renderer,
@@ -768,8 +703,6 @@ impl Survey {
         Some((stats, last))
     }
 
-    /// The map image. A click moves the camera there. Returns the
-    /// place whose name or dot was clicked instead.
     fn overview(&mut self, ui: &mut Ui, side: f32) -> Option<String> {
         let cache = self.status.as_ref()?.cache;
         if self.relief.as_ref().is_none_or(|(id, _)| *id != cache) {
@@ -810,7 +743,6 @@ impl Survey {
         chosen
     }
 
-    /// Run a shared control and move this scene's camera when it asks.
     pub(super) fn control(&mut self, control: controls::Control) {
         if let Some(look) = controls::run(self, control) {
             self.navigation.focus(look.target, look.elevation);
@@ -827,8 +759,6 @@ impl Survey {
         );
     }
 
-    /// What to say while a rule holds the clock. Few think long enough to be
-    /// worth a word.
     fn thinking(&self) -> Option<&'static str> {
         const WORTH_A_WORD: std::time::Duration = std::time::Duration::from_millis(500);
         let thinking = self.live.cache.hearing_for();
@@ -1158,7 +1088,6 @@ fn relief_map(land: &crate::regions::Overview) -> egui::ColorImage {
     egui::ColorImage::from_rgb([width, width], &rgb)
 }
 
-/// Smooth noise, 0..1, in patches this many metres wide.
 fn wash(at: [f32; 2], size: f32) -> f32 {
     let [x, z] = at.map(|v| v / size);
     let corner = |dx: u32, dz: u32| {

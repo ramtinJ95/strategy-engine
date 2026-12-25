@@ -1,16 +1,3 @@
-//! Generated ground cover, the last layer of an editable plan.
-//!
-//! A plan bakes in causal order: land (relief, fills, bench), then water
-//! (spillway and runoff), then the authored places and routes, then cover.
-//! Each layer is a function of the layers before it plus its own inputs,
-//! so the committed world always equals the layers evaluated in order.
-//! `Session::apply` is the single entry point: every land, water or
-//! authored edit lifts the cover, applies the edit, and plants it again.
-//! Land and water must fit around authored things; cover gives way.
-//!
-//! Ownership is explicit. A slot is cover while its site matches what the
-//! generator placed there. A command that names a slot makes it authored,
-//! and so does editing it by hand in the exported JSON.
 use super::{Landscape, Recipe};
 use crate::World;
 use crate::fingerprint::{Canonical, Section};
@@ -51,9 +38,6 @@ fn stamp(site: &crate::Site) -> String {
 }
 
 impl Cover {
-    /// Take the generated sites off `sites`, keeping each slot's stamp so
-    /// it plants again. A slot the edit names, or whose site no longer
-    /// matches its stamp, is authored from now on and its site stays.
     fn lift<T>(
         &mut self,
         sites: &mut BTreeMap<String, T>,
@@ -77,9 +61,6 @@ impl Cover {
         });
     }
 
-    /// Lift the cover recorded in an imported plan before its authored
-    /// layers are checked: a generated position is derived, not an input,
-    /// so it can never refuse the plan.
     pub(crate) fn lift_plan(&mut self, sites: &mut BTreeMap<String, crate::Site>) {
         self.lift(sites, |s| s, None);
     }
@@ -89,7 +70,6 @@ impl Cover {
         trees.chain((1..=self.rocks).map(|n| format!("rock{n}")))
     }
 
-    /// Record every slot of a freshly built highland plan.
     pub(super) fn generated(recipe: Recipe, world: &World) -> Self {
         let mut cover = Self {
             seed: recipe.seed,
@@ -113,7 +93,6 @@ impl Cover {
         }
     }
 
-    /// The scatter recipe for this cover over the current land and water.
     fn recipe(&self, world: &World) -> Result<Recipe, String> {
         Ok(Recipe {
             seed: self.seed,
@@ -132,7 +111,6 @@ impl Cover {
         })
     }
 
-    /// Check an imported plan. Stale stamps stay; ownership is read live.
     pub(crate) fn check(&self, world: &World) -> Result<(), String> {
         let (trees, rocks) = Landscape::Highlands.scenery_limits();
         if self.trees > trees || self.rocks > rocks {
@@ -157,12 +135,10 @@ impl Cover {
 }
 
 impl World {
-    /// Is this site generated cover rather than authored?
     pub fn is_cover(&self, id: &str) -> bool {
         self.cover.as_ref().is_some_and(|c| c.owns(self, id))
     }
 
-    /// Generated cover slots currently on the map.
     pub fn cover_ids(&self) -> impl Iterator<Item = &str> {
         let cover = self.cover.as_deref();
         cover
@@ -172,21 +148,16 @@ impl World {
             .filter(|id| self.is_cover(id))
     }
 
-    /// Take the generated cover off the map before an edit to an earlier
-    /// layer. A slot the edit names becomes authored and stays.
     pub(crate) fn lift_cover(&mut self, named: Option<&str>) {
         if let Some(cover) = &mut self.cover {
             cover.lift(&mut self.sites, |s| &s.plan, named);
         }
     }
 
-    /// Plant every lifted slot around the layers before it. Cover never
-    /// vetoes an edit: a slot without room waits empty until there is.
     pub(crate) fn plant_cover(&mut self) -> Result<(), String> {
         let Some(mut cover) = self.cover.take() else {
             return Ok(());
         };
-        // An authored site or road may have taken a slot's name.
         cover
             .slots
             .retain(|id, _| !self.sites.contains_key(id) && !self.roads.contains_key(id));
@@ -199,7 +170,6 @@ impl World {
         Ok(())
     }
 
-    /// A candidate still being evaluated: its generated cover is lifted.
     pub(crate) fn cover_lifted(&self) -> bool {
         self.cover.as_ref().is_some_and(|c| c.lifted)
     }

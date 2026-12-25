@@ -81,7 +81,6 @@ pub(crate) struct RoadAim {
     pub refusal: Option<String>,
 }
 
-/// A standing road as the width being chosen would pave it.
 #[derive(Serialize)]
 pub(crate) struct WidthAim {
     pub id: String,
@@ -89,40 +88,30 @@ pub(crate) struct WidthAim {
     pub refusal: Option<String>,
 }
 
-/// Where someone would be sent, and the way there once it is found.
 #[derive(Serialize)]
 pub(crate) struct SendAim {
     pub way: crate::traffic::walk::Outlook,
-    /// Whether the way is to this place, not the last one asked about.
     pub found: bool,
-    /// Where they were when it was last asked for.
     #[serde(skip)]
     from: Option<DVec3>,
 }
 
-/// Where somebody would be put.
 #[derive(Serialize)]
 pub(crate) struct PutAim {
     pub landing: crate::traffic::walk::Landing,
-    /// Whether that is for this place, not the last one asked about.
     pub found: bool,
 }
 
-/// What an order to several people would do.
 #[derive(Serialize)]
 pub(crate) struct GroupAim {
     pub look: crate::traffic::group::GroupOutlook,
-    /// Whether that is for this order, not the last one asked about.
     pub found: bool,
-    /// Where they were when it was last asked for.
     #[serde(skip)]
     from: Vec<Option<DVec3>>,
 }
 
-/// How far someone goes on before the way shown for them is looked up again.
 const MOVED_ON: f64 = 1.;
 
-/// The latest accepted change to one road or one door's path.
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LinkChange {
@@ -152,25 +141,19 @@ pub(crate) struct Roads {
     pub preview: Option<Box<super::SitePreview>>,
     pub lines: BTreeMap<String, Road>,
     pub draft: Option<Vec<[f64; 2]>>,
-    /// The width the Draw road tool paves.
     pub width: f64,
     pub width_preview: Option<WidthAim>,
     pub send_preview: Option<SendAim>,
     pub put_preview: Option<PutAim>,
     pub group_preview: Option<GroupAim>,
-    /// Roads that later edits leave as they are.
     pub pinned: BTreeSet<String>,
-    /// Buildings a carrier can walk to from each door.
     pub reaches: BTreeMap<String, usize>,
     pub last_link: Option<LinkChange>,
-    /// What carries a drawn road where it meets water.
     pub crossing: Crossing,
     pub closed_road: Option<String>,
     pub selected: Option<String>,
     pub hovered: Option<String>,
     pub gates: BTreeMap<String, bool>,
-    /// Every wall piece that somebody can pass where it broke, and where it
-    /// is. Asked when the layout changes.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub breached: BTreeMap<String, DVec2>,
     pub tool: Option<SiteTool>,
@@ -184,23 +167,17 @@ pub(crate) struct Roads {
     pub last_edit: Option<RoadClosure>,
     pub added: bool,
     pub road_preview: Option<RoadAim>,
-    /// The latest wall edit: pieces laid or re-laid, and pieces taken down.
     pub last_wall: Option<WallChange>,
-    /// The part the last edit broke, and what came down with it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_break: Option<super::Broken>,
-    /// The part the last repair put up again, at once or as work.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_repair: Option<super::Repaired>,
-    /// The last order for work that was taken.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_order: Option<crate::traffic::build::Taken>,
-    /// What is placed is ordered as work, and does not stand at once.
     pub as_work: bool,
     pub wall_preview: Option<WallAim>,
     pub undo_depth: usize,
     pub undone: Option<String>,
-    /// What kind of edit that was, in the player's words.
     pub undone_edit: Option<&'static str>,
     #[serde(skip)]
     pub toast_start: Option<f64>,
@@ -379,19 +356,15 @@ impl Live {
         }
     }
 
-    /// Whether something that is still to be built will have this name.
     fn names_work(&self, id: &str) -> bool {
         self.works().any(|b| b.work.names() == Some(id))
     }
 
-    /// What was ordered to be built and does not stand yet.
     pub fn works(&self) -> impl Iterator<Item = &crate::traffic::build::Build> {
         let built = self.cache.walked().map_or(&[][..], |t| t.builds());
         built.iter().filter(|b| b.open())
     }
 
-    /// Draw up what was ordered since the last look, and forget what no
-    /// longer is. What stands on land that is not loaded is tried again.
     pub fn keep_drafts(&mut self) {
         let (layout, mut drafts) = std::mem::take(&mut self.drafts);
         let mut kept = BTreeMap::new();
@@ -410,60 +383,40 @@ impl Live {
 
     fn draw_up(&self, work: &crate::traffic::build::Job) -> Option<Vec<Draft>> {
         use crate::traffic::build::Job;
-        let draft = |id: &str, site: Site, level: Option<f32>, parts| {
-            let model = match &site.barrier {
-                Some(barrier) => {
-                    crate::geometry::Model::barrier(&site, barrier, &self.cache.seat(&site)?)
+        let nav = self.cache.worker.navigation.as_deref();
+        let seed = self.cache.source.0.seed;
+        let mut repair_level = None;
+        let sites = super::physical::draft_sites(work, nav, seed, |id| {
+            let site = match work {
+                Job::Repair { .. } => {
+                    let placed = self.cache.window.drawn().find_map(|r| r.site(id));
+                    repair_level = placed
+                        .and_then(|p| p.support.as_ref())
+                        .map(|s| s.elevation as f32);
+                    placed.map(|p| p.plan.clone())
                 }
-                None => {
-                    let level = level.or_else(|| self.cache.rest(site.center))?;
-                    let placed = crate::PlacedSite::assemble(id, site, level, None);
-                    std::sync::Arc::unwrap_or_clone(placed.model)
-                }
+                _ => self.cache.loaded_site(id).cloned(),
             };
-            Some(Draft { model, parts })
-        };
-        match work {
-            Job::Repair { id, part } => {
-                let placed = self.cache.window.drawn().find_map(|r| r.site(id))?;
-                let mut site = placed.plan.clone();
-                let mut parts = site.mend_part(part).ok()?;
-                parts.push(part.clone());
-                let level = placed.support.as_ref().map(|s| s.elevation as f32);
-                Some(vec![draft(id, site, level, Some(parts))?])
-            }
-            Job::Wall {
-                id,
-                points,
-                openings,
-                kit,
-                top,
-            } => (crate::wall::lay(kit, *top, id, points, openings)
-                .ok()?
-                .into_iter())
-            .map(|(id, site)| draft(&id, site, None, None))
-            .collect(),
-            Job::FitOpening { wall, at } => {
-                let tower = self.cache.loaded_site(wall)?;
-                let axis = usize::from(f64::from(at[1]) != tower.center.y);
-                let site = crate::wall::opening(tower.barrier.as_ref()?.kit, *at, axis);
-                Some(vec![draft(wall, site, None, None)?])
-            }
-            Job::Building {
-                id,
-                role,
-                center,
-                door,
-                turn,
-            } => {
-                let (nav, seed) = (
-                    self.cache.worker.navigation().ok()?,
-                    self.cache.source.0.seed,
-                );
-                let site = nav.new_building(id, seed, *role, (*center).into(), *door, *turn);
-                Some(vec![draft(id, site.ok()?, None, None)?])
-            }
-        }
+            Ok(site)
+        })
+        .ok()?;
+        sites
+            .into_iter()
+            .map(|super::physical::DraftSite { id, site, parts }| {
+                let level = parts.is_some().then_some(repair_level).flatten();
+                let model = match &site.barrier {
+                    Some(barrier) => {
+                        crate::geometry::Model::barrier(&site, barrier, &self.cache.seat(&site)?)
+                    }
+                    None => {
+                        let level = level.or_else(|| self.cache.rest(site.center))?;
+                        let placed = crate::PlacedSite::assemble(&id, site, level, None);
+                        std::sync::Arc::unwrap_or_clone(placed.model)
+                    }
+                };
+                Some(Draft { model, parts })
+            })
+            .collect()
     }
 
     pub fn role(&self, id: &str) -> Option<crate::Role> {
@@ -536,7 +489,6 @@ impl Live {
             .unwrap_or(rounded)
     }
 
-    /// Forget what the last edit did. What the player aims at stays.
     fn clear_outcome(&mut self) {
         self.note = None;
         self.error = None;
@@ -577,15 +529,10 @@ impl Live {
             || self.roads.width_preview.is_some()
     }
 
-    /// Whether the delivery stands still at its tick: for a way to follow
-    /// somebody, for a part that is being put up, or for a rule that hears
-    /// the news of it.
     pub fn hearing(&self) -> bool {
         self.cache.waits()
     }
 
-    /// Go on from what the rule ordered once it is through, then with what
-    /// the player ordered meanwhile.
     pub fn hear_out(&mut self, patience: Option<std::time::Duration>) {
         match self.cache.hear_out(patience) {
             Ok(true) => {}
@@ -602,7 +549,6 @@ impl Live {
         }
     }
 
-    /// Wait for whatever the player ordered so far, and for the look of a tool.
     pub fn settle(&mut self) {
         self.hear_out(None);
         while let Some(pending) = self.pending.take() {
@@ -620,18 +566,14 @@ impl Live {
         self.pending.is_some()
     }
 
-    /// Whether what the player ordered still waits for a rule or a check.
     pub fn answering(&self) -> bool {
         self.preparing() || !self.after_hearing.is_empty()
     }
 
-    /// Whether the next edit can start at once.
     pub fn idle(&self) -> bool {
         !self.preparing() || self.seeking()
     }
 
-    /// Whether all that is under way is the search for a way someone may be
-    /// sent, or for a place to put somebody.
     pub fn seeking(&self) -> bool {
         let aims = self.roads.send_preview.is_some()
             || self.roads.put_preview.is_some()
@@ -1417,7 +1359,6 @@ impl Live {
         Ok(true)
     }
 
-    /// Show what the clock put up since the last look.
     fn show_stood(&mut self) {
         for reply in std::mem::take(&mut self.cache.stood) {
             self.clear_outcome();
@@ -1484,7 +1425,6 @@ impl Live {
         }
     }
 
-    /// Take over what an edit did to the layout and to what is aimed at.
     fn accept(&mut self, reply: Reply<'static>) {
         let added = matches!(reply, Reply::Road(_));
         self.publish_road |= match reply {
@@ -1781,26 +1721,22 @@ impl crate::motion::Footing for Cache {
     }
 }
 
-/// What a click can take that stands on the land.
 pub(crate) enum Drawn {
     Site(String),
     Carrier(usize),
 }
 
-/// A part of a carrier by a pixel: how far off in metres, and where.
 struct Near {
     id: usize,
     off: f64,
     at: DVec3,
 }
 
-/// How far along a ray a point beside it is.
 fn depth(ray: crate::geometry::Cast, p: DVec3) -> f64 {
     (p - ray.start).dot(ray.delta) / ray.delta.length_squared()
 }
 
 impl Cache {
-    /// Every drawn wall piece, tower and gate.
     pub(crate) fn barriers(&self) -> impl Iterator<Item = (&String, &crate::PlacedSite)> {
         self.window
             .drawn()
@@ -1808,7 +1744,6 @@ impl Cache {
             .filter(|(_, site)| site.defence())
     }
 
-    /// The model of a drawn building or wall piece: what a click selects.
     pub(crate) fn visible_model(&self, id: &str) -> Option<&crate::geometry::Model> {
         self.window
             .drawn()
@@ -1817,26 +1752,21 @@ impl Cache {
             .map(|s| s.model.as_ref())
     }
 
-    /// The turn that lines a new building up with the street by `at`.
     pub(crate) fn squared(&self, at: DVec2) -> Option<f64> {
         self.worker.navigation().ok()?.squared(at)
     }
 
-    /// The turn that keeps a loaded building to the street by `at` as it
-    /// stands to its own.
     pub(crate) fn restood(&self, id: &str, at: DVec2) -> Option<f64> {
         let nav = self.worker.navigation().ok()?;
         nav.restood(id, self.loaded_site(id)?, at)
     }
 
-    /// The turn that faces a loaded building's door to its nearest road.
     pub(crate) fn facing(&self, id: &str, door: Option<crate::Side>) -> Option<f64> {
         let site = self.loaded_site(id)?;
         let nav = self.worker.navigation().ok()?;
         nav.facing(site.center, door.or(site.door)?)
     }
 
-    /// What comes down beside a building once it has lost `part` as well.
     pub(crate) fn dropped_beside(&self, id: &str, part: &str) -> Vec<String> {
         let mut residents = self.window.residents.values();
         let Some(resident) = residents.find(|r| r.chunk.sites.contains_key(id)) else {
@@ -2014,22 +1944,18 @@ impl Cache {
         self.side
     }
 
-    /// The whole package's land for the map panel.
     pub(crate) fn overview(&self) -> &super::Overview {
         &self.overview
     }
 
-    /// Whether a view can centre here.
     pub(crate) fn holds(&self, at: [f32; 2]) -> bool {
         super::check_point(self.side, glam::Vec2::from(at).as_dvec2()).is_ok()
     }
 
-    /// Ground height where its region is loaded.
     pub(crate) fn rest(&self, at: DVec2) -> Option<f32> {
         Some(self.grid(at).ok()?.1.height(at) as f32)
     }
 
-    /// Every deck the roads of the live layout carry.
     pub(crate) fn decks(&self) -> &[crate::terrain::Deck] {
         let nav = self.worker.navigation.as_ref();
         nav.map_or(&[], |nav| nav.laid.decks())

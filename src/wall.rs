@@ -1,6 +1,3 @@
-//! Resolve a line to the same small rectangular sites used by the
-//! route solver, map editor and streamed site pages. The kit decides the
-//! plot of every piece; the layout itself knows no kit by name.
 use crate::{
     Site, World,
     barrier::{Barrier, Kit, KitName, Piece, Top},
@@ -20,8 +17,6 @@ pub(crate) fn arm(end: [i32; 2], tower: [i32; 2]) -> Result<DVec2, String> {
 }
 
 impl crate::Road {
-    /// Whether the passage of a gate takes this road, which it does by the
-    /// paved width and not by what fitted the road to the land.
     pub(crate) fn supports_gate(&self) -> bool {
         self.level() == GROUND && self.width() <= 2. * crate::basis::ROAD_RADIUS
     }
@@ -32,20 +27,14 @@ impl Site {
         self.barrier.is_some()
     }
 
-    /// A road over this plot that no opening of it admits.
     pub(crate) fn crosses(&self, road: &crate::Road) -> bool {
         self.obstructs(road, road.radius()) && !self.admits(road)
     }
 
-    /// The axis (0 for x, 1 for z) a barrier piece's line runs along: the
-    /// long side of its plot, which every kit the loader accepts keeps
-    /// longer than the short side.
     pub(crate) fn line_axis(&self) -> usize {
         usize::from(self.size.x < self.size.y)
     }
 
-    /// Whether what broke of a wall piece lets a body straight through the
-    /// line it stood in. An open gate that still closes is no breach.
     #[cfg(feature = "viewer")]
     pub(crate) fn breached(&self) -> bool {
         let Some(left) = self.wreckage().filter(|_| !self.can_close()) else {
@@ -65,8 +54,6 @@ impl Site {
         self.center[axis] + half - free >= crate::basis::WIDTH
     }
 
-    /// A piece of a kit that can stand on ground nobody levelled, within
-    /// the limits its seat is checked against.
     pub(crate) fn takes_slopes(&self) -> bool {
         (self.barrier.as_ref()).is_some_and(|b| b.kit.kit().seating.is_some())
     }
@@ -93,9 +80,6 @@ impl Site {
         }
     }
 
-    /// The ground of this piece where nobody gets through its passage: its
-    /// closed leaves, from their geometry, or what its damage left standing
-    /// and lying there.
     pub(crate) fn shut_ground(&self) -> Vec<crate::spatial::Bounds> {
         let mut shut = self.wreckage().unwrap_or_default();
         if self.gate_closed() {
@@ -177,8 +161,6 @@ impl Site {
     }
 }
 
-/// A laid line: its kit and tower top, the points it was laid along and
-/// its pieces by id.
 pub struct Line {
     pub kit: String,
     pub top: Option<Top>,
@@ -186,8 +168,6 @@ pub struct Line {
     pub ids: Vec<String>,
 }
 
-/// The part of a piece's id after its tower's: `a1`, `b2`, `gate1`. Ids
-/// may hold hyphens of their own.
 fn piece_suffix(suffix: &str) -> bool {
     let digits = suffix
         .strip_prefix("gate")
@@ -196,8 +176,6 @@ fn piece_suffix(suffix: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// The line a piece belongs to, by the id of its tower, and which piece of
-/// it: None for the tower itself.
 pub(crate) fn line_of(id: &str) -> (&str, Option<&str>) {
     match id.rsplit_once('-') {
         Some((line, suffix)) if piece_suffix(suffix) => (line, Some(suffix)),
@@ -216,7 +194,6 @@ fn plot(kit: KitName, piece: Piece, top: Option<Top>, center: DVec2, size: DVec2
     site
 }
 
-/// The plot a line's end stands on: a panel as long as it is thick.
 pub(crate) fn post(kit_name: &str, at: [i32; 2]) -> Result<Site, String> {
     let kit = KitName::named(kit_name)?;
     let size = DVec2::splat(kit.kit().panel.thickness);
@@ -224,7 +201,6 @@ pub(crate) fn post(kit_name: &str, at: [i32; 2]) -> Result<Site, String> {
     Ok(plot(kit, Piece::Panel, None, at, size))
 }
 
-/// An opening of the kit at a whole metre of a line along `axis`.
 #[cfg(feature = "viewer")]
 pub(crate) fn opening(kit: KitName, at: [i32; 2], axis: usize) -> Site {
     let opening = &kit.kit().opening;
@@ -234,9 +210,6 @@ pub(crate) fn opening(kit: KitName, at: [i32; 2], axis: usize) -> Site {
     plot(kit, Piece::Opening, None, at, size)
 }
 
-/// The pieces of one line in placement order: tower, then each arm's
-/// panels and openings outward from the tower. The points are an end, the
-/// tower and, once the line is whole, the other end.
 pub(crate) fn lay(
     kit_name: &str,
     top: Option<Top>,
@@ -257,7 +230,6 @@ pub(crate) fn lay(
         .collect::<Result<Vec<_>, String>>()?;
     let half_tower = kit.tower.size * 0.5;
     let half = kit.opening.width * 0.5;
-    // Each opening is a distance along exactly one arm.
     let mut stops = [Vec::new(), Vec::new()];
     for &at in openings {
         let offset = glam::IVec2::from(at).as_dvec2() - corner;
@@ -313,10 +285,6 @@ pub(crate) fn lay(
                     "leave at least {shortest} m of panel or meet the opening flush"
                 ));
             }
-            // The fewest panels no longer than the kit allows fill the span
-            // exactly. Joints fall on whole metres when the span is whole,
-            // else on the joint grid; either way each panel's length is a
-            // whole number of steps between the kit's whole-metre bounds.
             let count = (span / longest).ceil() as usize;
             let unit = if span.fract() == 0. { 1. } else { JOINT };
             let steps = (span / unit) as usize;
@@ -365,7 +333,6 @@ impl World {
         self.relay(&[], pieces)
     }
 
-    // A failed far panel must not leave the tower or near arm behind.
     fn relay(&mut self, old: &[String], pieces: Vec<(String, Site)>) -> Result<(), String> {
         let mut next = self.clone();
         for id in old {
@@ -381,9 +348,6 @@ impl World {
         self.commit(next)
     }
 
-    /// The line a tower stands for: the points and openings that lay its
-    /// pieces again exactly, found from where the pieces stand. A line
-    /// edited piece by piece has none.
     pub fn wall_line(&self, wall: &str) -> Result<Line, String> {
         let not_a_line = || format!("{wall} is not the tower of a laid line");
         let tower = self.sites.get(wall).ok_or_else(not_a_line)?;
@@ -399,7 +363,6 @@ impl World {
             .filter(|(id, site)| site.defence() && piece_suffix(&id[prefix.len()..]))
             .map(|(id, _)| id.clone())
             .collect();
-        // Each arm runs from the tower to the far edge of its last piece.
         let corner = tower.center;
         let mut ends: BTreeMap<[i32; 2], f64> = BTreeMap::new();
         for site in ids.iter().map(|id| &self.sites[id].plan) {
@@ -409,7 +372,6 @@ impl World {
             let end = ends.entry(axis.as_ivec2().to_array()).or_default();
             *end = end.max(reach);
         }
-        // A gate that ends an arm was drawn to the next whole metre.
         let point = |(axis, reach): (&[i32; 2], &f64)| {
             (corner + glam::IVec2::from(*axis).as_dvec2() * reach.ceil())
                 .as_ivec2()
@@ -423,8 +385,6 @@ impl World {
             .map(|id| (key(self.sites[id].center), id))
             .collect();
         let openings: Vec<[i32; 2]> = gates.keys().map(|&[x, z]| [x as i32, z as i32]).collect();
-        // Either arm can be the first: take the order that lays every
-        // panel under its own id and every opening where it stands.
         let tower_at = corner.as_ivec2().to_array();
         let points = [[a, tower_at, b], [b, tower_at, a]]
             .into_iter()
@@ -459,9 +419,6 @@ impl World {
         })
     }
 
-    /// Fit one more opening into a laid line at a whole metre on an arm.
-    /// The panels are laid again; every existing opening keeps its id and
-    /// pose, closed or open, and the new one takes the next free `id-gateN`.
     pub(crate) fn fit_opening(&mut self, wall: &str, at: [i32; 2]) -> Result<String, String> {
         let Line {
             kit,
@@ -483,7 +440,6 @@ impl World {
         let mut free = (1..).map(|n| format!("{wall}-gate{n}"));
         let mut fitted = None;
         let mut pieces = lay(&kit, top, wall, &points, &openings)?;
-        // Damage stays with the plot it was done to.
         let mut damaged: Vec<&Site> = (ids.iter())
             .map(|id| &self.sites[id].plan)
             .filter(|old| !old.broken.is_empty())
@@ -510,7 +466,6 @@ impl World {
                 site.set_gate_closed(self.sites[*old].gate_closed());
                 name.clone_from(old);
             } else {
-                // Ids are shared by sites, roads and spans.
                 *name = free
                     .find(|id| {
                         !self.sites.contains_key(id)
@@ -526,7 +481,6 @@ impl World {
     }
 }
 
-// The cardinal unit vector of an offset along one axis.
 fn direction(offset: DVec2) -> DVec2 {
     offset.signum() * DVec2::from(offset.abs().cmpgt(DVec2::ZERO))
 }
@@ -536,15 +490,12 @@ fn key(center: DVec2) -> [i64; 2] {
 }
 
 impl World {
-    /// Where straight, perpendicular authored roads cross a proposed line on
-    /// a whole metre, so an editor can offer a gate at each crossing.
     pub fn wall_crossings(
         &self,
         kit: &str,
         points: [[i32; 2]; 3],
     ) -> Result<Vec<[i32; 2]>, String> {
         let kit = KitName::named(kit)?.kit();
-        // An opening's centre clears the tower and the end of its arm.
         let half = kit.opening.width * 0.5;
         let near = kit.tower.size * 0.5 + half;
         let [start, tower, end] = points;
@@ -567,7 +518,6 @@ impl World {
                 }
             }
         }
-        // Roads that share a street cross the line at one place.
         found.sort_unstable();
         found.dedup();
         Ok(found)
