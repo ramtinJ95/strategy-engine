@@ -2020,7 +2020,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     let first = phases(&mut s).swap_remove(0);
     assert!(matches!(first, Phase::Stands { .. }), "{first:?}");
     let end = ("end", whole(&mut s));
-    // Work starts again with a house in it, and then the house is undone.
+    // Work starts again, a house joins it, and then the house is undone.
     let lies = |s: &mut Stream| {
         let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
         board.stock.iter().map(|bin| bin.units).sum::<u32>()
@@ -2028,13 +2028,13 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     play(
         &mut s,
         &[
-            json!({"op":"place_site","id":"new1","role":"house","center":[125.2,6.9],"turn":0.0}),
             json!({"op":"start_work"}),
+            json!({"op":"place_site","id":"new1","role":"house","center":[125.2,6.9],"turn":0.0}),
         ],
     );
     let with = lies(&mut s);
     play(&mut s, &[json!({"op":"undo_layout"})]);
-    assert!(lies(&mut s) < with, "the house had nothing in it");
+    assert_eq!(lies(&mut s), with, "nothing goes with an undo");
     let undone = whole(&mut s);
     play(&mut s, &[json!({"op":"save_slot","slot":"undone"})]);
     let undo = undo_all(&mut s);
@@ -4346,7 +4346,9 @@ fn an_undo_gives_a_house_back_its_goods_order_and_need() {
 #[test]
 fn one_more_is_carried_to_a_house_from_where_the_good_lies() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
     let undo = json!({"op":"undo_layout"});
     // An edit that closed a house's order does not keep out bread ordered after
@@ -4360,8 +4362,13 @@ fn one_more_is_carried_to_a_house_from_where_the_good_lies() {
     let restock =
         |site: &str| json!({"op":"restock","stock":{"site":site,"good":"bread","units":30}});
     let store = json!({"op":"refit_site","id":"plot8","role":"store"});
+    let lies = |s: &mut Stream| {
+        let bins = s.cache.traffic().unwrap().lies_at("plot8");
+        bins.iter().map(|b| b.units).sum::<u32>()
+    };
     for edits in [vec![store.clone()], vec![connect(false), connect(true)]] {
         run(&mut s, json!({"op":"start_work"}));
+        let had = lies(&mut s);
         for edit in &edits {
             run(&mut s, edit.clone());
         }
@@ -4374,7 +4381,20 @@ fn one_more_is_carried_to_a_house_from_where_the_good_lies() {
         if edits.len() > 1 {
             continue;
         }
+        // What came since is not lost with the undo, nor is what was eaten of
+        // it: the check before a save adds all of it up.
+        let eats =
+            |how: Value| json!({"op":"set_need","site":"plot8","good":"bread","schedule":how});
+        run(&mut s, eats(json!({"units":1,"ticks":60})));
+        run(&mut s, json!({"op":"step","ticks":61}));
+        assert_eq!(lies(&mut s), 0);
+        run(&mut s, eats(Value::Null));
+        run(&mut s, restock("plot8"));
+        step_until(&mut s, |t| t.keeps("plot8").is_ok());
+        let came = lies(&mut s);
         run(&mut s, undo.clone());
+        assert!(came >= 30 && lies(&mut s) == had + came);
+        run(&mut s, json!({"op":"save_slot","slot":"undone"}));
         let r = orders(s.cache.traffic().unwrap(), "plot8").remove(0);
         assert!(!r.closed && r.unclaimed != 0);
         assert_eq!(r.demand.units, r.delivered + r.unclaimed);
@@ -4394,6 +4414,18 @@ fn one_more_is_carried_to_a_house_from_where_the_good_lies() {
     let why = s.execute(action(more("plot4"))).map(drop).unwrap_err();
     let named = |id| why.to_string().contains(id);
     assert!(named("plot8") && named("plot1"), "{why}");
+    // The house it was has no place for timber, and one that goes takes none
+    // of its goods with it.
+    let timber = json!({"site":"plot8","good":"timber","units":1});
+    run(&mut s, json!({"op":"restock","stock":timber}));
+    let why = s.execute(action(undo.clone())).map(drop).unwrap_err();
+    assert!(why.to_string().contains("timber"), "{why}");
+    let new = json!({"op":"place_site","id":"new1","role":"house","center":[125.2,6.9],"turn":0.0});
+    run(&mut s, new);
+    run(&mut s, json!({"op":"start_work"}));
+    let why = s.execute(action(undo.clone())).map(drop).unwrap_err();
+    assert!(why.to_string().contains("bread"), "{why}");
+    run(&mut s, json!({"op":"vacate_site","id":"new1"}));
     // With two stores from the start, it is asked of the one that has any.
     run(&mut s, json!({"op":"start_work"}));
     let two = orders(s.cache.traffic().unwrap(), "plot4");

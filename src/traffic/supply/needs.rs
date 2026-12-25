@@ -240,11 +240,14 @@ impl Supply {
         self.plan_needs();
     }
 
-    /// Take up needs again as they were, `away` ticks later.
+    /// Take up needs again as they were, `away` ticks later. What was used up
+    /// meanwhile stays counted.
     pub(super) fn resume_needs(&mut self, needs: Vec<(usize, Use)>, away: u64) {
         for (id, mut need) in needs {
             need.due += away;
             need.since += away;
+            let now = &self.needs[id];
+            (need.met, need.missed, need.used) = (now.met, now.missed, now.used);
             self.needs[id] = need;
         }
         self.plan_needs();

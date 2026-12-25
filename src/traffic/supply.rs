@@ -915,10 +915,10 @@ impl Traffic {
     }
 
     /// Take a building out of the delivery: its orders close, it uses nothing
-    /// up any more, and what lies there goes with it. `edit` says how many
-    /// edits came before the one that takes it. Returns whether the delivery
-    /// had to do with it.
-    pub(crate) fn release(&mut self, id: &str, edit: usize) -> Result<bool, Bound> {
+    /// up any more, and unless it still `stands` what lies there goes with it.
+    /// `edit` says how many edits came before the one that takes it. Returns
+    /// whether the delivery had to do with it.
+    pub(crate) fn release(&mut self, id: &str, edit: usize, stands: bool) -> Result<bool, Bound> {
         self.keeps(id)?;
         let Some(board) = self.supply.as_mut().filter(|board| board.holds(id)) else {
             return Ok(false);
@@ -935,7 +935,7 @@ impl Traffic {
                 .map(|(i, n)| (i, n.clone()))
                 .collect(),
             stock: (board.stock.iter().enumerate())
-                .filter(|(_, bin)| bin.site == id && bin.units != 0)
+                .filter(|(_, bin)| !stands && bin.site == id && bin.units != 0)
                 .map(|(i, bin)| (i, bin.units))
                 .collect(),
         });
@@ -952,7 +952,7 @@ impl Traffic {
             ids.retain(|&order| !board.requests[order].closed);
         }
         board.end_needs(id);
-        for bin in board.stock.iter_mut().filter(|bin| bin.site == id) {
+        for bin in (board.stock.iter_mut()).filter(|bin| !stands && bin.site == id) {
             board.total -= std::mem::take(&mut bin.units);
         }
         board.wake = true;
@@ -964,8 +964,22 @@ impl Traffic {
         Ok(true)
     }
 
-    /// Give back what this edit took out, if it did. A need goes on with the
-    /// wait it had left: nobody was there to use anything up meanwhile.
+    /// What lies in a building.
+    pub(crate) fn lies_at(&self, id: &str) -> Vec<Stock> {
+        let bins = self.supply.iter().flat_map(|board| &board.stock);
+        let there = bins.filter(|bin| bin.site == id && bin.units != 0);
+        there.cloned().collect()
+    }
+
+    /// Whether a good is brought to a building, used up or worked there.
+    pub(crate) fn wants(&self, id: &str, good: &str) -> bool {
+        self.supply.as_ref().is_some_and(|board| {
+            (board.bin(id, good)).is_some_and(|bin| board.works(bin) || board.used_up(bin))
+        })
+    }
+
+    /// Give back what this edit took out, if it did, on top of what is there
+    /// now. A need goes on with the wait it had left.
     pub(crate) fn rejoin(&mut self, edit: usize) -> Result<(), String> {
         let Some(board) = &mut self.supply else {
             return Ok(());
