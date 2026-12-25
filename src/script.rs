@@ -18,38 +18,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-/// The scripts that come with the game, by name.
-pub(crate) const LIBRARY: [(&str, &str); 11] = [
-    (
-        "full_loads",
-        include_str!("../assets/scripts/full-loads.luau"),
-    ),
-    (
-        "one_carrier",
-        include_str!("../assets/scripts/one-carrier.luau"),
-    ),
-    (
-        "keep_stocked",
-        include_str!("../assets/scripts/keep-stocked.luau"),
-    ),
-    (
-        "feed_the_short",
-        include_str!("../assets/scripts/feed-the-short.luau"),
-    ),
-    ("lookout", include_str!("../assets/scripts/lookout.luau")),
-    ("stand_to", include_str!("../assets/scripts/stand-to.luau")),
-    (
-        "gatekeeper",
-        include_str!("../assets/scripts/gatekeeper.luau"),
-    ),
-    ("stand_in", include_str!("../assets/scripts/stand-in.luau")),
-    ("muster", include_str!("../assets/scripts/muster.luau")),
-    ("breach", include_str!("../assets/scripts/breach.luau")),
-    (
-        "siege_day",
-        include_str!("../assets/scripts/siege-day.luau"),
-    ),
-];
+/// The scripts that come with the game, by name: every file of
+/// `assets/scripts`, as build.rs finds them. `stand-to.luau` is `stand_to`.
+pub(crate) const LIBRARY: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/scripts.rs"));
 
 /// The longest script, in bytes.
 pub(crate) const MAX_SOURCE: usize = 16 << 10;
@@ -78,9 +49,8 @@ pub(crate) fn api_version() -> Option<u32> {
 pub enum Script {
     /// The rule compiled into the engine. It needs no checker.
     BuiltIn,
-    /// A script that comes with the game: `full_loads`,
-    /// `one_carrier`, `keep_stocked`, `feed_the_short`, `lookout`,
-    /// `stand_to`, `gatekeeper`, `stand_in`, `muster` or `breach`.
+    /// A script that comes with the game, by its file in `assets/scripts`:
+    /// `stand_to` for `stand-to.luau`.
     Named(String),
     /// The text of a script.
     Source(String),
@@ -929,6 +899,27 @@ impl Dispatcher {
                     tick,
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Every script in the folder comes with the game, under its file's name.
+    #[test]
+    fn every_script_in_the_folder_is_shipped() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/scripts");
+        for file in std::fs::read_dir(folder).unwrap() {
+            let path = file.unwrap().path();
+            let name = path
+                .file_stem()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replace('-', "_");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let shipped = super::LIBRARY.iter().find(|s| s.0 == name);
+            assert_eq!(shipped.map(|s| s.1), Some(&*text), "{name}");
         }
     }
 }

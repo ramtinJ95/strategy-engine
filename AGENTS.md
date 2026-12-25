@@ -25,6 +25,7 @@ The repository previously accumulated a 2.4x test-to-production ratio that slowe
 - **Test what you build in the same PR.** Never open a standalone `test/*` follow-up PR to add extra assertions, boundary pins, or coverage for previously merged code.
 - **Keep tests lean: 1–3 high-signal tests per feature** covering the main behavior, core invariant, and primary failure path. Prefer adding tests to an existing test binary rather than creating a new top-level `tests/*.rs` file (each adds link time).
 - **Assert budgets and ranges, not exact counts.** For draws, bytes, triangles, ticks and positions, check a limit or a range (at most N draws, delivered by tick T), so changing the default valley does not mean re-pinning traces. Pin an exact value only to guard a proven bug.
+- **Wait for the engine, not the clock.** A test waits for a tick or an event and steps as fast as the machine allows ([the rule](docs/testing.md#what-we-verify-now)).
 - **Do NOT add any of the following test categories** (removed in the test-reduction sweep):
   - **Adversarial / fuzzing tests on internal CLI, JSONL, or save-slot parsers** (oversized lines, 200-level JSON nesting, CRLF byte counting, surrogate escapes, symlink/FIFO/TOCTOU races, foreign empty SQLite files, flag-vs-filename parsing order).
   - **Mutation-test survivor pins or 1-ULP float boundary pins** (e.g. `f32::next_down`, exact ULP rounding, tie-breaker order pins that do not reflect a user-visible bug).

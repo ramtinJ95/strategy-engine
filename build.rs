@@ -51,7 +51,29 @@ fn valley_build() {
     );
 }
 
+/// List the scripts that come with the game from their folder, so that a new
+/// one is a file and no more.
+fn scripts() {
+    use std::{env, fs, path::PathBuf};
+    let folder = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("assets/scripts");
+    println!("cargo::rerun-if-changed=assets/scripts");
+    let mut files: Vec<_> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|end| end == "luau"))
+        .collect();
+    files.sort();
+    let entry = |path: &PathBuf| {
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        format!("({:?}, include_str!({path:?})),", name.replace('-', "_"))
+    };
+    let list: String = files.iter().map(entry).collect();
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("scripts.rs");
+    fs::write(out, format!("&[{list}]")).unwrap();
+}
+
 fn main() {
+    scripts();
     #[cfg(feature = "viewer")]
     valley_build();
     #[cfg(not(feature = "viewer"))]
