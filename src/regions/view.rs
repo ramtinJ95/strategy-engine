@@ -1,7 +1,7 @@
 //! Non-blocking view of a package on the viewer's own graphics device.
 use super::{
-    Action, Cache, Carried, Crossing, Key, LiveKind, Reply, SIDE, SiteEdit, SitePreview, WallEdit,
-    WallPreview, numbered, worker::LiveResult,
+    Action, Cache, Carried, Crossing, Key, Reply, SIDE, SiteEdit, SitePreview, WallEdit,
+    WallPreview, numbered, protocol::LiveKind, worker::LiveResult,
 };
 use crate::{
     Camera, Road, RoadClosure, Site, Trial, World,
