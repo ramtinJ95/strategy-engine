@@ -6550,7 +6550,7 @@ fn goods_are_brought_to_the_work_wherever_it_stands() {
         json!({"op":"wall","id":"neck","kit":"palisade",
             "points":[[107,-80],[107,-74],[107,-58]],"openings":openings})
     };
-    let hut = json!({"op":"order_work","takes":takes(1),
+    let hut = json!({"op":"order_work","takes":takes(2),
         "work":{"kind":"wall","id":"in","kit":"palisade","points":[[100,-74],[100,-68],[100,-62]]}});
     run(&mut s, neck(json!([]))).unwrap();
     let why = run(&mut s, hut.clone()).unwrap_err();
@@ -6569,10 +6569,11 @@ fn goods_are_brought_to_the_work_wherever_it_stands() {
     run(&mut s, hut).unwrap();
 
     // It shuts all the same on goods that are on their way. They wait before
-    // it, whatever else is built meanwhile, and go on once it opens.
+    // it, whatever else is built meanwhile, and go on once it opens. Nobody
+    // who is taken off the job there holds that up: they turn back then.
     let last = |t: &crate::traffic::Traffic| t.builds().last().unwrap().clone();
     step_until(&mut s, |t| {
-        let out = |a: &crate::traffic::Agent| a.at().is_some_and(|p| p.x > 115. && p.z < -30.);
+        let out = |a: &crate::traffic::Agent| a.position.is_some_and(|p| p.z < -50.);
         t.goods_come(&last(t)) && t.agents.iter().any(out)
     });
     run(&mut s, gate("close")).unwrap();
@@ -6583,6 +6584,21 @@ fn goods_are_brought_to_the_work_wherever_it_stands() {
             .clone()
     };
     run(&mut s, json!({"op":"step","ticks":3600})).unwrap();
+    let t = s.cache.traffic().unwrap();
+    let left = |t: &crate::traffic::Traffic| {
+        let board = t.supply.as_ref().unwrap();
+        board.bins(last(t).requests[0]).0.units
+    };
+    let store = left(t);
+    let far = |a: &crate::traffic::Agent| {
+        let at = a.position.map(|p| p.xz().distance(DVec2::new(107., -70.)));
+        at.unwrap_or(f64::INFINITY)
+    };
+    let first =
+        (0..t.agents.len()).min_by(|&i, &j| far(&t.agents[i]).total_cmp(&far(&t.agents[j])));
+    let first = first.unwrap();
+    let off = json!({"op":"duty","resident":who(&mut s, first),"on":false});
+    run(&mut s, off).unwrap();
     let shed = json!({"op":"wall","id":"shed","kit":"palisade",
         "points":[[-156,164],[-156,170],[-156,176]]});
     run(&mut s, shed).unwrap();
@@ -6590,7 +6606,14 @@ fn goods_are_brought_to_the_work_wherever_it_stands() {
     assert_eq!(last(s.cache.traffic().unwrap()).phase, Phase::Gathers);
     run(&mut s, gate("open")).unwrap();
     assert_eq!(shut_by(&mut s), None);
+    step_until(&mut s, |t| {
+        let recall = t.agents[first].recall.as_ref();
+        recall.is_some_and(|r| r.phase == crate::traffic::recall::Phase::Home)
+    });
     step_until(&mut s, |t| stands(t, t.builds().len() - 1));
+    let t = s.cache.traffic().unwrap();
+    assert!(t.agents[first].off && t.agents[first].position.is_none());
+    assert_eq!(left(t), store);
 }
 
 /// The yard of a building may be set out where its builder stood, a breach has

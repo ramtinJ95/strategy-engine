@@ -451,6 +451,38 @@ impl Traffic {
             || self.trailed(id)
     }
 
+    /// Where someone out on the road is to turn back. None without room
+    /// anywhere ahead.
+    fn turn_back(&self, id: usize, ways: &mut impl Ways) -> Option<Phase> {
+        let a = &self.agents[id];
+        let (turn, side) = if a.withdrawn() {
+            (a.elapsed, a.position?)
+        } else {
+            let from = self.past_the_last(id)?;
+            if self.followed(id) {
+                let others = self.claims(id);
+                self.spot(id, from, |road, side| {
+                    (ways.roadside(road, side)).filter(|&at| others.aside(road, at))
+                })?
+            } else {
+                (from, self.lanes[a.lane?].leg_for(a).sample(from).0)
+            }
+        };
+        Some(Phase::On { turn, side })
+    }
+
+    /// An edit changed the ways: whoever walks on to where there is room to
+    /// turn back looks for it anew, or delivers if there is none any more.
+    pub(crate) fn turn_anew(&mut self, ways: &mut impl Ways) {
+        for id in 0..self.agents.len() {
+            let a = &self.agents[id];
+            if a.recall.is_some() && !a.withdrawn() {
+                self.agents[id].recall = None;
+                self.agents[id].recall = self.turn_back(id, ways).map(Recall::new);
+            }
+        }
+    }
+
     /// Take a carrier off the job, wherever they are on a trip, or put them
     /// back to work. Off it, they take no further load.
     pub(crate) fn duty(
@@ -493,24 +525,9 @@ impl Traffic {
             (Outcome::LeavesWork, None)
         } else if ticket.is_none() {
             (Outcome::Unladen, None)
-        } else if let Some(at) = a.position {
-            let behind = self.followed(id);
-            let spot = if a.withdrawn() {
-                Some((a.elapsed, at))
-            } else {
-                self.past_the_last(id).and_then(|from| {
-                    if behind {
-                        let others = self.claims(id);
-                        self.spot(id, from, |road, side| {
-                            (ways.roadside(road, side)).filter(|&at| others.aside(road, at))
-                        })
-                    } else {
-                        Some((from, self.lanes[lane].leg_for(a).sample(from).0))
-                    }
-                })
-            };
-            match spot {
-                Some((turn, side)) => (Outcome::CarriesBack, Some(Phase::On { turn, side })),
+        } else if a.position.is_some() {
+            match self.turn_back(id, ways) {
+                Some(on) => (Outcome::CarriesBack, Some(on)),
                 None if a.state == State::Blocked => {
                     return Err("there is no room to turn back here".into());
                 }

@@ -705,7 +705,6 @@ pub(super) fn person_refusal(reason: &str) -> Option<String> {
     // A name can hold a space.
     [
         (" to pass", "has to pass first · Try again soon"),
-        (" to turn back", "is about to turn back · Try again soon"),
         (" to clear the crossing", "is in the way · Try again soon"),
         (" to clear the gate", "is under it · Try again soon"),
         (

@@ -697,6 +697,9 @@ impl Survey {
                 && r.agent.position.is_some() =>
             {
                 match recall.phase {
+                    Phase::On { .. } if state == State::Waiting => {
+                        "Waits with their crew · Turns back once it goes on".into()
+                    }
                     Phase::On { .. } => "Walks on to where there is room to turn back".into(),
                     Phase::Aside { .. } if t.followed(id) => {
                         "Turns back · Lets the others by".into()

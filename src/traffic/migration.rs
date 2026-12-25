@@ -282,8 +282,10 @@ impl Traffic {
             };
             let lane = &self.lanes[lane];
             let leg = lane.leg_for(a);
-            // Beside the road, or yet to go there, is on no route.
-            if let Some(side) = a.recall.as_ref().and_then(|r| r.side())
+            // Beside the road is on no route. Whoever is yet to go there
+            // looks for another place: see `turn_anew`.
+            if a.withdrawn()
+                && let Some(side) = a.recall.as_ref().and_then(|r| r.side())
                 && meets(side.xz(), leg.sample(a.elapsed).0.xz())
             {
                 return Some(i);
@@ -358,8 +360,11 @@ impl Traffic {
             };
             let lane = &self.lanes[lane];
             let leg = lane.leg_for(a);
-            if let Some(side) = a.recall.as_ref().and_then(|r| r.side()) {
-                let road = leg.sample(a.elapsed).0;
+            let road = leg.sample(a.elapsed).0;
+            if a.withdrawn()
+                && let Some(side) = a.recall.as_ref().and_then(|r| r.side())
+                && side != road
+            {
                 kept.push((id, Kept::Aside { road, side }));
             }
             if a.tail.is_none() {
@@ -506,18 +511,10 @@ impl Traffic {
             let (earlier, rest) = self.agents.split_at_mut(first);
             let (people, later) = rest.split_at_mut(end - first);
             let traversal = self.distance.as_ref().map(|l| l.current(index, lane));
-            // The spot to turn back at was found along the old way.
-            let turning = (people.iter())
-                .position(|a| a.position.is_some() && a.recall.is_some() && !a.withdrawn());
             let result = if people.iter().any(|a| a.state == State::Blocked) {
                 Err((
                     lane.returning,
                     "cannot migrate a physically blocked crew".into(),
-                ))
-            } else if let Some(i) = turning {
-                Err((
-                    lane.returning,
-                    people[i].because(first + i, |who| format!("wait for {who} to turn back")),
                 ))
             } else {
                 match lane.replan(&mut relay) {

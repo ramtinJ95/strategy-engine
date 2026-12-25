@@ -1900,10 +1900,11 @@ fn migrate(
         if let Some(gate) = gate {
             t.check_gate(gate, report);
         }
-        if report.stranded.is_empty()
-            && let Err((id, error)) = t.rewalk(&crews, map)
-        {
-            report.stranded.push(t.left_out(id, error));
+        if report.stranded.is_empty() {
+            t.turn_anew(map);
+            if let Err((id, error)) = t.rewalk(&crews, map) {
+                report.stranded.push(t.left_out(id, error));
+            }
         }
         *owners = map.owners.clone().into();
         let previous = nav.passages.get(&report.id).map_or_else(
