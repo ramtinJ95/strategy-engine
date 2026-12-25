@@ -887,10 +887,10 @@ impl Traffic {
     }
 
     /// Take a building out of the delivery: its orders close, it uses nothing
-    /// up any more, and what lies there goes with it. `edit` says how many
-    /// edits came before the one that takes it. Returns whether the delivery
-    /// had to do with it.
-    pub(crate) fn release(&mut self, id: &str, edit: usize) -> Result<bool, Bound> {
+    /// up any more, and unless it still `stands` what lies there goes with it.
+    /// `edit` says how many edits came before the one that takes it. Returns
+    /// whether the delivery had to do with it.
+    pub(crate) fn release(&mut self, id: &str, edit: usize, stands: bool) -> Result<bool, Bound> {
         self.keeps(id)?;
         let Some(board) = self.supply.as_mut().filter(|board| board.holds(id)) else {
             return Ok(false);
@@ -907,7 +907,7 @@ impl Traffic {
                 .map(|(i, n)| (i, n.clone()))
                 .collect(),
             stock: (board.stock.iter().enumerate())
-                .filter(|(_, bin)| bin.site == id && bin.units != 0)
+                .filter(|(_, bin)| !stands && bin.site == id && bin.units != 0)
                 .map(|(i, bin)| (i, bin.units))
                 .collect(),
         });
@@ -924,7 +924,7 @@ impl Traffic {
             ids.retain(|&order| !board.requests[order].closed);
         }
         board.end_needs(id);
-        for bin in board.stock.iter_mut().filter(|bin| bin.site == id) {
+        for bin in (board.stock.iter_mut()).filter(|bin| !stands && bin.site == id) {
             board.total -= std::mem::take(&mut bin.units);
         }
         board.wake = true;

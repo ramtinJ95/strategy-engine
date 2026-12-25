@@ -189,7 +189,7 @@ fn check(
     if (planned.broken.as_ref()).is_none_or(|b| b.mended) {
         stage.keeps_orders(&mut map)?;
     }
-    migrate(&mut map, prepared, &mut report, nav)
+    migrate(&mut map, prepared, &mut report, nav, None)
         .map_err(|e| format!("cannot edit {}: {e}", planned.id))?;
     if let Some(no) = report.stranded.first() {
         return Err(format!("cannot edit {}: {}", planned.id, no.error));

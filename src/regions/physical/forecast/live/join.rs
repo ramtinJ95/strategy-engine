@@ -1,6 +1,6 @@
 //! The delivery that runs follows an edit of the layout: what came to stand
 //! has its part in it, and what an undo takes away has it no more.
-use super::{Map, Navigation, Prepared, Profiles, Trial};
+use super::{Map, Navigation, Profiles};
 use crate::{
     people::{Job, PersonId},
     regions::numbered,
@@ -25,58 +25,56 @@ pub(super) fn comes(was: &Navigation, now: &Navigation, id: &str) -> bool {
     now.is_some_and(|(role, road)| was.is_none_or(|w| w.0 != role || road && !w.1))
 }
 
-/// The work of a layout, by the rule that work starts by.
-fn layout(nav: &Navigation, cut: &BTreeSet<[String; 2]>) -> Layout {
-    let mut all: Vec<_> = (nav.paths.iter())
-        .map(|(id, door)| (id.as_str(), door.role))
-        .collect();
-    all.sort_by_key(|(id, _)| numbered(id));
-    let far = |from: &str, to: &str| {
-        let apart = |[a, b]: &[String; 2]| (a == from && b == to) || (a == to && b == from);
-        (!cut.iter().any(apart))
-            .then(|| nav.far(from, to))
-            .flatten()
-    };
-    Layout {
-        // Nobody here has anything for another.
-        plan: roles::plan(&all, far).unwrap_or_else(|_| SupplyPlan::nobody()),
-        roles: all.iter().map(|&(id, role)| (id.into(), role)).collect(),
-        cut: cut.clone(),
-    }
-}
-
 /// Bring the delivery in line with the layout that comes after `was`.
 pub(super) fn follow(
-    map: &mut Map<'_>,
-    prepared: &mut Option<Prepared>,
+    ways: &mut Profiles<'_, Map<'_>>,
+    t: &mut Traffic,
     was: &Navigation,
     joins: Joins<'_>,
 ) -> Result<(), String> {
-    let Some(Trial::Traffic(t)) = prepared.as_mut().map(|p| &mut p.trial) else {
-        return Ok(());
-    };
-    // With no crews no work is under way.
-    if t.supply.is_none() || t.crews().is_empty() {
+    if !t.has_work() {
         return Ok(());
     }
-    let nav = map.nav;
-    let mut cut = BTreeSet::new();
-    let before = layout(was, &cut);
-    let mut ways = Profiles::new(map);
+    let nav = ways.map.nav;
+    let mut cut = BTreeSet::<[String; 2]>::new();
     loop {
-        let after = layout(nav, &cut);
+        // The roads say there is a way between two, and no load gets through:
+        // they have no work for each other.
+        let far = |nav: &Navigation, from: &str, to: &str| {
+            let apart = |[a, b]: &[String; 2]| (a == from && b == to) || (a == to && b == from);
+            let joined = !cut.iter().any(apart);
+            joined.then(|| nav.far(from, to)).flatten()
+        };
+        let layout = |nav: &Navigation| {
+            let all = roles(nav);
+            let plan = roles::plan(&all, |from, to| far(nav, from, to));
+            Layout {
+                // Nobody here has anything for another.
+                plan: plan.unwrap_or_else(|_| SupplyPlan::nobody()),
+                roles: all.iter().map(|&(id, role)| (id.into(), role)).collect(),
+            }
+        };
+        let share = |left: &_| roles::orders(&roles(nav), |a, b| far(nav, a, b), left);
         let mut next = t.clone();
-        match next.follow_layout(&before, &after, joins, &mut ways) {
+        match next.follow_layout(&layout(was), &layout(nav), joins, share, ways) {
             Ok(()) => {
                 *t = next;
                 return Ok(());
             }
-            // The roads say there is one, and no load gets through: they have
-            // no work for each other.
-            Err(Unjoined::NoWay(pair, _)) if cut.insert(pair.clone()) => {}
+            Err(Unjoined::NoWay(pair)) if !cut.contains(&pair) => {
+                cut.insert(pair);
+            }
             Err(why) => return Err(why.to_string()),
         }
     }
+}
+
+/// What each building does, in the order that work starts by.
+fn roles(nav: &Navigation) -> Vec<(&str, crate::Role)> {
+    let doors = nav.paths.iter();
+    let mut all: Vec<_> = doors.map(|(id, door)| (id.as_str(), door.role)).collect();
+    all.sort_by_key(|(id, _)| numbered(id));
+    all
 }
 
 impl Map<'_> {

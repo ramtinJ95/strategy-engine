@@ -1766,14 +1766,19 @@ fn kept(id: &str, why: Bound) -> String {
 }
 
 /// Let a building go from the delivery before its routes are made anew, for
-/// the edit that comes after so many. Returns whether the delivery had to do
-/// with it.
-fn let_go(prepared: &mut Option<Prepared>, id: &str, edit: usize) -> Result<bool, String> {
+/// the edit that comes after so many, and whether it still `stands` then.
+/// Returns whether the delivery had to do with it.
+fn let_go(
+    prepared: &mut Option<Prepared>,
+    id: &str,
+    edit: usize,
+    stands: bool,
+) -> Result<bool, String> {
     match prepared {
         Some(Prepared {
             trial: Trial::Traffic(t),
             ..
-        }) => t.release(id, edit).map_err(|why| kept(id, why)),
+        }) => t.release(id, edit, stands).map_err(|why| kept(id, why)),
         _ => Ok(false),
     }
 }
@@ -1793,6 +1798,7 @@ fn migrate(
     prepared: &mut Option<Prepared>,
     report: &mut RoadClosure,
     nav: &Navigation,
+    joins: Option<Joins<'_>>,
 ) -> Result<(), String> {
     let navigation = map.nav;
     if let Some(Prepared {
@@ -1803,12 +1809,17 @@ fn migrate(
     }) = prepared
     {
         let must = std::mem::take(must);
-        let crews = t.crew_legs();
         map.drops = t.drops();
         map.stand = t.standing().collect();
         map.edit.clone_from(&report.id);
         map.sim.hold(super::super::WAY);
-        let relay = Profiles::new(map);
+        let mut relay = Profiles::new(map);
+        let joined = joins.map_or(Ok(()), |joins| join::follow(&mut relay, t, nav, joins));
+        if joined.is_err() {
+            map.sim.hold(super::super::ENTRIES);
+            return joined;
+        }
+        let crews = t.crew_legs();
         t.migrate(navigation.closed.as_deref(), report, must, relay);
         if report.closed
             && let Some(gate) = navigation.passages.get(&report.id)
@@ -1854,7 +1865,8 @@ fn prepare_edit(
         | Action::ConnectSite { id, .. }
         | Action::RefitSite(RefitSite { id, .. }) = &action
     {
-        let_go(&mut prepared, id, store.edits)?;
+        let stands = !matches!(action, Action::VacateSite { .. });
+        let_go(&mut prepared, id, store.edits, stands)?;
     }
     let trial = prepared.as_ref().map(|p| &p.trial);
     // Past-fork tails still use their old profiles and save guards.
@@ -2000,16 +2012,13 @@ fn prepare_edit(
         }
     }
     stage.keeps_orders(&mut map)?;
-    if site_change.is_some() && stage.preview.is_none() && join::comes(nav, &navigation, &report.id)
-    {
-        let joins = Joins {
-            id: &report.id,
-            returns: false,
-        };
-        join::follow(&mut map, &mut prepared, nav, joins)
-            .map_err(|e| format!("cannot edit {}: {e}", report.id))?;
-    }
-    migrate(&mut map, &mut prepared, &mut report, nav)?;
+    let id = report.id.clone();
+    let comes = site_change.is_some() && stage.preview.is_none();
+    let joins = (comes && join::comes(nav, &navigation, &id)).then_some(Joins {
+        id: &id,
+        returns: None,
+    });
+    migrate(&mut map, &mut prepared, &mut report, nav, joins)?;
     if let Some(change) = site_change {
         if let Some(no) = report.stranded.first() {
             return Err(format!("cannot edit {}: {}", report.id, no.error));

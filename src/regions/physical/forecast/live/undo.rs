@@ -105,14 +105,15 @@ impl Undo {
             if site && t.site_in_use(&id) {
                 return Err("Building busy · Undo after this delivery".into());
             }
-            // What joined goes again as long as nothing of it is under way.
-            leaves = changes && t.keeps(&id).is_err();
-            if leaves && !t.may_leave(&id) {
-                return Err(if target.paths.contains_key(&id) {
-                    format!("{id} is still part of the current trial")
-                } else {
-                    "Cannot remove a building assigned to this delivery".into()
-                });
+            // What joined goes again as long as nothing was done for it or by
+            // it. One that only gets goods could be let go later as well, and
+            // what was brought there would go with it.
+            let role = |part: Option<(crate::Role, bool)>| part.map(|(role, _)| role);
+            let goes = changes && role(now) != role(then);
+            leaves = goes && t.has_work() || changes && t.keeps(&id).is_err();
+            if leaves {
+                let stands = target.paths.contains_key(&id);
+                (t.may_leave(&id, stands)).map_err(|why| format!("cannot undo: {why}"))?;
             }
         }
         let mut dirty: Vec<Key> = [current, &target]
@@ -135,7 +136,10 @@ impl Undo {
         sim.pages.retain(|p| !dirty.contains(&p.key));
         let result = (|| {
             // A direct change of role answers to the same rule.
-            let taken = changes && !leaves && let_go(&mut prepared, &id, before)?;
+            let taken = changes && !leaves && {
+                let stands = target.paths.contains_key(&id);
+                let_go(&mut prepared, &id, before, stands)?
+            };
             let mut returns = false;
             if let Some(Prepared {
                 trial: Trial::Traffic(t),
@@ -157,15 +161,17 @@ impl Undo {
             let owners = (prepared.as_ref()).map_or(Owners([0; 64]), |p| (*p.owners).clone());
             let mut map = Map::new(sim, store, &target, revision, owners);
             stage.keeps_orders(&mut map)?;
-            if leaves || !returns && site && join::comes(current, &target, &id) {
-                let joins = Joins { id: &id, returns };
-                join::follow(&mut map, &mut prepared, current, joins)
-                    .map_err(|e| format!("cannot undo: {e}"))?;
-            }
-            if let Some(Trial::Traffic(t)) = prepared.as_mut().map(|p| &mut p.trial) {
+            let follows = leaves || !returns && site && join::comes(current, &target, &id);
+            if let Some(Trial::Traffic(t)) = prepared.as_mut().map(|p| &mut p.trial)
+                && !follows
+            {
                 t.rejoin(before)?;
             }
-            migrate(&mut map, &mut prepared, &mut report, current)
+            let joins = follows.then_some(Joins {
+                id: &id,
+                returns: returns.then_some(before),
+            });
+            migrate(&mut map, &mut prepared, &mut report, current, joins)
                 .map_err(|e| format!("cannot undo: {e}"))?;
             if let Some(no) = report.stranded.first() {
                 return Err(format!("cannot undo: {}", no.error));

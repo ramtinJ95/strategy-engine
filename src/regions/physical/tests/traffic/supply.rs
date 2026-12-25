@@ -4119,7 +4119,8 @@ fn an_undo_gives_a_house_back_its_goods_order_and_need() {
         run(&mut s, undo.clone());
         assert_eq!(part(&mut s), was);
     }
-    // Without a road nothing brings what it is set to use up: not its old order.
+    // Without a road nothing brings what it is set to use up, once it has eaten
+    // what it had: not its old order.
     run(
         &mut s,
         json!({"op":"connect_site","id":"plot8","connected":false}),
@@ -4128,19 +4129,20 @@ fn an_undo_gives_a_house_back_its_goods_order_and_need() {
         &mut s,
         json!({"op":"set_need","site":"plot8","good":"bread","schedule":{"units":1,"ticks":60}}),
     );
-    run(&mut s, json!({"op":"step","ticks":61}));
+    run(&mut s, json!({"op":"step","ticks":601}));
     let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
     let misses = board.miss_rows(usize::MAX).1;
     let miss = misses.iter().rfind(|m| m.site == "plot8").unwrap();
     assert_eq!((miss.order, miss.stopped), (None, None));
     run(&mut s, undo.clone());
-    // A delivery that began without it has nothing to give back: it joins that.
+    // A delivery that began without it has nothing to give back: it joins
+    // that, and brings nothing.
     run(&mut s, vacate);
     run(&mut s, json!({"op":"start_work"}));
     assert_eq!(part(&mut s), (None, None, None));
     run(&mut s, undo);
     let (stock, order, need) = part(&mut s);
-    assert!(stock.is_some_and(|bin| bin.units > 0) && need.is_some());
+    assert!(stock.is_none_or(|bin| bin.units == 0) && need.is_some());
     assert!(order.is_some_and(|(units, unclaimed, closed)| units == unclaimed && !closed));
 }
 
@@ -4185,8 +4187,9 @@ fn shape(s: &mut Stream) -> [Vec<String>; 4] {
 }
 
 /// Work started on a layout is the work of the same layout built one building
-/// at a time while the delivery runs. Who has which place, and from which of
-/// several places a unit comes that was claimed before, may differ.
+/// at a time while the delivery runs, order for order. Who has which place, and
+/// from where a unit comes once some were claimed, may differ, and so does
+/// what lay in a new store when work started.
 #[test]
 fn a_building_that_comes_to_stand_joins_the_delivery_that_runs() {
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
@@ -4195,8 +4198,8 @@ fn a_building_that_comes_to_stand_joins_the_delivery_that_runs() {
         place("new1", "house", [156., -34.]),
         place("new2", "mill", [124., 6.]),
         place("new3", "house", [126., 0.]),
-        place("new4", "store", [120., -24.]),
         json!({"op":"refit_site","id":"new3","role":"workshop"}),
+        place("new4", "store", [120., -24.]),
     ];
     let start = json!({"op":"start_work"});
     let run = |s: &mut Stream, line: &Value| {
@@ -4204,11 +4207,54 @@ fn a_building_that_comes_to_stand_joins_the_delivery_that_runs() {
         done.unwrap_or_else(|e| panic!("{line}: {e}"));
     };
     let sound = |s: &mut Stream| s.cache.traffic().unwrap().sound().unwrap();
-    let mut fresh = pkg.stream();
-    built.iter().for_each(|line| run(&mut fresh, line));
-    run(&mut fresh, &start);
-    let whole = shape(&mut fresh);
-    drop(fresh);
+    let orders = |s: &mut Stream, claimed: bool| {
+        let t = s.cache.traffic().unwrap();
+        let open = t.supply.as_ref().unwrap().requests.iter();
+        let open = open.filter(|r| !r.closed && r.demand.units != 0);
+        let mut all: Vec<_> = open
+            .map(|r| {
+                assert!(claimed || r.unclaimed == r.demand.units);
+                format!("{:?}", r.demand)
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    let fresh = |built: &[Value]| {
+        let mut s = pkg.stream();
+        built.iter().for_each(|line| run(&mut s, line));
+        run(&mut s, &start);
+        (orders(&mut s, true), shape(&mut s))
+    };
+    let (every, _) = fresh(&built[..4]);
+    let (_, whole) = fresh(&built);
+
+    // With everybody off the job, and home, nothing is claimed.
+    let mut s = pkg.stream();
+    run(&mut s, &start);
+    for seat in 0..crews(s.cache.traffic().unwrap()) {
+        let off = json!({"op":"duty","resident":who(&mut s, seat),"on":false});
+        run(&mut s, &off);
+    }
+    step_until(&mut s, |t| {
+        let mut all = t.supply.as_ref().unwrap().requests.iter();
+        all.all(|r| r.unclaimed == r.demand.units)
+    });
+    for (i, line) in built.iter().enumerate() {
+        if i == 4 {
+            assert_eq!(orders(&mut s, false), every);
+        }
+        let was = orders(&mut s, false);
+        run(&mut s, line);
+        let joined = orders(&mut s, false);
+        run(&mut s, &json!({"op":"undo_layout"}));
+        assert_eq!(orders(&mut s, false), was, "{line}");
+        run(&mut s, line);
+        assert_eq!(orders(&mut s, false), joined, "{line}");
+        sound(&mut s);
+    }
+    assert_eq!(shape(&mut s), whole);
+    drop(s);
 
     let mut s = pkg.stream();
     run(&mut s, &start);
@@ -4233,17 +4279,88 @@ fn a_building_that_comes_to_stand_joins_the_delivery_that_runs() {
     assert_eq!(shape(&mut s), whole);
     let undo = s.execute(action(json!({"op":"undo_layout"})));
     assert!(undo.is_err(), "somebody was given work there");
-    // The house eats, and both that make something are supplied and work.
+    // Both that make something are supplied and work.
     let made = |t: &crate::traffic::Traffic, site: &str| {
         let mut works = t.supply.as_ref().unwrap().production.iter();
         works.any(|p| p.process.site == site && p.finished > 0)
     };
-    step_until(&mut s, |t| {
-        let mut needs = t.supply.as_ref().unwrap().needs.iter();
-        needs.any(|n| n.site == "new1" && n.met > 0) && made(t, "new2")
-    });
-    step_until(&mut s, |t| made(t, "new3"));
+    step_until(&mut s, |t| made(t, "new2") && made(t, "new3"));
     sound(&mut s);
+}
+
+/// What joins has what it had. No edit but taking a building away makes any
+/// goods or loses some, and neither does its undo.
+#[test]
+fn no_goods_come_with_a_building_that_joins() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: &Value| {
+        let done = s.execute(action(line.clone())).map(drop);
+        done.unwrap_or_else(|e| panic!("{line}: {e}"));
+    };
+    let goods = |s: &mut Stream| {
+        let t = s.cache.traffic().unwrap();
+        t.sound().unwrap();
+        let mut all = std::collections::BTreeMap::new();
+        for bin in &t.supply.as_ref().unwrap().stock {
+            *all.entry(bin.good.clone()).or_insert(0) += bin.units;
+        }
+        all.retain(|_, units| *units != 0);
+        all
+    };
+    let place = |id: &str, role: &str, at: [f64; 2]| json!({"op":"place_site","id":id,"role":role,"center":at});
+    let road = |on: bool| json!({"op":"connect_site","id":"plot8","connected":on});
+    let undo = json!({"op":"undo_layout"});
+    run(&mut s, &json!({"op":"start_work"}));
+    run(&mut s, &json!({"op":"step","ticks":100}));
+    let was = goods(&mut s);
+    for line in [
+        place("new1", "house", [156., -34.]),
+        place("new2", "bakery", [124., 6.]),
+        place("new3", "store", [120., -24.]),
+        json!({"op":"refit_site","id":"new1","role":"store"}),
+        json!({"op":"refit_site","id":"plot9","role":"store"}),
+        road(false),
+        road(true),
+    ] {
+        for again in [&line, &undo, &line] {
+            run(&mut s, again);
+            assert_eq!(goods(&mut s), was, "{line}");
+        }
+    }
+    let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+    let larder = |site: &str| (board.stock.iter()).find(|b| b.site == site && b.good == "bread");
+    assert_eq!(larder("plot8").unwrap().units, 5);
+    assert!((board.needs.iter()).any(|n| n.site == "plot8" && n.schedule.is_some()));
+}
+
+#[test]
+fn an_undo_never_takes_what_was_brought_to_a_house_that_joined() {
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop);
+    // With one house left there is bread for another.
+    for i in 5..=12 {
+        run(&mut s, json!({"op":"vacate_site","id":format!("plot{i}")})).unwrap();
+    }
+    run(&mut s, json!({"op":"start_work"})).unwrap();
+    run(&mut s, json!({"op":"step","ticks":600})).unwrap();
+    let place = json!({"op":"place_site","id":"new1","role":"house","center":[126,0]});
+    let bread = json!({"site":"plot1","good":"bread","units":4});
+    run(&mut s, place).unwrap();
+    run(&mut s, json!({"op":"restock","stock":bread})).unwrap();
+    step_until(&mut s, |t| {
+        let mut orders = t.supply.as_ref().unwrap().requests.iter();
+        let brought = orders.any(|r| r.demand.to == "new1" && r.delivered == r.demand.units);
+        brought && !t.site_in_use("new1")
+    });
+    let there = |s: &mut Stream| {
+        let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+        board.stock.iter().find(|b| b.site == "new1").unwrap().units
+    };
+    let was = there(&mut s);
+    assert!(was > 0 && run(&mut s, json!({"op":"undo_layout"})).is_err());
+    assert_eq!(there(&mut s), was);
 }
 
 #[test]

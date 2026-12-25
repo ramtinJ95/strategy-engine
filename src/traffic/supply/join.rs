@@ -1,63 +1,66 @@
 //! A delivery follows the layout while it runs. An edit makes the plan anew by
-//! the rule that work starts by, and what differs from the plan before it is
-//! ordered, or no longer: what somebody has claimed stays as it is.
+//! the rule that work starts by. Where it differs from the plan before, what
+//! nobody has claimed yet is ordered again by the same rule. No goods come
+//! with a building: it has what it had.
 use super::{
     super::{
         Agent, Lane, MAX_AGENTS, MAX_FLOWS, Traffic, TrafficStatus, priority, space::Districts,
     },
-    Demand, Request, Station, Stock, Supply, SupplyMap, SupplyPlan, bin,
+    Demand, Request, Station, Supply, SupplyMap, SupplyPlan, needs,
 };
-use crate::Role;
+use crate::{
+    Role,
+    roles::{Left, Share},
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The work that a layout has.
 pub(crate) struct Layout {
     pub plan: SupplyPlan,
     pub roles: BTreeMap<String, Role>,
-    /// Pairs of buildings with no way between them that a load can take.
-    pub cut: BTreeSet<[String; 2]>,
 }
 
 /// What an edit does to the building it is about.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Joins<'a> {
     pub id: &'a str,
-    /// The delivery gets back what it had of it before.
-    pub returns: bool,
+    /// The edit that took it out before, if this gives it back.
+    pub returns: Option<usize>,
 }
 
 /// Why the delivery cannot follow.
 pub(crate) enum Unjoined {
-    NoWay([String; 2], String),
-    Full,
+    NoWay([String; 2]),
+    No(&'static str),
 }
+
+const FULL: Unjoined = Unjoined::No("this delivery has no room for more work · End it first");
+const NOWHERE: Unjoined = Unjoined::No("a crew would have nowhere left to go");
 
 impl std::fmt::Display for Unjoined {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoWay(_, why) => f.write_str(why),
-            Self::Full => f.write_str("this delivery has no room for more work · End it first"),
+            Self::NoWay([from, to]) => write!(f, "no way for a load from {from} to {to}"),
+            Self::No(why) => f.write_str(why),
         }
     }
 }
 
-/// Orders of a good that make up for each other: whoever keeps it takes what
-/// one place makes, and whoever needs it takes from any that has it.
-type Group = (bool, String, String);
-type Orders = BTreeMap<Group, BTreeMap<[String; 2], u32>>;
+type Orders = BTreeMap<Share, BTreeMap<[String; 2], u32>>;
 
 impl Layout {
-    fn group(&self, d: &Demand) -> Group {
+    fn share(&self, d: &Demand) -> Share {
         let keeps = |role: &Role| role.entry().keeps.contains(&d.good);
-        let kept = self.roles.get(&d.to).is_some_and(keeps);
-        let at = if kept { &d.from } else { &d.to };
-        (kept, at.clone(), d.good.clone())
+        match self.roles.get(&d.to).is_some_and(keeps) {
+            true => Share::Made(d.from.clone(), d.good.clone()),
+            false => Share::Needed(d.to.clone(), d.good.clone()),
+        }
     }
 
     fn orders(&self) -> Orders {
         let mut all = Orders::new();
         for d in &self.plan.requests {
-            let pairs = all.entry(self.group(d)).or_default();
+            let pairs = all.entry(self.share(d)).or_default();
             *pairs.entry([d.from.clone(), d.to.clone()]).or_default() += d.units;
         }
         all
@@ -65,62 +68,46 @@ impl Layout {
 }
 
 impl Supply {
-    fn order_of(&self, [from, to]: &[String; 2], good: &str) -> Option<usize> {
-        let same = |d: &Demand| (&d.from, &d.to, d.good.as_str()) == (from, to, good);
-        self.requests.iter().position(|r| same(&r.demand))
+    /// Every open order but those for work, by its place.
+    fn trade(&self) -> impl Iterator<Item = (usize, &Request)> {
+        let all = self.requests.iter().enumerate();
+        all.filter(|(i, r)| !r.closed && !self.for_work(*i))
     }
 
-    /// Order so much more. An order that closed opens again.
-    fn order(
+    /// The order from one place to another, open but with nothing more on it:
+    /// [`Supply::reorder`] adds to it. One that closed opens again.
+    pub(in crate::traffic) fn open_order(
         &mut self,
-        pair: &[String; 2],
-        good: &str,
-        units: u32,
+        [from, to, good]: [&str; 3],
         map: &mut impl SupplyMap,
-    ) -> Result<(), Unjoined> {
-        let at = self.order_of(pair, good);
-        let open = at.filter(|&i| !self.requests[i].closed);
-        let i = if let Some(i) = open {
-            i
-        } else {
-            let [from, to] = pair.clone();
-            let good = good.to_owned();
-            let demand = Demand {
-                from,
-                to,
-                good,
-                units: 0,
-            };
-            let new = Request::compile(demand, &mut self.stock, map)
-                .map_err(|why| Unjoined::NoWay(pair.clone(), why))?;
-            if let Some(i) = at {
-                let r = &mut self.requests[i];
-                (r.route, r.closed) = (new.route, false);
-                i
-            } else if self.requests.len() == MAX_FLOWS {
-                return Err(Unjoined::Full);
-            } else {
-                self.requests.push(new);
-                self.requests.len() - 1
-            }
+    ) -> Result<usize, Unjoined> {
+        let same = |(i, r): &(usize, &Request)| {
+            let d = &r.demand;
+            [&*d.from, &*d.to, &*d.good] == [from, to, good] && !self.for_work(*i)
         };
-        let r = &mut self.requests[i];
-        r.demand.units = r.demand.units.checked_add(units).ok_or(Unjoined::Full)?;
-        r.unclaimed += units;
-        Ok(())
-    }
-
-    /// Order so much less, as far as nobody has claimed it. How much that is.
-    fn unorder(&mut self, pair: &[String; 2], good: &str, units: u32) -> u32 {
-        let Some(i) = self.order_of(pair, good) else {
-            return 0;
+        let at = self.requests.iter().enumerate().find(same);
+        let at = at.map(|(i, r)| (i, r.closed));
+        if let Some((i, false)) = at {
+            return Ok(i);
+        }
+        let demand = Demand {
+            from: from.into(),
+            to: to.into(),
+            good: good.into(),
+            units: 0,
         };
-        let r = &mut self.requests[i];
-        let less = units.min(r.unclaimed);
-        r.unclaimed -= less;
-        r.demand.units -= less;
-        r.closed |= r.demand.units == 0;
-        less
+        let new = Request::compile(demand, &mut self.stock, map)
+            .map_err(|_| Unjoined::NoWay([from.into(), to.into()]))?;
+        if let Some((i, _)) = at {
+            let r = &mut self.requests[i];
+            (r.route, r.closed) = (new.route, false);
+            return Ok(i);
+        }
+        if self.requests.len() == MAX_FLOWS {
+            return Err(FULL);
+        }
+        self.requests.push(new);
+        Ok(self.requests.len() - 1)
     }
 
     /// Which orders each crew of carriers can take.
@@ -135,139 +122,131 @@ impl Supply {
         self.choices = lanes.iter().map(ids).collect();
     }
 
-    /// How much of a good a place will have beyond what is still to be taken
-    /// from there.
-    fn over(&self, site: &str, good: &str) -> i64 {
-        let here = |s: &str, g: &str| s == site && g == good;
-        let lies = self.stock.iter().filter(|b| here(&b.site, &b.good));
-        let made = (self.production.iter())
-            .filter(|p| here(&p.process.site, &p.process.output.good))
-            .map(|p| i64::from(p.remaining_output().unwrap_or(u32::MAX)));
-        let orders = self.requests.iter().map(|r| {
-            let d = &r.demand;
-            if here(&d.to, &d.good) {
-                i64::from(d.units - r.delivered)
-            } else if here(&d.from, &d.good) {
-                -i64::from(r.unclaimed)
-            } else {
-                0
+    /// What is left of the work between two layouts, for a plan to share out:
+    /// all that differs, and whatever was never ordered.
+    fn left(&self, before: &Layout, after: &Layout, back: Option<&str>) -> Left {
+        let (was, now) = (before.orders(), after.orders());
+        let mut open = BTreeMap::<Share, Vec<&Request>>::new();
+        for (_, r) in self.trade() {
+            open.entry(after.share(&r.demand)).or_default().push(r);
+        }
+        let mut left = Left::default();
+        for d in &after.plan.requests {
+            left.gives.insert((d.from.clone(), d.good.clone()));
+        }
+        let mut other = BTreeMap::<(&str, &str), u32>::new();
+        for (share, rows) in open {
+            let site = match &share {
+                Share::Made(site, _) | Share::Needed(site, _) => site.as_str(),
+            };
+            // What came back is as it was, but not what it did meanwhile.
+            let same = was.get(&share) == now.get(&share)
+                || back == Some(site) && now.contains_key(&share);
+            let stand = rows
+                .iter()
+                .all(|r| after.roles.contains_key(&r.demand.from));
+            if rows.iter().all(|r| r.demand.units == 0) {
+                continue;
             }
-        });
-        lies.map(|b| i64::from(b.units)).sum::<i64>() + made.sum::<i64>() + orders.sum::<i64>()
+            if !same || !stand {
+                let units = rows.iter().map(|r| r.unclaimed).sum();
+                left.units.insert(share, units);
+                continue;
+            }
+            // Orders that no role asks for take their goods all the same.
+            if !now.contains_key(&share) {
+                for r in &rows {
+                    *other.entry((&r.demand.from, &r.demand.good)).or_default() += r.unclaimed;
+                }
+            }
+            let end = |r: &&Request| match &share {
+                Share::Made(..) => (r.demand.to.clone(), r.unclaimed),
+                Share::Needed(..) => (r.demand.from.clone(), r.unclaimed),
+            };
+            let ends = rows.iter().map(end).collect();
+            left.stays.insert(share, ends);
+        }
+        for r in self.works.iter().flat_map(|b| &b.requests) {
+            let r = &self.requests[*r];
+            *other.entry((&r.demand.from, &r.demand.good)).or_default() += r.unclaimed;
+        }
+        let other = |site: &str, good: &str| other.get(&(site, good)).copied().unwrap_or(0);
+        for (i, bin) in self.stock.iter().enumerate() {
+            let coming = (self.requests.iter().filter(|r| !r.closed && r.target == i))
+                .map(|r| r.demand.units - r.unclaimed - r.delivered);
+            let has = bin.units + coming.sum::<u32>();
+            let at = (bin.site.clone(), bin.good.clone());
+            let has = has.saturating_sub(other(&bin.site, &bin.good));
+            left.has.insert(at, has);
+        }
+        for job in &self.production {
+            let (site, good) = (&job.process.site, &job.process.output.good);
+            let keeps = after.roles.get(site);
+            let keeps = keeps.is_some_and(|role| role.entry().keeps.contains(good));
+            let made = job.remaining_output().expect("counted at its start");
+            let made = match keeps {
+                true => made,
+                false => (made.saturating_add(self.stock[job.output].units))
+                    .saturating_sub(other(site, good)),
+            };
+            let share = Share::Made(site.clone(), good.clone());
+            let ordered = left.units.entry(share).or_default();
+            *ordered = made.max(*ordered);
+        }
+        left
     }
 
-    fn reorder_for(
+    /// Order what is left by the plan made of it.
+    fn order_again(
         &mut self,
-        before: &Layout,
         after: &Layout,
-        joins: Joins<'_>,
-        gone: &BTreeSet<&str>,
+        left: &Left,
+        plan: &[Demand],
         map: &mut impl SupplyMap,
     ) -> Result<(), Unjoined> {
-        let (mut old, mut new) = (before.orders(), after.orders());
-        let open: BTreeSet<Group> = (self.requests.iter().enumerate())
-            .filter(|(i, r)| !r.closed && !self.for_work(*i))
-            .map(|(_, r)| match before.roles.contains_key(&r.demand.to) {
-                true => before.group(&r.demand),
-                false => after.group(&r.demand),
-            })
-            .collect();
-        // What the places that keep a good are sent says what they have to
-        // give, so theirs come first.
-        let mut groups: Vec<Group> = old.keys().chain(new.keys()).cloned().collect();
-        groups.sort_by(|a, b| (!a.0, a).cmp(&(!b.0, b)));
-        groups.dedup();
-        for group in groups {
-            let good = group.2.as_str();
-            let mut was = old.remove(&group).unwrap_or_default();
-            let mut now = new.remove(&group).unwrap_or_default();
-            if !open.contains(&group) {
-                // Nothing of it was ever ordered, or all that was is closed.
-                was.clear();
-            } else if was.is_empty() {
-                continue;
+        let again = |(i, r): (usize, &Request)| {
+            (!left.stays.contains_key(&after.share(&r.demand))).then_some(i)
+        };
+        let again: Vec<_> = self.trade().filter_map(again).collect();
+        for i in again {
+            let r = &mut self.requests[i];
+            r.demand.units -= std::mem::take(&mut r.unclaimed);
+        }
+        for d in plan {
+            let i = self.open_order([&d.from, &d.to, &d.good], map)?;
+            self.reorder(i, d.units).map_err(|_| FULL)?;
+        }
+        // Whoever carries from a place knows where to, even if there is
+        // nothing left to bring.
+        let mut keep = BTreeSet::new();
+        for crew in &after.plan.crews {
+            let theirs = |d: &&Demand| d.from == crew.home;
+            if !(self.trade()).any(|(_, r)| theirs(&&r.demand) && r.demand.units != 0)
+                && let Some(d) = after.plan.requests.iter().find(theirs)
+            {
+                keep.insert(self.open_order([&d.from, &d.to, &d.good], map)?);
             }
-            let sum =
-                |orders: &BTreeMap<_, u32>| orders.values().map(|&n| i64::from(n)).sum::<i64>();
-            let mut left = sum(&now) - sum(&was);
-            now.retain(|[_, to], _| !(joins.returns && to == joins.id));
-            for (pair, &units) in &was {
-                let less = match pair.iter().any(|at| gone.contains(at.as_str())) {
-                    true => u32::MAX,
-                    false => units.saturating_sub(now.get(pair).copied().unwrap_or(0)),
-                };
-                left += i64::from(self.unorder(pair, good, less));
-            }
-            for (pair, &units) in &now {
-                let more = units.saturating_sub(was.get(pair).copied().unwrap_or(0));
-                let more = i64::from(more).min(left).max(0);
-                if more != 0 {
-                    self.order(pair, good, more as u32, map)?;
-                    left -= more;
-                }
-            }
-            if let Some((pair, _)) = now.first_key_value().filter(|_| left > 0) {
-                self.order(pair, good, left as u32, map)?;
-            }
+        }
+        for (i, r) in self.requests.iter_mut().enumerate() {
+            r.closed |= r.demand.units == 0 && !keep.contains(&i);
         }
         Ok(())
     }
 
-    /// Nobody waits for goods from a place that will not have them while
-    /// another has some over: part of them may have gone there already.
-    fn share_out(&mut self, after: &Layout, map: &mut impl SupplyMap) -> Result<(), Unjoined> {
-        for i in (0..self.requests.len()).rev() {
-            let Demand { from, to, good, .. } = self.requests[i].demand.clone();
-            if self.for_work(i) || after.group(&self.requests[i].demand).0 {
-                continue;
-            }
-            loop {
-                let short = -self.over(&from, &good);
-                let units = i64::from(self.requests[i].unclaimed).min(short);
-                if units <= 0 {
-                    break;
-                }
-                let gives = (after.plan.requests.iter()).filter(|d| d.good == good);
-                let other = gives
-                    .map(|d| &d.from)
-                    .filter(|at| **at != to && !after.cut.contains(&[(*at).clone(), to.clone()]))
-                    .map(|at| (self.over(at, &good), at))
-                    .max_by_key(|(over, _)| *over);
-                let Some((over, at)) = other.filter(|(over, _)| *over > 0) else {
-                    break;
-                };
-                let units =
-                    self.unorder(&[from.clone(), to.clone()], &good, units.min(over) as u32);
-                self.order(&[at.clone(), to.clone()], &good, units, map)?;
-            }
+    /// A building does what it did no more. Nobody has claimed anything to it
+    /// or from it. What lies there goes if it does.
+    fn drop_site(&mut self, id: &str, stands: bool) {
+        for r in (self.requests.iter_mut()).filter(|r| r.demand.to == id) {
+            r.demand.units -= std::mem::take(&mut r.unclaimed);
+            r.closed = true;
         }
-        Ok(())
-    }
-
-    /// Goods that come with a building.
-    fn bring(&mut self, item: &Stock) -> Result<(), Unjoined> {
-        self.total = (self.total.checked_add(item.units))
-            .filter(|n| n.checked_add(self.pending_output).is_some())
-            .ok_or(Unjoined::Full)?;
-        let bin = bin(&mut self.stock, &item.site, &item.good);
-        self.stock[bin].units += item.units;
-        *self.restocked.entry(bin).or_default() += u64::from(item.units);
-        Ok(())
-    }
-
-    fn ever_had(&self, item: &Stock) -> bool {
-        let same = |s: &Stock| s.site == item.site && s.good == item.good;
-        self.initial_stock.iter().any(same)
-            || (self.restocked.keys()).any(|&bin| same(&self.stock[bin]))
-    }
-
-    fn drop_site(&mut self, id: &str) {
         for job in self.production.iter().filter(|p| p.process.site == id) {
             self.pending_output -= job.remaining_output().expect("counted at its start");
         }
         self.production.retain(|p| p.process.site != id);
         self.end_needs(id);
-        for (i, bin) in (self.stock.iter_mut().enumerate()).filter(|(_, bin)| bin.site == id) {
+        let all = self.stock.iter_mut().enumerate();
+        for (i, bin) in all.filter(|(_, bin)| !stands && bin.site == id) {
             let units = std::mem::take(&mut bin.units);
             self.total -= units;
             if units != 0 {
@@ -278,13 +257,14 @@ impl Supply {
 }
 
 impl Traffic {
-    /// Take the delivery from one layout to the next. After an error it is
-    /// not to be used any more.
+    /// Take the delivery from one layout to the next. `share` plans what is
+    /// left. After an error it is not to be used any more.
     pub(crate) fn follow_layout(
         &mut self,
         before: &Layout,
         after: &Layout,
         joins: Joins<'_>,
+        share: impl FnOnce(&Left) -> Vec<Demand>,
         map: &mut impl SupplyMap,
     ) -> Result<(), Unjoined> {
         let tick = self.tick;
@@ -292,15 +272,20 @@ impl Traffic {
         let gone = before.roles.iter().filter(changed);
         let gone: BTreeSet<&str> = gone.map(|(id, _)| id.as_str()).collect();
         let board = self.supply.as_mut().expect("a delivery");
-        board.reorder_for(before, after, joins, &gone, map)?;
         for id in &gone {
-            board.drop_site(id);
+            board.drop_site(id, after.roles.contains_key(*id));
         }
+        if let Some(edit) = joins.returns {
+            self.rejoin(edit).map_err(|_| FULL)?;
+        }
+        let board = self.supply.as_mut().expect("a delivery");
+        let left = board.left(before, after, joins.returns.map(|_| joins.id));
+        board.order_again(after, &left, &share(&left), map)?;
         board.choose(&self.lanes);
-        self.drop_crews(&gone)?;
+        self.drop_crews(after, &gone)?;
 
         let board = self.supply.as_mut().expect("a delivery");
-        let full = |_| Unjoined::Full;
+        let full = |_| FULL;
         let mut stations = Vec::new();
         for process in &after.plan.production {
             let same = |p: &Station| {
@@ -310,12 +295,12 @@ impl Traffic {
                 continue;
             }
             if board.production.len() == MAX_FLOWS {
-                return Err(Unjoined::Full);
+                return Err(FULL);
             }
             let job = Station::compile(map, &mut board.stock, process.clone()).map_err(full)?;
             board.pending_output = (job.remaining_output())
                 .and_then(|n| board.pending_output.checked_add(n))
-                .ok_or(Unjoined::Full)?;
+                .ok_or(FULL)?;
             if process.workers > 0 {
                 let doorstep = map.doorstep(&process.site).map_err(full)?;
                 stations.push((
@@ -325,18 +310,11 @@ impl Traffic {
             }
             board.production.push(job);
         }
-        for item in after.plan.stock.iter().chain(&after.plan.kept) {
-            let new = item.site == joins.id;
-            if new && !joins.returns || !new && !board.ever_had(item) {
-                board.bring(item)?;
-            }
-        }
-        board.share_out(after, map)?;
         for need in &after.plan.needs {
+            let same = |n: &&needs::Use| n.site == need.site && n.good == need.good;
             // One that a card or a script ended stays so.
-            let known = (board.needs.iter()).any(|n| n.site == need.site && n.good == need.good);
-            let new = need.site == joins.id;
-            if new && !joins.returns || !new && !known {
+            let joins = need.site == joins.id && joins.returns.is_none();
+            if (board.needs.iter().find(same)).is_none_or(|n| joins && n.schedule.is_none()) {
                 let schedule = Some(need.schedule);
                 (board.set_need(tick, &need.site, &need.good, schedule, &|_| true))
                     .map_err(full)?;
@@ -346,7 +324,7 @@ impl Traffic {
         for crew in after.plan.crews.iter().filter(|c| c.count > 0) {
             let theirs = |r: &&Request| !r.closed && r.demand.from == crew.home;
             let mut carriers = self.lanes.iter().filter(|l| !l.stays());
-            if carriers.all(|l| l.flow.from != crew.home)
+            if !carriers.any(|l| l.flow.from == crew.home)
                 && let Some(first) = board.requests.iter().find(theirs)
             {
                 let mut lane = first.route.clone();
@@ -365,29 +343,56 @@ impl Traffic {
         Ok(())
     }
 
-    /// Whether nothing is under way yet of what a building does here, so that
-    /// it can be taken back out: no unit to it or from it is claimed, no batch
-    /// has begun, and nobody was given a place there.
-    pub(crate) fn may_leave(&self, id: &str) -> bool {
-        let Some(board) = self.supply.as_ref().filter(|_| !self.site_in_use(id)) else {
-            return false;
+    /// Whether work is under way that a building can join.
+    pub(crate) fn has_work(&self) -> bool {
+        self.supply.is_some() && !self.lanes.is_empty()
+    }
+
+    /// Why a building cannot be taken back out as if it had never come, if
+    /// something was done for it or by it: a unit to it or from it is claimed
+    /// or was put there, a batch began, somebody has work there, or somebody
+    /// who came with it has work anywhere. If it `stands` with another role
+    /// then, it keeps its goods and its people.
+    pub(crate) fn may_leave(&self, id: &str, stands: bool) -> Result<(), String> {
+        let Some(board) = self.supply.as_ref().filter(|_| self.has_work()) else {
+            return Ok(());
         };
+        let works = |&(seat, a): &(usize, &Agent)| {
+            a.lane.is_some() && (a.person.is_some() || self.comer(seat).is_some())
+        };
+        let mut works = self.agents.iter().enumerate().filter(works);
+        let theirs = works.clone().filter(|(_, a)| {
+            let came = |p: &crate::PersonId| !stands && p.came_with(id);
+            a.person.as_ref().is_some_and(came)
+        });
+        let names: Vec<_> = theirs.map(|(seat, a)| a.who(seat)).collect();
+        if let Some((last, rest)) = names.split_last() {
+            let (and, have) = if rest.is_empty() {
+                ("", "has")
+            } else {
+                (" and ", "have")
+            };
+            return Err(format!(
+                "{}{and}{last} from there {have} work now",
+                rest.join(", ")
+            ));
+        }
         let about = |r: &&Request| !r.closed && (r.demand.from == id || r.demand.to == id);
-        let taken = |(seat, a): (usize, &Agent)| {
-            a.lane.is_some_and(|lane| self.lanes[lane].flow.from == id)
-                && (a.person.is_some() || self.comer(seat).is_some())
-        };
-        (board.requests.iter().filter(about)).all(|r| r.unclaimed == r.demand.units)
+        let idle = !self.site_in_use(id)
+            && (board.requests.iter().filter(about)).all(|r| r.unclaimed == r.demand.units)
+            && !(board.restocked.keys()).any(|&bin| !stands && board.stock[bin].site == id)
             && (board.production.iter().filter(|p| p.process.site == id))
                 .all(|p| p.batch.is_none() && p.finished == 0)
-            && !self.agents.iter().enumerate().any(taken)
+            && !works.any(|(_, a)| a.lane.is_some_and(|lane| self.lanes[lane].flow.from == id));
+        idle.then_some(())
+            .ok_or_else(|| "it is part of the work under way".into())
     }
 
     /// A crew of nobody yet, whose places are given to whoever is free.
     fn add_crew(&mut self, mut lane: Lane) -> Result<usize, Unjoined> {
         let count = usize::from(lane.flow.count);
         if self.lanes.len() == MAX_FLOWS || self.agents.len() + count > MAX_AGENTS {
-            return Err(Unjoined::Full);
+            return Err(FULL);
         }
         lane.hires = Some(self.tick + 1);
         // Whoever is on no crew comes after every crew.
@@ -409,14 +414,15 @@ impl Traffic {
 
     /// Take away the crews of places that are gone, and those that were only
     /// there to serve them. Nobody is on one.
-    fn drop_crews(&mut self, gone: &BTreeSet<&str>) -> Result<(), Unjoined> {
+    fn drop_crews(&mut self, after: &Layout, gone: &BTreeSet<&str>) -> Result<(), Unjoined> {
         let board = self.supply.as_mut().expect("a delivery");
         while let Some(lane) = self.lanes.last() {
             let end: usize = self.lanes.iter().map(|l| usize::from(l.flow.count)).sum();
             let first = end - usize::from(lane.flow.count);
             let empty = |a: &Agent| a.person.is_none();
             let coming = |a: &Agent| a.moves.is_some_and(|to| to >= first);
-            let idle = !lane.stays() && board.choices.last().is_some_and(Vec::is_empty);
+            let mut crews = after.plan.crews.iter();
+            let idle = !lane.stays() && !crews.any(|c| c.home == lane.flow.from);
             if !(gone.contains(lane.flow.from.as_str()) || idle)
                 || !self.agents[first..end].iter().all(empty)
                 || self.agents.iter().any(coming)
@@ -438,7 +444,7 @@ impl Traffic {
         for id in gone {
             let stays = (self.lanes.iter()).any(|l| l.flow.from == **id);
             let next = board.elsewhere(&self.lanes, id).filter(|_| !stays);
-            for (crew, order) in next.ok_or(Unjoined::Full)? {
+            for (crew, order) in next.ok_or(NOWHERE)? {
                 self.lanes[crew].head_for(&board.requests[order]);
                 self.lanes[crew].detour = None;
             }

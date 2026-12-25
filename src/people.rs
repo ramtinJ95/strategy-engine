@@ -68,6 +68,11 @@ impl PersonId {
         }
     }
 
+    /// Whether this building is why they are in the valley.
+    pub(crate) fn came_with(&self, building: &str) -> bool {
+        matches!(&self.origin, Origin::Site(site) if **site == *building)
+    }
+
     fn new(site: &str, n: u16) -> Self {
         Self {
             origin: Origin::Site(site.into()),
