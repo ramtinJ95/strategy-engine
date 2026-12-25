@@ -286,6 +286,11 @@ enum Operation {
         request: usize,
         units: u32,
     },
+    OrderGood {
+        site: String,
+        good: String,
+        units: u32,
+    },
     SetNeed {
         site: String,
         good: String,
@@ -505,6 +510,7 @@ impl<'de> Deserialize<'de> for Action {
             Operation::Supply { plan } => Self::Supply { plan },
             Operation::Restock { stock } => Self::Restock { stock },
             Operation::Reorder { request, units } => Self::Reorder { request, units },
+            Operation::OrderGood { site, good, units } => Self::OrderGood { site, good, units },
             Operation::SetNeed {
                 site,
                 good,

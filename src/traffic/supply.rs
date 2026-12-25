@@ -1,6 +1,7 @@
 //! Freight is claimed before parallel movement and credited after it.
 //! Workers never race a shared inventory or pick a job in completion order.
 pub(super) mod checkpoint;
+mod demand;
 #[cfg(test)]
 mod fingerprint_tests;
 pub(crate) mod needs;
@@ -18,6 +19,7 @@ use crate::{
 use arrayvec::ArrayVec;
 use needs::{MISSES, Miss, Taken};
 pub use needs::{Need, Schedule, Use};
+pub(crate) use production::Does;
 pub use production::{Amount, Batch, Process, Station};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -296,7 +298,15 @@ pub(crate) const MAX_BINS: usize = MAX_FLOWS * (2 + 8 + 1 + 1);
 // on the stack, not in the trial, its clones or its fingerprint.
 struct Candidate {
     free: ArrayVec<u32, MAX_BINS>,
+    /// Units that go over from one order to another, by their places.
+    moves: Vec<(usize, usize, u32)>,
+    /// Units to add to each order, and with both what each comes to and what
+    /// nobody has claimed of it.
+    more: ArrayVec<u32, MAX_FLOWS>,
+    units: ArrayVec<u32, MAX_FLOWS>,
     unclaimed: ArrayVec<u32, MAX_FLOWS>,
+    /// The batches each process is asked for beside the one under way.
+    asked: ArrayVec<u32, MAX_FLOWS>,
     batches: ArrayVec<(u32, Option<Batch>), MAX_FLOWS>,
     next_due: Option<u64>,
     pending_output: u32,
@@ -308,7 +318,11 @@ impl Candidate {
     fn new(board: &Supply) -> Self {
         Self {
             free: board.stock.iter().map(|b| b.units).collect(),
+            moves: Vec::new(),
+            more: board.requests.iter().map(|_| 0).collect(),
+            units: board.requests.iter().map(|r| r.demand.units).collect(),
             unclaimed: board.requests.iter().map(|r| r.unclaimed).collect(),
+            asked: board.production.iter().map(|s| s.asked).collect(),
             batches: board
                 .production
                 .iter()
@@ -321,12 +335,25 @@ impl Candidate {
         }
     }
 
-    fn publish(self, tick: u64, board: &mut Supply) {
+    fn publish_orders(&self, board: &mut Supply) {
+        for &(from, to, units) in &self.moves {
+            board.move_units(from, to, units);
+        }
+        for (id, (&more, &unclaimed)) in self.more.iter().zip(&self.unclaimed).enumerate() {
+            if more != 0 {
+                board.reorder(id, more).expect("an open order with room");
+            }
+            board.requests[id].unclaimed = unclaimed;
+        }
+        for (job, &asked) in board.production.iter_mut().zip(&self.asked) {
+            job.asked = asked;
+        }
+    }
+
+    fn publish(self, tick: u64, board: &mut Supply, people: &[super::Agent]) {
+        self.publish_orders(board);
         for (bin, units) in board.stock.iter_mut().zip(self.free) {
             bin.units = units;
-        }
-        for (request, remaining) in board.requests.iter_mut().zip(self.unclaimed) {
-            request.unclaimed = remaining;
         }
         for (station, state) in board.production.iter_mut().zip(self.batches) {
             (station.finished, station.batch) = state;
@@ -334,7 +361,7 @@ impl Candidate {
         board.next_due = self.next_due;
         board.pending_output = self.pending_output;
         board.total = self.total;
-        board.record_needs(tick, &self.taken);
+        board.record_needs(tick, &self.taken, people);
     }
 }
 
@@ -643,6 +670,10 @@ impl Supply {
         if !needs.is_empty() {
             "needs.v1".feed(stations);
             needs.feed(stations);
+            if needs.iter().any(|n| n.keeps != 0) {
+                "keeps.v1".feed(stations);
+                needs.iter().for_each(|n| n.keeps.feed(stations));
+            }
             next_need.feed(stations);
             misses.as_slice().feed(stations);
             misses_dropped.feed(stations);
@@ -765,14 +796,8 @@ impl Traffic {
             requests.push(Request::compile(demand, &mut stock, &mut map)?);
         }
         let mut production = Vec::new();
-        let mut pending_output = 0u32;
         for process in processes {
-            let job = Station::compile(&mut map, &mut stock, process)?;
-            pending_output = job
-                .remaining_output()
-                .and_then(|n| pending_output.checked_add(n))
-                .ok_or("too many planned output units")?;
-            production.push(job);
+            production.push(Station::compile(&mut map, &mut stock, process)?);
         }
         let crews_at: Vec<_> = crews.iter().map(|c| c.home.clone()).collect();
         let mut choices = Vec::new();
@@ -809,7 +834,7 @@ impl Traffic {
             next_need: None,
             misses: ArrayVec::new(),
             misses_dropped: 0,
-            pending_output,
+            pending_output: 0,
             next_due: None,
             stock,
             requests,
@@ -829,12 +854,14 @@ impl Traffic {
                 site,
                 good,
                 schedule,
+                keeps,
             } = need;
             if (board.needs.iter()).any(|n| n.site == site && n.good == good) {
                 return Err(format!("{site} uses up {good} twice"));
             }
             let stands = map.building(&site)?;
             board.set_need(0, &site, &good, Some(schedule), &|_| stands)?;
+            board.needs.last_mut().expect("just set").keeps = keeps;
         }
         for item in &initial {
             board.add_stock(item, false)?;
@@ -845,13 +872,13 @@ impl Traffic {
             if !known || !crews_at.contains(&item.site) {
                 return Err(format!("nobody carries {} from {}", item.good, item.site));
             }
-            let units = (board.total.checked_add(item.units))
-                .filter(|n| n.checked_add(board.pending_output).is_some());
+            let units = board.total.checked_add(item.units);
             board.total = units.ok_or("too many stocked units")?;
             let bin = bin(&mut board.stock, &item.site, &item.good);
             board.stock[bin].units += item.units;
             board.initial_stock.push(item);
         }
+        board.pending_output = board.look_asked().pending_output;
         Self::with_lanes(lanes, false, Some(board))
     }
 
@@ -895,10 +922,10 @@ impl Traffic {
     }
 
     /// Take a building out of the delivery: its orders close, it uses nothing
-    /// up any more, and what lies there goes with it. `edit` says how many
-    /// edits came before the one that takes it. Returns whether the delivery
-    /// had to do with it.
-    pub(crate) fn release(&mut self, id: &str, edit: usize) -> Result<bool, Bound> {
+    /// up any more, and unless it still `stands` what lies there goes with it.
+    /// `edit` says how many edits came before the one that takes it. Returns
+    /// whether the delivery had to do with it.
+    pub(crate) fn release(&mut self, id: &str, edit: usize, stands: bool) -> Result<bool, Bound> {
         self.keeps(id)?;
         let Some(board) = self.supply.as_mut().filter(|board| board.holds(id)) else {
             return Ok(false);
@@ -915,7 +942,7 @@ impl Traffic {
                 .map(|(i, n)| (i, n.clone()))
                 .collect(),
             stock: (board.stock.iter().enumerate())
-                .filter(|(_, bin)| bin.site == id && bin.units != 0)
+                .filter(|(_, bin)| !stands && bin.site == id && bin.units != 0)
                 .map(|(i, bin)| (i, bin.units))
                 .collect(),
         });
@@ -932,7 +959,7 @@ impl Traffic {
             ids.retain(|&order| !board.requests[order].closed);
         }
         board.end_needs(id);
-        for bin in board.stock.iter_mut().filter(|bin| bin.site == id) {
+        for bin in (board.stock.iter_mut()).filter(|bin| !stands && bin.site == id) {
             board.total -= std::mem::take(&mut bin.units);
         }
         board.wake = true;
@@ -944,8 +971,22 @@ impl Traffic {
         Ok(true)
     }
 
-    /// Give back what this edit took out, if it did. A need goes on with the
-    /// wait it had left: nobody was there to use anything up meanwhile.
+    /// What lies in a building.
+    pub(crate) fn lies_at(&self, id: &str) -> Vec<Stock> {
+        let bins = self.supply.iter().flat_map(|board| &board.stock);
+        let there = bins.filter(|bin| bin.site == id && bin.units != 0);
+        there.cloned().collect()
+    }
+
+    /// Whether a good is brought to a building, used up or worked there.
+    pub(crate) fn wants(&self, id: &str, good: &str) -> bool {
+        self.supply.as_ref().is_some_and(|board| {
+            (board.bin(id, good)).is_some_and(|bin| board.works(bin) || board.used_up(bin))
+        })
+    }
+
+    /// Give back what this edit took out, if it did, on top of what is there
+    /// now. A need goes on with the wait it had left.
     pub(crate) fn rejoin(&mut self, edit: usize) -> Result<(), String> {
         let Some(board) = &mut self.supply else {
             return Ok(());
@@ -953,15 +994,15 @@ impl Traffic {
         let Some(was) = board.released.pop_if(|was| was.edit == edit) else {
             return Ok(());
         };
-        for (id, units, unclaimed) in was.orders {
+        // On top of what each came to: it may have opened again meanwhile.
+        for (id, _, unclaimed) in was.orders {
             let r = &mut board.requests[id];
-            (r.demand.units, r.unclaimed, r.closed) = (units, unclaimed, false);
+            let units = r.demand.units.checked_add(unclaimed);
+            r.demand.units = units.ok_or("too many units requested")?;
+            r.unclaimed += unclaimed;
+            r.closed = false;
         }
-        for (lane, ids) in self.lanes.iter().zip(&mut board.choices) {
-            let open = (board.requests.iter().enumerate())
-                .filter(|(_, r)| !r.closed && r.demand.from == lane.flow.from);
-            *ids = open.map(|(id, _)| id).collect();
-        }
+        board.choose(&self.lanes);
         board.resume_needs(was.needs, self.tick - was.tick);
         for (bin, units) in was.stock {
             board.total = (board.total.checked_add(units)).ok_or("too many stocked units")?;
@@ -1083,14 +1124,7 @@ impl Traffic {
         Ok(SupplyPlan {
             right_of_way: board.right_of_way,
             fair: board.fair,
-            production: board
-                .production
-                .iter()
-                .map(|j| Process {
-                    batches: j.process.batches - j.finished,
-                    ..j.process.clone()
-                })
-                .collect(),
+            production: board.production.iter().map(|j| j.process.clone()).collect(),
             crews: (self.lanes.iter().zip(&board.choices))
                 .map(|(l, _)| Crew {
                     home: l.flow.from.clone(),
@@ -1109,6 +1143,7 @@ impl Traffic {
                         site: n.site.clone(),
                         good: n.good.clone(),
                         schedule: n.schedule?,
+                        keeps: n.keeps,
                     })
                 })
                 .collect(),
@@ -1196,7 +1231,7 @@ impl Traffic {
             .map(|l| l.hands(people.split_off(..usize::from(l.flow.count)).unwrap()))
             .collect();
         let mut candidate = Candidate::new(board);
-        candidate.produce(tick, &board.production, &present, &board.needs);
+        candidate.produce(tick, board, &present);
         let mut loads = [None; MAX_FLOWS];
         let crews = self.lanes.iter().zip(&present).take(board.choices.len());
         for (crew, (lane, &hands)) in crews.enumerate() {
@@ -1221,7 +1256,7 @@ impl Traffic {
         // No more rule calls. Publish production and claims before any
         // crew turns, reroutes or receives a ticket.
         let board = self.supply.as_mut().expect("supply trial");
-        candidate.publish(tick, board);
+        candidate.publish(tick, board, &self.agents);
         let mut offset = 0;
         let mut rerouted = false;
         let mut changed = false;
@@ -1297,7 +1332,7 @@ impl Supply {
             })
             .collect();
         if self.fair {
-            let had = |id: usize| self.requests[id].demand.units - candidate.unclaimed[id];
+            let had = |id: usize| candidate.units[id] - candidate.unclaimed[id];
             eligible.sort_unstable_by_key(|&id| (had(id), id));
         }
         let mut eligible = eligible.into_iter().peekable();
@@ -1401,6 +1436,26 @@ impl Supply {
         Ok(())
     }
 
+    /// Tell each crew of the open orders from where it fetches, in the order
+    /// they were given. One that opens again is not known to any before this.
+    fn choose(&mut self, lanes: &[Lane]) {
+        for (lane, ids) in lanes.iter().zip(&mut self.choices) {
+            let open = (self.requests.iter().enumerate())
+                .filter(|(_, r)| !r.closed && r.demand.from == lane.flow.from);
+            *ids = open.map(|(id, _)| id).collect();
+        }
+    }
+
+    /// Hand units that nobody has claimed from one order on to another for the
+    /// same place. Nothing else takes any off an open order.
+    fn move_units(&mut self, from: usize, to: usize, units: u32) {
+        let [a, b] = (self.requests.get_disjoint_mut([from, to])).expect("two orders");
+        a.demand.units -= units;
+        a.unclaimed -= units;
+        b.demand.units += units;
+        b.unclaimed += units;
+    }
+
     /// Whether a request or a process takes from a bin or brings to it.
     pub(super) fn works(&self, bin: usize) -> bool {
         (self.requests.iter()).any(|r| !r.closed && (r.source == bin || r.target == bin))
@@ -1463,7 +1518,6 @@ impl Supply {
         self.total = self
             .total
             .checked_add(item.units)
-            .filter(|&n| n.checked_add(self.pending_output).is_some())
             .ok_or("too many stocked units")?;
         let index = there.unwrap_or_else(|| bin(&mut self.stock, &item.site, &item.good));
         self.stock[index].units += item.units;
@@ -1532,10 +1586,7 @@ impl Supply {
             return TrafficStatus::Stalled;
         }
         if self.requests.iter().any(|r| r.unclaimed != 0)
-            || self
-                .production
-                .iter()
-                .any(|p| p.finished != p.process.batches)
+            || self.production.iter().any(|p| p.asked != 0)
         {
             TrafficStatus::Shortage
         } else {
@@ -1674,7 +1725,7 @@ mod tests {
                 "crews":vec![json!({"home":"mill","count":1});crews],
                 "stock":[{"site":"mill","good":"log","units":1}],
                 "requests":[{"from":"mill","to":"store","good":"log","units":1},
-                            {"from":"mill","to":"bakery","good":"plank","units":3}],
+                            {"from":"mill","to":"bakery","good":"plank","units":6}],
                 "production":[{"site":"mill","inputs":[{"good":"log","units":1}],
                                "output":{"good":"plank","units":3},"batches":2,"ticks":1}]
             }))
@@ -1698,7 +1749,7 @@ mod tests {
             let refusal = t
                 .dispatch_with(t.tick, |row| {
                     let left = 3 - row.crew as u32;
-                    assert_eq!((row.request, row.free, row.unclaimed), (1, left, left));
+                    assert_eq!((row.request, row.free, row.unclaimed), (1, left, left + 3));
                     if row.crew == failing {
                         decision.map_err(Reason::from)
                     } else {
@@ -1732,7 +1783,7 @@ mod tests {
             // the first three planks count even when reserved by a crew.
             assert_eq!(board.pending_output, 3);
             assert_eq!(board.total, 3);
-            assert_eq!(board.requests[1].unclaimed, 3 - crews as u32);
+            assert_eq!(board.requests[1].unclaimed, 6 - crews as u32);
             assert_eq!(board.totals(&t.lanes).reserved, crews as u32);
         }
     }
@@ -1747,7 +1798,13 @@ mod tests {
             let mut command = serde_json::from_str(line).unwrap();
             if let Command::Supply { plan } = &mut command {
                 // Both carriers take the first trip; one unit remains for the retry.
+                // The mill has one of the four, so that no more is ordered.
                 plan.requests[0].units = 3;
+                plan.stock.push(Stock {
+                    site: "mill".into(),
+                    good: "grain".into(),
+                    units: 1,
+                });
             }
             s.execute(command).unwrap();
         }

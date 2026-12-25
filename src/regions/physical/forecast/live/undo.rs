@@ -105,6 +105,16 @@ impl Undo {
             if site && !target.paths.contains_key(&id) && t.keeps(&id).is_err() {
                 return Err("Cannot remove a building assigned to this delivery".into());
             }
+            // An undo makes no goods and loses none.
+            if site
+                && !target.paths.contains_key(&id)
+                && let Some(bin) = t.lies_at(&id).first()
+            {
+                return Err(format!(
+                    "cannot undo: {id} holds {} {}",
+                    bin.units, bin.good
+                ));
+            }
         }
         let role = |sim: &mut Simulation, store: &Store, nav: &Navigation| {
             let Some(path) = nav.paths.get(&id) else {
@@ -137,8 +147,10 @@ impl Undo {
         sim.pages.retain(|p| !dirty.contains(&p.key));
         let result = (|| {
             // A direct change of role answers to the same rule.
-            let changes = now.is_some() && now != role(sim, store, &target)?;
-            let taken = changes && let_go(&mut prepared, &id, before)?;
+            let then = role(sim, store, &target)?;
+            let changes = now.is_some() && now != then;
+            let stands = target.paths.contains_key(&id);
+            let taken = changes && let_go(&mut prepared, &id, before, stands)?;
             if let Some(Prepared {
                 trial: Trial::Traffic(t),
                 ..
@@ -148,8 +160,22 @@ impl Undo {
                 if taken {
                     t.forget_release();
                 }
+                let lies = if taken { t.lies_at(&id) } else { Vec::new() };
                 // A delivery that began since has nothing to give back.
                 t.rejoin(before)?;
+                // What came since stays, if there is a place for it.
+                let place = |good: &String| {
+                    let role = then.map(|role| role.entry());
+                    role.is_some_and(|role| {
+                        role.keeps.contains(good) || role.uses.iter().any(|u| &u.good == good)
+                    }) || t.wants(&id, good)
+                };
+                if let Some(bin) = lies.iter().find(|bin| !place(&bin.good)) {
+                    return Err(format!(
+                        "cannot undo: {} {} lies at {id}, which had no place for it",
+                        bin.units, bin.good
+                    ));
+                }
             }
             let closed = target.passages.get(&id).map_or_else(
                 || target.closed.as_ref() == Some(&id),

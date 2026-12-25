@@ -177,7 +177,7 @@ impl Milestone {
                 .is_some_and(|w| w.phase == crate::traffic::walk::Phase::Stands),
             Self::Short { id } => {
                 let ended = |b: &crate::traffic::Supply, r| {
-                    let row = b.waits_for(t.tick, r);
+                    let row = b.waits_for(t, r);
                     row.is_some_and(|row| row.cause == crate::traffic::needs::Cause::NothingComing)
                 };
                 let gathers = crate::traffic::build::Phase::Gathers;
