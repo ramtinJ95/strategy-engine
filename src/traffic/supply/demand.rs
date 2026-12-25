@@ -1,5 +1,5 @@
 //! Work follows demand. A place asks for a good while what is ordered from
-//! it, the next inputs of its process and what its need keeps come to more
+//! it, the next inputs of its process and what those it feeds keep come to more
 //! than it has and is sent. Whoever makes that good there works for as long;
 //! where nobody does, the orders that bring it grow by what is short, and
 //! whoever they come from asks in turn.
@@ -107,9 +107,9 @@ impl Candidate {
                 short[job.output] -= i64::from(job.process.output.units);
             }
         }
-        for need in &board.needs {
-            if let Some(schedule) = need.schedule {
-                short[need.bin] += i64::from(need.keeps.max(schedule.units));
+        for (eater, bin) in board.eating() {
+            if let Some(bin) = bin {
+                short[bin] += i64::from(eater.keeps);
             }
         }
         short
@@ -235,8 +235,8 @@ impl Traffic {
         let r = &board.requests[id];
         // Whoever is off can be put back. Goods that are nowhere cannot.
         let lack = board.trace(self.tick, r.target, units, &[]);
-        if lack.cause == Cause::NothingComing {
-            let bin = &board.stock[lack.at];
+        if let (Cause::NothingComing, Some(at)) = (lack.cause, lack.at) {
+            let bin = &board.stock[at];
             return Err(format!(
                 "There is no {} at {}, and none is coming",
                 bin.good, bin.site

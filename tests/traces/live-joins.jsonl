@@ -36,7 +36,7 @@
 {"op":"world_pointer","at":[120,-24],"action":"click"}
 {"op":"settle"}
 {"op":"key","key":"Escape"}
-{"op":"control","control":"restock","stock":{"site":"plot1","good":"bread","units":20}}
+{"op":"control","control":"restock","stock":{"site":"plot1","good":"bread","units":40}}
 {"op":"control","control":"speed","rate":4}
 {"op":"advance","frames":500}
 {"op":"advance","frames":500}

@@ -1823,6 +1823,12 @@ fn kept(id: &str, why: Bound) -> String {
     }
 }
 
+/// How many people live in a building of this layout.
+fn household(nav: &Navigation, header: &Header, id: &str) -> u16 {
+    let door = nav.paths.get(id);
+    door.map_or(0, |door| door.role.household(header.recipe.seed, id))
+}
+
 /// Let a building go from the delivery before its routes are made anew, for
 /// the edit that comes after so many, and whether it still `stands` then.
 /// Returns whether the delivery had to do with it.
@@ -1830,13 +1836,13 @@ fn let_go(
     prepared: &mut Option<Prepared>,
     id: &str,
     edit: usize,
-    stands: bool,
+    stays: bool,
 ) -> Result<bool, String> {
     match prepared {
         Some(Prepared {
             trial: Trial::Traffic(t),
             ..
-        }) => t.release(id, edit, stands).map_err(|why| kept(id, why)),
+        }) => t.release(id, edit, stays).map_err(|why| kept(id, why)),
         _ => Ok(false),
     }
 }
@@ -2074,6 +2080,7 @@ fn prepare_edit(
     let comes = site_change.is_some() && stage.preview.is_none();
     let joins = (comes && join::comes(nav, &navigation, &id)).then_some(Joins {
         id: &id,
+        people: household(&navigation, stage.header, &id),
         returns: None,
     });
     migrate(&mut map, &mut prepared, &mut report, nav, joins)?;

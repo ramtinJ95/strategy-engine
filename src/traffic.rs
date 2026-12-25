@@ -30,13 +30,13 @@ use stand::Member;
 mod supply;
 pub mod walk;
 pub(crate) use denied::Denied;
-#[cfg(feature = "viewer")]
-pub(crate) use supply::Does;
 pub use supply::{
     Amount, Batch, Crew, Demand, Need, Process, Schedule, Serves, Station, Stock, Supply,
     SupplyPlan, SupplyTotals, Use,
 };
 pub(crate) use supply::{Bound, Dispatcher, Job, MAX_BINS, Reason, Refusal, SupplyMap, Tryout};
+#[cfg(feature = "viewer")]
+pub(crate) use supply::{Does, needs::Uses};
 pub(crate) use supply::{join, needs};
 mod work;
 use crate::{

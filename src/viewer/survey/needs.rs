@@ -4,7 +4,7 @@ use super::{GOLD, INK, MUTED, Survey, Ui, controls::Control, controls::Stage, eg
 use crate::{
     TICK_HZ,
     traffic::{
-        Schedule,
+        Schedule, Uses,
         needs::{Cause, MissRow, Use},
     },
 };
@@ -12,7 +12,12 @@ use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 use std::collections::BTreeMap;
 
 /// Periods to choose from, in ticks.
-const PERIODS: [u32; 5] = [600, 1200, 1800, 3600, 7200];
+const PERIODS: [u32; 7] = [600, 1200, 1800, 3600, 7200, 10800, 21600];
+/// What a good is used up at when it is first set.
+const FIRST: Schedule = Schedule {
+    units: 1,
+    ticks: 1800,
+};
 /// Units drawn over a roof before they are only counted as many.
 const PIPS: u32 = 5;
 const PIP: f32 = 4.;
@@ -35,7 +40,7 @@ pub(in crate::viewer) fn cause(
     now: bool,
     name: impl Fn(&str) -> String,
 ) -> String {
-    let (good, site) = (miss.cause_good, name(miss.cause_site));
+    let (good, site) = (miss.cause_good, miss.cause_site.map_or(String::new(), name));
     let (is, waits) = match now {
         true => ("is", "waits"),
         false => ("was", "waited"),
@@ -49,6 +54,7 @@ pub(in crate::viewer) fn cause(
             "there {} no way for {good} from {site}",
             ["was", "is"][usize::from(now)]
         ),
+        Cause::NoHome => format!("nobody brings {good} to whoever has no house"),
         Cause::NoWorker => format!("{site} {waits} for someone to make {good}"),
     }
 }
@@ -140,7 +146,7 @@ impl Survey {
     /// The good a site went short of and still lacks.
     pub(super) fn short_of(&self, id: &str) -> Option<&str> {
         let mut uses = self.board()?.uses(id);
-        uses.find(|u| u.3).map(|(need, ..)| need.good.as_str())
+        uses.find(|u| u.short).map(|u| u.need.good.as_str())
     }
 
     /// Who is in each building now, at home or at work.
@@ -163,14 +169,14 @@ impl Survey {
 
     /// What a site holds of all it uses up, if it uses up anything.
     fn larder(&self, id: &str) -> Option<Larder> {
-        (self.board()?.uses(id)).fold(None, |sum, (_, _, units, short)| {
+        (self.board()?.uses(id)).fold(None, |sum, u| {
             let sum = sum.unwrap_or(Larder {
                 units: 0,
                 short: false,
             });
             Some(Larder {
-                units: sum.units.saturating_add(units),
-                short: sum.short || short,
+                units: sum.units.saturating_add(u.units),
+                short: sum.short || u.short,
             })
         })
     }
@@ -189,7 +195,7 @@ impl Survey {
             n => format!("{n} on order · "),
         };
         let why = match row.order {
-            None if row.cause_site == need.site && row.cause == Cause::NothingComing => {
+            None if row.cause_site == Some(&*need.site) && row.cause == Cause::NothingComing => {
                 "no order brings any".into()
             }
             _ => cause(&row, true, |id| self.site_name(id)),
@@ -204,7 +210,7 @@ impl Survey {
         };
         let short = |n: &&Use| {
             let mut uses = board.uses(&n.site);
-            uses.any(|(u, _, _, short)| short && u.good == n.good)
+            uses.any(|u| u.short && u.need.good == n.good)
         };
         board.needs.iter().filter(short).collect()
     }
@@ -223,20 +229,32 @@ impl Survey {
     /// one good are counted.
     pub(super) fn shortfall(&self) -> Option<String> {
         let short = self.short();
-        let need = short.first()?;
-        let lack = self.lack(need)?;
-        Some(match short.iter().filter(|n| n.good == need.good).count() {
-            1 => format!("{} is {lack}", self.site_name(&need.site)),
-            n => format!("{n} buildings are {lack}"),
-        })
+        let unhoused: Vec<_> = self.board()?.unhoused().collect();
+        let need = short.first();
+        let good = need.map_or_else(|| unhoused.first().map(|e| &e.good), |n| Some(&n.good))?;
+        let sites = short.iter().filter(|n| n.good == *good).count();
+        let people = unhoused.iter().filter(|e| e.good == *good).count();
+        let site = need.map(|need| match sites {
+            1 => self.site_name(&need.site).to_string(),
+            n => format!("{n} buildings"),
+        });
+        let person = (people != 0).then(|| match people {
+            1 => "1 person without a house".into(),
+            n => format!("{n} people without a house"),
+        });
+        let who = Vec::from_iter(site.into_iter().chain(person)).join(" and ");
+        let are = if sites + people == 1 { "is" } else { "are" };
+        let lack = need.map_or_else(|| Some(format!("short of {good}")), |n| self.lack(n))?;
+        Some(format!("{who} {are} {lack}"))
     }
 
-    /// What a building loses with its road or its role, as a line of its own,
-    /// if the delivery has to do with it. Its goods stay unless it `goes`.
+    /// What a building loses with its road, its role or itself, as a line of
+    /// its own, if the delivery has to do with it. Its goods stay unless it
+    /// `goes`.
     pub(super) fn loses(&self, id: &str, goes: bool) -> &'static str {
         match (self.live.cache.delivery()).is_some_and(|t| t.references_site(id)) {
-            true if goes => "\nIts goods, needs and orders go with it",
-            true => "\nIts needs and orders go with it",
+            true if goes => "\nIts goods and orders go with it",
+            true => "\nIts orders go with it · Its goods stay",
             false => "",
         }
     }
@@ -280,12 +298,15 @@ impl Survey {
             let keeps = role.keeps.join(" and ");
             ui.colored_label(Color32::WHITE, format!("Keeps {keeps}"));
         }
-        let unsupplied = crate::roles::unsupplied(id, &self.live.cache.roles());
+        let unsupplied = self.live.cache.unsupplied(id);
         if let Some(good) = unsupplied {
             let why = format!("No other building makes {} or has any", good.id);
             ui.colored_label(GOLD, why);
         }
-        let idle = role.makes.is_none() && role.keeps.is_empty() && role.uses.is_empty();
+        let idle = role.makes.is_none()
+            && role.keeps.is_empty()
+            && role.uses.is_empty()
+            && !self.live.role(id).is_some_and(crate::Role::houses);
         let Some(board) = self.board() else {
             return false;
         };
@@ -298,7 +319,7 @@ impl Survey {
             (board.requests.iter()).any(|r| !r.closed && (r.demand.from == id || r.demand.to == id))
                 || !role.keeps.is_empty()
                     && (board.stock.iter()).any(|bin| bin.site == id && bin.units != 0)
-                || unsupplied.is_some_and(|good| board.uses(id).any(|u| u.0.good == good.id))
+                || unsupplied.is_some_and(|good| board.uses(id).any(|u| u.need.good == good.id))
         };
         let reaches = self.live.roads.reaches.get(id).is_some_and(|&n| n > 0);
         if idle || !reaches || part {
@@ -311,6 +332,31 @@ impl Survey {
         };
         ui.colored_label(GOLD, why);
         true
+    }
+
+    /// What somebody uses up and how they fared, as rows of their card.
+    pub(super) fn needs_rows(&self, person: &crate::PersonId) -> Vec<(&'static str, String)> {
+        let Some(t) = self.live.cache.delivery() else {
+            return Vec::new();
+        };
+        let rows = t.needs_of(person).map(|e| {
+            let every = e.schedule.map_or(String::new(), |s| time(s.ticks.into()));
+            let units = e.schedule.map_or(0, |s| s.units);
+            let Some(short) = e.short else {
+                return ("Needs", format!("{units} {} every {every}", e.good));
+            };
+            let ago = time(t.tick - short);
+            let why = if e.at.is_none() {
+                " · Has no house"
+            } else {
+                ""
+            };
+            (
+                "Went without",
+                format!("{} at tick {short}, {ago} ago{why}", e.good),
+            )
+        });
+        rows.collect()
     }
 
     /// What a building uses up, with the controls to change it.
@@ -326,25 +372,42 @@ impl Survey {
                 schedule,
             });
         };
-        for (need, schedule, units, short) in board.uses(id) {
+        for Uses {
+            need,
+            people,
+            each,
+            asks,
+            units,
+            short,
+        } in board.uses(id)
+        {
+            let good = &need.good;
+            let every = |s: Schedule| format!("{} {good} every {}", s.units, time(s.ticks.into()));
+            let takes = match (people, each) {
+                (None, each) => format!("Uses up {}", each.map_or(good.clone(), every)),
+                (Some(1), Some(each)) => format!("1 person uses up {}", every(each)),
+                (Some(n), Some(each)) => format!("{n} people each use up {}", every(each)),
+                (Some(n), None) => format!("{n} people use up {good}, each by their own needs"),
+            };
+            ui.colored_label(
+                Color32::WHITE,
+                format!("{takes} · {units} here, asks for {asks}"),
+            );
+            // Where they differ, the controls start from what one takes.
             let Schedule {
                 units: takes,
                 ticks,
-            } = schedule;
-            let good = &need.good;
-            ui.colored_label(
-                Color32::WHITE,
-                format!(
-                    "Uses up {takes} {good} every {} · {units} here",
-                    time(ticks.into())
-                ),
-            );
+            } = each.or(need.schedule).unwrap_or(FIRST);
             let next = time(need.due - t.tick);
             let count = format!("Had it {} times, went without {}", need.met, need.missed);
             if short && let Some(lack) = self.lack(need) {
                 ui.colored_label(GOLD, format!("Now {lack}"));
                 let rows = board.miss_rows(usize::MAX).1;
-                let last = (rows.iter().rev()).find(|m| m.site == id && m.good == *good);
+                let last = (rows.iter().rev()).find(|m| m.site == Some(id) && m.good == *good);
+                let who = |miss: &MissRow<'_>| match miss.person {
+                    Some(person) => format!("{} went", self.person_name(person)),
+                    None => "Went".into(),
+                };
                 if let Some(miss) = last {
                     let why = cause(miss, false, |id| self.site_name(id));
                     let from = miss.order.map_or("no order brought it".into(), |i| {
@@ -353,7 +416,7 @@ impl Survey {
                     });
                     ui.colored_label(
                         MUTED,
-                        format!("Went short at tick {} · {from} · {why}", miss.tick),
+                        format!("{} short at tick {} · {from} · {why}", who(miss), miss.tick),
                     );
                 }
             }
@@ -416,24 +479,22 @@ impl Survey {
             .iter()
             .map(|g| g.id.as_str())
             .collect();
-        goods.retain(|good| board.uses(id).all(|(need, ..)| need.good != *good));
+        goods.retain(|good| board.uses(id).all(|u| u.need.good != *good));
         if !goods.is_empty() {
             ui.menu_button("Use up…", |ui| {
                 for good in goods {
                     if ui.button(good).clicked() {
-                        set(
-                            good,
-                            Some(Schedule {
-                                units: 1,
-                                ticks: 1800,
-                            }),
-                        );
+                        // What those who live there need of it by their kind.
+                        let lives = t.agents.iter().filter(|a| a.home.as_deref() == Some(id));
+                        let mut needs = lives.flat_map(|a| a.kind.needs());
+                        let theirs = needs.find(|need| need.good == good);
+                        set(good, Some(theirs.map_or(FIRST, |need| need.schedule())));
                         ui.close();
                     }
                 }
             })
             .response
-            .on_hover_text("Let this building use up a good from now on");
+            .on_hover_text("Use up a good here from now on · In a house, each who lives there");
         }
         order.or(chosen)
     }

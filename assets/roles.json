@@ -14,8 +14,7 @@
       "purpose": "A home",
       "household": [2, 4],
       "reports": true,
-      "stock": [{ "good": "bread", "units": 5 }],
-      "uses": [{ "good": "bread", "schedule": { "units": 1, "ticks": 3600 }, "order": 2 }]
+      "stock": [{ "good": "bread", "units": 5 }]
     },
     {
       "id": "mill", "name": "Mill", "shape": "mill", "group": "Production",

@@ -14,12 +14,13 @@ use super::{
     custody::Reassignment,
 };
 use crate::{
+    PersonId,
     script::{Arrival, News},
     state::state,
 };
 use arrayvec::ArrayVec;
-use needs::{MISSES, Miss, Taken};
-pub use needs::{Need, Schedule, Use};
+pub use needs::{Eater, Need, Schedule, Use};
+use needs::{MISSES, Miss};
 pub(crate) use production::Does;
 pub use production::{Amount, Batch, Process, Station};
 use schemars::JsonSchema;
@@ -72,6 +73,10 @@ pub struct SupplyPlan {
     /// What sites use up, whether or not anything brings it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<Need>,
+    /// Whether those who live somewhere take what their kind needs. If not,
+    /// each is given only what is set there, for as long as they live there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub feeds: bool,
     /// Goods that lie where somebody carries them out, before anybody has
     /// ordered them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -90,6 +95,7 @@ impl SupplyPlan {
             requests: Vec::new(),
             production: Vec::new(),
             needs: Vec::new(),
+            feeds: false,
             kept: Vec::new(),
         }
     }
@@ -313,7 +319,8 @@ struct Candidate {
     next_due: Option<u64>,
     pending_output: u32,
     total: u32,
-    taken: Taken,
+    /// The units of each bin that were used up.
+    eaten: ArrayVec<u32, MAX_BINS>,
 }
 
 impl Candidate {
@@ -333,7 +340,7 @@ impl Candidate {
             next_due: None,
             pending_output: board.pending_output,
             total: board.total,
-            taken: Taken::new(),
+            eaten: board.stock.iter().map(|_| 0).collect(),
         }
     }
 
@@ -363,7 +370,7 @@ impl Candidate {
         board.next_due = self.next_due;
         board.pending_output = self.pending_output;
         board.total = self.total;
-        board.record_needs(tick, &self.taken, people);
+        board.record_needs(tick, self.eaten, people);
     }
 }
 
@@ -388,6 +395,13 @@ pub struct Supply {
     pub production: Vec<Station>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<Use>,
+    /// Who is not given what their kind needs, as long as they live in this
+    /// house. None until the people of a plan by hand have settled in.
+    #[serde(skip)]
+    pub(super) unfed: Option<BTreeMap<PersonId, String>>,
+    /// Whoever uses any of it up, each by their own clock.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub eaters: Vec<Eater>,
     /// What was ordered to be built, the oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub works: Vec<super::build::Build>,
@@ -410,6 +424,9 @@ pub struct Supply {
     /// What edits took out, the latest last.
     #[serde(skip)]
     pub(super) released: Vec<Released>,
+    /// Where an edit has just opened orders, until its people have settled.
+    #[serde(skip)]
+    pub(super) reopened: Option<String>,
     /// The units of each bin that went with an edit nobody can take back.
     #[serde(skip)]
     pub(super) discarded: BTreeMap<usize, u64>,
@@ -446,8 +463,8 @@ state!(Supply {
     kept: right_of_way, fair, initial_stock, stock, requests, production, needs, next_need,
         misses, misses_dropped, next_due, pending_output, choices, released, wake, total,
         scripted, rule_failures, rule_refusals, arrived, lost, restocked = BTreeMap::new(),
-        works = Vec::new(), discarded = BTreeMap::new();
-    made: #[cfg(test)] refuse_crew = None;
+        works = Vec::new(), eaters = Vec::new(), unfed = None, discarded = BTreeMap::new();
+    made: #[cfg(test)] refuse_crew = None, reopened = None;
 });
 
 impl Lane {
@@ -485,6 +502,11 @@ impl Lane {
 }
 
 impl Request {
+    /// No more is asked for than came or is on its way.
+    pub(super) fn drop_unclaimed(&mut self) {
+        self.demand.units -= std::mem::take(&mut self.unclaimed);
+    }
+
     /// An order with its way there and back.
     pub(super) fn compile(
         demand: Demand,
@@ -537,6 +559,7 @@ impl Supply {
             lost: _,      // With the custody it ended.
             restocked: _, // In the stock.
             discarded: _, // No more in it.
+            reopened: _,  // Not between edits.
             right_of_way,
             fair,
             initial_stock,
@@ -544,6 +567,8 @@ impl Supply {
             requests,
             production,
             needs,
+            eaters,
+            unfed,
             works,
             next_need,
             misses,
@@ -669,13 +694,14 @@ impl Supply {
             }
         }
         // A delivery without needs is what it was before there were any.
-        if !needs.is_empty() {
-            "needs.v1".feed(stations);
-            needs.feed(stations);
-            if needs.iter().any(|n| n.keeps != 0) {
-                "keeps.v1".feed(stations);
-                needs.iter().for_each(|n| n.keeps.feed(stations));
+        if !needs.is_empty() || !eaters.is_empty() {
+            "needs.v2".feed(stations);
+            for (person, house) in unfed.iter().flatten() {
+                person.feed(stations);
+                house.feed(stations);
             }
+            eaters.feed(stations);
+            needs.feed(stations);
             next_need.feed(stations);
             misses.as_slice().feed(stations);
             misses_dropped.feed(stations);
@@ -765,6 +791,7 @@ impl Traffic {
             requests: demands,
             production: processes,
             needs,
+            feeds,
             kept,
         } = plan;
         if processes.len() > MAX_FLOWS {
@@ -832,6 +859,8 @@ impl Traffic {
             restocked: BTreeMap::new(),
             production,
             needs: Vec::new(),
+            eaters: Vec::new(),
+            unfed: feeds.then(BTreeMap::new),
             works: Vec::new(),
             next_need: None,
             misses: ArrayVec::new(),
@@ -842,6 +871,7 @@ impl Traffic {
             requests,
             choices,
             released: Vec::new(),
+            reopened: None,
             discarded: BTreeMap::new(),
             wake: true,
             total: 0,
@@ -852,21 +882,17 @@ impl Traffic {
             lost: Vec::new(),
         });
         for need in needs {
-            let Need {
-                site,
-                good,
-                schedule,
-                keeps,
-            } = need;
-            if (board.needs.iter()).any(|n| n.site == site && n.good == good) {
-                return Err(format!("{site} uses up {good} twice"));
+            if (board.needs.iter()).any(|n| n.site == need.site && n.good == need.good) {
+                return Err(format!("{} uses up {} twice", need.site, need.good));
             }
-            let stands = map.building(&site)?;
-            board.set_need(0, &site, &good, Some(schedule), &|_| stands)?;
-            board.needs.last_mut().expect("just set").keeps = keeps;
+            let stands = map.building(&need.site)?;
+            board.plan_need(need, stands)?;
         }
         for item in &initial {
-            board.add_stock(item, false)?;
+            // The people of a house are there only once this has begun.
+            let mut homes = board.needs.iter().filter(|n| n.homes);
+            let theirs = homes.any(|n| n.site == item.site && n.good == item.good);
+            board.add_stock(item, theirs)?;
         }
         board.initial_stock = initial;
         for item in kept {
@@ -924,9 +950,9 @@ impl Traffic {
     }
 
     /// Take a building out of the delivery: its orders close, it uses nothing
-    /// up any more, and unless it still `stands` what lies there goes with it.
-    /// `edit` says how many edits came before the one that takes it. Returns
-    /// whether the delivery had to do with it.
+    /// up any more, and unless it still `stands` what lies there goes. `edit`
+    /// says how many edits came before the one that takes it. Returns whether
+    /// the delivery had to do with it.
     pub(crate) fn release(&mut self, id: &str, edit: usize, stands: bool) -> Result<bool, Bound> {
         self.keeps(id)?;
         let Some(board) = self.supply.as_mut().filter(|board| board.holds(id)) else {
@@ -940,7 +966,7 @@ impl Traffic {
                 .map(|(i, r)| (i, r.demand.units, r.unclaimed))
                 .collect(),
             needs: (board.needs.iter().enumerate())
-                .filter(|(_, n)| n.site == id && n.schedule.is_some())
+                .filter(|(_, n)| n.site == id && !n.homes && n.schedule.is_some())
                 .map(|(i, n)| (i, n.clone()))
                 .collect(),
             stock: (board.stock.iter().enumerate())
@@ -955,12 +981,13 @@ impl Traffic {
             lane.detour = None;
         }
         for r in (board.requests.iter_mut()).filter(|r| r.demand.to == id) {
-            (r.demand.units, r.unclaimed, r.closed) = (r.delivered, 0, true);
+            r.drop_unclaimed();
+            r.closed = true;
         }
         for ids in &mut board.choices {
             ids.retain(|&order| !board.requests[order].closed);
         }
-        board.end_needs(id, self.tick);
+        board.end_needs(id, self.tick, &self.agents);
         for bin in (board.stock.iter_mut()).filter(|bin| !stands && bin.site == id) {
             board.total -= std::mem::take(&mut bin.units);
         }
@@ -1014,9 +1041,10 @@ impl Traffic {
             r.demand.units = units.ok_or("too many units requested")?;
             r.unclaimed += more;
             r.closed = false;
+            board.reopened = Some(r.demand.to.clone());
         }
         board.choose(&self.lanes);
-        board.resume_needs(was.needs, was.tick, self.tick);
+        board.resume_needs(was.needs, self.tick, self.tick - was.tick, &self.agents);
         for (bin, units) in was.stock {
             board.total = (board.total.checked_add(units)).ok_or("too many stocked units")?;
             board.stock[bin].units += units;
@@ -1137,6 +1165,7 @@ impl Traffic {
         Ok(SupplyPlan {
             right_of_way: board.right_of_way,
             fair: board.fair,
+            feeds: board.unfed.as_ref().is_some_and(BTreeMap::is_empty),
             production: board.production.iter().map(|j| j.process.clone()).collect(),
             crews: (self.lanes.iter().filter(|l| !l.stays()))
                 .map(|l| Crew {
@@ -1151,13 +1180,12 @@ impl Traffic {
                 .collect(),
             kept: self.spare(),
             needs: (board.needs.iter())
-                .filter_map(|n| {
-                    Some(Need {
-                        site: n.site.clone(),
-                        good: n.good.clone(),
-                        schedule: n.schedule?,
-                        keeps: n.keeps,
-                    })
+                .filter(|n| board.eats(n).next().is_some())
+                .map(|n| Need {
+                    site: n.site.clone(),
+                    good: n.good.clone(),
+                    schedule: n.schedule,
+                    keeps: n.keeps,
                 })
                 .collect(),
             requests: (board.requests.iter())
@@ -1399,11 +1427,9 @@ impl Supply {
     /// What the goods of a request are for, by what its site does with them.
     fn serves(&self, request: usize) -> Serves {
         let r = &self.requests[request];
-        let eaten =
-            |n: &Use| n.schedule.is_some() && n.site == r.demand.to && n.good == r.demand.good;
         if self.for_work(request) {
             Serves::Work
-        } else if self.needs.iter().any(eaten) {
+        } else if self.used_up(r.target) {
             Serves::Need
         } else if (self.production.iter()).any(|p| p.inputs.contains(&r.target)) {
             Serves::Batch
@@ -1493,7 +1519,7 @@ impl Supply {
     }
 
     pub(super) fn used_up(&self, bin: usize) -> bool {
-        (self.needs.iter()).any(|n| n.bin == bin && n.schedule.is_some())
+        self.eating().any(|(_, from)| from == Some(bin))
     }
 
     /// Whether the delivery has to do with a site. A need that ended lets go
@@ -1501,7 +1527,7 @@ impl Supply {
     pub(super) fn holds(&self, site: &str) -> bool {
         (self.stock.iter().enumerate())
             .any(|(i, bin)| bin.site == site && (bin.units != 0 || self.works(i)))
-            || (self.needs.iter()).any(|n| n.site == site && n.schedule.is_some())
+            || (self.needs.iter()).any(|n| n.site == site && self.eats(n).next().is_some())
     }
 
     /// The order each crew that would next go to `site` goes for instead, or

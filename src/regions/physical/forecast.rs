@@ -305,9 +305,9 @@ pub(in crate::regions) fn settle_in(t: &mut Traffic, people: &People, nav: &Navi
             .cloned()
     };
     let from = gathers.clone().or_else(first);
-    t.settle_in(folk.collect(), gathers, from, |site| {
-        nav.paths.get(site).map(|door| door.line.0)
-    });
+    let door = |site: &str| nav.paths.get(site).map(|door| door.line.0);
+    let houses = |site: &str| nav.houses(site) == Some(true);
+    t.settle_in(folk.collect(), gathers, from, door, houses);
 }
 
 /// Seat everyone who is out where they were. Whoever cannot stand there any

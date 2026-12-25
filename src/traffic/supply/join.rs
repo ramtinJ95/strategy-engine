@@ -24,6 +24,8 @@ pub(crate) struct Layout {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Joins<'a> {
     pub id: &'a str,
+    /// How many people move in, if it is a house.
+    pub people: u16,
     /// The edit that took it out before, if this gives it back.
     pub returns: Option<usize>,
 }
@@ -195,7 +197,7 @@ impl Supply {
     /// A building does what it did no more. Nobody has claimed anything to it
     /// or from it, and if it goes nothing lies there. Returns what was still
     /// to come to it.
-    fn drop_site(&mut self, id: &str, tick: u64) -> Vec<Demand> {
+    fn drop_site(&mut self, id: &str, tick: u64, people: &[Agent]) -> Vec<Demand> {
         let mut to_come = Vec::new();
         for r in (self.requests.iter_mut()).filter(|r| r.demand.to == id) {
             let units = std::mem::take(&mut r.unclaimed);
@@ -207,7 +209,7 @@ impl Supply {
             });
         }
         self.production.retain(|p| p.process.site != id);
-        self.end_needs(id, tick);
+        self.end_needs(id, tick, people);
         to_come
     }
 }
@@ -228,8 +230,11 @@ impl Traffic {
         let gone = before.roles.iter().filter(changed);
         let gone: BTreeSet<&str> = gone.map(|(id, _)| id.as_str()).collect();
         let board = self.supply.as_mut().expect("a delivery");
+        // Work by the layout feeds everybody, whatever plan came before.
+        board.unfed = Some(BTreeMap::new());
+        board.reopened = Some(joins.id.into());
         let to_come: Vec<_> = (gone.iter())
-            .flat_map(|id| board.drop_site(id, tick))
+            .flat_map(|id| board.drop_site(id, tick, &self.agents))
             .collect();
         if let Some(edit) = joins.returns {
             self.rejoin(edit).map_err(|_| FULL)?;
@@ -271,21 +276,22 @@ impl Traffic {
             board.production.push(job);
         }
         for need in &after.plan.needs {
-            let same = |n: &&needs::Use| n.site == need.site && n.good == need.good;
+            // Whoever lives in a house brings what they need.
+            let Some(schedule) = need.schedule else {
+                continue;
+            };
+            let same = |n: &needs::Use| n.site == need.site && n.good == need.good;
             // One that a card or a script ended stays so.
             let joins = need.site == joins.id && joins.returns.is_none();
-            let stood = before.roles.contains_key(&need.site);
-            let schedule = need.schedule;
-            match board.needs.iter().position(|n| same(&n)) {
-                Some(i) if !joins || board.needs[i].schedule.is_some() => {}
-                Some(i) if stood => board.resume_need(i, schedule, tick),
-                _ => {
-                    (board.set_need(tick, &need.site, &need.good, Some(schedule), &|_| true))
-                        .map_err(full)?;
-                    let set = board.needs.iter_mut().find(|n| same(&&**n));
-                    set.expect("just set").keeps = need.keeps;
-                }
+            let is = board.needs.iter().find(|n| same(n));
+            if is.is_some_and(|n| !joins || n.schedule.is_some()) {
+                continue;
             }
+            let (schedule, own) = (Some(schedule), &|_: &str| Some(false));
+            (board.set_need(tick, &need.site, &need.good, schedule, own, &self.agents))
+                .map_err(full)?;
+            let set = board.needs.iter_mut().find(|n| same(n));
+            set.expect("just set").keeps = need.keeps;
         }
         let mut crews = Vec::new();
         for crew in after.plan.crews.iter().filter(|c| c.count > 0) {

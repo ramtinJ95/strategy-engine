@@ -790,6 +790,58 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
     assert!(delivered("plot4") == Some(2) && delivered("plot5") > Some(0));
 }
 
+/// A house asks for who lives there. Nobody is fed where a house was, and those
+/// who lived there go short by name; one who fell needs nothing more.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_house_asks_for_its_people_and_whoever_has_none_goes_short_by_name() {
+    let frames = play(include_str!("traces/live-own-needs.jsonl"));
+    assert!(frames.iter().all(|f| f["editor_error"].is_null()));
+    let parts: Vec<_> = frames.iter().filter(|f| f["people"].is_array()).collect();
+    let [morning, vacated, fell, later] = parts[..] else {
+        panic!("{} parts", parts.len());
+    };
+    // Who eats what is at a site, and who of those that live there could.
+    let eat = |f: &Value, site: Option<&str>| {
+        let board = &f["traffic"]["supply"];
+        let eaters = board["eaters"].as_array().unwrap().iter();
+        let theirs = eaters.filter(|e| {
+            let at = e["at"]
+                .as_u64()
+                .map(|at| &board["needs"][at as usize]["site"]);
+            e["schedule"].is_object() && at.and_then(Value::as_str) == site
+        });
+        Vec::from_iter(theirs.map(|e| e["person"].clone()))
+    };
+    let (house, home) = (Some("plot10"), Some("plot12"));
+    let theirs = eat(morning, house);
+    assert!(theirs.len() > 1 && eat(vacated, house).is_empty());
+    assert_eq!(eat(vacated, None), theirs);
+    let orders = later["traffic"]["supply"]["requests"].as_array().unwrap();
+    assert!(orders.iter().any(|r| r["to"] == "plot10"));
+    let brought = |f: &Value| {
+        let all = f["traffic"]["supply"]["requests"]
+            .as_array()
+            .unwrap()
+            .clone();
+        let to = all.into_iter().filter(|r| r["to"] == "plot10");
+        to.map(|r| r["delivered"].as_u64().unwrap()).sum::<u64>()
+    };
+    assert_eq!(brought(vacated), brought(later));
+
+    assert_eq!(eat(fell, home).len() + 1, eat(morning, home).len());
+    assert!(!eat(fell, home).contains(&json!("plot12.2")));
+
+    let lacks = later["unmet"]["latest"].as_array().unwrap();
+    let homeless = |l: &&Value| l["cause"] == "no_home";
+    let short: Vec<_> = lacks.iter().filter(homeless).collect();
+    assert!(!short.is_empty());
+    for lack in short {
+        assert!(theirs.contains(&lack["person"]) && lack["site"].is_null());
+    }
+}
+
 /// The day after the first, with no script: the houses are fed from what is
 /// made while they eat. Work stops for want of grain or of the miller, says
 /// so, and goes on by itself once they are there.

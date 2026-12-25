@@ -340,6 +340,9 @@ impl<'v, 'a> Asker<'v, 'a> {
                 Target::Part { .. } => true,
                 Target::Kinds(_) => false,
             },
+            News::UnmetNeed(need) => {
+                self.voice.told && need.person.as_ref().is_none_or(|who| self.own(who))
+            }
             _ => self.voice.told,
         }
     }

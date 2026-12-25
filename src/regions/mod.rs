@@ -1593,7 +1593,15 @@ impl Cache {
     /// The work this layout has.
     pub(crate) fn work(&self) -> Result<traffic::SupplyPlan, String> {
         let nav = self.worker.navigation()?;
-        crate::roles::plan(&self.roles(), |from, to| nav.far(from, to))
+        crate::roles::plan(&self.roles(), &self.people.asked(), |from, to| {
+            nav.far(from, to)
+        })
+    }
+
+    /// The first good a building needs and no other here has or makes.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn unsupplied(&self, id: &str) -> Option<&'static crate::roles::Good> {
+        crate::roles::unsupplied(id, &self.roles(), &self.people.asked())
     }
 
     /// Every building, and how many people it has room for.
@@ -2939,7 +2947,7 @@ impl Cache {
                     unreachable!("a supply trial")
                 };
                 let nav = self.worker.navigation()?;
-                t.set_need(&site, &good, schedule, &|id| nav.stands(id))?;
+                t.set_need(&site, &good, schedule, &|id| nav.houses(id))?;
                 self.ordered(&Action::SetNeed {
                     site,
                     good,

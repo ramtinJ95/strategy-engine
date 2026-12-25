@@ -2,7 +2,8 @@
 //! immutable, not the clock, stock, custody ledger or the routes in flight.
 use super::{
     Action, Joins, Map, Navigation, Owners, Plot, Plots, Prepared, RefitSite, RoadClosure,
-    Simulation, Stage, Store, Trial, Update, join, let_go, migrate, owner, plots::keeps_clear,
+    Simulation, Stage, Store, Trial, Update, household, join, let_go, migrate, owner,
+    plots::keeps_clear,
 };
 use crate::{regions::Key, state::state, traffic::Denied};
 use std::sync::Arc;
@@ -169,6 +170,7 @@ impl Undo {
             }
             let joins = follows.then_some(Joins {
                 id: &id,
+                people: household(&target, stage.header, &id),
                 returns: returns.then_some(before),
             });
             migrate(&mut map, &mut prepared, &mut report, current, joins)
@@ -185,7 +187,7 @@ impl Undo {
                     .map_err(Denied::in_full)?;
                 // What lies there stays, if there is a place for it.
                 let place = |good: &String| {
-                    let had = then.is_some_and(|(role, _)| role.entry().holds(good));
+                    let had = then.is_some_and(|(role, _)| role.holds(good));
                     had || t.wants(&id, good)
                 };
                 if goes && let Some(bin) = t.lies_at(&id).iter().find(|bin| !place(&bin.good)) {

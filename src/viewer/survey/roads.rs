@@ -459,7 +459,7 @@ impl Survey {
             let board = (self.live.cache.delivery()).and_then(|t| t.supply.as_deref());
             let mut orders = board.iter().flat_map(|b| &b.requests);
             if orders.any(|r| r.closed && r.demand.to == at.id) {
-                "Building vacated · Its goods, needs and orders went with it".into()
+                "Building vacated · Its goods and orders went with it".into()
             } else {
                 "Building vacated · Plot kept".into()
             }

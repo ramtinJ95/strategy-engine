@@ -252,7 +252,7 @@ impl Candidate {
                 *batch = None;
             }
         }
-        self.use_up(tick, &board.needs);
+        self.use_up(tick, board);
         self.follow_stock(board);
         self.ask(board);
         for (at, station) in stations.iter().enumerate() {

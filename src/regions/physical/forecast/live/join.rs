@@ -36,6 +36,14 @@ pub(super) fn follow(
         return Ok(());
     }
     let nav = ways.map.nav;
+    // Who lives where is settled once the edit stands. Whoever moves in asks
+    // from the start.
+    let live = t.asked();
+    let mut lives = live.clone();
+    if !(was.houses(joins.id) == Some(true) && nav.houses(joins.id) == Some(true)) {
+        lives.retain(|(home, _), _| *home != joins.id);
+        roles::ask(&mut lives, joins.id, crate::Kind::default(), joins.people);
+    }
     let mut cut = BTreeSet::<[String; 2]>::new();
     loop {
         // The roads say there is a way between two, and no load gets through:
@@ -45,18 +53,24 @@ pub(super) fn follow(
             let joined = !cut.iter().any(apart);
             joined.then(|| nav.far(from, to)).flatten()
         };
-        let layout = |nav: &Navigation| {
+        let layout = |nav: &Navigation, people: &roles::Asked| {
             let all = roles(nav);
-            let plan = roles::plan(&all, |from, to| far(nav, from, to));
+            let plan = roles::plan(&all, people, |from, to| far(nav, from, to));
             Layout {
                 // Nobody here has anything for another.
                 plan: plan.unwrap_or_else(|_| SupplyPlan::nobody()),
                 roles: all.iter().map(|&(id, role)| (id.into(), role)).collect(),
             }
         };
-        let share = |left: &_| roles::orders(&roles(nav), |a, b| far(nav, a, b), left);
+        let share = |left: &_| roles::orders(&roles(nav), &lives, |a, b| far(nav, a, b), left);
         let mut next = t.clone();
-        match next.follow_layout(&layout(was), &layout(nav), joins, share, ways) {
+        match next.follow_layout(
+            &layout(was, &live),
+            &layout(nav, &lives),
+            joins,
+            share,
+            ways,
+        ) {
             Ok(()) => {
                 *t = next;
                 return Ok(());

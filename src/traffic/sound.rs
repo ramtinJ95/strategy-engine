@@ -102,6 +102,7 @@ impl Supply {
                 .all(|d| order(d.request))
             && self.requests.iter().all(|r| bin(r.source) && bin(r.target))
             && self.needs.iter().all(|n| bin(n.bin))
+            && (self.eaters.iter().filter_map(|e| e.at)).all(|at| at < self.needs.len())
             && (self.restocked.keys().chain(self.discarded.keys())).all(|&at| bin(at))
             && self.arrived.iter().all(|&(id, _)| order(id))
             && (self.lost.iter())
@@ -127,7 +128,9 @@ impl Supply {
                     && gone.stock.iter().all(|&(id, _)| bin(id))
             })
             && self.misses.iter().all(|m| {
-                bin(m.bin) && bin(m.at) && [m.order, m.stopped].into_iter().flatten().all(order)
+                ([m.bin, m.at].into_iter().flatten()).all(bin)
+                    && [m.order, m.stopped].into_iter().flatten().all(order)
+                    && m.by.map_or(m.bin.is_some(), |id| id < self.eaters.len())
             });
         check(fits, || {
             "its ledger names something that is not there".into()

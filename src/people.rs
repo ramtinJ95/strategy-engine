@@ -283,6 +283,16 @@ state!(Was { kept: home, work; });
 state!(around Moved, People);
 
 impl People {
+    /// What is ordered when work starts for all who live in a building.
+    pub(crate) fn asked(&self) -> crate::roles::Asked<'_> {
+        let mut all = crate::roles::Asked::new();
+        for (_, p) in self.iter().filter(|(_, p)| !p.fallen()) {
+            let Some(home) = &p.home else { continue };
+            crate::roles::ask(&mut all, home, p.kind, 1);
+        }
+        all
+    }
+
     pub(crate) fn get(&self, id: &PersonId) -> Option<&Person> {
         self.0.get(id)
     }
