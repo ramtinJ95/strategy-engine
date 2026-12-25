@@ -283,6 +283,7 @@ fn live_road_keeps_clicks_that_arrive_before_the_first_reply() {
     let stroke = [[136., 15.], [136., 19.], [125., 19.]];
     for point in stroke {
         s.live.aim_road(point, true, false).unwrap();
+        assert!(s.live.roads.checking, "the click came after the reply");
         // The clicked point is still being checked at the old width.
         s.live.aim_width(None, 1.2).unwrap();
     }

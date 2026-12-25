@@ -22,6 +22,12 @@ fn replay(path: &Path, capture: bool, record: bool) -> Vec<u8> {
         Driver::with_renderer(source, 60, renderer, Probes::Disabled, super::WINDOW_SIZE).unwrap()
     };
     d.execute(Action::Settle {}).unwrap();
+    // Land that comes late is the subject: no frame waits for it.
+    let pace = Action::WindowPace {
+        on: true,
+        frames: 0,
+    };
+    d.execute(pace).unwrap();
     d.execute(Action::Click {
         label: "Map".into(),
     })

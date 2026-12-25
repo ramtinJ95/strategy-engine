@@ -257,8 +257,8 @@ pub enum Action {
         person: Option<PersonId>,
         at: Option<[f64; 2]>,
     },
-    /// Read GPU probe support, pressure and errors, and the GPU time of each
-    /// scene pass, without painting or waiting.
+    /// Read GPU probe support, pressure and errors, the GPU time of each scene
+    /// pass and how many frames were drawn, without painting or waiting.
     GpuStatus {},
     /// Compare resident work and the walkers in the displayed scene without repainting.
     ReplayState {},
@@ -320,11 +320,13 @@ pub enum Action {
     Scroll { at: [f32; 2], delta: f32 },
     /// Run 1..1200 frames at the configured virtual display rate.
     Advance { frames: u32 },
-    /// Let a frame wait for a script no longer than a window's does: the clock
-    /// then stands until the script is through, and the view goes on. At first
-    /// each frame waits, so that a trace plays the same on any machine. With
-    /// `frames` it does with a hold in it too: the clock stands for that many
-    /// frames, up to 1200, however fast the script is.
+    /// Let a frame wait no longer than a window's does. For a script the clock
+    /// then stands until it is through, and the view goes on; streamed land,
+    /// route checks and sight show on a later frame, once they are there. At
+    /// first each frame waits for all of it, so that a trace plays the same on
+    /// any machine. With `frames` it does with a hold in it too: the clock
+    /// stands for that many frames, up to 1200, however fast the script is,
+    /// and all else is waited for.
     WindowPace {
         on: bool,
         #[serde(default)]
@@ -526,6 +528,9 @@ struct View<'a> {
     /// GPU time per scene pass, on `gpu_status` only.
     #[serde(skip_serializing_if = "Option::is_none")]
     passes: Option<crate::render::timestamps::GpuPasses>,
+    /// How many frames were drawn since the viewer opened, on `gpu_status` only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drawn: Option<u64>,
     /// The scene's samples per pixel and why it runs fewer than 8, on
     /// `gpu_status` only.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -652,7 +657,44 @@ pub struct Driver {
     /// What a listener would hear, and the samples kept while one listens.
     mix: crate::sound::Mix,
     heard: Option<Vec<f32>>,
+    /// Draw every frame, not only the one an action replies with.
+    every_frame: bool,
+    /// How many frames were drawn.
+    drawn: u64,
+    /// Between the frames of an action: lay each out, draw none.
+    holding: bool,
+    /// The interface of a frame that was laid out and not drawn.
+    held: Option<Laid>,
+    /// Textures that frame was the last to use.
+    freed: Vec<egui::TextureId>,
 }
+
+struct Laid {
+    jobs: Vec<egui::ClippedPrimitive>,
+    screen: egui_wgpu::ScreenDescriptor,
+}
+
+/// What an action leaves for its reply.
+enum Answer {
+    ProfileStart,
+    ProfileRead(u64),
+    ProfileStop,
+    Frame(Box<Extras>),
+}
+
+#[derive(Default)]
+struct Extras {
+    inspect: bool,
+    png_base64: Option<String>,
+    wav_base64: Option<String>,
+    sees: Option<serde_json::Value>,
+    sightings: Option<crate::Told>,
+    gpu: bool,
+    replay_state: bool,
+}
+
+/// `every` draws each frame that the driver lays out.
+const DRAW_ERROR: &str = "STRATEGY_DRIVE_DRAW must be replies or every";
 
 impl Driver {
     /// STRATEGY_DRIVE_HZ and STRATEGY_DRIVE_SIZE override the virtual display.
@@ -714,6 +756,11 @@ impl Driver {
             1,
             wgpu::TextureUsages::COPY_SRC,
         );
+        let every_frame = match std::env::var("STRATEGY_DRIVE_DRAW").as_deref() {
+            Ok("every") => true,
+            Ok("replies") | Err(std::env::VarError::NotPresent) => false,
+            _ => return Err(DRAW_ERROR.into()),
+        };
         let ctx = egui::Context::default();
         ctx.set_theme(egui::Theme::Dark);
         // The driver finds controls the way assistive technology does.
@@ -738,6 +785,11 @@ impl Driver {
             copied: None,
             mix: crate::sound::Mix::new(SAMPLE_RATE),
             heard: None,
+            every_frame,
+            drawn: 0,
+            holding: false,
+            held: None,
+            freed: Vec::new(),
         };
         // Establish layout and hit regions before accepting the first click.
         driver.viewer.profiler = super::Profiler::scripted();
@@ -752,6 +804,7 @@ impl Driver {
         if driver.viewer.scene() == Some(BuiltinScene::Valley) {
             // Do not charge streaming time to the opening delivery.
             let deadline = std::time::Instant::now() + SETTLE;
+            driver.holding = !every_frame;
             while let Mode::Survey(s) = &mut driver.viewer.mode
                 && !s.ready()
             {
@@ -764,6 +817,7 @@ impl Driver {
                 s.stage(deadline)?;
                 driver.paint(vec![])?;
             }
+            driver.holding = false;
             driver.paint(vec![])?;
         }
         Ok(driver)
@@ -796,7 +850,27 @@ impl Driver {
         [self.output.width(), self.output.height()]
     }
 
+    /// Take the action, then draw the frame it ends on. The frames before that
+    /// are stepped and laid out alike, and drawn only if every frame is.
     pub fn execute(&mut self, action: Action) -> Result<Reply<'_>, String> {
+        self.holding = !self.every_frame;
+        let answer = self.act(action);
+        self.holding = false;
+        self.present()?;
+        let serial = self.viewer.recording.serial;
+        match answer? {
+            Answer::ProfileStart => Ok(Reply::ProfileStart { serial }),
+            Answer::ProfileRead(after) => Ok(Reply::profile_read(
+                &self.viewer.recording,
+                &self.probes,
+                after,
+            )),
+            Answer::ProfileStop => Ok(Reply::ProfileStop { serial }),
+            Answer::Frame(extras) => self.reply(*extras),
+        }
+    }
+
+    fn act(&mut self, action: Action) -> Result<Answer, String> {
         let inspect = matches!(action, Action::Inspect {});
         self.copied = None;
         let size = self.size();
@@ -806,9 +880,8 @@ impl Driver {
         let mut wav_base64 = None;
         let mut sees = None;
         let mut sightings = None;
-        let mut gpu = None;
-        let mut replay_state = None;
-        let serial = self.viewer.recording.serial;
+        let mut gpu = false;
+        let mut replay_state = false;
         match action {
             Action::ProfileStart {} => {
                 self.viewer.recording.start(std::time::Instant::now);
@@ -819,18 +892,12 @@ impl Driver {
                         .recording
                         .start_survey(s.status.as_ref().expect("survey layout painted"));
                 }
-                return Ok(Reply::ProfileStart { serial });
+                return Ok(Answer::ProfileStart);
             }
-            Action::ProfileRead { after } => {
-                return Ok(Reply::profile_read(
-                    &self.viewer.recording,
-                    &self.probes,
-                    after,
-                ));
-            }
+            Action::ProfileRead { after } => return Ok(Answer::ProfileRead(after)),
             Action::ProfileStop {} => {
                 self.viewer.recording.stop();
-                return Ok(Reply::ProfileStop { serial });
+                return Ok(Answer::ProfileStop);
             }
             Action::Scene { scene } => {
                 self.viewer.select_scene(scene)?;
@@ -866,26 +933,8 @@ impl Driver {
                 };
                 sightings = Some(s.live.cache.told(person.as_ref(), at)?);
             }
-            Action::GpuStatus {} => gpu = Some(&self.probes),
-            Action::ReplayState {} => {
-                let Mode::Edit(w) = &self.viewer.mode else {
-                    return Err("replay_state requires resident traffic or supply".into());
-                };
-                let session = &w.editor.session;
-                let traffic = session
-                    .traffic()
-                    .ok_or("replay_state requires resident traffic or supply")?;
-                replay_state = Some(ReplayState {
-                    fingerprint: traffic.fingerprint_using(
-                        &session.world,
-                        &session.dispatcher,
-                        session.closed_road.as_deref(),
-                    ),
-                    stock: traffic.supply.as_ref().map(|s| s.stock.as_slice()),
-                    // A cached repaint uploads nothing but keeps these walkers on screen.
-                    walkers: w.last_frame.len(),
-                });
-            }
+            Action::GpuStatus {} => gpu = true,
+            Action::ReplayState {} => replay_state = true,
             Action::Settle {} => {
                 self.finish_waiting()?;
                 // New streamed land bakes off the frame thread; take it first.
@@ -938,6 +987,7 @@ impl Driver {
                     self.viewer.recording.aside = false;
                     painted?;
                 }
+                self.present()?;
                 png_base64 = Some(self.viewer.renderer.png_base64(&self.output)?);
             }
             Action::StageValley {
@@ -1136,6 +1186,50 @@ impl Driver {
                 ));
             }
         }
+        Ok(Answer::Frame(Box::new(Extras {
+            inspect,
+            png_base64,
+            wav_base64,
+            sees,
+            sightings,
+            gpu,
+            replay_state,
+        })))
+    }
+
+    fn replay_state(&self) -> Result<ReplayState<'_>, String> {
+        let Mode::Edit(w) = &self.viewer.mode else {
+            return Err("replay_state requires resident traffic or supply".into());
+        };
+        let session = &w.editor.session;
+        let traffic = session
+            .traffic()
+            .ok_or("replay_state requires resident traffic or supply")?;
+        Ok(ReplayState {
+            fingerprint: traffic.fingerprint_using(
+                &session.world,
+                &session.dispatcher,
+                session.closed_road.as_deref(),
+            ),
+            stock: traffic.supply.as_ref().map(|s| s.stock.as_slice()),
+            // A cached repaint uploads nothing but keeps these walkers on screen.
+            walkers: w.last_frame.len(),
+        })
+    }
+
+    fn reply(&self, extras: Extras) -> Result<Reply<'_>, String> {
+        let Extras {
+            inspect,
+            png_base64,
+            wav_base64,
+            sees,
+            sightings,
+            gpu,
+            replay_state,
+        } = extras;
+        let gpu = gpu.then_some(&self.probes);
+        let replay_state = replay_state.then(|| self.replay_state()).transpose()?;
+        let (size, scale) = (self.size(), self.ctx.zoom_factor());
         let v = &self.viewer;
         let (edit, camera, regions, traffic, playing, editor_error) = match &v.mode {
             Mode::Edit(w) => (
@@ -1271,6 +1365,7 @@ impl Driver {
                 surface_current_mps: v.surface_current(),
                 turning_pieces: v.turning_pieces(),
                 passes: gpu.is_some().then(|| v.renderer.gpu_passes()),
+                drawn: gpu.is_some().then_some(self.drawn),
                 msaa: gpu.is_some().then_some(v.renderer.msaa),
                 gpu,
                 replay_state,
@@ -1387,8 +1482,7 @@ impl Driver {
         self.paint(vec![])
     }
 
-    fn paint(&mut self, events: Vec<Event>) -> Result<(), String> {
-        self.viewer.recording.begin();
+    fn throttle(&mut self) -> Result<(), String> {
         // Offscreen there is no swapchain to throttle a long replay.
         // Bound outstanding frames, including evicted pages still in use.
         if self.in_flight.is_full() {
@@ -1402,6 +1496,18 @@ impl Driver {
                 .map_err(|e| format!("waiting for offscreen frame: {e}"))?;
             self.in_flight.remove(0);
         }
+        Ok(())
+    }
+
+    fn paint(&mut self, events: Vec<Event>) -> Result<(), String> {
+        self.viewer.recording.begin();
+        // Else the frame that shows an answer is another on another machine.
+        if let Mode::Survey(s) = &mut self.viewer.mode
+            && s.waits_for_workers()
+        {
+            s.stage(std::time::Instant::now() + SETTLE)?;
+        }
+        self.throttle()?;
         self.viewer.recording.lap(|p| &mut p.throttle_ns);
         let playback = match &mut self.viewer.mode {
             Mode::Edit(w) => &mut w.playback,
@@ -1409,6 +1515,11 @@ impl Driver {
         };
         playback.advanced = None;
         playback.display_time = Some(self.clock);
+        // Timings are of frames that are drawn.
+        self.viewer.holding = self.holding
+            && matches!(self.probes, Probes::Disabled)
+            && self.viewer.recording.active_serial().is_none()
+            && !self.viewer.profiler.enabled();
         let size = self.size();
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
@@ -1463,12 +1574,67 @@ impl Driver {
             size_in_pixels: size,
             pixels_per_point: out.pixels_per_point,
         };
+        // Nothing draws the frame before this one any more.
+        for id in self.freed.drain(..) {
+            registry.free_texture(&id);
+        }
         let jobs = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         #[cfg(test)]
         uploads::supplied(&jobs, pixels);
         if let Some(bytes) = recording.uploads() {
             bytes.meshes(&jobs);
         }
+        self.freed.extend(delta.free.drain());
+        drop(registry);
+        self.held = Some(Laid { jobs, screen });
+        let gpu = if self.viewer.holding {
+            // A picture that this frame kept is drawn before the land under
+            // it can change.
+            if self.viewer.keeps_owed() {
+                self.viewer.present();
+            }
+            // Send off what was uploaded, so that a long wait keeps no more
+            // of it than drawn frames would.
+            let sent = self.viewer.renderer.queue.submit([]);
+            self.in_flight.push(sent);
+            None
+        } else {
+            // This frame may have kept a picture that is still owed.
+            self.viewer.present();
+            self.composite()
+        };
+        let recording = &mut self.viewer.recording;
+        let ticks = match &self.viewer.mode {
+            Mode::Edit(w) => w.playback.advanced,
+            Mode::Survey(s) => {
+                if let Some(status) = &s.status {
+                    recording.survey_paint(status);
+                }
+                s.playback.advanced
+            }
+        };
+        recording.finish(ticks, gpu);
+        self.viewport = result?;
+        Ok(())
+    }
+
+    /// Draw the frame that was laid out last, unless it is drawn.
+    fn present(&mut self) -> Result<(), String> {
+        if self.held.is_none() {
+            return Ok(());
+        }
+        self.throttle()?;
+        self.viewer.present();
+        self.composite();
+        Ok(())
+    }
+
+    /// The scene's picture under the interface.
+    fn composite(&mut self) -> Option<render::timestamps::GpuSample> {
+        let Laid { jobs, screen } = self.held.take()?;
+        let renderer = &self.viewer.renderer;
+        let recording = &mut self.viewer.recording;
+        let mut registry = self.viewer.registry.write();
         let mut encoder = renderer.device.create_command_encoder(&Default::default());
         let buffers = registry.update_buffers(
             &renderer.device,
@@ -1505,21 +1671,8 @@ impl Driver {
             .queue
             .submit(buffers.into_iter().chain([encoder.finish()]));
         self.in_flight.push(submitted);
-        for id in delta.free.drain() {
-            registry.free_texture(&id);
-        }
-        let ticks = match &self.viewer.mode {
-            Mode::Edit(w) => w.playback.advanced,
-            Mode::Survey(s) => {
-                if let Some(status) = &s.status {
-                    recording.survey_paint(status);
-                }
-                s.playback.advanced
-            }
-        };
-        recording.finish(ticks, gpu);
-        self.viewport = result?;
-        Ok(())
+        self.drawn += 1;
+        gpu
     }
 }
 
@@ -1742,6 +1895,7 @@ fn view_without_a_slot_omits_saved() {
         turning_pieces: 0,
         gpu: None,
         passes: None,
+        drawn: None,
         msaa: None,
         replay_state: None,
         png_base64: None,

@@ -503,6 +503,36 @@ fn one_script_runs_a_siege_day_from_the_report_to_the_repair() {
     }
 }
 
+/// The driver draws the frame it replies with and none before it. The siege day
+/// looks and goes the same with every frame drawn. The GPU refuses none of
+/// them: that would end the engine without a reply.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_siege_day_is_the_same_with_every_frame_drawn() {
+    let trace = include_str!("traces/live-day.jsonl");
+    let day = |draw: &str| {
+        let cache = TempDir::new(&format!("siege-day-{draw}"));
+        let viewer = Viewer::with(None, 4, |engine| {
+            engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
+            engine.env("STRATEGY_DRIVE_DRAW", draw);
+        });
+        show(viewer, &format!("{trace}{{\"op\":\"gpu_status\"}}\n"))
+    };
+    let (replies, every) = std::thread::scope(|s| {
+        let every = s.spawn(|| day("every"));
+        (day("replies"), every.join().unwrap())
+    });
+    for ((line, a), b) in trace.lines().zip(&replies).zip(&every) {
+        for part in ["png_base64", "traffic", "people", "minute", "script"] {
+            assert!(a[part] == b[part], "{line}: {part}");
+        }
+    }
+    let drawn = |frames: &[Value]| frames.last().unwrap()["drawn"].as_u64().unwrap();
+    let lines = trace.lines().count() as u64;
+    assert!(drawn(&replies) < 2 * lines && drawn(&every) > 10 * lines);
+}
+
 /// A script orders a broken panel up again, and shuts a gate on a scout's news
 /// until that is old. Keep stocked adds nothing to a repair, orders that cannot
 /// be followed change nothing, and without a script nothing is ordered.

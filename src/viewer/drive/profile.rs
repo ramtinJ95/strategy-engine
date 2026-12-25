@@ -95,6 +95,8 @@ fn profile_preserves_frames_captures_and_fingerprints() {
         let replay = |record| {
             let source = super::open(Some(Path::new(scene))).unwrap();
             let mut d = Driver::from_source(source, 30, false).unwrap();
+            // A recorded frame is always drawn; the others are compared with it.
+            d.every_frame = true;
             if record {
                 assert_eq!(
                     json!(d.execute(Action::ProfileStart {}).unwrap()),

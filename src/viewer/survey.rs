@@ -518,6 +518,8 @@ pub(super) struct Survey {
     sight: sight::Sight,
     reports: sightings::Reports,
     scene_dirty: bool,
+    /// A picture laid out and not drawn, and whether by the last frame.
+    pub owed: Option<bool>,
     pub navigation: Navigation,
     pub status: Option<Status>,
     pub displayed: Option<Camera>,
@@ -626,6 +628,7 @@ impl Survey {
             sight: Default::default(),
             reports: Default::default(),
             scene_dirty: false,
+            owed: None,
             navigation,
             status: None,
             displayed: None,
@@ -745,6 +748,12 @@ impl Survey {
         self.live.cache.fixed_geometry_bytes()
     }
 
+    /// Whether a frame waits for what the workers were asked before it. In a
+    /// window it does not, nor in the driver that keeps a window's pace.
+    pub fn waits_for_workers(&self) -> bool {
+        self.patience.is_none() || self.held_frames > 0
+    }
+
     pub fn stage(&mut self, deadline: std::time::Instant) -> Result<(), String> {
         self.live.stage(deadline)?;
         self.poll_sight(Some(deadline));
@@ -825,11 +834,12 @@ impl Survey {
     }
 
     pub fn held(
-        &self,
+        &mut self,
         renderer: &Renderer,
         target: Option<&Target>,
         previous: DrawStats,
     ) -> DrawStats {
+        self.owed = self.owed.map(|_| false);
         DrawStats {
             last_static: previous.last_static,
             lamps: previous.lamps,
@@ -847,13 +857,13 @@ impl Survey {
         self.last_frame.seconds
     }
 
-    pub fn draw(
+    /// Lay the picture out. If it is another one, it is owed until `present`.
+    pub fn lay_out(
         &mut self,
-        renderer: &mut Renderer,
+        renderer: &Renderer,
         camera: Camera,
         target: &Target,
         previous: DrawStats,
-        recording: &mut super::recording::Recorder,
         seconds: f64,
     ) -> DrawStats {
         // Off-camera jobs keep ticking without forcing an unchanged scene
@@ -862,21 +872,29 @@ impl Survey {
         self.frame.effects = self.effects;
         self.frame
             .set_clock(self.live.cache.scene(), camera, seconds);
-        if !self.scene_dirty && self.displayed == Some(camera) && self.frame == self.last_frame {
-            return self.held(renderer, Some(target), previous);
+        let stats = self.held(renderer, Some(target), previous);
+        if self.scene_dirty || self.displayed != Some(camera) || self.frame != self.last_frame {
+            self.scene_dirty = false;
+            self.displayed = Some(camera);
+            std::mem::swap(&mut self.frame, &mut self.last_frame);
+            self.owed = Some(true);
         }
-        self.scene_dirty = false;
-        self.displayed = Some(camera);
-        std::mem::swap(&mut self.frame, &mut self.last_frame);
-        recording.scene(|| {
-            renderer.draw(
-                self.live.cache.scene(),
-                camera,
-                target,
-                self.cutaway.as_deref(),
-                &self.last_frame,
-            )
-        })
+        stats
+    }
+
+    /// Draw the picture that is owed, as it was laid out. Whether the last
+    /// frame laid it out.
+    pub fn present(
+        &mut self,
+        renderer: &mut Renderer,
+        target: &Target,
+        recording: &mut Recorder,
+    ) -> Option<(DrawStats, bool)> {
+        let last = self.owed.take()?;
+        let (scene, camera) = (self.live.cache.scene(), self.displayed?);
+        let (cutaway, frame) = (self.cutaway.as_deref(), &self.last_frame);
+        let stats = recording.scene(|| renderer.draw(scene, camera, target, cutaway, frame));
+        Some((stats, last))
     }
 
     /// The map image. A click moves the camera there. Returns the
