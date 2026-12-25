@@ -2415,7 +2415,13 @@ fn live_buildings_join_the_work_that_runs() {
         match shot {
             1 => assert!(bread.is_none() && work.is_none()),
             2 => assert!(bread.is_some_and(|r| !r.closed) && work.is_none()),
-            3 => assert!(work.unwrap().due().is_some()),
+            3 => {
+                assert!(work.unwrap().due().is_some());
+                // The card names whoever was given work there.
+                let house = f.view.household.as_ref().unwrap();
+                let read = |name: &str| f.view.labels.iter().any(|l| l.0.contains(name));
+                assert!(house.works.len() == 2 && house.works.iter().all(|p| read(&p.name)));
+            }
             4 => {
                 let mut out = supply.requests.iter().filter(|r| r.demand.from == "site2");
                 assert!(bread.unwrap().delivered > 0 && work.unwrap().finished > 0);
