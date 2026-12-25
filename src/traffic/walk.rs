@@ -1604,13 +1604,19 @@ impl Traffic {
             .flat_map(|(_, a)| a.spots())
     }
 
-    /// The parts over open ground of every way a crew takes or may take.
+    /// The parts over open ground of every way a crew takes or may take, and
+    /// the step from a road to where goods for work are set down.
     fn crews_off_road(&self) -> Vec<[DVec2; 2]> {
         let board = self.supply.iter().flat_map(|b| &b.requests);
         let next = board.filter(|r| !r.closed).map(|r| &r.route);
+        // Until the last crew that came there is back.
+        let trips = || self.lanes.iter().filter_map(|l| l.delivery.as_ref());
+        let works = (self.builds().iter())
+            .filter(|b| b.open() || trips().any(|d| b.requests.contains(&d.request)));
         (self.lanes.iter().chain(next))
             .flat_map(|l| l.active_legs().chain([&l.leg]).chain(&l.reverse))
             .flat_map(|leg| leg.off_road())
+            .chain(works.map(|b| [b.drop.road, b.drop.side]))
             .collect()
     }
 
