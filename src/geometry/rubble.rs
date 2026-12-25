@@ -1233,7 +1233,7 @@ fn rubble(model: &Model) -> Vec<[DVec3; 2]> {
 #[test]
 fn every_part_of_a_prop_comes_to_lie_in_its_room_and_in_nothing_that_stands() {
     use crate::kit::dressing::{DRESSING, KitProp};
-    for name in DRESSING.props.keys() {
+    for name in DRESSING.names() {
         // Hardly any room, and all a prop may take.
         for room in [[0, 0, 0, 10], [50; 4]] {
             let prop = KitProp::find(name).with_room(room);

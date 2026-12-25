@@ -156,12 +156,9 @@ impl Foundation {
         }
         for i in 0..self.steps {
             if along <= self.edge(i) {
-                let min = if i == 0 {
-                    Self::SILL + inset
-                } else {
-                    self.edge(i - 1) + inset
-                };
-                let shift = along.clamp(min, self.edge(i) - inset) - along;
+                let top = if i == 0 { Self::SILL } else { self.edge(i - 1) };
+                let on = crate::basis::tread_station(along, [top, self.edge(i)], inset, false);
+                let shift = on - along;
                 p.x += n.x * shift;
                 p.z += n.y * shift;
                 p.y = p.y.max(self.level(i));

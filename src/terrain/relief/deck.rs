@@ -501,8 +501,8 @@ impl Kit {
 fn load(text: &str) -> Result<Vec<(String, Kit)>, String> {
     let kits: BTreeMap<String, Kit> = serde_json::from_str(text).map_err(|e| e.to_string())?;
     for (name, kit) in &kits {
-        let props = &crate::kit::dressing::DRESSING.props;
-        let lamp = kit.lamp.as_ref().filter(|l| !props.contains_key(*l));
+        let props = &crate::kit::dressing::DRESSING;
+        let lamp = kit.lamp.as_ref().filter(|l| props.prop(l).is_none());
         kit.check()
             .and(lamp.map_or(Ok(()), |l| Err(format!("unknown prop {l}"))))
             .map_err(|e| format!("crossing kit {name}: {e}"))?;
@@ -879,11 +879,9 @@ impl Deck {
             .treads()
             .find(|([a, b], _)| (a.min(*b)..=a.max(*b)).contains(&s))
             .expect("treads cover the flight");
-        let (lo, hi) = (
-            edges[0].min(edges[1]) + inset,
-            edges[0].max(edges[1]) - inset,
-        );
-        let shift = (self.b - self.a) / self.len() * (s.clamp(lo, hi) - s);
+        let span = [edges[0].min(edges[1]), edges[0].max(edges[1])];
+        let on = crate::basis::tread_station(s, span, inset, false);
+        let shift = (self.b - self.a) / self.len() * (on - s);
         *p = DVec3::new(p.x + shift.x, level, p.z + shift.y);
     }
 

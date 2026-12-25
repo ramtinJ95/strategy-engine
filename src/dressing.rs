@@ -102,14 +102,12 @@ pub(crate) fn validate(id: &str, broken: &[String]) -> Result<(), String> {
     let kind = match host(id) {
         // The second of its kind in a yard has a number.
         Some(_) => name.split('-').next(),
-        None => (DRESSING.props.keys())
-            .find(|kind| {
-                name.strip_prefix(&***kind)
-                    .is_some_and(|at| at.starts_with('_'))
-            })
-            .map(String::as_str),
+        None => (DRESSING.names()).find(|kind| {
+            name.strip_prefix(kind)
+                .is_some_and(|at| at.starts_with('_'))
+        }),
     };
-    let kind = kind.filter(|kind| DRESSING.props.contains_key(*kind));
+    let kind = kind.filter(|kind| DRESSING.prop(kind).is_some());
     let prop = KitProp::find(kind.ok_or_else(|| unknown(id))?);
     let site = plan(prop, DVec2::ZERO, 0., broken.to_vec());
     site.validate_damage().map_err(|e| format!("{id}: {e}"))
@@ -283,7 +281,7 @@ impl<'a> Clearance<'a> {
     pub(crate) fn decks(&mut self, field: &crate::terrain::Field, legs: &[([DVec2; 2], f64)]) {
         for deck in field.decks.iter() {
             if let Some(name) = &deck.kit().lamp {
-                let inset = f64::from(DRESSING.props[name].size[0]);
+                let inset = f64::from(DRESSING[name.as_str()].size[0]);
                 self.lamps
                     .extend(deck.corners(inset, field, legs).map(|foot| (foot, &**name)));
             }
@@ -369,7 +367,7 @@ impl<'a> Clearance<'a> {
     /// on. The region of the place holds the prop.
     pub(crate) fn public(&self) -> impl Iterator<Item = (DVec2, Bounds)> {
         let across = |name: &str| {
-            let [w, _, d] = DRESSING.props[name].size.map(f64::from);
+            let [w, _, d] = DRESSING[name].size.map(f64::from);
             w.hypot(d)
         };
         let commons = DRESSING.commons.iter().map(|name| across(name));
@@ -437,7 +435,7 @@ fn low_parts(site: &PlacedSite, floor: f32, proud: f64) -> Vec<(Bounds, [f64; 2]
     let tall = groups(site)
         .iter()
         .flatten()
-        .map(|name| DRESSING.props[name].top());
+        .map(|name| DRESSING[name].top());
     let top = floor + tall.fold(0., f64::max);
     // A yard is laid out once, for the whole building: what breaks later
     // moves nothing beside it.
@@ -524,7 +522,7 @@ pub(crate) fn yard(
                     1 => format!("{id}/{name}"),
                     n => format!("{id}/{name}-{n}"),
                 };
-                (id, &DRESSING.props[name], KitProp::find(name))
+                (id, &DRESSING[name], KitProp::find(name))
             })
             .collect();
         let width = items
@@ -693,7 +691,7 @@ pub(crate) fn commons(
         let Some(name) = names.get(roll.pick(names.len() as u32) as usize) else {
             return;
         };
-        let item = &DRESSING.props[name];
+        let item = &DRESSING[name];
         let half = DVec2::new(f64::from(item.size[0]), f64::from(item.size[2])) * 0.5;
         let room = region(at).expanded(-SEAM);
         let first = roll.pick(8);

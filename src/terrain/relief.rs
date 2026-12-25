@@ -1,7 +1,6 @@
 //! One baked height lattice for mesh generation, ground queries and
 //! continuous collision. Fixed diagonal (NW to SE), one metre per cell.
 //! Save only the generating parameters, bench and retained fill rectangles.
-mod crest;
 mod deck;
 mod earthwork;
 mod fill;

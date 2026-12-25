@@ -92,35 +92,20 @@ static KITS: LazyLock<Result<Vec<(String, Kit)>, String>> = LazyLock::new(|| {
 
 /// A retaining kit, stored by its place in the kit file and written by
 /// name, so the graded plan stays `Copy`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(into = "String", try_from = "String")]
 pub struct Masonry(u8);
 
+crate::basis::catalog!(
+    Masonry: (String, Kit),
+    KITS.as_deref().map_err(Clone::clone),
+    name = |kit| kit.0.as_str(),
+    |name| format!("unknown retaining kit {name:?}")
+);
+
 impl Masonry {
-    fn named(name: &str) -> Result<Self, String> {
-        let kits = KITS.as_ref().map_err(Clone::clone)?;
-        (kits.iter().position(|(n, _)| n == name))
-            .map(|i| Self(i as u8))
-            .ok_or_else(|| format!("unknown retaining kit {name:?}"))
-    }
-
-    pub(crate) fn name(self) -> &'static str {
-        &KITS.as_ref().expect("a named kit was loaded")[usize::from(self.0)].0
-    }
-
     pub(crate) fn kit(self) -> &'static Kit {
-        &KITS.as_ref().expect("a named kit was loaded")[usize::from(self.0)].1
-    }
-}
-
-impl Serialize for Masonry {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(self.name())
-    }
-}
-
-impl<'de> Deserialize<'de> for Masonry {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Self::named(&String::deserialize(d)?).map_err(serde::de::Error::custom)
+        &self.entry().1
     }
 }
 

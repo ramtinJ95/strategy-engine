@@ -173,12 +173,9 @@ impl Flight {
                 .treads()
                 .find(|s| s.contains(p.xz()))
                 .expect("contiguous treads cover [edge_z, toe) across the full stair width");
-            let top = if slab.min.z == self.edge_z {
-                self.edge_z // Flush with the deck or shelf.
-            } else {
-                slab.min.z + inset
-            };
-            p.z = p.z.clamp(top, slab.max.z - inset);
+            // The first tread is flush with the deck or shelf.
+            let flush = slab.min.z == self.edge_z;
+            p.z = crate::basis::tread_station(p.z, [slab.min.z, slab.max.z], inset, flush);
             p.y = slab.max.y;
         }
         true

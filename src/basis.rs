@@ -161,6 +161,56 @@ pub(crate) fn lattice_profile(
     Ok(path)
 }
 
+/// Where a foot at station `s` stands on a tread running from station
+/// `top` to `bottom`, kept `inset` clear of the riser at each edge. A
+/// `flush` top meets the landing above and keeps no inset there.
+pub(crate) fn tread_station(s: f64, [top, bottom]: [f64; 2], inset: f64, flush: bool) -> f64 {
+    let top = if flush { top } else { top + inset };
+    s.clamp(top, bottom - inset)
+}
+
+/// A `Copy` handle on an entry of a list loaded once: the entry's place in
+/// the list, written and read as the entry's name. `$list` is the loaded
+/// list of `$item`s or why it failed to load, `$getter` reads an entry's
+/// name and `$unknown` refuses a name the list lacks.
+macro_rules! catalog {
+    ($handle:ident: $item:ty, $list:expr, $getter:ident = |$entry:ident| $name:expr, |$wanted:ident| $unknown:expr) => {
+        impl $handle {
+            pub(crate) fn named($wanted: &str) -> Result<Self, String> {
+                let list: Result<&'static [$item], String> = $list;
+                let list = list?;
+                (list.iter().position(|$entry| $name == $wanted))
+                    .map(|i| Self(i as _))
+                    .ok_or_else(|| $unknown)
+            }
+
+            fn entry(self) -> &'static $item {
+                let list: Result<&'static [$item], String> = $list;
+                &list.expect("a named entry was loaded")[usize::from(self.0)]
+            }
+
+            pub fn $getter(self) -> &'static str {
+                let $entry = self.entry();
+                $name
+            }
+        }
+
+        impl From<$handle> for String {
+            fn from(handle: $handle) -> Self {
+                handle.$getter().into()
+            }
+        }
+
+        impl TryFrom<String> for $handle {
+            type Error = String;
+            fn try_from(name: String) -> Result<Self, String> {
+                Self::named(&name)
+            }
+        }
+    };
+}
+pub(crate) use catalog;
+
 /// SplitMix64. Freeze the integer stream rather than depending on a
 /// library's default RNG or on iteration order. Each plot and prop owns a
 /// stream.

@@ -31,25 +31,20 @@ pub(crate) fn is_default_kit(kit: &str) -> bool {
 
 /// A loaded kit, stored by its place in the kit file and written by name,
 /// so every site keeps the size it had before kits were data.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(into = "String", try_from = "String")]
 pub struct KitName(u8);
 
+crate::basis::catalog!(
+    KitName: (String, Kit),
+    kits(),
+    name = |kit| kit.0.as_str(),
+    |name| format!("unknown barrier kit {name:?}")
+);
+
 impl KitName {
-    pub(crate) fn named(name: &str) -> Result<Self, String> {
-        let kits = kits()?;
-        let index = kits
-            .iter()
-            .position(|(n, _)| n == name)
-            .ok_or_else(|| format!("unknown barrier kit {name:?}"))?;
-        Ok(Self(index as u8))
-    }
-
-    pub fn name(self) -> &'static str {
-        &kits().expect("a named kit was loaded")[usize::from(self.0)].0
-    }
-
     pub(crate) fn kit(self) -> &'static Kit {
-        &kits().expect("a named kit was loaded")[usize::from(self.0)].1
+        &self.entry().1
     }
 }
 
@@ -62,19 +57,6 @@ impl KitName {
 impl Default for KitName {
     fn default() -> Self {
         Self::named(DEFAULT_KIT).expect("assets/barriers.json holds the default kit")
-    }
-}
-
-impl Serialize for KitName {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(self.name())
-    }
-}
-
-impl<'de> Deserialize<'de> for KitName {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let name = String::deserialize(d)?;
-        Self::named(&name).map_err(serde::de::Error::custom)
     }
 }
 
