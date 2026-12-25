@@ -24,6 +24,8 @@ const PLAN: Color32 = Color32::from_rgb(226, 238, 240);
 /// How near to where an order is worked on somebody is there.
 const BY: f64 = 5.;
 const NO_ROOM: &str = "no room to set the goods down";
+/// Said of an edit that would have made something new.
+pub(super) const NOT_BUILT: &str = "Not built";
 const LOST: &str = "What came for it is lost";
 /// Units drawn at a site before the rest is only counted.
 const LOGS: u32 = 8;
@@ -272,7 +274,8 @@ impl Survey {
                     // Who or what is in the way. What to do about it is with
                     // the order.
                     let why = self.blocker(why);
-                    let mut parts = why.split(" · ").filter(|p| !p.ends_with(" unchanged"));
+                    let mut parts = (why.split(" · "))
+                        .filter(|p| !p.ends_with(" unchanged") && *p != NOT_BUILT);
                     Sign::Blocked(parts.next().unwrap_or("cannot stand yet").into())
                 }
                 (_, None) => Sign::Waits("waits for a builder".into()),

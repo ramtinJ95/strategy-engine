@@ -13,6 +13,7 @@ use crate::{
     dressing::{Clearance, Damage, Placed},
     geometry::{Cast, Shape},
     regions::storage::Plot,
+    spatial::Rect,
     terrain::{Deck, Lattice},
 };
 use glam::{DVec2, DVec3, IVec2, Vec3Swizzles};
@@ -242,6 +243,8 @@ pub(super) struct Survey<'a> {
     free: Vec<Option<Box<[bool]>>>,
     /// Who stands on it, for the question now asked.
     others: Vec<(DVec2, f64)>,
+    /// The ground of planned work, shut to all.
+    pub works: Vec<Rect>,
 }
 
 impl<'a> Survey<'a> {
@@ -263,6 +266,7 @@ impl<'a> Survey<'a> {
             checked: Default::default(),
             free: Vec::new(),
             others: Vec::new(),
+            works: Vec::new(),
         }
     }
 
@@ -277,6 +281,7 @@ impl<'a> Survey<'a> {
     fn clear(&self, c: IVec2) -> bool {
         let at = middle(self.side, c);
         (self.others.iter()).all(|&(p, room)| (p - at).abs().max_element() >= room)
+            && !self.works.iter().any(|w| w.contains(at))
     }
 
     fn inside(&self, key: Key) -> bool {

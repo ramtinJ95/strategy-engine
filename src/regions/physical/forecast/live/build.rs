@@ -13,10 +13,7 @@ use crate::{
     people::{People, PersonId},
     regions::{
         SiteEdit, SitePreview,
-        physical::{
-            forecast::open::beside,
-            ground::{CELL, cell},
-        },
+        physical::{forecast::open::beside, ground::CELL},
         storage::Plot,
     },
     routes,
@@ -126,6 +123,8 @@ struct Lot {
     work: Job,
     takes: Takes,
     pieces: Vec<Bounds>,
+    /// The pieces that are worked on. The others are only laid anew.
+    parts: Vec<Bounds>,
     /// What else has to be free when it stands: the steps.
     ground: Vec<Rect>,
     /// Nobody stands in a gateway.
@@ -151,26 +150,21 @@ impl Lot {
         }
     }
 
-    /// Whether the work is in between these places.
-    fn parts(&self, a: DVec2, b: DVec2) -> bool {
-        self.pieces.iter().any(|piece| piece.cuts(a, b))
-    }
-
-    /// Whether this way passes through the work.
-    fn crossed(&self, leg: &Leg) -> bool {
-        let line = leg.between_places(0., leg.length());
-        line.windows(2).any(|l| self.parts(l[0].xz(), l[1].xz()))
+    /// Its ground, as whoever carries a load keeps off it.
+    fn shut(&self) -> Vec<Rect> {
+        let off = |&b: &Bounds| Rect::from(b).expanded(0.5 * LOADED_WIDTH);
+        self.pieces.iter().map(off).collect()
     }
 
     fn middle(&self) -> DVec2 {
-        let b = self.pieces.first().expect("work on something");
+        let b = self.parts.first().expect("work on something");
         0.5 * (b.min + b.max)
     }
 
-    /// Where the worker could stand: beside each piece, those on the side of
-    /// `toward` first.
+    /// Where the worker could stand: beside each part worked on, those on the
+    /// side of `toward` first.
     fn aims(&self, toward: DVec2) -> Vec<DVec2> {
-        let mut aims: Vec<_> = (self.pieces.iter())
+        let mut aims: Vec<_> = (self.parts.iter())
             .flat_map(|&b| beside(b, self.off() + REACH))
             .filter(|p| self.clear(*p, BY_GATE))
             .collect();
@@ -225,7 +219,7 @@ pub(super) fn order(
     map.owners = owners;
     let id = t.next_build()?;
     let Supplied { drop, spot, from } =
-        supplied(&mut map, t, &lot, (&id, &takes), from.as_deref())?;
+        supplied(&mut map, t, &lot, (&id, &takes), from.as_deref(), None)?;
     // The ways that settled it are not looked for again.
     let known = from.iter().map(|(place, leg)| {
         let key = (place.clone(), id.clone(), LOADED_WIDTH.to_bits());
@@ -275,7 +269,7 @@ fn lot(
     let edit = barrier::Edit::of(&action).expect("an edit of parts");
     let planned = (stage.map(&mut *sim, &*store)).plan_barriers(stage.header, edit)?;
     let mut takes = Takes::default();
-    let (mut pieces, mut gates) = (Vec::new(), Vec::new());
+    let (mut pieces, mut parts, mut gates) = (Vec::new(), Vec::new(), Vec::new());
     for (_, plot) in &planned.plots {
         let Some(site) = plot.as_ref().and_then(Plot::site) else {
             continue;
@@ -288,6 +282,7 @@ fn lot(
         {
             continue;
         }
+        parts.extend(pieces.last());
         takes.add(&match &planned.broken {
             Some(b) => {
                 let parts = std::iter::once(&b.part).chain(&b.dropped);
@@ -301,6 +296,7 @@ fn lot(
         work,
         takes,
         pieces,
+        parts,
         ground: Vec::new(),
         gates,
         path: Vec::new(),
@@ -342,9 +338,11 @@ fn building(
     let look = look.preview.expect("looked at");
     let site = look.plan.expect("a building that fits");
     let line = site.entrance().expect("building");
+    let piece = site.padded(0.).bounds();
     Ok(Lot {
         takes: site.costs(site.standing_parts())?,
-        pieces: vec![site.padded(0.).bounds()],
+        pieces: vec![piece],
+        parts: vec![piece],
         ground: (look.foundation.iter())
             .flat_map(|base| base.footprints(line))
             .map(|pad| pad.expanded(routes::SETBACK))
@@ -449,15 +447,16 @@ impl Stage<'_> {
 }
 
 /// Where the worker stands and the goods lie, and the place that each of
-/// those comes from. The goods lie where the worker and whoever brings them
-/// both get by a way that does not pass through the work: that is shut when
-/// it stands. Only if there is no such place do they come through it.
+/// those comes from. The planned work is shut to all of them from the start,
+/// so it stands between nobody and what they need. `stands` is the seat and
+/// the place of whoever works on it already.
 fn supplied(
     map: &mut Map<'_>,
     t: &Traffic,
     lot: &Lot,
     (id, takes): (&str, &Takes),
     named: Option<&[String]>,
+    stands: Option<(usize, DVec2)>,
 ) -> Result<Supplied, String> {
     if named.is_some_and(|f| f.len() != takes.goods.len()) {
         return Err("name one place for each of the goods".into());
@@ -472,29 +471,33 @@ fn supplied(
         Some(places) => map.nav.paths[&places[0].id].center,
         None => middle,
     };
-    let claims = t.claims(t.agents.len());
+    let mut claims = t.claims(stands.map_or(t.agents.len(), |s| s.0));
     map.drops = t.drops();
-    let mut why = "there is no room beside it to work".to_owned();
+    map.works = lot.shut();
+    let nav = map.nav;
+    // Best with room for somebody who stands by the goods, off the work and off
+    // whatever leads by.
+    let rank = |p: DVec2| {
+        let off = |b: &Bounds| p.distance(p.clamp(b.min, b.max)) >= routes::SETBACK + APART;
+        let roomy = lot.pieces.iter().all(off) && nav.keeps_free(p, BESIDE + APART, APART);
+        lot.clear(p, BESIDE).then_some(u8::from(!roomy))
+    };
+    let (mut why, mut tight) = (None, None);
     let mut shut: Vec<DVec2> = Vec::new();
-    let mut through = None;
-    for aim in lot.aims(toward) {
+    for aim in (stands.into_iter().map(|s| s.1)).chain(lot.aims(toward)) {
         map.cost.visits = 0;
         let Some((end, spot)) = stand_by(map, &claims, lot, aim) else {
             continue;
         };
-        let mut taken = t.claims(t.agents.len());
-        taken.spots.push(spot);
-        let Some(side) = pile(map, lot, &taken, spot)? else {
-            if shut.is_empty() {
-                why = "there is no room beside it to set goods down".into();
-            }
+        claims.spots.push(spot);
+        let side = map.clearing(gait, spot, &claims, rank);
+        claims.spots.pop();
+        let Ok(side) = side else {
+            tight.get_or_insert(spot);
             continue;
         };
         // What is seen from a place that nothing gets to is shut off with it.
-        let mut sees = |q| match lot.parts(q, side) {
-            true => Ok(false),
-            false => map.ask(gait, |land, sim| land.sees(sim, q, side)),
-        };
+        let mut sees = |q| map.ask(gait, |land, sim| land.sees(sim, q, side));
         if shut.iter().any(|&q| sees(q) == Ok(true)) {
             continue;
         }
@@ -506,17 +509,13 @@ fn supplied(
             .collect::<Result<Vec<_>, _>>();
         match from {
             Ok(from) => {
-                let found = Supplied {
+                return Ok(Supplied {
                     drop,
                     spot: end,
                     from,
-                };
-                if !found.from.iter().any(|(_, leg)| lot.crossed(leg)) {
-                    return Ok(found);
-                }
-                through.get_or_insert((found, map.stand.clone()));
+                });
             }
-            Err(e) if shut.is_empty() => why = e,
+            Err(e) if shut.is_empty() => why = Some(e),
             Err(_) => {}
         }
         shut.push(side);
@@ -524,34 +523,32 @@ fn supplied(
             break;
         }
     }
-    let (found, stand) = through.ok_or(why)?;
-    map.drops.insert(id.into(), found.drop);
-    map.stand = stand;
-    Ok(found)
+    Err(match (why, tight) {
+        (Some(why), _) => why,
+        (_, Some(spot)) => no_room(map, &claims, lot, (spot, BESIDE), "set goods down"),
+        _ => no_room(map, &claims, lot, (toward, BY_GATE), "work"),
+    })
 }
 
-/// The nearest free ground for goods that whoever works here gets to in a few
-/// steps, not through the work. Best with room for somebody who stands by
-/// them, off the work and off whatever leads by.
-fn pile(
+/// That there is no room by the work for what is to be there, and what is in
+/// the way at the nearest place to this one that the work itself leaves free.
+fn no_room(
     map: &mut Map<'_>,
+    claims: &Claims,
     lot: &Lot,
-    taken: &Claims,
-    from: DVec2,
-) -> Result<Option<DVec2>, String> {
+    (near, gate): (DVec2, f64),
+    what: &str,
+) -> String {
     let gait = &crate::kit::villagers::VILLAGERS.gaits.laden;
-    let (nav, side) = (map.nav, map.sim.side);
-    let near = map.steps_from(gait, from, &lot.pieces)?;
-    let mut free: Vec<_> = around(from, AROUND)
-        .filter(|&p| lot.clear(p, BESIDE) && taken.leave(p, APART))
-        .filter(|&p| near.contains(&cell(side, p)) && map.fits(gait, p))
-        .collect();
-    let roomy = |p: &DVec2| {
-        let off = |b: &Bounds| p.distance(p.clamp(b.min, b.max)) >= routes::SETBACK + APART;
-        lot.pieces.iter().all(off) && nav.keeps_free(*p, BESIDE + APART, APART)
-    };
-    let best = free.iter().position(roomy).unwrap_or(0);
-    Ok((!free.is_empty()).then(|| free.swap_remove(best)))
+    let near = lot.aims(near).first().copied().unwrap_or(near);
+    let bar = (around(near, AROUND).filter(|&p| lot.clear(p, gate))).find_map(|p| {
+        match map.in_the_way(gait, p) {
+            Ok(None) if !claims.leave(p, APART) => Some("Somebody or their goods are there".into()),
+            bar => bar.ok()?,
+        }
+    });
+    let bar = bar.map_or(String::new(), |bar| format!(" · {bar}"));
+    format!("No room beside it to {what}{bar}")
 }
 
 /// Somewhere to work by this side of a piece.
@@ -561,15 +558,20 @@ fn stand_by(map: &mut Map<'_>, claims: &Claims, lot: &Lot, aim: DVec2) -> Option
     Some((end, spot))
 }
 
-/// Where another worker stands, by the goods if there is room.
+/// Where another worker stands: in sight of the goods past the work, unless
+/// those are still to come to it from beside a road.
 fn spot(map: &mut Map<'_>, t: &Traffic, lot: &Lot, drop: Drop) -> Result<End, String> {
+    let gait = &crate::kit::villagers::VILLAGERS.gaits.laden;
+    map.works = lot.shut();
     let mut claims = t.claims(t.agents.len());
     claims.spots.push(drop.side);
     let found = lot.aims(drop.side).into_iter().take(8).find_map(|aim| {
         map.cost.visits = 0;
-        stand_by(map, &claims, lot, aim)
+        let (end, at) = stand_by(map, &claims, lot, aim)?;
+        let sees = map.ask(gait, |land, sim| land.sees(sim, at, drop.side));
+        (drop.road.is_some() || sees == Ok(true)).then_some(end)
     });
-    Ok(found.ok_or("there is no room beside it to work")?.0)
+    found.ok_or_else(|| no_room(map, &claims, lot, (drop.side, BY_GATE), "work"))
 }
 
 /// A place that a good may come from.
@@ -681,7 +683,14 @@ pub(super) fn outlook(
     let lot = lot(stage, work, sim, store)?;
     let id = t.next_build()?;
     let takes = &lot.takes;
-    let found = supplied(&mut stage.map(sim, store), t, &lot, (&id, takes), None)?;
+    let found = supplied(
+        &mut stage.map(sim, store),
+        t,
+        &lot,
+        (&id, takes),
+        None,
+        None,
+    )?;
     Ok(Some(crate::regions::GoodsAhead {
         at: found.drop.side,
         units: takes.goods.iter().map(|a| a.units).sum(),
@@ -780,8 +789,12 @@ fn move_goods(
     let mut map = stage.map(sim, store);
     map.owners = (*next.owners).clone();
     let t = traffic(&mut next)?;
-    let found = supplied(&mut map, t, &lot, (&b.id, &b.takes), Some(&b.from))?;
+    let seat = b.worker.as_ref().and_then(|p| t.seat(p));
+    let (what, stands) = ((&*b.id, &b.takes), seat.map(|seat| (seat, b.spot)));
+    let found = supplied(&mut map, t, &lot, what, Some(&b.from), stands)?;
     t.lay_goods(build, Some(found.drop));
+    t.work_from(build, found.spot, &mut map)?;
+    map.works.clear();
     next.must = true;
     let mut report = crate::closure::RoadClosure::new(b.id, false);
     let mut next = Some(next);

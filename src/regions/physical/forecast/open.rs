@@ -11,7 +11,7 @@ use crate::{
     kit::villagers::Gait,
     network::{EPS, Routing, Stations},
     routes::Ribbon,
-    spatial::Bounds,
+    spatial::{Bounds, Rect},
     terrain::GROUND,
     traffic,
 };
@@ -173,18 +173,26 @@ struct Part {
     gait: &'static Gait,
     /// Where others stood that it did not pass. None for the land itself.
     others: Vec<DVec2>,
+    /// The planned work that was shut to it.
+    works: Vec<Rect>,
     roads: HashSet<[u64; 2]>,
     cells: Vec<Page<bool>>,
     side: i32,
 }
 
 impl Part {
-    fn of(known: &Known, roads: &Stations, gait: &'static Gait, others: &[DVec2]) -> Self {
+    fn of(
+        known: &Known,
+        roads: &Stations,
+        gait: &'static Gait,
+        (others, works): (&[DVec2], &[Rect]),
+    ) -> Self {
         let met = |k: &(f64, Id)| k.0 < f64::INFINITY;
         let on = roads.at.iter().zip(&known.roads).filter(|(_, k)| met(k));
         Self {
             gait,
             others: others.to_vec(),
+            works: works.to_vec(),
             roads: on.map(|(p, _)| p.to_array().map(f64::to_bits)).collect(),
             cells: (known.cells.iter())
                 .map(|page| Some(page.as_ref()?.iter().map(met).collect()))
@@ -252,6 +260,7 @@ impl<'a> Map<'a> {
         let shows = parts.iter().position(|part| {
             std::ptr::eq(part.gait, gait)
                 && (part.others.is_empty() || others == Some(&part.others))
+                && (part.works.is_empty() || self.works == part.works)
                 && leave.iter().all(|&p| part.road(p))
                 && out.iter().all(|&c| part.cell(c))
                 && !come.iter().chain(&ends).any(|&p| part.road(p))
@@ -293,6 +302,7 @@ impl<'a> Map<'a> {
             }
         };
         survey.pass(&[], DVec2::ZERO);
+        survey.works.clone_from(&self.works);
         let answer = ask(&mut survey, &mut *self.sim);
         self.survey.push((asks, survey));
         answer
@@ -334,9 +344,10 @@ impl<'a> Map<'a> {
         let source = (start.open.or(start.road)).ok_or("a way needs a start")?;
         let far = |p: &DVec2| (p - source).abs().max_element() >= traffic::walk::PAST;
         let stand = others.iter().all(far).then_some(others);
+        let works = self.works.clone();
         let free = |p: DVec2| {
             let near = |q: &DVec2| (p - q).abs().max_element() < traffic::walk::PAST;
-            !file.iter().any(near)
+            !file.iter().any(near) && !works.iter().any(|w| w.contains(p))
         };
         if file.is_empty() && self.closed(&roads, [(start, from), (goal, to)], gait, stand)? {
             return Ok(Err(Lost::NoWay));
@@ -395,10 +406,10 @@ impl<'a> Map<'a> {
                         return Ok(None);
                     }
                     if past || others.is_empty() {
-                        shut = Some(Part::of(&known, &roads, gait, &[]));
+                        shut = Some(Part::of(&known, &roads, gait, (&[], &works)));
                         return Ok(None);
                     }
-                    shut = stand.map(|others| Part::of(&known, &roads, gait, others));
+                    shut = stand.map(|others| Part::of(&known, &roads, gait, (others, &works)));
                     past = true;
                     land.pass(&[], source);
                     for id in known.beside(others, &roads.at) {
@@ -647,19 +658,26 @@ impl<'a> Map<'a> {
             }
         }
         for p in beyond.into_iter().rev() {
-            let bar = self.ask(gait, |land, sim| land.land_bars(sim, p))?;
-            return Ok(match bar {
-                None => continue,
-                Some(Bar::Edge) => "The land ends there".into(),
-                Some(Bar::Water) => "Water is in the way".into(),
-                Some(Bar::Steep) => "The ground there is too steep".into(),
-                Some(Bar::Built) => match self.stands_by(p)? {
-                    Some(id) => format!("{}{id}", crate::regions::SHUT_BY),
-                    None => "Something is in the way".into(),
-                },
-            });
+            if let Some(bar) = self.in_the_way(gait, p)? {
+                return Ok(bar);
+            }
         }
         Ok("Somebody stands in between".into())
+    }
+
+    /// What of the land or on it leaves no room at a place, for the player.
+    pub(super) fn in_the_way(&mut self, gait: &Gait, p: DVec2) -> Result<Option<String>, String> {
+        let bar = self.ask(gait, |land, sim| land.land_bars(sim, p))?;
+        Ok(Some(match bar {
+            None => return Ok(None),
+            Some(Bar::Edge) => "The land ends there".into(),
+            Some(Bar::Water) => "Water is in the way".into(),
+            Some(Bar::Steep) => "The ground there is too steep".into(),
+            Some(Bar::Built) => match self.stands_by(p)? {
+                Some(id) => format!("{}{id}", crate::regions::SHUT_BY),
+                None => "Something is in the way".into(),
+            },
+        }))
     }
 
     /// The site nearest to a place where one leaves no room.

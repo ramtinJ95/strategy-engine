@@ -8,10 +8,9 @@ use crate::{
     network::{EPS, Routing},
     regions::physical::{
         forecast::open::{Lost, Spot, Turn},
-        ground::{CELL, middle},
+        ground::CELL,
     },
     routes::{self, Ribbon},
-    spatial::Bounds,
     terrain::GROUND,
     traffic::{
         self,
@@ -19,8 +18,7 @@ use crate::{
         walk::{Claims, PAST, Place, STATION, Way, Ways},
     },
 };
-use glam::{DVec2, DVec3, IVec2};
-use std::collections::HashSet;
+use glam::{DVec2, DVec3};
 
 /// How far along its road from a place someone may stand and be there.
 const NEAR: f64 = 16.;
@@ -155,54 +153,39 @@ impl Map<'_> {
             && (self.ask(gait, |land, sim| land.round(sim, at))).is_ok_and(|r| r.is_some())
     }
 
-    /// Somewhere to stand on open ground by a point of it.
-    fn clearing(&mut self, kind: Kind, at: DVec2, others: &Claims) -> Result<End, String> {
-        // The land alone says what ground they mean, whoever stands there.
-        let Some(meant) = around(at, MEANT).find(|&p| self.stands(kind, p)) else {
-            let bar = self.bars(kind.gait(), at)?;
-            return Err(bar.unwrap_or("There is no room to wait here").into());
-        };
-        for p in around(meant, AROUND) {
-            // Never round a corner or behind a wall.
-            if others.leave(p, APART)
-                && self.stands(kind, p)
-                && (p == meant || self.ask(kind.gait(), |land, sim| land.sees(sim, meant, p))?)
-            {
-                return Ok(End::At(p));
-            }
-        }
-        Err("Too many people stand here".into())
-    }
-
-    /// The cells somebody gets to from here in a few steps that pass through
-    /// none of these.
-    pub(super) fn steps_from(
+    /// The nearest free place on open ground by a point of it, for somebody of
+    /// this gait or their load. `rank` tells which will do: the first of the
+    /// lowest rank is taken, and one of rank 0 at once.
+    pub(super) fn clearing(
         &mut self,
         gait: &Gait,
-        from: DVec2,
-        works: &[Bounds],
-    ) -> Result<HashSet<IVec2>, String> {
-        let side = self.sim.side;
-        self.ask(gait, |land, sim| {
-            land.pass(&[], from);
-            let mut edge = land.leaves(sim, from)?;
-            let mut known: HashSet<_> = edge.iter().copied().collect();
-            for _ in 0..(AROUND / CELL) as i32 {
-                for c in std::mem::take(&mut edge) {
-                    for d in [IVec2::X, IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y] {
-                        let [here, next] = [c, c + d].map(|c| middle(side, c));
-                        if !known.contains(&(c + d))
-                            && land.free(sim, c + d)?
-                            && !works.iter().any(|b| b.cuts(here, next))
-                        {
-                            known.insert(c + d);
-                            edge.push(c + d);
-                        }
-                    }
+        at: DVec2,
+        others: &Claims,
+        rank: impl Fn(DVec2) -> Option<u8>,
+    ) -> Result<DVec2, String> {
+        // The land alone says what ground they mean, whoever stands there.
+        let Some(meant) = around(at, MEANT).find(|&p| self.fits(gait, p)) else {
+            let bar = self.bars(gait, at)?;
+            return Err(bar.unwrap_or("There is no room to wait here").into());
+        };
+        let mut best: Option<(u8, DVec2)> = None;
+        for p in around(meant, AROUND) {
+            let Some(rank) = rank(p).filter(|r| best.is_none_or(|b| *r < b.0)) else {
+                continue;
+            };
+            // Never round a corner or behind a wall.
+            if others.leave(p, APART)
+                && self.fits(gait, p)
+                && (p == meant || self.ask(gait, |land, sim| land.sees(sim, meant, p))?)
+            {
+                best = Some((rank, p));
+                if rank == 0 {
+                    break;
                 }
             }
-            Ok(known)
-        })
+        }
+        best.map(|b| b.1)
+            .ok_or_else(|| "Too many people stand here".into())
     }
 }
 
@@ -256,7 +239,10 @@ impl Ways for Map<'_> {
             }
             Place::Ground(at) => match nav.road_at((*at).into(), CLEAR) {
                 Some(found) => found,
-                None => return self.clearing(kind, (*at).into(), others),
+                None => {
+                    let spot = self.clearing(kind.gait(), (*at).into(), others, |_| Some(0));
+                    return spot.map(End::At);
+                }
             },
         };
         // The stations of that road by how far they are from the place.

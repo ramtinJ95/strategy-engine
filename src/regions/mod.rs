@@ -890,6 +890,7 @@ impl Action {
                 | Self::PreviewRoadWidth { .. }
                 | Self::PreviewWall { .. }
                 | Self::PreviewSend { .. }
+                | Self::PreviewPut { .. }
                 | Self::PreviewGroup { .. }
         )
     }

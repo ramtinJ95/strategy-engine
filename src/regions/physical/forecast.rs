@@ -12,7 +12,7 @@ use crate::{
     network::Routing,
     people::People,
     regions::Navigation,
-    spatial::Bounds,
+    spatial::{Bounds, Rect},
     terrain::{Deck, Decks, GROUND, Ground},
     traffic::{Flow, Kept, Leg, SupplyMap, SupplyPlan, Traffic, walk::Ways},
 };
@@ -91,6 +91,8 @@ struct Map<'a> {
     /// come up behind somebody who turns off: they go back over neither.
     stand: Vec<DVec2>,
     file: Vec<DVec2>,
+    /// The ground of work that is planned, which is shut as if it stood.
+    works: Vec<Rect>,
     /// There was no way at all for the last crew.
     shut: bool,
     /// What the edit is made to that crews now go by.
@@ -428,6 +430,7 @@ impl<'a> Map<'a> {
             survey: Vec::new(),
             stand: Vec::new(),
             file: Vec::new(),
+            works: Vec::new(),
             shut: false,
             edit: String::new(),
             within: None,

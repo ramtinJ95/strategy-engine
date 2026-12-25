@@ -5839,8 +5839,9 @@ fn goods_are_brought_to_the_work_wherever_it_stands() {
     run(&mut s, hut).unwrap();
 }
 
-/// The yard of a building may be set out where its builder stood, and a breach
-/// has its goods and its builder on the one side of it.
+/// The yard of a building may be set out where its builder stood, a breach has
+/// its goods and its builder on the one side of it, and a gate has them by the
+/// gate and not by the wall it goes into.
 #[test]
 fn work_that_stands_is_in_the_way_of_neither_its_builder_nor_its_goods() {
     use crate::traffic::build::Phase;
@@ -5856,12 +5857,17 @@ fn work_that_stands_is_in_the_way_of_neither_its_builder_nor_its_goods() {
         json!({"op":"break","id":"wall1-a1","part":"stakes"}),
         json!({"op":"order_work","takes":takes,"work":{
             "kind":"repair","id":"wall1-a1","part":"stakes"}}),
+        json!({"op":"order_work","takes":takes,"work":{
+            "kind":"fit_opening","wall":"watch2","at":[119,-12]}}),
     ] {
         s.execute(action(line)).unwrap();
     }
     let breach = &s.cache.traffic().unwrap().builds()[1];
     let [pile, builder] = [breach.drop.side, breach.spot].map(|p| p.x - 148.);
     assert!(pile * builder > 0., "{pile} {builder}");
+    let gate = &s.cache.traffic().unwrap().builds()[2];
+    let [pile, builder] = [gate.drop.side, gate.spot].map(|p| p.distance(DVec2::new(119., -12.)));
+    assert!(pile < 6. && builder < 3., "{pile} {builder}");
     step_until(&mut s, |t| {
         (t.builds().iter()).all(|b| matches!(b.phase, Phase::Stands { .. }))
     });
@@ -5961,6 +5967,10 @@ fn whoever_is_out_for_work_stays_through_a_call_off_and_the_undo_of_their_house(
             striker(&mut s, [112., 0.]);
             strike(&mut s, &foe, crate::harm::Target::Person(who.clone())).unwrap();
             step_until(&mut s, |t| t.agents[t.seat(&who).unwrap()].fallen.is_some());
+            // The next one comes out of the same house, and is off its ground
+            // when they work.
+            let next = |t: &crate::traffic::Traffic| t.builds()[1].worker != Some(who.clone());
+            step_until(&mut s, |t| next(t) && runs(t));
         }
         run(&mut s, json!({"op":"undo_layout"}));
         let person = s.cache.people.get(&who).expect("in the census");

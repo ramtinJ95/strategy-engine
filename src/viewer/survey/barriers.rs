@@ -11,7 +11,7 @@ use crate::viewer::hud::{self, BACK, CANCEL, VACATE};
 use crate::{
     ClosureAction, Site,
     regions::{Cache, WallEdit, view::SiteTool},
-    traffic::build::Job,
+    traffic::build::{Job, ORDER},
     wall::line_of,
 };
 use glam::{DVec2, Vec3Swizzles};
@@ -734,9 +734,13 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
     if let Some((id, why)) =
         (reason.strip_prefix("cannot edit ")).and_then(|rest| rest.split_once(": "))
     {
-        let name = name(id);
-        let why = refusal(why, &|_| name.clone())?;
-        return Some(format!("{name} unchanged · {why}"));
+        let edited = name(id);
+        // All it can say more is what work it bars.
+        let why = refusal(why, &|id| match id.starts_with(ORDER) {
+            true => name(id),
+            false => edited.clone(),
+        })?;
+        return Some(format!("{edited} unchanged · {why}"));
     }
     if has(" is ordered · ") {
         return Some(reason.into());
@@ -782,6 +786,14 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
         .or_else(|| reason.split_once(" needs a road approach;"))
     {
         return Some(format!("Cuts off the {}", name(id)));
+    }
+    if (has("no road connection from ") || has("no open way from "))
+        && let Some(order) = reason.split(' ').find(|word| word.starts_with(ORDER))
+    {
+        return Some(format!(
+            "Goods come this way for {} · Call it off first",
+            name(order)
+        ));
     }
     let words = if has("too wide for a gate") {
         "Too wide for a gate · Repave the road to 2 m first"

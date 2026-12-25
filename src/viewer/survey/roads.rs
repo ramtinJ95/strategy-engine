@@ -6,6 +6,7 @@ use super::{
     egui,
     map::{Place, Thing},
     placement::plural,
+    works::NOT_BUILT,
 };
 use crate::viewer::hud::{self, APPLY, BACK, CANCEL, ROTATE, TURN, UNDO};
 use crate::{
@@ -522,6 +523,13 @@ impl Survey {
         }
         if reason.contains(crate::traffic::group::CANNOT) {
             return self.group_blocker(reason);
+        }
+        let edit = (reason.strip_prefix("cannot edit ")).and_then(|rest| rest.split_once(": "));
+        let new = |id| {
+            self.live.cache.loaded_site(id).is_none() && !self.live.roads.lines.contains_key(id)
+        };
+        if let Some((_, why)) = edit.filter(|e| new(e.0)) {
+            return format!("{NOT_BUILT} · {}", self.blocker(why));
         }
         let reason = self.with_names(reason);
         let reason = reason.as_str();

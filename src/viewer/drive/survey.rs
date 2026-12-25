@@ -1815,11 +1815,21 @@ fn live_crews_leave_the_road_where_it_is_shut() {
 fn live_goods_are_brought_to_the_work_over_open_ground() {
     use glam::Vec3Swizzles;
     let mut driver = Driver::at_rate(None, 10).unwrap();
-    let (mut shot, mut half) = (0, None);
+    let (mut shot, mut half, mut passed) = (0, None, false);
     for line in include_str!("../../../tests/traces/live-goods-to-work.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         let error = f.view.editor_error;
         assert!(error.is_none() || shot == 5, "{line}: {error:?}");
+        if let Some(t) = f.traffic.as_ref().filter(|_| shot == 6) {
+            // The builder stood by the breach inside the wall, whose other ways
+            // round are far from it. The strangers begin outside.
+            let by = t.builds()[1].spot;
+            passed |= (1..=3).any(|i| {
+                let seat = t.seat(&format!("stranger#{i}").parse().unwrap());
+                let at = seat.and_then(|seat| t.agents[seat].at());
+                at.is_some_and(|p| p.x >= by.x && p.xz().distance(by) < 4.)
+            });
+        }
         if f.view.png_base64.is_none() {
             continue;
         }
@@ -1856,7 +1866,7 @@ fn live_goods_are_brought_to_the_work_over_open_ground() {
                     let seat = t.seat(&who.parse().unwrap()).unwrap();
                     t.agents[seat].at().unwrap()
                 };
-                assert!(at("stranger#1").distance(at("plot4.1")) < 15.);
+                assert!(passed && at("stranger#1").distance(at("plot4.1")) < 15.);
             }
             _ => unreachable!(),
         }

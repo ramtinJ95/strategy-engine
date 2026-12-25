@@ -574,7 +574,12 @@ impl Traffic {
                 let found = request.route.replan(&mut relay);
                 let barred = found.is_err() && must && relay.shut();
                 // It may be the first with a way that a crew can go again.
-                board.wake |= std::mem::replace(&mut request.route.barred, barred) && !barred;
+                let opens = std::mem::replace(&mut request.route.barred, barred) && !barred;
+                board.wake |= opens;
+                if opens {
+                    let work = board.works.iter_mut().find(|b| b.requests.contains(&id));
+                    work.into_iter().for_each(|b| b.crowded = false);
+                }
                 if barred {
                     // Something may lie where the goods were to.
                     let works = board.works.iter_mut();

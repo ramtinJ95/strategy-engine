@@ -559,6 +559,22 @@ impl Traffic {
         Ok(())
     }
 
+    /// A piece of work is done from this place from now on.
+    pub(crate) fn work_from(
+        &mut self,
+        build: usize,
+        spot: End,
+        ways: &mut impl Ways,
+    ) -> Result<(), String> {
+        let (b, at) = (&self.builds()[build], spot.spot().expect("a place"));
+        let seat = b.worker.as_ref().and_then(|p| self.seat(p));
+        if let Some(seat) = seat.filter(|_| !b.resting && b.spot != at) {
+            self.head_for(seat, Some(Place::Ground(at.to_array())), spot, ways)?;
+        }
+        self.supply.as_mut().expect("supply trial").works[build].spot = at;
+        Ok(())
+    }
+
     /// Take somebody off a piece of work, or put them back on it. Whoever is
     /// put back on work that is over goes home.
     pub(crate) fn rest(
