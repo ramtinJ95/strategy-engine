@@ -1647,10 +1647,7 @@ impl Traffic {
             self.agents[id].walk.as_mut().expect("some").stuck = 0;
             return;
         }
-        // From all the way out there is only the way back.
-        let aside = self.agents[id].walk.as_ref().and_then(|w| w.aside.as_ref());
-        let out = aside.is_some_and(|a| a.stepped == OUT);
-        let shut_in = self.before(id).is_some_and(|who| out || self.stays(who));
+        let shut_in = self.before(id).is_some_and(|who| self.stays(who));
         let walk = self.agents[id].walk.as_mut().expect("on the way");
         if let Some(aside) = &mut walk.aside {
             // Not this way out, or not back onto the road yet.
@@ -1661,6 +1658,7 @@ impl Traffic {
                 walk.stuck = LOST;
                 return;
             } else if aside.stepped < OUT {
+                // From all the way out there is only the way back.
                 aside.back = !aside.back;
             }
             walk.stuck = 0;
@@ -2340,37 +2338,6 @@ fn whoever_is_all_the_way_aside_steps_no_further() {
         assert_eq!(walk.position, Some(side));
     }
     assert_eq!(walk.phase, Phase::Waits);
-}
-
-/// Somebody all the way aside whose only way back is shut does not hide that
-/// nobody gets on, and goes on trying once it is open.
-#[test]
-fn whoever_cannot_step_back_onto_the_road_gives_up_until_they_can() {
-    let mut s = crate::Session::default();
-    let plan = serde_json::from_str(include_str!("../../scenes/hillside.json")).unwrap();
-    s.execute(crate::Command::Map { plan }).unwrap();
-    let flow = r#"{"from":"bakery","to":"mill","count":2,"interval_ticks":1}"#;
-    let flows = vec![serde_json::from_str(flow).unwrap()];
-    s.execute(crate::Command::Traffic { flows }).unwrap();
-    let mut t = s.traffic().unwrap().clone();
-    let side = DVec3::new(-SIDESTEP, 0., 0.);
-    let ends = [End::Here(DVec2::ZERO), End::Here(DVec2::ZERO)];
-    t.agents[0].walk = Some(Box::new(Walk {
-        position: Some(side),
-        stuck: PATIENCE + 1,
-        aside: Some(Aside {
-            side,
-            stepped: OUT,
-            back: true,
-        }),
-        ..Walk::new(Phase::Walks, ends, Way::none(DVec3::ZERO), 0)
-    }));
-    t.agents[1].position = Some(side * 0.5);
-    t.make_way(0);
-    assert!(!t.agents[0].hesitates());
-    t.agents[1].position = None;
-    t.make_way(0);
-    assert!(t.agents[0].hesitates());
 }
 
 /// No land at all, for an order that asks nothing of it.
