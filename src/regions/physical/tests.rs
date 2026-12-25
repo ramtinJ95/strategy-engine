@@ -1409,9 +1409,10 @@ fn new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing() 
     assert_eq!(run(&mut s, json!({"op":"census"})).unwrap(), census);
     run(&mut s, json!({"op":"step","ticks":1})).unwrap();
     // New land is the resident terrain edit; the session's road and its
-    // closure are taken again, and the trial ends as it does resident.
+    // closure are taken again, and the delivery ends as it does resident. Only
+    // the people keep their places.
     s.execute(terrain(74, 10, 14.)).unwrap();
-    assert!(s.cache.prepared.is_none());
+    assert!(s.cache.traffic().unwrap().crews().is_empty());
     let mut resident = pkg.resident();
     let Action::Terrain { relief, hydrology } = terrain(74, 10, 14.) else {
         unreachable!()
@@ -1830,7 +1831,8 @@ fn undoing_the_road_a_crew_jammed_on_lets_its_delivery_finish() {
         "stock":[{"site":"plot10","good":"grain","units":4}],
         "requests":[{"from":"plot10","to":"site1","good":"grain","units":4}]}}),
     );
-    let jam = run(json!({"op":"step","ticks":1200}));
+    // Whoever lived in the three houses walks by first.
+    let jam = run(json!({"op":"step","ticks":1800}));
     assert_eq!(jam["status"], "stalled");
     run(json!({"op":"undo_layout"}));
     run(json!({"op":"step","ticks":3600}));

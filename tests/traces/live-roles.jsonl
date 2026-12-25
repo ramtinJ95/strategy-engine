@@ -31,5 +31,5 @@
 {"op":"control","control":"select","id":"site1"}
 {"op":"advance","frames":2}
 {"op":"capture"}
-{"op":"advance","frames":200}
+{"op":"advance","frames":320}
 {"op":"capture"}

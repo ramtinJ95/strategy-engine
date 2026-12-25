@@ -283,6 +283,16 @@ impl Navigation {
         self.paths.contains_key(id)
     }
 
+    /// The building by whose door those without a home stay: the first one
+    /// whose role says so. None where nothing built does.
+    pub(super) fn gathers(&self) -> Option<&str> {
+        let sites = self.paths.iter();
+        let first = sites
+            .filter(|(_, door)| door.role.entry().gathers)
+            .min_by_key(|(id, _)| super::numbered(id));
+        first.map(|(id, _)| id.as_str())
+    }
+
     /// How far it is between two buildings, for whoever plans who works for
     /// whom: along the roads, or straight over open ground at its price where
     /// none leads there now. The way itself, or that there is none, comes from

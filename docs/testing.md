@@ -620,7 +620,7 @@ its saved edits, then opens paused. Press **P** to play or pause and **N**
 to step. Click the overview to leave the pass; **F4** outlines the carriers'
 current and upcoming regions in gold. **Home** brings the camera back
 without restarting work. **Scenario → Clear… → End delivery** discards
-the trial and its stock. The viewer doesn't write gameplay back to the package.
+the delivery and its stock, and its people walk home. The viewer doesn't write gameplay back to the package.
 
 ```sh
 dir=$(mktemp -d)
@@ -1433,8 +1433,8 @@ coal at `plot4`. Use `probe` for physical samples outside the view and
 ### Replay a walk
 
 `travel`, `traffic` and `supply` each start a new trial at tick zero.
-`step` advances 0–3,600 ticks at 60 Hz. `clear_motion` drops the trial but
-keeps the layout. Append `{"op":"step","ticks":600}` to the
+`step` advances 0–3,600 ticks at 60 Hz. `clear_motion` ends the
+delivery and keeps the layout: whoever is out walks home. Append `{"op":"step","ticks":600}` to the
 [walk](../scenes/walk.jsonl) to finish the bakery approach. Check `status`,
 `position` and any hit, not just the planned points. `pose` shows foot contacts.
 

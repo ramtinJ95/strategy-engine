@@ -5,7 +5,7 @@
 //! delivery, and the copy is dropped on a refusal.
 use super::{
     Agent, State, Traffic, TrafficStatus, priority, recall,
-    walk::{Phase, Place, Walk, Ways},
+    walk::{Phase, Ways},
 };
 use crate::{
     Kind,
@@ -13,28 +13,13 @@ use crate::{
     people::{Job, PersonId},
     state::state,
 };
+use glam::Vec3Swizzles;
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::collections::VecDeque;
 
 /// How many of those who left a place are kept by name.
 const HISTORY: usize = 256;
-
-/// What the register knows of somebody.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Known {
-    pub(crate) id: PersonId,
-    pub(crate) kind: Kind,
-    pub(crate) home: Option<String>,
-}
-
-/// Who is to have which job, and whoever has to leave it for them.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Hire {
-    pub(crate) who: Known,
-    pub(crate) job: Job,
-    pub(crate) instead_of: Option<Known>,
-}
 
 /// What came of an order to give somebody a job.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -247,14 +232,11 @@ impl Traffic {
     /// After a refusal the delivery is not to be used any more.
     pub(crate) fn employ(
         &mut self,
-        order: &Hire,
+        who: &PersonId,
+        job: &Job,
+        instead_of: Option<&PersonId>,
         ways: &mut impl Ways,
     ) -> Result<Employed, String> {
-        let Hire {
-            who,
-            job,
-            instead_of,
-        } = order;
         let board = self.supply.as_ref().ok_or("start a supply trial first")?;
         if !board.right_of_way {
             return Err("people do not give way to each other in this trial".into());
@@ -262,51 +244,35 @@ impl Traffic {
         if self.distance.is_some() {
             return Err("nobody changes jobs while distance is tracked".into());
         }
-        if let Some(why) = self.bars(&who.id, who.kind, job) {
+        let seat = (self.seat(who)).ok_or_else(|| format!("nobody here is {who}"))?;
+        if let Some(why) = self.bars(who, self.agents[seat].kind, job) {
             return Err(why);
         }
-        let seat = self.seat(&who.id);
-        let old = seat.and_then(|seat| self.job(seat));
-        let place = self.place(job, instead_of.as_ref().map(|k| &k.id))?;
+        let old = self.job(seat);
+        let place = self.place(job, instead_of)?;
         let before = self.agents[place].person.clone();
-        // What they built is over, and has no claim on them any more.
-        self.drop_work(&who.id);
         ways.anew();
-        self.displace(place, instead_of.as_ref(), ways)?;
+        self.displace(place, ways)?;
         ways.anew();
         let mut outcome = None;
-        match seat {
-            None => {
-                let home = (who.home.clone())
-                    .ok_or_else(|| format!("{} has no house to come from", who.id))?;
-                let walk = (home != job.site)
-                    .then(|| self.between_doors(who.kind, place, [home, job.site.clone()], ways))
-                    .transpose()?;
-                let mut comes = Agent::loose(who.kind, walk);
-                comes.person = Some(who.id.clone());
-                self.sit(place, comes);
-            }
-            Some(seat) => {
-                self.hold(seat);
-                let lane = self.agents[seat].lane;
-                if !self.agents[seat].off {
-                    outcome = Some(if self.lanes[lane.expect("a crew")].stays() {
-                        recall::Outcome::LeavesWork
-                    } else {
-                        self.duty(seat, false, ways)?.outcome
-                    });
-                    self.agents[seat].off = true;
-                }
-                self.set_off_for(seat, &job.site, ways)?;
-                if lane.is_none() {
-                    self.change(seat, place, self.tick);
-                    self.take_away(seat);
-                } else if self.agents[seat].state == State::Idle {
-                    self.change(seat, place, self.tick);
-                } else {
-                    self.agents[seat].moves = Some(place);
-                }
-            }
+        self.hold(seat);
+        let lane = self.agents[seat].lane;
+        if !self.agents[seat].off {
+            outcome = Some(if self.lanes[lane.expect("a crew")].stays() {
+                recall::Outcome::LeavesWork
+            } else {
+                self.duty(seat, false, ways)?.outcome
+            });
+            self.agents[seat].off = true;
+        }
+        self.set_off_for(seat, &job.site, ways)?;
+        if lane.is_none() {
+            self.change(seat, place, self.tick);
+            self.take_away(seat);
+        } else if self.agents[seat].state == State::Idle {
+            self.change(seat, place, self.tick);
+        } else {
+            self.agents[seat].moves = Some(place);
         }
         self.places_changed();
         Ok(Employed {
@@ -319,17 +285,13 @@ impl Traffic {
                 outcome,
             }),
             instead_of: before,
-            home_first: seat.is_some() && self.comer(place).is_some(),
+            home_first: self.comer(place).is_some(),
         })
     }
 
-    /// Whoever is in this place leaves it for good, and is on no crew.
-    fn displace(
-        &mut self,
-        seat: usize,
-        known: Option<&Known>,
-        ways: &mut impl Ways,
-    ) -> Result<(), String> {
+    /// Whoever is in this place leaves it for good, and is on no crew. Unless
+    /// they were sent somewhere nothing holds them then.
+    fn displace(&mut self, seat: usize, ways: &mut impl Ways) -> Result<(), String> {
         if self.agents[seat].person.is_none() {
             return Ok(());
         }
@@ -337,44 +299,41 @@ impl Traffic {
             return Err(super::loose::TOO_MANY.into());
         }
         let site = self.job(seat).expect("a place at a job").site;
+        let door = self.lanes[self.agents[seat].lane.expect("a crew")]
+            .leg
+            .point(0.)
+            .0;
         let mut gone = self.rise(seat, self.tick);
-        if gone.fallen.is_none() {
-            let home = known.and_then(|k| k.home.clone());
-            let sent = gone.walk.as_ref().is_some_and(|w| w.to.is_some());
-            let inside = match gone.walk.as_deref() {
-                None => Some(site),
-                Some(w) => match (w.position, w.here()) {
-                    (None, End::Door(house)) => Some(house.clone()),
-                    _ => None,
-                },
-            };
-            match inside.filter(|_| !sent) {
-                Some(house) if home.as_ref() == Some(&house) => return Ok(()),
-                Some(house) => {
-                    let goes = home.map(|home| {
-                        self.between_doors(gone.kind, seat, [house.clone(), home], ways)
-                    });
-                    let walk = match goes {
-                        Some(Ok(walk)) => walk,
-                        _ => self.out_of_doors(gone.kind, seat, house, ways)?,
-                    };
-                    gone.walk = Some(Box::new(walk));
-                    self.stand_loose(seat, gone);
-                }
-                None => {
-                    let id = self.stand_loose(seat, gone);
-                    if !sent {
-                        let goes = home.map(|home| self.head_for(id, None, End::Door(home), ways));
-                        if !matches!(goes, Some(Ok(()))) {
-                            self.stop_short(id, ways);
-                        }
-                    }
-                }
-            }
-            return Ok(());
+        let stays = gone.fallen.is_some() || gone.walk.as_ref().is_some_and(|w| w.to.is_some());
+        if gone.walk.is_none() && gone.fallen.is_none() {
+            gone.walk = Agent::indoors(gone.kind, site, door.xz(), self.tick).walk;
         }
-        self.stand_loose(seat, gone);
+        let id = self.stand_loose(seat, gone);
+        if !stays {
+            self.set_free(id, ways);
+        }
         Ok(())
+    }
+
+    /// Whoever has this seat in a crew and is out still comes to it from
+    /// where they are. Whether they were.
+    pub(super) fn fetch(&mut self, seat: usize, ways: &mut impl Ways) -> bool {
+        let who = &self.agents[seat].person;
+        let same = |a: &Agent| a.lane.is_none() && a.person == *who;
+        let Some(out) = self.agents.iter().position(same).filter(|_| who.is_some()) else {
+            return false;
+        };
+        let was = &mut self.agents[out];
+        let (walk, ready) = (was.walk.take(), was.ready);
+        (self.agents[seat].walk, self.agents[seat].ready) = (walk, ready);
+        self.follow(out, seat);
+        self.take_away(out);
+        let site = self.job(seat).expect("a place at a job").site;
+        ways.anew();
+        if self.set_off_for(seat, &site, ways).is_err() {
+            self.waits_for_way(seat, ways);
+        }
+        true
     }
 
     /// Off to the door of their new work, unless they are behind it.
@@ -393,24 +352,6 @@ impl Traffic {
         self.head_for(seat, None, door, ways)
     }
 
-    /// Someone comes out of a house and stays by its door.
-    fn out_of_doors(
-        &self,
-        kind: Kind,
-        id: usize,
-        house: String,
-        ways: &mut impl Ways,
-    ) -> Result<Walk, String> {
-        let to = Place::Site(house.clone());
-        let goal = ways.stop(kind, &to, &self.claims(id))?;
-        let ends = [End::Door(house), goal];
-        let way = self.way_of(kind, id, [&ends[0], &ends[1]], ways)?;
-        Ok(Walk {
-            to: Some(to),
-            ..Walk::new(Phase::Waits, ends, way, self.tick)
-        })
-    }
-
     /// Whoever has this seat gets up from it, as one who is on no crew.
     fn rise(&mut self, seat: usize, until: u64) -> Agent {
         let a = &mut self.agents[seat];
@@ -421,6 +362,7 @@ impl Traffic {
             ready: std::mem::take(&mut a.ready),
             fallen: a.fallen.take(),
             called: a.called.take(),
+            home: a.home.take(),
             ..Agent::loose(std::mem::take(&mut a.kind), None)
         };
         (a.off, a.moves, a.strike) = (true, None, None);
@@ -443,7 +385,7 @@ impl Traffic {
         let a = &mut self.agents[seat];
         debug_assert!(a.person.is_none() && a.state == State::Idle);
         (a.person, a.kind, a.walk) = (comes.person, comes.kind, comes.walk);
-        (a.ready, a.off) = (comes.ready, false);
+        (a.ready, a.home, a.off) = (comes.ready, comes.home, false);
     }
 
     fn stand_loose(&mut self, seat: usize, gone: Agent) -> usize {
