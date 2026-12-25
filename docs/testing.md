@@ -1837,12 +1837,17 @@ end with the work names a tick, or steps until `status` says so.
 
 A site can use up any good on a schedule: so many units, every so many ticks.
 What it has it takes, and what lacks goes on record. Work follows what is
-asked. A site keeps the units its role says (`uses.order`), or one meal, there
-or on the way; below that the order that brings the good grows by what lacks.
-So does the order of whoever then lacks an input, up to a place that has it or
-has nobody to ask. A process works while its good is asked for, with inputs for
+asked. A site keeps the units its role says (`uses.order`), there or on the way,
+and never less than it uses at once, which is also what 0 means. Below that the
+order that brings the good grows by what lacks. So does the order of whoever
+then lacks an input, up to a place that has it or has nobody to ask. A process works while its good is asked for, with inputs for
 at most `makes.batches` batches on hand and on order. With nothing asked it
 rests, and its card says so. The same holds for a plan given to `supply`.
+
+What is asked for is not in a save: each load works it out. In a save from
+before work followed demand, a process that had made all its batches goes back
+to work if its good is asked for, and a site that uses up goods keeps what it
+uses at once until a new delivery starts with what its role says.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-needs.jsonl > target/live-needs.jsonl
@@ -1877,7 +1882,7 @@ with a null `schedule` to end it, and `{"op":"control","control":"order_good","s
 for **Order +1**; `reorder` adds to a request by its number. **Restock +1** and **Add 1 …** are `{"op":"control","control":"restock","stock":{"site":"plot4","good":"fuel","units":1}}`,
 and a road's **Close road** is `{"op":"control","control":"close_road","id":"stairs","action":"close"}`. A `--regions --navigation` session takes
 `set_need` with the same fields, and a script `order.set_need(site, good, units, ticks)`,
-where 0 units end it. A supply plan lists its own under `needs`.
+where 0 units end it, and `order.good(site, good, units)`, refused as the button is. A supply plan lists its own under `needs`.
 **End delivery** is `{"op":"control","control":"end_delivery"}`, and **Deliver 2 …**
 is `supply` with a `plan`.
 
@@ -1932,8 +1937,8 @@ return {
   order isn't fixed, so a replay could decide otherwise.
 - **Budgets:** 32,768 steps for the loads of a tick and as many for its news,
   64 of them for a question or an order that looks something up, and 6,144 for
-  one that searches the land (`way`, `send`, `call_off`, `gate`, `road`, and
-  `duty` back to work), so five searches fit in a tick. `repair` costs two of
+  one that searches the land (`way`, `send`, `good`, `call_off`, `gate`, `road`,
+  and `duty` back to work), so five searches fit in a tick. `repair` costs two of
   them, so two parts are ordered on a tick. A third is left out and the player
   is told; the first two are taken, and a script that goes by `broken` orders
   the rest at its next looks. `sight` costs 1,024. Taking someone off the job is
