@@ -205,17 +205,24 @@ impl World {
         footings
     }
 
-    /// Apply an edit, staging a candidate whenever the result could be a
-    /// defended layout. Plain layouts keep the in-place edit: no clone or
-    /// path solves.
-    pub(crate) fn stage(
+    /// Apply an edit in place while the layout is plain: no clone or path
+    /// solves. A layout with defences, beds or decks stages it instead.
+    pub(crate) fn amend(
         &mut self,
-        may_defend: bool,
         edit: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
-        if !may_defend && !self.defended() && !self.beds() && !self.decked() {
+        if !self.defended() && !self.beds() && !self.decked() {
             return edit(self);
         }
+        self.stage(edit)
+    }
+
+    /// Apply an edit to a staged candidate and admit it before it replaces
+    /// this world, so a refusal leaves the world untouched.
+    pub(crate) fn stage(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<(), String>,
+    ) -> Result<(), String> {
         let mut next = self.clone();
         edit(&mut next)?;
         self.commit(next)

@@ -5,9 +5,8 @@
 pub(crate) mod tests;
 
 use crate::{
-    Archetype, Bank, Bay, Construction, CrownClearance, Finish, Hit, Hydrology, Landmark,
-    NorthSouthBank, Part, PlacedSite, Prop, Relief, Road, Roof, Side, Site, Span, SpanOrientation,
-    Spillway, Terrace, World, spatial::Bounds,
+    Archetype, Bank, Bay, Construction, CrownClearance, Finish, Hit, Hydrology, NorthSouthBank,
+    Relief, Road, Roof, Site, Span, SpanOrientation, Spillway, Terrace, World, spatial::Bounds,
 };
 use glam::{DVec2, DVec3};
 use serde::Serialize;
@@ -25,31 +24,6 @@ pub struct Fingerprint {
 }
 
 pub(crate) struct Section(&'static str, Sha256);
-
-impl Canonical for crate::Bench {
-    fn feed(&self, out: &mut Section) {
-        "bench.v1".feed(out);
-        self.min.feed(out);
-        self.max.feed(out);
-        if let Some(r) = self.incline {
-            "incline.v1".feed(out);
-            r.inland.feed(out);
-            r.ends.feed(out);
-            r.heights.feed(out);
-            if let Some(s) = r.step {
-                "step.v1".feed(out);
-                s.foot.feed(out);
-                s.brow.feed(out);
-                s.wall.name().feed(out);
-            }
-        }
-        if let Some([min, max]) = self.landing {
-            "landing.v1".feed(out);
-            min.feed(out);
-            max.feed(out);
-        }
-    }
-}
 
 impl Section {
     pub fn new(name: &'static str) -> Self {
@@ -191,15 +165,35 @@ impl Section {
     }
 }
 
+/// The sections of a trial fingerprint in their combined order. The clock
+/// section includes the tick.
+pub(crate) const SECTIONS: [&str; 9] = [
+    "plan",
+    "initializer",
+    "clock",
+    "residents",
+    "lanes",
+    "supply",
+    "production",
+    "work",
+    "custody",
+];
+/// Sections that follow, in this order, only where they say something:
+/// people where the walkers are somebody.
+pub(crate) const OPTIONAL_SECTIONS: [&str; 1] = ["people"];
+
 impl Fingerprint {
-    /// Hash the combined domain (prefix, version, "combined"), then each name and 64-character hex digest in order: plan, initializer, clock (includes tick), residents, lanes, supply, production, work, custody, and people where the walkers are somebody.
+    /// Hash the combined domain (prefix, version, "combined"), then each
+    /// name and 64-character hex digest in the order of `SECTIONS`, then
+    /// any `OPTIONAL_SECTIONS`.
     pub(crate) fn new(tick: u64, plan: String, parts: impl IntoIterator<Item = Section>) -> Self {
         let mut combined = Section::new("combined");
         let mut sections = BTreeMap::new();
+        let mut order = SECTIONS.iter().chain(&OPTIONAL_SECTIONS);
         // An immutable package can supply the plan digest computed at import.
         let digests = parts.into_iter().map(|part| (part.0, part.finish()));
         for (name, digest) in std::iter::once(("plan", plan)).chain(digests) {
-            debug_assert!(!sections.contains_key(name), "duplicate section: {name}");
+            debug_assert_eq!(Some(&name), order.next(), "fingerprint section order");
             name.feed(&mut combined);
             digest.feed(&mut combined);
             sections.insert(name, digest);
@@ -232,10 +226,10 @@ pub(crate) use record;
 
 macro_rules! tags {
     ($ty:ty { $($variant:ident = $tag:literal),+ }) => {
-        impl Canonical for $ty {
-            fn feed(&self, out: &mut Section) {
+        impl $crate::fingerprint::Canonical for $ty {
+            fn feed(&self, out: &mut $crate::fingerprint::Section) {
                 let tag: u8 = match self { $(Self::$variant => $tag,)+ };
-                tag.feed(out);
+                $crate::fingerprint::Canonical::feed(&tag, out);
             }
         }
     };
@@ -336,11 +330,33 @@ impl Canonical for DVec3 {
     }
 }
 
-// A resolved input hashes like its assembled world: the wrappers for spans,
-// relief and placed sites feed only their authored fields. Cover ownership
-// steers later editor rebuilds; the placed sites already hash every prop.
-record!(crate::Plan: environment, spans, relief, fills, hydrology, terrace, auto_roads, roads, sites; skip props, bench, cover);
-record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites; skip props, cover, graded, streamed_decks);
+// Domain types owned outside the simulation core. Each impl moves beside its
+// type once the module that owns it takes it.
+impl Canonical for crate::Bench {
+    fn feed(&self, out: &mut Section) {
+        "bench.v1".feed(out);
+        self.min.feed(out);
+        self.max.feed(out);
+        if let Some(r) = self.incline {
+            "incline.v1".feed(out);
+            r.inland.feed(out);
+            r.ends.feed(out);
+            r.heights.feed(out);
+            if let Some(s) = r.step {
+                "step.v1".feed(out);
+                s.foot.feed(out);
+                s.brow.feed(out);
+                s.wall.name().feed(out);
+            }
+        }
+        if let Some([min, max]) = self.landing {
+            "landing.v1".feed(out);
+            min.feed(out);
+            max.feed(out);
+        }
+    }
+}
+
 impl Canonical for Relief {
     fn feed(&self, out: &mut Section) {
         let Relief {
@@ -444,51 +460,6 @@ impl Canonical for Span {
 }
 record!(Bank: length, height, link_z);
 record!(NorthSouthBank: length, height, link_x);
-record!(PlacedSite: plan; skip model, support);
-// Explicit levels, turns and roles are a sparse suffix of the plan section (see
-// Section::plan).
-impl Canonical for Site {
-    fn feed(&self, out: &mut Section) {
-        let Self {
-            level: _,
-            center,
-            size,
-            door,
-            turn: _,
-            disconnected,
-            wall_height,
-            roof_rise,
-            door_angle,
-            landmark,
-            construction,
-            role: _,
-            prop,
-            barrier,
-            broken: _,
-            high_crown,
-            asset_seed,
-        } = self;
-        center.feed(out);
-        size.feed(out);
-        door.feed(out);
-        disconnected.feed(out);
-        wall_height.feed(out);
-        roof_rise.feed(out);
-        door_angle.feed(out);
-        landmark.feed(out);
-        construction.feed(out);
-        // A barrier piece takes the prop slot that once held it. Its pose
-        // is a sparse suffix of the plan section (see Section::plan).
-        (prop.is_some() || barrier.is_some()).feed(out);
-        if let Some(prop) = prop {
-            prop.feed(out);
-        } else if let Some(barrier) = barrier {
-            barrier.feed(out);
-        }
-        high_crown.feed(out);
-        asset_seed.feed(out);
-    }
-}
 
 // Default-kit pieces keep the v2 prop tags; any other kit is named.
 impl Canonical for crate::Barrier {
@@ -559,21 +530,6 @@ record!(Hit: site, part, level, position, distance);
 
 tags!(crate::kit::Mount { End = 0 });
 tags!(SpanOrientation { EastWest = 0, NorthSouth = 1 });
-tags!(Side { North = 0, East = 1, South = 2, West = 3 });
-tags!(Landmark { Sails = 0, TwinStacks = 1, Lantern = 2 });
-impl Canonical for Prop {
-    fn feed(&self, out: &mut Section) {
-        match self {
-            Self::Oak => 0u8.feed(out),
-            Self::Fir => 1u8.feed(out),
-            Self::Boulder => 2u8.feed(out),
-            Self::Kit(prop) => {
-                3u8.feed(out);
-                prop.kit().name.feed(out);
-            }
-        }
-    }
-}
 impl Canonical for Archetype {
     fn feed(&self, out: &mut Section) {
         let kit = crate::kit::kit().expect("building kit validated at placement");
@@ -591,9 +547,6 @@ tags!(CrownClearance { Setback = 0, Model = 1 });
 tags!(Bay { Window = 0, Slit = 1, Solid = 2, Loading = 3 });
 tags!(Finish { Lime = 0, Ochre = 1, Sage = 2, Chalk = 3, Tile = 4, Clay = 5, Slate = 6,
     Timber = 7, Stone = 8, Oak = 9, Brass = 10, Plank = 11, Glass = 12, Ember = 13 });
-tags!(Part { Floor = 0, Wall = 1, Roof = 2, Door = 3, Interior = 4, Basin = 5, Trunk = 6,
-    Foliage = 7, Rock = 8, Relief = 9, Terrace = 10, Span = 11, Stairs = 12,
-    Rubble = 13, Prop = 14 });
 
 impl Canonical for Road {
     fn feed(&self, out: &mut Section) {

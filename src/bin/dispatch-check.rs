@@ -3,6 +3,10 @@
 //! the API. No filesystem resolver.
 #![forbid(unsafe_code)]
 
+#[path = "../dispatch/abi.rs"]
+#[allow(dead_code)]
+mod abi;
+
 use luck_type_checker::{CancellationToken, Checker, Config, Host, builtin_definitions};
 use std::borrow::Cow;
 use std::io::Read;
@@ -82,7 +86,7 @@ fn main() -> ExitCode {
     };
     match check(api, source) {
         Ok(()) => {
-            println!("dispatch-check/3 Luau 0.748 ok");
+            println!("{}", abi::CHECKED);
             ExitCode::SUCCESS
         }
         Err(reason) => {

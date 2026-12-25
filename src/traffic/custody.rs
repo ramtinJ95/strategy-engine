@@ -90,9 +90,9 @@ impl Clone for Custody {
 #[serde(deny_unknown_fields)]
 pub(super) struct Snapshot {
     oldest: u64,
-    #[serde(deserialize_with = "crate::journal::bounded::<_, _, HISTORY>")]
+    #[serde(deserialize_with = "crate::state::bounded::<_, _, HISTORY>")]
     events: Vec<Event>,
-    #[serde(deserialize_with = "crate::journal::bounded::<_, _, { super::MAX_AGENTS }>")]
+    #[serde(deserialize_with = "crate::state::bounded::<_, _, { super::MAX_AGENTS }>")]
     active: Vec<Event>,
 }
 

@@ -1,11 +1,13 @@
 //! An opt-in, single-delivery recovery slot. Its internal name cannot be a
 //! manual ID. No Drop writes: hosts must flush explicitly on clean shutdown.
-use super::{MAX_FILE, Play, Scenario, Slot, path, regular};
+use super::{Play, Scenario, read};
+use crate::slot_store::{self, MAX_FILE, Slot, path, regular};
 use crate::{
     Command, Reply, Session,
-    journal::{self, Comparison, Cursor, Effect, SlotTrace},
+    journal::{Comparison, Cursor, SlotTrace},
+    session::Effect,
 };
-use std::{fs, time::Duration};
+use std::fs;
 
 pub const SLOT: &str = "@recovery";
 pub const MAX_REQUEST_BYTES: usize = 1024;
@@ -13,11 +15,6 @@ pub const COMMIT_TICKS: u64 = 120;
 pub const COMMIT_ORDERS: usize = 128;
 pub const MAX_PENDING_TICKS: u64 = 240;
 pub const MAX_PENDING_ORDERS: usize = 256;
-// Provisional policy pins for the future background writer, not runtime
-// controls. Today flush blocks the caller and replaces one generation.
-pub const SLOW_WRITE: Duration = Duration::from_secs(1);
-pub const WRITERS: usize = 1;
-pub const GENERATIONS: usize = 1;
 const BACKPRESSURE: &str = "recovery limit reached: flush recovery or request a smaller step";
 
 pub enum Open {
@@ -55,13 +52,13 @@ impl Scenario {
         let mut play = self.play(revision)?;
         let report = play
             .claim(mode)
-            .map_err(|e| super::open_error("recovery", e))?;
+            .map_err(|e| slot_store::open_error("recovery", e))?;
         Ok((play, report))
     }
 }
 
 impl Play {
-    fn claim(&mut self, mode: Open) -> super::Result<Option<Comparison>> {
+    fn claim(&mut self, mode: Open) -> slot_store::Result<Option<Comparison>> {
         // Recovery never has a replay fallback. Check before reserving the name.
         self.session.require_recovery_plan()?;
         let fresh = matches!(
@@ -91,8 +88,12 @@ impl Play {
             }
             (0, None)
         } else {
+            writer.lock()?;
+            if Slot::empty(&writer.db, &file)? {
+                return Err("no committed recovery".into());
+            }
             let legacy = writer.check(&file)?;
-            let (revision, trace, checkpoint) = writer.read(&self.manifest, legacy)?;
+            let (revision, trace, checkpoint) = read(&writer, &self.manifest, legacy)?;
             if !matches!(trace, SlotTrace::Base(_)) || checkpoint.is_none() {
                 return Err("recovery requires a compact checkpoint".into());
             }
@@ -146,7 +147,7 @@ impl Play {
         Ok(self.recovery_status().unwrap())
     }
 
-    fn commit_recovery(&mut self) -> super::Result<()> {
+    fn commit_recovery(&mut self) -> slot_store::Result<()> {
         let snapshot = self.snapshot(true)?;
         let recovery = self.recovery.as_mut().unwrap();
         let file = path(&self.directory, SLOT, false)?;
@@ -174,19 +175,15 @@ impl Recovery {
         command: Command,
     ) -> Result<Reply<'a>, String> {
         let current = session.delivery_cursor();
-        let step = match journal::effect(&command) {
+        let step = match command.effect() {
             Effect::PassThrough | Effect::Step(0) => return session.execute(command),
             Effect::Start if current.is_none() => return session.start_recovery(command),
-            Effect::Start | Effect::Replace => {
+            Effect::Start | Effect::Edit(_) | Effect::Travel => {
                 return Err("recovery requires one delivery on the original plan".into());
             }
-            Effect::Order => {
-                // Even before the first trial, an edit can invalidate the saved plan.
-                if let Some(reason) = journal::replay_only(&command) {
-                    return Err(reason.into());
-                }
-                0
-            }
+            // Even before the first trial, an edit can invalidate the saved plan.
+            Effect::Order(Some(reason)) => return Err(reason.into()),
+            Effect::Order(None) => 0,
             Effect::Step(ticks) => u64::from(ticks),
         };
         if let Some(cursor) = current {

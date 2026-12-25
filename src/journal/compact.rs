@@ -1,59 +1,15 @@
 //! Manual recording keeps the replayable journal until it would overflow.
 //! Recovery and loaded bases skip the prefix. Only save barriers snapshot.
 use super::*;
-use crate::{
-    Traffic, World,
-    traffic::{MAX_BINS, MAX_FLOWS},
-};
+#[cfg(test)]
+use crate::traffic::{MAX_BINS, MAX_FLOWS};
+use crate::{Traffic, World};
 
 const COMPACT: u32 = 2;
 pub(super) const NEEDS: &str = "checkpoint does not support needs";
 // Leave room for the longest worker finish time, which also dominates
 // preparation, release spacing and the maximum station duration.
 pub(super) const LAST_TICK: u64 = u64::MAX - u32::MAX as u64 * u16::MAX as u64;
-
-#[derive(Clone, Default, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Folds {
-    #[serde(deserialize_with = "requests")]
-    pub(crate) reordered: Vec<u32>,
-    #[serde(deserialize_with = "bins")]
-    pub(crate) restocked: Vec<u128>,
-}
-
-fn requests<'de, D: de::Deserializer<'de>>(d: D) -> Result<Vec<u32>, D::Error> {
-    bounded_named::<_, _, MAX_FLOWS>(d, "reordered requests")
-}
-
-fn bins<'de, D: de::Deserializer<'de>>(d: D) -> Result<Vec<u128>, D::Error> {
-    bounded_named::<_, _, MAX_BINS>(d, "restocked bins")
-}
-
-impl Folds {
-    pub(crate) fn new(t: &Traffic) -> Self {
-        t.supply.as_ref().map_or_else(Self::default, |b| Self {
-            reordered: vec![0; b.requests.len()],
-            restocked: vec![0; b.stock.len()],
-        })
-    }
-
-    fn validate(&self, seq: usize) -> Result<(), String> {
-        // Each external input consumes a distinct sequence number and
-        // supplies at most u32::MAX units. This also bounds signed balances.
-        let mut left = seq as u128;
-        for units in self
-            .reordered
-            .iter()
-            .map(|&n| u128::from(n))
-            .chain(self.restocked.iter().copied())
-        {
-            left = left
-                .checked_sub(units.div_ceil(u128::from(u32::MAX)))
-                .ok_or("checkpoint folds exceed order count")?;
-        }
-        Ok(())
-    }
-}
 
 #[derive(Default)]
 pub(super) struct History {

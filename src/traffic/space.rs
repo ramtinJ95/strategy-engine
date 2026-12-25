@@ -77,7 +77,7 @@ impl Corridor {
 
     fn overlaps(&self, other: &Self) -> bool {
         #[cfg(test)]
-        REGROUP_CHECKS.update(|n| n + 1);
+        REGROUP_CHECKS.set(REGROUP_CHECKS.get() + 1);
         let intersects =
             |(a, b): (DVec3, DVec3), (c, d): (DVec3, DVec3)| a.cmple(d).all() && b.cmpge(c).all();
         intersects(self.bounds, other.bounds)
@@ -135,13 +135,13 @@ fn sweep(lanes: &[Lane], labels: &mut [usize]) {
     let axis = usize::from(z < x);
     spans.sort_unstable_by(|a, b| {
         #[cfg(test)]
-        REGROUP_CHECKS.update(|n| n + 1);
+        REGROUP_CHECKS.set(REGROUP_CHECKS.get() + 1);
         a.0[axis].total_cmp(&b.0[axis])
     });
     for (rank, &(_, end, i)) in spans.iter().enumerate() {
         for &(start, _, j) in &spans[rank + 1..] {
             #[cfg(test)]
-            REGROUP_CHECKS.update(|n| n + 1);
+            REGROUP_CHECKS.set(REGROUP_CHECKS.get() + 1);
             // Contact counts: only a strict gap excludes this and later starts.
             if start[axis] > end[axis] {
                 break;
@@ -357,7 +357,7 @@ fn probe_join<T>(
             recv.recv_timeout(std::time::Duration::from_secs(5))
                 .expect("district halves must run on separate workers");
         }
-        JOINED_DISTRICTS.update(|max| max.max(n));
+        JOINED_DISTRICTS.set(JOINED_DISTRICTS.get().max(n));
         run()
     }
 

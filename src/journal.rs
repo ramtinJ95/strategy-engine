@@ -1,13 +1,17 @@
 //! A bounded, opt-in trial journal. Orders apply after movement at their
 //! tick. Advancing the clock is a check, not an order: a step may end early.
 mod compact;
+pub(crate) use crate::state::bounded;
+pub use crate::traffic::checkpoint::Cursor;
+pub(crate) use crate::traffic::checkpoint::Folds;
 use crate::{
     Command, Fingerprint, Plan, Reply, Session, Trial,
-    fingerprint::{Canonical, Section, VERSION},
+    fingerprint::{Canonical, OPTIONAL_SECTIONS, SECTIONS, Section, VERSION},
+    session::Effect,
     traffic::checkpoint::Checkpoint,
 };
 use compact::History;
-pub(crate) use compact::{Folds, SlotTrace};
+pub(crate) use compact::SlotTrace;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de};
 use std::collections::BTreeMap;
@@ -17,14 +21,6 @@ const MAX_EVENTS: usize = 256;
 const MAX_BYTES: usize = 256 << 10;
 const MAX_STOPS: usize = 256;
 const MAX_TICK: u64 = 11_889; // First completion after the working street's fuel shortage.
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Cursor {
-    pub epoch: u64,
-    pub tick: u64,
-    pub last_applied_seq: usize,
-}
 
 #[derive(Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -45,32 +41,22 @@ struct Check {
 
 // Reject unknown and duplicate keys before decoding even their values.
 fn sections<'de, D: de::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
-    const NAMES: &[&str] = &[
-        "plan",
-        "initializer",
-        "clock",
-        "residents",
-        "lanes",
-        "supply",
-        "production",
-        "work",
-        "custody",
-    ];
     struct Sections;
     impl<'de> de::Visitor<'de> for Sections {
         type Value = BTreeMap<String, String>;
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("exactly the nine fingerprint sections")
+            f.write_str("the fingerprint sections")
         }
         fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let known = |name: &str| SECTIONS.contains(&name) || OPTIONAL_SECTIONS.contains(&name);
             let mut sections = BTreeMap::new();
             while let Some(name) = map.next_key::<String>()? {
-                if !NAMES.contains(&name.as_str()) || sections.contains_key(&name) {
+                if !known(&name) || sections.contains_key(&name) {
                     return Err(de::Error::custom("unknown or duplicate journal section"));
                 }
                 sections.insert(name, map.next_value()?);
             }
-            if sections.len() != NAMES.len() {
+            if !SECTIONS.iter().all(|name| sections.contains_key(*name)) {
                 return Err(de::Error::custom("missing journal section"));
             }
             Ok(sections)
@@ -97,46 +83,6 @@ pub struct Trace {
     pub(crate) head: String,
 }
 
-// Don't reserve based on an untrusted count or decode an extra element.
-pub(crate) fn bounded<'de, D, T, const N: usize>(d: D) -> Result<Vec<T>, D::Error>
-where
-    D: de::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    bounded_named::<_, _, N>(d, "journal entries")
-}
-
-pub(crate) fn bounded_named<'de, D, T, const N: usize>(
-    d: D,
-    name: &'static str,
-) -> Result<Vec<T>, D::Error>
-where
-    D: de::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    struct List<T, const N: usize>(&'static str, std::marker::PhantomData<T>);
-    impl<'de, T: Deserialize<'de>, const N: usize> de::Visitor<'de> for List<T, N> {
-        type Value = Vec<T>;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            write!(f, "at most {N} {}", self.0)
-        }
-        fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
-            let mut rows = Vec::new();
-            while rows.len() < N {
-                let Some(row) = seq.next_element()? else {
-                    return Ok(rows);
-                };
-                rows.push(row);
-            }
-            if seq.next_element::<de::IgnoredAny>()?.is_some() {
-                return Err(de::Error::invalid_length(N + 1, &self));
-            }
-            Ok(rows)
-        }
-    }
-    d.deserialize_seq(List::<T, N>(name, std::marker::PhantomData))
-}
-
 #[derive(Serialize)]
 pub struct Comparison {
     pub target: Cursor,
@@ -154,96 +100,20 @@ pub(crate) struct Recorder {
     slot: Option<History>,
 }
 
-pub(crate) enum Effect {
-    Start,
-    Step(u32),
-    Order,
-    Replace,
-    PassThrough,
-}
-
-// Keep recovery admission and recording exhaustive over the same commands.
-pub(crate) fn effect(cmd: &Command) -> Effect {
-    use Command::*;
-    match cmd {
-        // Recorded sessions refuse this temporary overlay in execute_recorded.
-        RoadClosure { .. } | GateClosure { .. } => Effect::PassThrough,
-        Convoy { .. }
-        | Restock { .. }
-        | Reorder { .. }
-        | Reassign { .. }
-        | SetTime { .. }
-        | SetDayLength { .. }
-        | Hold { .. }
-        | SetWeather { .. }
-        | TrackDistance {} => Effect::Order,
-        Traffic { .. } | Supply { .. } => Effect::Start,
-        Step { ticks } | StepCensus { ticks } => Effect::Step(*ticks),
-        // Replace or clear the trial.
-        Generate { .. }
-        | Vary { .. }
-        | Map { .. }
-        | Relief { .. }
-        | Hydrology { .. }
-        | Paint { .. }
-        | Terrain { .. }
-        | MoveStairs { .. }
-        | Road { .. }
-        | NativeRoad { .. }
-        | Wall { .. }
-        | FitOpening { .. }
-        | Break { .. }
-        | Site { .. }
-        | Remove { .. }
-        | Reset {}
-        | Travel { .. }
-        | ClearMotion {} => Effect::Replace,
-        // Observations.
-        Inspect {}
-        | Route { .. }
-        | CandidateRoute { .. }
-        | CandidateImpact { .. }
-        | Preview {}
-        | Surface { .. }
-        | Water { .. }
-        | CalmReach { .. }
-        | Sweep { .. }
-        | Shelter { .. }
-        | RainSample { .. }
-        | Doorway { .. }
-        | SupplyPlan {}
-        | CustodyTrace { .. }
-        | Census {}
-        | LaneDistance {}
-        | SurfaceDistance {}
-        | Resident { .. }
-        | Pose { .. }
-        | Forecast { .. }
-        | Capture { .. }
-        | Pick { .. }
-        | Fingerprint {} => Effect::PassThrough,
-    }
-}
-
 fn order(cmd: &Command) -> bool {
-    matches!(effect(cmd), Effect::Order)
+    matches!(cmd.effect(), Effect::Order(_))
 }
 
-// These are valid trial orders, but their effects aren't in the snapshot.
+/// Why a checkpoint cannot keep this order's effect, so only a replay can.
 pub(crate) fn replay_only(cmd: &Command) -> Option<&'static str> {
-    match cmd {
-        Command::TrackDistance {} => Some("checkpoint does not support track_distance"),
-        Command::Reassign { .. } => Some("checkpoint does not support reassign"),
-        Command::SetTime { .. } => Some("checkpoint does not support set_time"),
-        Command::SetDayLength { .. } => Some("checkpoint does not support set_day_length"),
-        Command::Hold { .. } => Some("checkpoint does not support hold"),
-        Command::SetWeather { .. } => Some("checkpoint does not support set_weather"),
+    match cmd.effect() {
+        Effect::Order(reason) => reason,
         _ => None,
     }
 }
 
 fn start(cmd: &Command) -> bool {
-    matches!(effect(cmd), Effect::Start)
+    matches!(cmd.effect(), Effect::Start)
 }
 
 // Count compact, typed command bytes without building a potentially oversized buffer.
@@ -560,14 +430,16 @@ impl Session {
 
 impl Trace {
     fn checkpoint_order(&self, command: &Command) -> Result<(), &'static str> {
-        match command {
-            Command::Reorder { .. } | Command::Restock { .. }
-                if matches!(self.initializer, Command::Supply { .. }) =>
+        const WALKING: &str = "unsupported walking checkpoint order";
+        match (command.effect(), command) {
+            (Effect::Order(Some(reason)), _) => Err(reason),
+            (Effect::Order(None), Command::Reorder { .. } | Command::Restock { .. })
+                if !matches!(self.initializer, Command::Supply { .. }) =>
             {
-                Ok(())
+                Err(WALKING)
             }
-            Command::Convoy { .. } => Ok(()),
-            _ => Err(replay_only(command).unwrap_or("unsupported walking checkpoint order")),
+            (Effect::Order(None), _) => Ok(()),
+            _ => Err(WALKING),
         }
     }
 
@@ -711,8 +583,6 @@ impl Trace {
     }
 }
 
-crate::fingerprint::record!(Cursor: epoch, tick, last_applied_seq);
-
 impl Check {
     fn compare(&self, actual: &Fingerprint) -> Result<(), String> {
         let cursor = self.cursor;
@@ -742,6 +612,92 @@ impl Check {
             return Err(mismatch("combined", &self.combined, &actual.combined));
         }
         Ok(())
+    }
+}
+
+/// The operations a `--journal` stream answers itself. Everything else is a
+/// command for the recorded session.
+const OPS: [&str; 3] = ["export_journal", "replay_journal", "restore_journal"];
+
+#[derive(Deserialize)]
+struct Operation {
+    op: String,
+}
+
+// Keep the envelope untagged at the serde level: decode the trace directly
+// into its bounded collections, without buffering a tagged enum's contents.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JournalQuery {
+    op: JournalOp,
+    trace: Option<Trace>,
+    plan: Option<Plan>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+enum JournalOp {
+    #[serde(rename = "export_journal")]
+    Export,
+    #[serde(rename = "replay_journal")]
+    Replay,
+    #[serde(rename = "restore_journal")]
+    Restore,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+enum JournalReply<'a> {
+    Journal {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stopped: Option<&'static str>,
+        trace: &'a Trace,
+    },
+    Replayed(Comparison),
+    Restored {
+        paused: bool,
+        #[serde(flatten)]
+        report: Comparison,
+    },
+}
+
+impl JournalQuery {
+    pub fn schema() -> schemars::Schema {
+        schemars::schema_for!(Self)
+    }
+}
+
+impl Session {
+    /// Answer one line of a journal stream, writing the reply.
+    pub fn execute_journal(
+        &mut self,
+        line: &str,
+        out: &mut dyn std::io::Write,
+    ) -> Result<serde_json::Result<()>, String> {
+        if !serde_json::from_str::<Operation>(line).is_ok_and(|tag| OPS.contains(&tag.op.as_str()))
+        {
+            let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
+            return Ok(serde_json::to_writer(out, &self.execute(command)?));
+        }
+        let query: JournalQuery = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        let reply = match (query.op, query.trace, query.plan) {
+            (JournalOp::Export, None, None) => JournalReply::Journal {
+                stopped: self.journal_stop(),
+                trace: self.export_journal()?,
+            },
+            (JournalOp::Replay, Some(trace), None) => {
+                JournalReply::Replayed(self.replay_journal(trace)?)
+            }
+            (JournalOp::Restore, Some(trace), Some(plan)) => JournalReply::Restored {
+                paused: true,
+                report: self.prepare_restore(plan, trace)?.publish(),
+            },
+            (JournalOp::Restore, ..) => {
+                return Err("restore_journal requires a plan and trace".into());
+            }
+            (_, _, Some(_)) => return Err("only restore_journal takes a plan".into()),
+            _ => return Err("only replay_journal requires a trace".into()),
+        };
+        Ok(serde_json::to_writer(out, &reply))
     }
 }
 

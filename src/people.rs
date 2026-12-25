@@ -11,7 +11,6 @@ use crate::{
     kit::villagers::Heals,
     motion::End,
     state::state,
-    traffic::{group::Called, strike::Fallen, walk::Place},
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
@@ -273,6 +272,72 @@ impl Moved {
     }
 }
 
+// What a person keeps of a delivery: where they were sent, the group
+// that called them, and how they lie if they fell.
+/// A place as the player names it.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    /// By the door of a building.
+    Site(String),
+    /// A point of the ground, [x,z]: beside the road if there is one.
+    #[serde(alias = "road")]
+    Ground([f64; 2]),
+}
+
+/// What makes someone one of a group.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub(crate) struct Called {
+    pub group: u16,
+    /// Where someone was before the group's first order who has neither work
+    /// nor a place of their own to go to after it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<End>,
+    /// They were off the job before it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub was_off: bool,
+}
+
+crate::state::state!(Called { kept: group, left, was_off; });
+
+/// How somebody lies who fell, in this delivery and after it. They are in
+/// nobody's way.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fallen {
+    pub at: DVec3,
+    pub(crate) facing: DVec3,
+    /// What their clothes are picked by.
+    pub(crate) look: usize,
+    /// The good they carried, which lies beside them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<String>,
+    /// What the next delivery has to know of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) known: Option<Known>,
+}
+
+/// Where a load came from, and where it was to go.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bound {
+    pub from: String,
+    pub to: String,
+}
+
+/// What there is to know of a load wherever it lies, in any delivery.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Known {
+    /// Whom it fell from first, which is its name.
+    pub load: PersonId,
+    pub bound: Option<Bound>,
+    /// Where somebody set it down. None if it lies beside this body.
+    pub at: Option<DVec3>,
+}
+
+state!(plain Place, Fallen, Bound);
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct People(BTreeMap<PersonId, Person>);
 
@@ -281,6 +346,7 @@ state!(Person { kept: kind, name, home, work, out, hurt, struck_by, lies; });
 state!(Out { kept: at, to, called, free = false; });
 state!(Was { kept: home, work; });
 state!(around Moved, People);
+state!(plain PersonId);
 
 impl People {
     /// What is ordered when work starts for all who live in a building.

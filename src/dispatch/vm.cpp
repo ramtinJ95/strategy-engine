@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <exception>
 
 extern "C" {
 struct lua_State;
@@ -159,8 +161,9 @@ const Value* push_all(lua_State* state, const Value* at) {
     return at;
 }
 
-// What a host function takes: five values, and as many items as this in lists.
-constexpr int ARGS = 5;
+// What a host function takes: DISPATCH_ARGS values from abi.rs, and as many
+// items as this in lists.
+constexpr int ARGS = DISPATCH_ARGS;
 constexpr int ITEMS = 64;
 
 // Whether a table holds this many items and nothing else.
@@ -232,6 +235,13 @@ void host_table(lua_State* state, const Call& call, size_t from, size_t to) {
     lua_setreadonly(state, -1, 1);
 }
 
+// Raise the text in the thread data as this call's error.
+int fail(lua_State* state) {
+    const auto* what = static_cast<const char*>(lua_getthreaddata(state));
+    lua_pushlstring(state, what, std::strlen(what));
+    lua_error(state);
+}
+
 int install(lua_State* state) {
     const auto& chunk = *static_cast<const Chunk*>(lua_getthreaddata(state));
     if (luau_load(state, "=line", chunk.code, chunk.size, 0) != 0)
@@ -301,6 +311,12 @@ int dispatch_load(lua_State* state, const char* text, size_t len,
     char* code = nullptr;
     try {
         code = luau_compile(text, len, options, &chunk.size);
+    } catch (const std::exception& error) {
+        // Leave what went wrong as the message of a failed protected call.
+        lua_setthreaddata(state, const_cast<char*>(error.what()));
+        const int status = lua_cpcall(state, fail, nullptr);
+        lua_setthreaddata(state, nullptr);
+        return status;
     } catch (...) {
         // Compilation and loading are one staging failure.
     }

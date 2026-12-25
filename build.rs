@@ -80,12 +80,16 @@ fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     #[cfg(feature = "luau-dispatch")]
     {
+        #[path = "src/dispatch/abi.rs"]
+        #[allow(dead_code)]
+        mod abi;
         println!("cargo::rerun-if-changed=src/dispatch/vm.cpp");
         // Only the optional dispatcher requests this archive via #[link].
         cc::Build::new()
             .cpp(true)
             .std("c++17")
             .cargo_metadata(false)
+            .define("DISPATCH_ARGS", abi::ARGS.to_string().as_str())
             .file("src/dispatch/vm.cpp")
             .compile("dispatch_vm");
         println!(

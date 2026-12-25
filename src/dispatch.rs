@@ -23,6 +23,7 @@ use std::time::Duration;
 mod api;
 mod check;
 mod vm;
+use check::abi;
 
 /// The version of the API that a script is written for.
 pub(crate) const API: u32 = api::VERSION;
@@ -51,7 +52,7 @@ fn module(source: &str) -> Result<String, String> {
     if source.len() > MAX_SOURCE {
         return Err(format!("longer than {MAX_SOURCE} bytes"));
     }
-    if vm::version() != Some("0.748") {
+    if vm::version() != Some(abi::LUAU) {
         return Err("VM version mismatch".into());
     }
     Ok(typed(source)?)
@@ -60,31 +61,61 @@ fn module(source: &str) -> Result<String, String> {
 fn strict(module: &str) -> Result<(), String> {
     let input = format!("{}\0{module}", api::definitions());
     check::check(
-        &mut Command::new(checker()?),
+        &mut Command::new(checker().map_err(|e| e.reason())?),
         &input,
         Duration::from_secs(10),
     )
 }
 
 /// Names a checker to use instead of the one beside the engine.
-pub(crate) const NAMED: &str = "STRATEGY_DISPATCH_CHECK";
+const NAMED: &str = "STRATEGY_DISPATCH_CHECK";
+
+/// Why there is no strict checker to run.
+pub(crate) enum NoChecker {
+    /// The environment names a path that is not an absolute path to a file.
+    Named { path: PathBuf },
+    /// None is named, and none stands beside the engine.
+    Missing,
+}
+
+impl NoChecker {
+    fn reason(&self) -> &'static str {
+        match self {
+            Self::Named { path } if !path.is_absolute() => {
+                "STRATEGY_DISPATCH_CHECK must be an absolute path"
+            }
+            _ => "checker unavailable",
+        }
+    }
+
+    /// What a player is told to do about it.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn remedy(&self) -> String {
+        match self {
+            Self::Named { path } => format!(
+                "{NAMED} is {path:?}, not the full path of a script checker · Correct it or unset it"
+            ),
+            Self::Missing => "The script checker is missing · Run cargo build to make it".into(),
+        }
+    }
+}
 
 /// The strict checker: a program of its own, named by the environment or
 /// found beside this one.
-pub(crate) fn checker() -> Result<PathBuf, &'static str> {
+pub(crate) fn checker() -> Result<PathBuf, NoChecker> {
     if let Some(named) = std::env::var_os(NAMED) {
-        let named = PathBuf::from(named);
-        if !named.is_absolute() {
-            return Err("STRATEGY_DISPATCH_CHECK must be an absolute path");
-        }
-        return (named.is_file().then_some(named)).ok_or("checker unavailable");
+        let path = PathBuf::from(named);
+        return match path.is_absolute() && path.is_file() {
+            true => Ok(path),
+            false => Err(NoChecker::Named { path }),
+        };
     }
     let name = format!("dispatch-check{}", std::env::consts::EXE_SUFFIX);
     std::env::current_exe()
         .ok()
         .map(|exe| exe.with_file_name(name))
         .filter(|beside| beside.is_file())
-        .ok_or("checker unavailable")
+        .ok_or(NoChecker::Missing)
 }
 
 /// The most often that a script can hear the time: once a second of play.

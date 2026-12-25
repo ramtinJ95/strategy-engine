@@ -14,8 +14,7 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{NonNull, null, null_mut};
 
-/// How many values a host function takes, as in vm.cpp.
-const ARGS: usize = 5;
+use super::abi::ARGS;
 
 /// What passes between a script and the engine. Same layout as in vm.cpp.
 #[derive(Clone, Copy)]
@@ -492,7 +491,7 @@ impl Vm {
     ) -> Result<Option<f64>, String> {
         let mut facts = Vec::new();
         ask.facts.lay(&mut facts);
-        let hosts: ArrayVec<Raw, 32> = (ask.questions.iter().chain(ask.orders))
+        let hosts: Vec<Raw> = (ask.questions.iter().chain(ask.orders))
             .map(|&name| Value::Text(name).raw())
             .collect();
         let split = [ask.questions.len(), ask.orders.len()];

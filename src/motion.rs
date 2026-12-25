@@ -405,7 +405,7 @@ crate::state::state!(Motion {
 crate::state::state!(Stop { kept: next, hit; });
 crate::state::state!(Levels { kept: changes, has_grade; });
 crate::state::state!(Change { kept: start, level, boundary; });
-crate::state::state!(plain Boundary);
+crate::state::state!(plain Boundary, End, MotionStatus);
 
 // Immutable lane forecasts include the exact level transitions and collision cursor.
 crate::fingerprint::record!(Motion: tick, speed, size, between, points, position, level, levels,

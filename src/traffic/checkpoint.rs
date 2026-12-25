@@ -1,11 +1,13 @@
 //! Resident traffic and supply crews. The ordered initializer is the
 //! route table: recompile each lane once, never copy a route per resident.
+use super::MAX_BINS;
 use super::{
     Leg, MAX_AGENTS, MAX_FLOWS, State, Traffic, TrafficStatus, Work, World, control::Detour,
     supply::checkpoint::Freight,
 };
-use crate::journal::{Cursor, Folds, bounded_named};
-use serde::{Deserialize, Serialize};
+use crate::state::bounded_named;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize, de};
 
 const FORMAT: u32 = 3;
 
@@ -25,6 +27,59 @@ pub(crate) const MAX_CHECKPOINT: usize =
 
 #[cfg(test)]
 mod tests;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cursor {
+    pub epoch: u64,
+    pub tick: u64,
+    pub last_applied_seq: usize,
+}
+
+crate::fingerprint::record!(Cursor: epoch, tick, last_applied_seq);
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Folds {
+    #[serde(deserialize_with = "requests")]
+    pub(crate) reordered: Vec<u32>,
+    #[serde(deserialize_with = "bins")]
+    pub(crate) restocked: Vec<u128>,
+}
+
+fn requests<'de, D: de::Deserializer<'de>>(d: D) -> Result<Vec<u32>, D::Error> {
+    bounded_named::<_, _, MAX_FLOWS>(d, "reordered requests")
+}
+
+fn bins<'de, D: de::Deserializer<'de>>(d: D) -> Result<Vec<u128>, D::Error> {
+    bounded_named::<_, _, MAX_BINS>(d, "restocked bins")
+}
+
+impl Folds {
+    pub(crate) fn new(t: &Traffic) -> Self {
+        t.supply.as_ref().map_or_else(Self::default, |b| Self {
+            reordered: vec![0; b.requests.len()],
+            restocked: vec![0; b.stock.len()],
+        })
+    }
+
+    pub(crate) fn validate(&self, seq: usize) -> Result<(), String> {
+        // Each external input consumes a distinct sequence number and
+        // supplies at most u32::MAX units. This also bounds signed balances.
+        let mut left = seq as u128;
+        for units in self
+            .reordered
+            .iter()
+            .map(|&n| u128::from(n))
+            .chain(self.restocked.iter().copied())
+        {
+            left = left
+                .checked_sub(units.div_ceil(u128::from(u32::MAX)))
+                .ok_or("checkpoint folds exceed order count")?;
+        }
+        Ok(())
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

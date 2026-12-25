@@ -1,4 +1,5 @@
 use super::*;
+use crate::Side;
 use crate::{Session, Traffic};
 
 macro_rules! encode {

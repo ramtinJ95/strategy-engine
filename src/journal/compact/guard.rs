@@ -1,8 +1,11 @@
 //! Serde buffers internally tagged commands before visiting their fields.
 //! Walk slot JSON without owning keys, values or lists first. The writer
 //! emits only ASCII identifiers, field names, enum tags and hex digests.
-use super::{MAX_BINS, MAX_EVENTS, MAX_FLOWS, MAX_STOPS};
-use crate::{MAX_ID_LEN, traffic::MAX_AGENTS};
+use super::{MAX_EVENTS, MAX_STOPS};
+use crate::{
+    MAX_ID_LEN,
+    traffic::{MAX_AGENTS, MAX_BINS, MAX_FLOWS},
+};
 use serde::de::{self, DeserializeSeed};
 
 pub(super) fn check(bytes: &[u8]) -> Result<(), String> {

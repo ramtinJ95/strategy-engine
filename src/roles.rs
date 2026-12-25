@@ -220,6 +220,8 @@ impl Entry {
 #[serde(into = "String", try_from = "String")]
 pub struct Role(u8);
 
+crate::state::state!(plain Role);
+
 impl Role {
     pub(crate) fn all() -> impl Iterator<Item = Self> + Clone {
         (0..BOOK.roles.len() as u8).map(Self)

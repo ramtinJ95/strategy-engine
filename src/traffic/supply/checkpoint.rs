@@ -1,10 +1,7 @@
 //! Dynamic freight state only. The supply compiler owns crews, request
 //! routes, bins and station recipes, including their stable index order.
 use super::*;
-use crate::{
-    journal::{Folds, bounded},
-    traffic::custody,
-};
+use crate::{state::bounded, traffic::checkpoint::Folds, traffic::custody};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -10,6 +10,7 @@ use super::{
     supply::Supply,
     walk::{Outcome, Phase, Place, Ways},
 };
+pub use crate::people::{Bound, Known};
 use crate::{people::PersonId, state::state};
 use glam::{DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
@@ -19,25 +20,6 @@ use serde::{Deserialize, Serialize};
 const BESIDE: f64 = 4.;
 /// How long after a search that found no way with it the next one is made.
 const RETRY: u64 = 60;
-
-/// Where a load came from, and where it was to go.
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Bound {
-    pub from: String,
-    pub to: String,
-}
-
-/// What there is to know of a load wherever it lies, in any delivery.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Known {
-    /// Whom it fell from first, which is its name.
-    pub load: PersonId,
-    pub bound: Option<Bound>,
-    /// Where somebody set it down. None if it lies beside this body.
-    pub at: Option<DVec3>,
-}
 
 /// A load on its way that ended where its carrier fell.
 #[cfg_attr(test, derive(PartialEq))]
@@ -87,7 +69,7 @@ pub enum Now {
     },
 }
 
-state!(plain Now, Bound);
+state!(plain Now);
 state!(Loss {
     kept: tick, ticket, good, at, by, bound = None, now = Now::Lies, look = 0, frees = false;
 });

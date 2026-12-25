@@ -342,6 +342,7 @@ pub struct Failure {
 }
 
 crate::state::state!(Failure { kept: name, at, tick, reason; });
+crate::state::state!(plain Giver, Task);
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -765,15 +766,7 @@ pub(crate) fn api() -> Option<String> {
 #[cfg(feature = "viewer")]
 pub(crate) fn unavailable() -> Option<String> {
     #[cfg(feature = "luau-dispatch")]
-    return crate::dispatch::checker().err().map(|_| {
-        use crate::dispatch::NAMED;
-        match std::env::var_os(NAMED) {
-            Some(path) => format!(
-                "{NAMED} is {path:?}, not the full path of a script checker · Correct it or unset it"
-            ),
-            None => "The script checker is missing · Run cargo build to make it".into(),
-        }
-    });
+    return crate::dispatch::checker().err().map(|no| no.remedy());
     #[cfg(not(feature = "luau-dispatch"))]
     Some("This build runs only the built-in rule".into())
 }

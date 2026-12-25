@@ -1,25 +1,6 @@
 use super::*;
 pub(crate) use crate::test_common as common;
-use std::{cell::Cell, env, process};
-
-thread_local! {
-    // Unlike the crash probe, return a failure to the same live writer.
-    static FAIL_WRITE: Cell<Option<&'static str>> = const { Cell::new(None) };
-}
-
-pub(super) fn interrupt(point: &str, db: &Connection) -> Result<()> {
-    if FAIL_WRITE.get() == Some(point) {
-        FAIL_WRITE.set(None);
-        db.cache_flush()?;
-        return Err(format!("interrupted at {point}").into());
-    }
-    // Force dirty pages to disk, then exit without any Rust or SQLite cleanup.
-    if env::var("TEST_SLOT_EXIT").as_deref() == Ok(point) {
-        db.cache_flush().unwrap();
-        process::exit(77);
-    }
-    Ok(())
-}
+use std::{env, fs, process};
 
 type Generation = (String, i64, String, String, Vec<u8>, Option<Vec<u8>>);
 
@@ -260,8 +241,6 @@ fn recovery_policy_pins_the_loss_window_and_writer_budget() {
     assert!(validate_id(SLOT).is_err());
     assert_eq!((COMMIT_TICKS, COMMIT_ORDERS), (120, 128));
     assert_eq!((MAX_PENDING_TICKS, MAX_PENDING_ORDERS), (240, 256));
-    assert_eq!(SLOW_WRITE, Duration::from_secs(1));
-    assert_eq!((WRITERS, GENERATIONS), (1, 1));
 }
 
 #[test]

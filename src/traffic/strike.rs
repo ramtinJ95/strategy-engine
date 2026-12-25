@@ -9,6 +9,7 @@ use super::{
     stand::Stand,
     walk::{Phase, Ways},
 };
+pub use crate::people::Fallen;
 use crate::{harm::Target, people::PersonId, state::state};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
@@ -114,23 +115,6 @@ pub(crate) enum Closing {
     Waits(Wait),
 }
 
-/// How somebody lies who fell, in this delivery and after it. They are in
-/// nobody's way.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Fallen {
-    pub at: DVec3,
-    pub(super) facing: DVec3,
-    /// What their clothes are picked by.
-    pub(super) look: usize,
-    /// The good they carried, which lies beside them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub load: Option<String>,
-    /// What the next delivery has to know of it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) known: Option<Known>,
-}
-
 /// A blow on its way to its target, by the seat of whoever strikes.
 #[derive(Clone, Debug)]
 pub(crate) struct Swing {
@@ -150,7 +134,7 @@ pub(super) struct Strikes {
     pub(super) sought: u64,
 }
 
-state!(plain Wait, Fallen);
+state!(plain Wait);
 state!(Hit { kept: at, takes; });
 state!(Prey { kept: who, chase, last = None; });
 state!(Strike { kept: target, prey = Prey::default(), hit, look, lost, waits; });

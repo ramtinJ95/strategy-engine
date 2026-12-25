@@ -104,3 +104,5 @@ pub struct Blow {
     pub condition: Condition,
     pub outcome: Outcome,
 }
+
+crate::state::state!(plain Blow, Condition, Target);

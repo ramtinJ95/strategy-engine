@@ -1,5 +1,6 @@
 //! Headless, immutable scenario revisions with separate, private play saves.
 mod authored;
+mod host;
 mod slots;
 #[cfg(any(test, feature = "viewer"))]
 mod start;
@@ -13,6 +14,7 @@ use crate::{
     script, validate_id,
 };
 pub use authored::{AuthoredBounds, AuthoredDescription, AuthoredIdentity, AuthoredSource};
+pub use host::{Host, ScenarioCommand};
 use serde::{Deserialize, Serialize};
 #[cfg(all(test, feature = "viewer"))]
 pub(crate) use slots::tests::{common::TempDir, fixture};

@@ -11,6 +11,7 @@ use super::{
     recall::{self, SIDESTEP},
     stand::Stand,
 };
+pub use crate::people::Place;
 use crate::{Kind, motion::End, people::PersonId, regions::Doing, state::state};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
@@ -34,17 +35,6 @@ const ABREAST: f64 = 1.;
 const PATIENCE: u16 = 60;
 /// Neither they nor whoever stands before them can make way.
 const LOST: u16 = u16::MAX;
-
-/// A place as the player names it.
-#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Place {
-    /// By the door of a building.
-    Site(String),
-    /// A point of the ground, [x,z]: beside the road if there is one.
-    #[serde(alias = "road")]
-    Ground([f64; 2]),
-}
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -153,7 +143,7 @@ pub struct Walk {
     pub barred: bool,
 }
 
-state!(plain Place, Phase);
+state!(plain Phase);
 state!(Way { kept: leg, road, room, past, turns; });
 state!(Aside { kept: side, stepped, back; });
 state!(Next { kept: to, goal, way, at, then; });

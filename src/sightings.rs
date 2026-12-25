@@ -239,6 +239,8 @@ pub(crate) struct Book {
     pub carried: BTreeMap<PersonId, Account>,
 }
 
+crate::state::state!(plain Moment, Glimpse, Account, Book);
+
 impl Book {
     /// Whether this could be of a land this many metres across.
     pub fn fits(&self, side: i32) -> bool {
