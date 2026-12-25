@@ -511,10 +511,6 @@ impl Renderer {
         };
         let water = geometry.pages().any(|p| {
             #[cfg(test)]
-            if frame.dry {
-                return false;
-            }
-            #[cfg(test)]
             if geometry.disable_culling() {
                 return !p.water_run.is_empty();
             }
@@ -539,12 +535,6 @@ impl Renderer {
             ..Default::default()
         };
         let room_sun = frame.light.direction;
-        #[cfg(test)]
-        let room_sun = if frame.stale_room_sun {
-            super::camera::SUN
-        } else {
-            room_sun
-        };
         // Unlike shadows the sky runs at night, when it is the only light.
         // Lamplight is shadowed by the same heights, and rain stopped by them.
         let sky_on = plan.drawn.on(Effect::Sky) || plan.mapped && (plan.damp() || !lit.is_empty());

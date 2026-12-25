@@ -1,13 +1,12 @@
+#[path = "common/session.rs"]
+mod helpers;
 #[path = "relief/landing.rs"]
 mod landing;
 
 use glam::DVec2;
+use helpers::send;
 use serde_json::{Value, json};
 use strategy_engine::{Command, Landscape, Part, Recipe, Relief, Session};
-
-fn send(s: &mut Session, input: Value) -> Value {
-    serde_json::to_value(s.execute(serde_json::from_value(input).unwrap()).unwrap()).unwrap()
-}
 
 fn field() -> Session {
     let mut s = Session::default();

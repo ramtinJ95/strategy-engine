@@ -130,16 +130,6 @@ impl crate::fingerprint::Canonical for Station {
     }
 }
 
-#[cfg(test)]
-pub(super) const STATION_CASES: &[crate::fingerprint::tests::Case<Station>] = crate::fingerprint::tests::fields!(Station(v) {
-    process ["initializer", "production"] => v.ticks += 1,
-    finished ["production"] => *v += 1,
-    batch ["production"] => *v = Some(Batch::Runs { due: 864 }),
-    inputs ["production"] => v[0] = 2,
-    output ["production"] => *v = 3,
-    ; skip crew, asked
-});
-
 impl Station {
     pub(super) fn compile(
         map: &mut impl SupplyMap,

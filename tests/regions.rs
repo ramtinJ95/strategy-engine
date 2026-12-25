@@ -1,3 +1,20 @@
+mod common;
+#[path = "common/session.rs"]
+mod helpers;
+
+#[path = "regions/authored.rs"]
+mod authored;
+#[path = "regions/cross_region_routes.rs"]
+mod cross_region_routes;
+#[path = "regions/crossing.rs"]
+mod crossing;
+#[path = "regions/crossing_import.rs"]
+mod crossing_import;
+#[path = "regions/dispatch.rs"]
+mod dispatch;
+#[path = "regions/scenario_bake.rs"]
+mod scenario_bake;
+
 use glam::DVec2;
 use serde_json::{Value, json};
 use std::path::PathBuf;

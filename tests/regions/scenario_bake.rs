@@ -1,6 +1,4 @@
-mod common;
-
-use common::TempDir;
+use crate::common::TempDir;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{
@@ -121,7 +119,7 @@ fn scenario_verifies_keyed_navigation_before_activating_a_resident_map() {
 
 #[test]
 fn water_checksum_distinguishes_dry_from_dropped() {
-    let mut t = Trial::new(include_str!("../scenes/river.jsonl"));
+    let mut t = Trial::new(include_str!("../../scenes/river.jsonl"));
     t.author();
     assert_eq!(parse(&t.send(OPEN))["result"], "opened");
     t.db()

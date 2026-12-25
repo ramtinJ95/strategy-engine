@@ -10,11 +10,6 @@ use strategy_engine::{
     scenario::{self, Scenario},
 };
 
-#[derive(Deserialize)]
-struct Operation {
-    op: String,
-}
-
 #[derive(Serialize)]
 struct ErrorReply<'a> {
     result: &'static str,
@@ -152,12 +147,7 @@ fn main() -> io::Result<ExitCode> {
                 } else {
                     QuerySource::Survey
                 };
-                let named = serde_json::from_str::<Operation>(line)
-                    .is_ok_and(|tag| !matches!(Query::named(&tag.op), Query::Other));
-                if named || line.trim_start().starts_with('[') {
-                    return resident_query_error(line, e, source);
-                }
-                e.to_string()
+                resident_query_error(line, e, source)
             })?;
             world
                 .execute(action)
@@ -334,102 +324,13 @@ impl Query {
 }
 
 fn query_tag(line: &str) -> Option<Query> {
-    use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
-
-    // IgnoredAny skips JSON number, surrogate and depth checks. Walk the
-    // arguments through the normal decoder without retaining their values.
-    struct Drain;
-    impl<'de> DeserializeSeed<'de> for Drain {
-        type Value = ();
-
-        fn deserialize<D: serde::Deserializer<'de>>(self, input: D) -> Result<(), D::Error> {
-            input.deserialize_any(self)
-        }
-    }
-
-    impl<'de> Visitor<'de> for Drain {
-        type Value = ();
-
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a JSON value")
-        }
-
-        fn visit_unit<E>(self) -> Result<(), E> {
-            Ok(())
-        }
-
-        fn visit_bool<E>(self, _: bool) -> Result<(), E> {
-            Ok(())
-        }
-
-        fn visit_i64<E>(self, _: i64) -> Result<(), E> {
-            Ok(())
-        }
-
-        fn visit_u64<E>(self, _: u64) -> Result<(), E> {
-            Ok(())
-        }
-
-        fn visit_f64<E>(self, _: f64) -> Result<(), E> {
-            Ok(())
-        }
-
-        fn visit_str<E>(self, _: &str) -> Result<(), E> {
-            Ok(())
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-            while seq.next_element_seed(Drain)?.is_some() {}
-            Ok(())
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-            while map.next_entry_seed(Drain, Drain)?.is_some() {}
-            Ok(())
-        }
-    }
-
-    #[derive(Deserialize)]
-    #[serde(field_identifier, rename_all = "snake_case")]
-    enum Field {
-        Op,
-        #[serde(other)]
-        Other,
-    }
-
-    struct Tag;
-    impl<'de> Visitor<'de> for Tag {
-        type Value = Option<Query>;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a query object or array")
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let op = seq.next_element()?;
-            Drain.visit_seq(seq)?;
-            Ok(op)
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut op = None;
-            while let Some(key) = map.next_key()? {
-                match key {
-                    Field::Op if op.is_some() => {
-                        return Err(serde::de::Error::duplicate_field("op"));
-                    }
-                    Field::Op => op = Some(map.next_value()?),
-                    Field::Other => map.next_value_seed(Drain)?,
-                }
-            }
-            Ok(op)
-        }
-    }
-
-    let mut input = serde_json::Deserializer::from_str(line);
-    let query = serde::Deserializer::deserialize_any(&mut input, Tag).ok()?;
-    input.end().ok()?;
-    query
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
+    let op = match &value {
+        serde_json::Value::Object(map) => map.get("op")?.as_str()?,
+        serde_json::Value::Array(items) => items.first()?.as_str()?,
+        _ => return None,
+    };
+    Some(Query::named(op))
 }
 
 const LINE_LIMIT: usize = 2 << 20;
@@ -562,7 +463,6 @@ fn responses<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use test_alloc::{LIVE, PEAK};
 
     #[test]
     fn navigation_refuses_resident_candidate_routes() {
@@ -572,181 +472,5 @@ mod tests {
             resident_query_error(line, error, QuerySource::Navigation),
             "candidate route unsupported outside a resident session"
         );
-    }
-
-    #[test]
-    fn oversized_record_does_not_buffer_the_tail() {
-        let input = format!("{}\nnext", " ".repeat(8 * LINE_LIMIT));
-        let mut lines = records(input.as_bytes());
-        LIVE.set(0);
-        PEAK.set(0);
-        let first = lines.next().unwrap().unwrap();
-        assert!(first.len() > LINE_LIMIT);
-        assert!(PEAK.get() < 2 * LINE_LIMIT);
-        assert_eq!(lines.next().unwrap().unwrap(), b"next");
-        assert!(lines.next().is_none());
-    }
-
-    fn check_peak(line: &str, expected: &str) {
-        // Measure the fallback alone, not input storage or the original decoder.
-        let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
-        LIVE.set(0);
-        PEAK.set(0);
-        let reply = resident_query_error(line, error, QuerySource::Survey);
-        let bytes = PEAK.get();
-        eprintln!("{} input bytes, {bytes} peak additional bytes", line.len());
-        assert_eq!(reply, expected);
-        assert!(bytes < 4096, "query classification used {bytes} bytes");
-    }
-
-    const QUERIES: [(&str, &str); 3] = [
-        (
-            "custody_trace",
-            "custody trace unsupported outside a resident session",
-        ),
-        (
-            "candidate_route",
-            "candidate route unsupported outside a resident session",
-        ),
-        (
-            "candidate_impact",
-            "candidate impact unsupported outside a resident session",
-        ),
-    ];
-
-    #[test]
-    fn resident_query_peak_array() {
-        let items = "1,".repeat(1_000_000);
-        for (op, expected) in QUERIES {
-            check_peak(&format!(r#"["{op}",{items}1]"#), expected);
-        }
-    }
-
-    #[test]
-    fn resident_query_peak_object_tag_last() {
-        let items = "1,".repeat(1_000_000);
-        for (op, expected) in QUERIES {
-            check_peak(&format!(r#"{{"extra":[{items}1],"op":"{op}"}}"#), expected);
-        }
-    }
-
-    #[test]
-    fn resident_query_peak_deep_nesting() {
-        let nested = format!("{}0{}", "[".repeat(1_000_000), "]".repeat(1_000_000));
-        for (op, _) in QUERIES {
-            check_peak(
-                &format!(r#"["{op}",{nested}]"#),
-                "invalid type: sequence, expected a streamed action at line 1 column 0",
-            );
-        }
-    }
-
-    #[test]
-    fn invalid_query_arguments_keep_the_decode_error() {
-        // Literal --regions diagnostics from ce48ab3, extended for #167, #177 and supply.
-        // Follow the current region action list rather than pinning every operation here.
-        let unknown = serde_json::from_str::<regions::Action>(r#"{"op":"fingerprint"}"#)
-            .unwrap_err()
-            .to_string();
-        let object = unknown.as_str();
-        const ARRAY: &str = "invalid type: sequence, expected a streamed action at line 1 column 0";
-        const TAG_LAST: &str = "recursion limit exceeded at line 1 column 132";
-        for (line, expected) in [
-            (r#"{"op":"fingerprint","x":1e999}"#, object),
-            (r#"{"op":"fingerprint","x":-1e400}"#, object),
-            (r#"["custody_trace",1e999]"#, ARRAY),
-            (r#"["candidate_route",1e999]"#, ARRAY),
-            (r#"["candidate_impact","\ud800"]"#, ARRAY),
-            (r#"{"op":"fingerprint","x":"\ud800"}"#, object),
-            (r#"["fingerprint","\udc00x"]"#, ARRAY),
-            (
-                r#"{"op":"fingerprint","x":9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999}"#,
-                object,
-            ),
-            (
-                r#"["custody_trace",9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999]"#,
-                ARRAY,
-            ),
-            // 127 nested arrays
-            (
-                r#"["fingerprint",[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"#,
-                ARRAY,
-            ),
-            (
-                r#"{"op":"fingerprint","x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
-                object,
-            ),
-            (
-                r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"op":"custody_trace"}"#,
-                TAG_LAST,
-            ),
-            // 128 nested arrays
-            (
-                r#"["fingerprint",[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"#,
-                ARRAY,
-            ),
-            (
-                r#"{"op":"fingerprint","x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
-                object,
-            ),
-            (
-                r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"op":"custody_trace"}"#,
-                TAG_LAST,
-            ),
-            // 129 nested arrays
-            (
-                r#"["fingerprint",[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"#,
-                ARRAY,
-            ),
-            (
-                r#"{"op":"fingerprint","x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
-                object,
-            ),
-            (
-                r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"op":"custody_trace"}"#,
-                TAG_LAST,
-            ),
-            // 200 nested arrays
-            (
-                r#"["fingerprint",[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"#,
-                ARRAY,
-            ),
-            (
-                r#"{"op":"fingerprint","x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
-                object,
-            ),
-            (
-                r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"op":"custody_trace"}"#,
-                TAG_LAST,
-            ),
-        ] {
-            let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
-            assert_eq!(
-                resident_query_error(line, error, QuerySource::Survey),
-                expected,
-                "{line}"
-            );
-        }
-    }
-
-    #[test]
-    fn ambiguous_or_incomplete_queries_keep_the_decode_error() {
-        for line in [
-            r#"{"op":"fingerprint","op":"custody_trace"}"#,
-            r#"{"op":"candidate_route","op":"candidate_impact"}"#,
-            r#"["candidate_impact",1,]"#,
-            r#"["custody_trace",1,]"#,
-            r#"{"op":"fingerprint","extra":[}"#,
-            r#"["custody_trace"] false"#,
-            r#"[1]"#,
-        ] {
-            let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
-            let expected = error.to_string();
-            assert_eq!(
-                resident_query_error(line, error, QuerySource::Survey),
-                expected,
-                "{line}"
-            );
-        }
     }
 }

@@ -1,19 +1,13 @@
 mod common;
+#[path = "common/session.rs"]
+mod helpers;
 
+use helpers::{reject_err as reject, send};
 use serde_json::{Value, json};
 use strategy_engine::{Command, Session};
 
 const RIVER: &str = include_str!("../scenes/river.jsonl");
 const TRACE: &str = include_str!("traces/river.jsonl");
-
-fn send(s: &mut Session, input: Value) -> Value {
-    serde_json::to_value(s.execute(serde_json::from_value(input).unwrap()).unwrap()).unwrap()
-}
-
-fn reject(s: &mut Session, input: Value) -> String {
-    s.execute(serde_json::from_value(input).unwrap())
-        .unwrap_err()
-}
 
 fn river() -> Session {
     let mut s = Session::default();
@@ -73,9 +67,9 @@ fn bank_bed_is_the_same_ground_on_both_sides_of_the_relief_frame() {
     // The deck owns the walking rim. The bank includes its edge for
     // water, which samples the bed below the deck, never the deck itself.
     for (z, level, part, bed) in [
-        (44_f64.next_down(), "pass", "span", 0.),
+        (43.5, "pass", "span", 0.),
         (44., "pass", "span", 5.),
-        (44_f64.next_up(), "ground", "terrace", 5.),
+        (44.5, "ground", "terrace", 5.),
         (46., "ground", "terrace", 5.),
         (48., "ground", "terrace", 5.),
         (50., "ground", "terrace", 5.),

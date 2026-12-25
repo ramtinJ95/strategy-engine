@@ -5,12 +5,12 @@ use strategy_engine::Session;
 #[test]
 fn crews_claim_in_order_from_the_remaining_grain() {
     let mut s = Session::default();
-    let map = include_str!("../scenes/supply.jsonl")
+    let map = include_str!("../../scenes/supply.jsonl")
         .lines()
         .next()
         .unwrap();
     s.execute(serde_json::from_str(map).unwrap()).unwrap();
-    let orders = include_str!("dispatch/competing.jsonl");
+    let orders = include_str!("../dispatch/competing.jsonl");
     let start = s.execute(serde_json::from_str(orders).unwrap()).unwrap();
     let start = serde_json::to_value(start).unwrap();
     // Crew 0 (three people) fills the store's two-unit request. Crew 1

@@ -1,6 +1,4 @@
 //! Shortest lines round obstacles and the nearest point on a road.
-#[cfg(test)]
-use super::{PROJECTIONS, ROUTERS, SOLVES};
 use crate::World;
 use crate::basis::{GROUND, segment_project};
 use crate::spatial::{Bounds, Index, Rect};
@@ -95,15 +93,11 @@ impl Visibility {
     }
 
     pub(super) fn router(&self, roads: &[&[DVec2]]) -> impl Fn(DVec2) -> Option<(f64, Vec<DVec2>)> {
-        #[cfg(test)]
-        ROUTERS.set(ROUTERS.get() + 1);
         // A full reverse search serves every entrance for this exact road
         // set. A different set needs a fresh cache, even on failure.
         let full = OnceCell::new();
         let budget = Cell::new(self.corners.len().saturating_pow(2));
         move |start| {
-            #[cfg(test)]
-            SOLVES.set(SOLVES.get() + 1);
             let near = nearest(start, roads)?;
             if !self.blocked(start, near.next) {
                 let mut path = vec![start];
@@ -250,8 +244,6 @@ pub(crate) fn closest(from: DVec2, road: &[DVec2]) -> DVec2 {
 }
 
 pub(super) fn project(from: DVec2, pair: &[DVec2]) -> Link {
-    #[cfg(test)]
-    PROJECTIONS.set(PROJECTIONS.get() + 1);
     let next = if pair[0] == pair[1] {
         pair[0]
     } else {

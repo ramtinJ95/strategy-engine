@@ -126,11 +126,6 @@ pub(crate) struct Frame {
     /// Whether the surface clock runs for this view.
     #[cfg(feature = "viewer")]
     pub(crate) surface_moves: bool,
-    #[cfg(test)]
-    pub(super) stale_room_sun: bool,
-    /// Leave the water out: the image is the bed it covers.
-    #[cfg(test)]
-    pub(super) dry: bool,
     pub(super) walkers: Vec<Walker>,
     pub(super) counts: Vec<usize>,
     pub(super) carts: Vec<Rigid>,
@@ -151,10 +146,6 @@ impl Default for Frame {
             effects: Effects::default(),
             #[cfg(feature = "viewer")]
             surface_moves: false,
-            #[cfg(test)]
-            stale_room_sun: false,
-            #[cfg(test)]
-            dry: false,
             walkers: Vec::new(),
             counts: vec![0; Kind::all().count() * Load::worn()],
             carts: Vec::new(),

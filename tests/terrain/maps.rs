@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use strategy_engine::{Command, Session};
 
 fn courtyard() -> Value {
-    serde_json::from_str(include_str!("../scenes/courtyard.json")).unwrap()
+    serde_json::from_str(include_str!("../../scenes/courtyard.json")).unwrap()
 }
 
 fn edit(session: &mut Session, input: Value) -> Result<(), String> {
@@ -23,44 +23,6 @@ fn between(from: &str, to: &str) -> Value {
 
 fn finish(s: &mut Session) -> Value {
     serde_json::to_value(s.execute(Command::Step { ticks: 1200 }).unwrap()).unwrap()
-}
-
-#[cfg(not(debug_assertions))]
-#[test]
-#[ignore = "release blocked approach and whole-town generation timings"]
-fn benchmark_blocked_town() {
-    use std::time::Instant;
-    let mut session = Session::default();
-    session
-        .execute(
-            serde_json::from_str(include_str!("../scenes/town.jsonl").lines().next().unwrap())
-                .unwrap(),
-        )
-        .unwrap();
-    let mut plan = serde_json::to_value(&session.world).unwrap();
-    plan["sites"]["block"] = json!({"center":[-71.75,-48.25],"size":[1,1],"prop":"boulder"});
-    for mode in ["blocked", "pinned", "unguided"] {
-        plan["auto_roads"] = json!(mode != "blocked");
-        if mode == "unguided" {
-            plan["roads"] = json!({});
-        }
-        let world = load(plan.clone()).world;
-        let mut times = Vec::new();
-        for i in 0..23 {
-            let start = Instant::now();
-            let map = world.snapshot();
-            let elapsed = start.elapsed();
-            assert!(map.paths["bakery"].is_some());
-            if mode == "unguided" {
-                assert!(map.generated_roads.len() > 100);
-            }
-            if i >= 3 {
-                times.push(elapsed);
-            }
-        }
-        times.sort();
-        eprintln!("{mode} snapshot p50 {:?} p95 {:?}", times[9], times[18]);
-    }
 }
 
 #[test]

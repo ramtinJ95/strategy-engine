@@ -1,21 +1,16 @@
+use crate::helpers::{send, step};
 use serde_json::{Value, json};
 use strategy_engine::{
-    Command, Session,
+    Session,
     traffic::{State, TrafficStatus},
 };
 
-fn send(s: &mut Session, v: Value) -> Value {
-    serde_json::to_value(s.execute(serde_json::from_value(v).unwrap()).unwrap()).unwrap()
-}
 fn fixture() -> (Session, Value) {
-    let mut scene = include_str!("../scenes/supply.jsonl").lines();
+    let mut scene = include_str!("../../scenes/supply.jsonl").lines();
     let mut s = Session::default();
     s.execute(serde_json::from_str(scene.next().unwrap()).unwrap())
         .unwrap();
     (s, serde_json::from_str(scene.next().unwrap()).unwrap())
-}
-fn step(s: &mut Session, ticks: u32) {
-    s.execute(Command::Step { ticks }).unwrap();
 }
 fn reject(s: &mut Session, v: Value, reason: &str) {
     let before = serde_json::to_vec(s.traffic().unwrap()).unwrap();

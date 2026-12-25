@@ -1,5 +1,3 @@
-#[cfg(test)]
-use super::FEEDER_CHECKS;
 use super::graph::{Link, Visibility, nearest, project};
 use super::{DOOR_LANDING, ROAD_RADIUS, Road, SETBACK};
 use crate::World;
@@ -163,8 +161,6 @@ fn mark_feeders(
     linked: &mut Vec<Option<Feeder>>,
 ) {
     for &road in &roads[linked.len()..] {
-        #[cfg(test)]
-        FEEDER_CHECKS.set(FEEDER_CHECKS.get() + 1);
         let direct = contact(road, landing).map(|offset| Feeder { offset, onward: 0. });
         let feeder = direct.or_else(|| {
             if linked.len() < authored {

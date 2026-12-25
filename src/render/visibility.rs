@@ -4,7 +4,7 @@ use glam::{DVec3, Mat4, Vec3};
 use std::ops::Range;
 
 // Don't trade a few invisible props for another draw. This threshold is
-// a batching heuristic, not a visibility limit; see benchmark_visibility.
+// a batching heuristic, not a visibility limit.
 const MIN_GAP_TRIANGLES: u32 = 2048;
 
 pub(super) struct Chunk {
@@ -228,8 +228,6 @@ impl Room {
 pub(super) enum View {
     Eye(Vec3),
     Sun(Vec3),
-    #[cfg(test)]
-    AllRooms,
 }
 
 // Pool the split budget across shells and both tails. Prefix/suffix
@@ -323,8 +321,7 @@ impl Buildings {
         runs.emit(credit + EXTRA_SPLITS, hidden, emit);
     }
 
-    // Unmerged for the submission oracle; actual draws always use ranges.
-    pub fn candidates(
+    fn candidates(
         &self,
         chunks: &[Chunk],
         count: u32,
@@ -375,8 +372,6 @@ impl Buildings {
                 // The physical roof stays on. Bias makes the hearth at
                 // the roof line significant even in an enclosed room.
                 View::Sun(dir) => room.hearth || room.exposed(*dir),
-                #[cfg(test)]
-                View::AllRooms => true,
             };
             if visible {
                 keep(room.range.clone());

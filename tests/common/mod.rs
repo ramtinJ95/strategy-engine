@@ -5,9 +5,11 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
+#[allow(dead_code)]
 pub struct TempDir(pub PathBuf);
 
 impl TempDir {
+    #[allow(dead_code)]
     pub fn new(prefix: &str) -> Self {
         // Never reclaim a sibling test's path between its drop and cleanup check.
         static NEXT: AtomicUsize = AtomicUsize::new(0);

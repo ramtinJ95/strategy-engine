@@ -24,13 +24,7 @@ thread_local! {
     /// An engine that wants this much more room around everything.
     pub(crate) static WIDER: Cell<f64> = const { Cell::new(0.) };
     pub(crate) static PAIRS: Cell<usize> = const { Cell::new(0) };
-    static ROUTERS: Cell<usize> = const { Cell::new(0) };
-    static SOLVES: Cell<usize> = const { Cell::new(0) };
-    static FEEDER_CHECKS: Cell<usize> = const { Cell::new(0) };
-    static PROJECTIONS: Cell<usize> = const { Cell::new(0) };
 }
-#[cfg(all(test, debug_assertions))]
-thread_local! { static CLIPS: Cell<usize> = const { Cell::new(0) }; }
 
 /// A single-surface road or doorway connection. Plain arrays are the
 /// original wire format. On layered maps they must avoid crossings and
@@ -519,8 +513,6 @@ impl Bounds {
     // Clip a segment to the open interior. Touching a padded edge is legal:
     // that's precisely where a detour follows the side of a building.
     pub(crate) fn cuts(&self, a: DVec2, b: DVec2) -> bool {
-        #[cfg(all(test, debug_assertions))]
-        CLIPS.set(CLIPS.get() + 1);
         self.clip(a, b).is_some()
     }
 

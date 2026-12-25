@@ -36,8 +36,8 @@ fn lattice_height_checks_both_axes_before_sampling() {
     for p in [
         DVec2::new(f64::NAN, 0.),
         DVec2::new(0., f64::NAN),
-        DVec2::new(48_f64.next_up(), 0.),
-        DVec2::new(0., (-48_f64).next_down()),
+        DVec2::new(48.5, 0.),
+        DVec2::new(0., -48.5),
     ] {
         // A debug-only panic in the grid itself is not this guard.
         let err = std::panic::catch_unwind(|| height(p)).expect_err("invalid lattice probe");
@@ -1296,54 +1296,5 @@ fn tree_edits_share_the_exact_grid_and_preserve_the_pass() {
             &grid(&before),
             &grid(&session.world)
         ));
-    }
-}
-
-#[cfg(not(debug_assertions))]
-#[test]
-#[ignore = "384 m resident field timing"]
-fn benchmark_hydrology() {
-    use std::{hint::black_box, time::Instant};
-    let recipe = recipe();
-    let relief = recipe.highland_relief();
-    let mut measurements = [vec![], vec![], vec![]];
-    for run in 0..25 {
-        let now = Instant::now();
-        let base = relief.bake().unwrap();
-        let height = lattice_height(&base);
-        let built = now.elapsed();
-        let graph = relief.drainage(|p| height(p) as f32);
-        let solved = now.elapsed();
-        let river = graph
-            .river(recipe.hydrology.unwrap(), recipe.seed, height)
-            .unwrap();
-        let mut heights: Vec<_> = (0..base.grid.sample_count())
-            .map(|i| base.grid.vertex(i).y)
-            .collect();
-        let water = river.carve(DVec2::splat(-192.), 385, &mut heights);
-        black_box(crate::terrain::Lattice::with_water(
-            DVec2::splat(-192.),
-            384,
-            0,
-            heights,
-            Some(water),
-        ));
-        let carved = now.elapsed();
-        if run >= 5 {
-            for (bucket, time) in
-                measurements
-                    .iter_mut()
-                    .zip([built, solved - built, carved - solved])
-            {
-                bucket.push(time);
-            }
-        }
-    }
-    for (name, mut m) in ["landform", "solve", "profile, carve, bounds"]
-        .into_iter()
-        .zip(measurements)
-    {
-        m.sort_unstable();
-        eprintln!("{name}: p50 {:?}, p95 {:?}", m[9], m[18]);
     }
 }

@@ -4,7 +4,7 @@ use strategy_engine::{
 
 fn town(shared: bool, per_ward: u16) -> Session {
     let mut s = Session::default();
-    for line in include_str!("../scenes/town.jsonl").lines() {
+    for line in include_str!("../../scenes/town.jsonl").lines() {
         let mut cmd = serde_json::from_str(line).unwrap();
         if let Command::Traffic { flows } = &mut cmd {
             for (i, flow) in flows.iter_mut().enumerate() {
@@ -72,55 +72,4 @@ fn exact_axis_turns_clear_the_follower_at_every_market() {
     assert_eq!(t.status, TrafficStatus::Complete);
     assert_eq!(t.arrived, 320);
     assert_eq!(t.work.unwrap().units_done, 1600);
-}
-
-#[cfg(not(debug_assertions))]
-#[test]
-#[ignore = "release setup and tick timings for two distribution patterns"]
-fn benchmark_town_work() {
-    use std::time::Instant;
-    for shared in [false, true] {
-        let start = Instant::now();
-        let mut s = town(shared, 512);
-        let setup = start.elapsed();
-        s.execute(Command::StepCensus { ticks: 3120 }).unwrap();
-        let mut times = Vec::with_capacity(480);
-        for _ in 0..480 {
-            let start = Instant::now();
-            s.execute(Command::Step { ticks: 1 }).unwrap();
-            times.push(start.elapsed());
-        }
-        times.sort_unstable();
-        let t = s.traffic().unwrap();
-        let c = t.census();
-        eprintln!(
-            "shared={shared} setup={setup:?} ticks [p50,p95,p99,max] {:?} {c:?}",
-            [50, 95, 99, 100].map(|p| times[(times.len() * p).div_ceil(100) - 1])
-        );
-        assert_eq!(c.total, 8192);
-        assert_eq!(c.tick, 3600);
-        assert_eq!(c.blocked, 0);
-        let expected = if shared {
-            (4, 263, 208)
-        } else {
-            (16, 1041, 828)
-        };
-        assert_eq!((c.districts, c.arrived, c.work.unwrap().finished), expected);
-        let mut batch = town(shared, 512);
-        batch.execute(Command::StepCensus { ticks: 3600 }).unwrap();
-        assert!(
-            serde_json::to_vec(s.traffic().unwrap()).unwrap()
-                == serde_json::to_vec(batch.traffic().unwrap()).unwrap()
-        );
-        for _ in 0..24 {
-            if s.traffic().unwrap().status != TrafficStatus::Running {
-                break;
-            }
-            s.execute(Command::StepCensus { ticks: 3600 }).unwrap();
-        }
-        let t = s.traffic().unwrap();
-        assert_eq!(t.status, TrafficStatus::Complete);
-        assert_eq!(t.arrived, 8192);
-        assert_eq!(t.work.unwrap().units_done, 40960);
-    }
 }

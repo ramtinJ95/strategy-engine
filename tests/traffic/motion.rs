@@ -14,11 +14,7 @@ fn step(s: &mut Session, ticks: u32) -> serde_json::Value {
 }
 
 fn bakery() -> Session {
-    let mut s = Session::default();
-    for line in include_str!("../scenes/walk.jsonl").lines() {
-        s.execute(serde_json::from_str(line).unwrap()).unwrap();
-    }
-    s
+    crate::helpers::scene(include_str!("../../scenes/walk.jsonl"))
 }
 
 #[test]

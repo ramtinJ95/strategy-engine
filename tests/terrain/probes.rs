@@ -2,7 +2,7 @@ use glam::DVec3;
 use strategy_engine::{Command, Part, Session, Side, Site};
 
 fn workshop() -> Session {
-    let plan = serde_json::from_str(include_str!("../scenes/workshop.json")).unwrap();
+    let plan = serde_json::from_str(include_str!("../../scenes/workshop.json")).unwrap();
     let mut s = Session::default();
     s.execute(Command::Map { plan }).unwrap();
     s

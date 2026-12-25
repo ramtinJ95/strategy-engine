@@ -453,8 +453,6 @@ impl<'a> Network<'a> {
     /// The ground's roads with a station at least every `step` metres and at
     /// each of these places on them. A metre of steps costs `steps`.
     pub(crate) fn stations(&self, step: f64, steps: f64, places: &[DVec2]) -> Stations {
-        #[cfg(test)]
-        crate::candidate::tests::SOLVES.set(crate::candidate::tests::SOLVES.get() + 1);
         let mut at: Vec<_> = self.nodes.iter().map(|p| p.at).collect();
         let mut next = vec![Vec::new(); at.len()];
         let mut on = vec![Vec::new(); places.len()];
@@ -571,8 +569,6 @@ impl<'a> Network<'a> {
         input: &'s Inputs,
         intern: impl Fn(&'s str) -> &'a str + Copy,
     ) -> Result<Self, String> {
-        #[cfg(test)]
-        crate::candidate::tests::GRAPH_BUILDS.set(crate::candidate::tests::GRAPH_BUILDS.get() + 1);
         Self::from_pairs(input.pairs(intern).collect(), 0).map_err(|e| e.to_string())
     }
 
@@ -696,8 +692,6 @@ impl<'a> Network<'a> {
         end: RoutePoint<'a>,
         hauling: bool,
     ) -> Option<Vec<RoutePoint<'a>>> {
-        #[cfg(test)]
-        crate::candidate::tests::SOLVES.set(crate::candidate::tests::SOLVES.get() + 1);
         let shut = |s: &Segment| hauling && s.foot_only;
         let attach = |p: RoutePoint| {
             let mut at = self.attach(p.at, p.level);

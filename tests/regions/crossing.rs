@@ -1,11 +1,12 @@
+use crate::helpers::step;
 use serde_json::{Value, json};
 use strategy_engine::{
-    Command, Session,
+    Session,
     traffic::{State, TrafficStatus},
 };
 
 fn crossing(modify: impl FnOnce(&mut Value)) -> Session {
-    let mut scene = include_str!("../scenes/crossing.jsonl").lines();
+    let mut scene = include_str!("../../scenes/crossing.jsonl").lines();
     let mut s = Session::default();
     s.execute(serde_json::from_str(scene.next().unwrap()).unwrap())
         .unwrap();
@@ -13,9 +14,6 @@ fn crossing(modify: impl FnOnce(&mut Value)) -> Session {
     modify(&mut v["plan"]);
     s.execute(serde_json::from_value(v).unwrap()).unwrap();
     s
-}
-fn step(s: &mut Session, ticks: u32) {
-    s.execute(Command::Step { ticks }).unwrap();
 }
 
 #[test]
@@ -98,7 +96,7 @@ fn a_new_destination_still_uses_the_same_stair() {
 #[test]
 fn held_yielding_crew_can_be_released_even_after_the_leader_blocks() {
     let mut s = Session::default();
-    for line in include_str!("../scenes/crossing.jsonl").lines() {
+    for line in include_str!("../../scenes/crossing.jsonl").lines() {
         let mut v: Value = serde_json::from_str(line).unwrap();
         if v["op"] == "map" {
             v["plan"]["sites"]["bakery"]["door_angle"] = json!(0);
@@ -153,75 +151,4 @@ fn repeated_requests_do_not_starve_the_other_direction() {
     let t = s.traffic().unwrap();
     assert_eq!(t.status, TrafficStatus::Complete);
     assert_eq!(t.census().supply.unwrap().delivered, 18);
-}
-
-#[cfg(not(debug_assertions))]
-#[test]
-#[ignore = "release timing of 32 competing freight crews in 16 wards"]
-fn benchmark_crossing() {
-    use strategy_engine::traffic::{Crew, Demand, Stock, SupplyPlan};
-    let mut scene = include_str!("../scenes/town.jsonl").lines();
-    let mut s = Session::default();
-    s.execute(serde_json::from_str(scene.next().unwrap()).unwrap())
-        .unwrap();
-    let Command::Traffic { flows } = serde_json::from_str(scene.next().unwrap()).unwrap() else {
-        panic!("expected town traffic")
-    };
-    let mut plan = SupplyPlan {
-        right_of_way: true,
-        production: vec![],
-        crews: vec![],
-        stock: vec![],
-        requests: vec![],
-        fair: false,
-        needs: vec![],
-        feeds: false,
-        kept: vec![],
-    };
-    for f in flows {
-        for (from, to, good) in [(&f.from, &f.to, "grain"), (&f.to, &f.from, "bread")] {
-            plan.crews.push(Crew {
-                home: from.clone(),
-                count: 256,
-            });
-            plan.stock.push(Stock {
-                site: from.clone(),
-                good: good.into(),
-                units: 256,
-            });
-            plan.requests.push(Demand {
-                from: from.clone(),
-                to: to.clone(),
-                good: good.into(),
-                units: 256,
-            });
-        }
-    }
-    s.execute(Command::Supply { plan }).unwrap();
-    step(&mut s, 3120);
-    let mut times = Vec::with_capacity(480);
-    for _ in 0..480 {
-        let start = std::time::Instant::now();
-        step(&mut s, 1);
-        times.push(start.elapsed());
-    }
-    times.sort_unstable();
-    let c = s.traffic().unwrap().census();
-    eprintln!(
-        "ticks [p50,p95,p99,max] {:?} {c:?}",
-        [50, 95, 99, 100].map(|p| times[(times.len() * p).div_ceil(100) - 1])
-    );
-    assert_eq!((c.total, c.on_road, c.districts), (8192, 350, 16));
-    let ledger = c.supply.unwrap();
-    assert_eq!((ledger.delivered, ledger.yielding_crews), (816, 16));
-    for _ in 0..14 {
-        step(&mut s, 3600);
-    }
-    let t = s.traffic().unwrap();
-    assert_eq!(t.status, TrafficStatus::Complete);
-    let ledger = t.census().supply.unwrap();
-    assert_eq!(
-        (ledger.delivered, ledger.idle, ledger.available),
-        (8192, 8192, 8192)
-    );
 }

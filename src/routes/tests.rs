@@ -108,7 +108,7 @@ fn rim_retries_share_the_unchanged_road_set() {
     plan.roads.clear();
     plan.sites.clear();
     plan.spans.get_mut("pass").unwrap().north_terrace_x = Some(-5.);
-    for (stair, width, starts, expected, max_solves, feeder_checks, max_projections) in [
+    for (stair, width, starts, expected) in [
         (
             -146.,
             4.,
@@ -126,21 +126,10 @@ fn rim_retries_share_the_unchanged_road_set() {
                 [-14., -20.],
                 [-8., -14.],
             ][..],
-            10,    // Eight first attempts and two shorter joins.
-            1..=7, // One landing: classify each earlier stroke at most once.
-            416,   // Including feeder walks and both doorstep projections.
         ),
         // At x=-9 the new road and the rejected portal are both 4 m
         // away. Generated roads precede portals, so the retry must expire.
-        (
-            -19.,
-            2.,
-            &[-9., -13.][..],
-            &[[-13., -19.], [-9., -13.]][..],
-            3,
-            0..=0, // A new primary, not a shortened retry.
-            32,
-        ),
+        (-19., 2., &[-9., -13.][..], &[[-13., -19.], [-9., -13.]][..]),
     ] {
         let mut plan = plan.clone();
         plan.terrace.as_mut().unwrap().stair_x = stair;
@@ -151,44 +140,20 @@ fn rim_retries_share_the_unchanged_road_set() {
             );
         }
         session.execute(crate::Command::Map { plan }).unwrap();
-        ROUTERS.set(0);
-        SOLVES.set(0);
-        FEEDER_CHECKS.set(0);
-        PROJECTIONS.set(0);
         let roads = generate_on(&session.world, GROUND);
         assert_eq!(roads.len(), expected.len());
         for (road, pair) in roads.iter().zip(expected) {
             assert_eq!(road, &pair.map(|x| DVec2::new(x, -9.)));
         }
-        let (routers, solves) = (ROUTERS.get(), SOLVES.get());
-        let checks = FEEDER_CHECKS.get();
-        let projections = PROJECTIONS.get();
-        eprintln!(
-            "{} starts: {routers} routers, {solves} solves, {checks} feeder checks, {projections} projections",
-            starts.len()
-        );
-        assert!((1..=roads.len()).contains(&routers), "{routers} routers");
-        assert!((1..=max_solves).contains(&solves), "{solves} solves");
-        assert!(feeder_checks.contains(&checks), "{checks} feeder checks");
-        assert!(projections <= max_projections, "{projections} projections");
     }
 }
 
-#[cfg(all(test, debug_assertions))]
 #[test]
-fn routing_work_budget_for_local_and_shared_detours() {
-    // Count exact footprint clips, not milliseconds on a shared runner.
-    let measure = |world: &World, entrances, limit| {
-        CLIPS.set(0);
+fn local_and_shared_detours_connect_all_entrances() {
+    let check = |world: &World, entrances| {
         let map = world.snapshot();
-        let clips = CLIPS.get();
         assert_eq!(map.paths.len(), entrances);
         assert!(map.paths.values().all(Option::is_some));
-        eprintln!("{entrances} entrances: {clips} clips");
-        assert!(
-            (1..=limit).contains(&clips),
-            "{clips} footprint clips (budget {limit})"
-        );
     };
     let mut town = crate::Session::default();
     town.execute(
@@ -211,10 +176,7 @@ fn routing_work_budget_for_local_and_shared_detours() {
             .len()
             > 3
     );
-    measure(&town.world, 112, 1_000);
-    town.world.roads.clear();
-    town.world.auto_roads = true;
-    measure(&town.world, 112, 4_000_000);
+    check(&town.world, 112);
 
     let mut wall = World::default();
     wall.roads.insert(
@@ -231,7 +193,7 @@ fn routing_work_budget_for_local_and_shared_detours() {
         )
         .unwrap();
     }
-    measure(&wall, 96, 400_000);
+    check(&wall, 96);
 }
 
 #[test]

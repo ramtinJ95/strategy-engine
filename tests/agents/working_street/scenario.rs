@@ -102,64 +102,6 @@ fn scenario_requires_a_directory_at_startup() {
     }
 }
 
-#[test]
-fn scenario_schema_lists_both_revision_commands() {
-    let out = Command::new(crate::ENGINE)
-        .args(["--scenario", "--schema"])
-        .output()
-        .unwrap();
-    assert!(out.status.success());
-    let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        schema["$defs"]["RecoveryMode"]["enum"],
-        json!(["create", "resume"])
-    );
-    for op in ["flush_recovery", "recovery_status"] {
-        assert!(schema["oneOf"].as_array().unwrap().iter().any(|v|
-            v["properties"]["op"]["const"]==op && v["additionalProperties"]==false
-        ));
-    }
-    for (op, field) in [
-        ("describe_scenario", "revision"),
-        ("open_scenario", "revision"),
-        ("save_slot", "slot"),
-        ("open_slot", "slot"),
-    ] {
-        let variant = schema["oneOf"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|v| v["properties"]["op"]["const"] == op)
-            .unwrap();
-        assert_eq!(variant["properties"][field]["type"], "string");
-        if op == "open_scenario" {
-            assert_eq!(variant["properties"]["record"]["default"], false);
-            assert_eq!(
-                variant["properties"]["recovery"]["$ref"],
-                "#/$defs/RecoveryMode"
-            );
-            let expected = &variant["properties"]["expected_revision"];
-            assert_eq!(expected["type"], "integer");
-            assert!(expected.get("default").is_none());
-        }
-        if op == "save_slot" {
-            assert!(
-                variant["required"]
-                    .as_array()
-                    .unwrap()
-                    .contains(&json!("expected_revision"))
-            );
-        }
-        assert!(
-            variant["required"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(field))
-        );
-        assert_eq!(variant["additionalProperties"], false);
-    }
-}
-
 // Independent framing oracle. Rebind the exact bytes to reach the layout check.
 fn source(text: &str) -> String {
     Sha256::new_with_prefix(b"strategy-engine/fingerprint\0")

@@ -1815,35 +1815,6 @@ mod tests {
         }
     }
 
-    #[cfg(not(debug_assertions))]
-    #[test]
-    #[ignore = "release terrain generation timing"]
-    fn benchmark_relief() {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(4)
-            .build()
-            .unwrap();
-        let mut times = [Vec::new(), Vec::new()];
-        for step in 0..55 {
-            for i in [step % 2, 1 - step % 2] {
-                let start = std::time::Instant::now();
-                let field = range().build((i == 1).then_some(&pool));
-                let elapsed = start.elapsed();
-                std::hint::black_box(field);
-                if step >= 5 {
-                    times[i].push(elapsed);
-                }
-            }
-        }
-        for (workers, mut samples) in [1, 4].into_iter().zip(times) {
-            samples.sort_unstable();
-            eprintln!(
-                "384 m, {workers} workers: p50 {:?} p95 {:?}",
-                samples[24], samples[47]
-            );
-        }
-    }
-
     #[test]
     fn clipped_queries_match_exhaustive_relief_triangles() {
         let field = Relief {

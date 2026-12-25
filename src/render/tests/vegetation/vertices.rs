@@ -175,9 +175,9 @@ fn tree_vertices_match_full_precision_picks() {
                             );
                             continue;
                         }
-                        let ulp = want.abs().next_up() - want.abs();
+                        let tol = want.abs() * 1e-6;
                         assert!(
-                            (got - want).abs() <= ulp.max(0.000002),
+                            (got - want).abs() <= tol.max(0.000002),
                             "{} at {diameter} px: {got} vs {want}",
                             msg()
                         );

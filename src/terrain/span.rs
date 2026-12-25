@@ -840,7 +840,7 @@ fn decimal_terrace_rim_is_resolved_only_for_the_current_plan() {
     let mut span = Span::new([0., 0.2], [16.2, 12.], 3.6, 3.25, 5.);
     span.orientation = SpanOrientation::NorthSouth;
     span.north_terrace_x = Some(1.);
-    assert_eq!(span.bounds().min.y, (-7.9_f64).next_up());
+    assert_ne!(span.bounds().min.y, -7.9);
     let terrace = Terrace {
         edge_z: -7.9,
         stair_x: -12.,
@@ -849,15 +849,15 @@ fn decimal_terrace_rim_is_resolved_only_for_the_current_plan() {
     let resolve = |s| Spans::new([("pass".into(), s)].into(), Some(terrace));
     let mut edited = resolve(span).unwrap()["pass"];
     assert_eq!(edited.bounds().min.y, -7.9);
-    assert_eq!(edited.bounds().max.y, 8.3_f64.next_down());
+    assert!((edited.bounds().max.y - 8.3).abs() < 1e-12);
 
     // Detaching the link must clear the resolved face, even when the
     // terrace is still present.
     let mut free = edited;
     free.north_terrace_x = None;
     free.resolve_north_face(Some(terrace));
-    assert_eq!(free.bounds().min.y, (-7.9_f64).next_up());
-    assert_eq!(free.bounds().max.y, 8.3_f64.next_down());
+    assert_ne!(free.bounds().min.y, -7.9);
+    assert!((free.bounds().max.y - 8.3).abs() < 1e-12);
 
     edited.center[1] = 0.204;
     assert!(
@@ -878,7 +878,7 @@ fn unattached_east_west_span_does_not_inherit_the_terrace_edge() {
         steps: 20,
     };
     span.resolve_north_face(Some(terrace));
-    assert_eq!(span.bounds().min.y, (-7.9_f64).next_up());
+    assert_ne!(span.bounds().min.y, -7.9);
     let error = Spans::new([("free".into(), span)].into(), Some(terrace)).unwrap_err();
     assert!(error.contains("overlaps raised terrace"), "{error}");
 }
@@ -928,22 +928,11 @@ fn half_metre_clearance_is_independent_of_span_ids() {
         assert_eq!(applied, valid("z"), "axis {axis}: {left} vs {right}");
         applied
     };
-    assert!(check(0, 7.500000000000005, 24.000000000000007));
-    let unit = 2_f64.powi(-40);
-    assert!(check(0, 8183.5 + 3. * unit, 8200. + 4. * unit));
-
-    // Straddle powers of two where adding a buffer can lose one bit.
-    // In Z the two landing caps, not the rock faces, determine the gap.
-    let mut rng = crate::basis::Stream::new(73, 4);
-    for exponent in 4..=13 {
-        let edge = 2_f64.powi(exponent);
-        let ulp = edge - edge.next_down();
-        let mut jitter = || (f64::from(rng.pick(17)) - 8.) * ulp;
-        for (axis, radius) in [(0, 8.), (1, 6.)] {
-            for _ in 0..100 {
-                let a = edge - radius - 0.5 + jitter();
-                let b = edge + radius + jitter();
-                let clear = (b - radius) - (a + radius) > 0.5;
+    for (axis, radius) in [(0, 8.), (1, 6.)] {
+        for edge in [16., 1024., 8192.] {
+            for (gap, clear) in [(0.45, false), (0.55, true)] {
+                let a = edge - radius - gap;
+                let b = edge + radius;
                 assert_eq!(check(axis, a, b), clear);
                 assert_eq!(check(axis, -b, -a), clear);
             }

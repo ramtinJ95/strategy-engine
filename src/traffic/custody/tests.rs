@@ -498,44 +498,6 @@ fn full_roster_retries_use_the_preallocated_ticket_slots() {
 }
 
 #[test]
-fn fingerprint_tracks_claims_cursors_and_history() {
-    use crate::fingerprint::tests::{Probe, fields};
-    let s = street();
-    let p = Probe::new(&s);
-    fn table(t: &mut Traffic) -> &mut Custody {
-        t.custody.as_mut().unwrap()
-    }
-    p.check(
-        table,
-        fields!(Custody(v) {
-            active ["custody"] => v.swap(0, 1),
-            issued ["custody"] => v[0] += 1,
-            reusable ["custody"] => v.push(Ticket{request:0,unit:2,attempt:1}),
-            limit ["custody"] => *v -= 1,
-            oldest ["custody"] => *v += 1,
-            events ["custody"] => v.swap(0, 1),
-        }),
-    );
-    p.check(
-        |t| &mut table(t).events[0],
-        fields!(Event(v) {
-            tick ["custody"] => *v += 1,
-            resident ["custody"] => *v += 1,
-            ticket ["custody"] => v.unit += 1,
-            stage ["custody"] => *v = Carried,
-        }),
-    );
-    p.check(
-        |t| &mut table(t).active[0].as_mut().unwrap().ticket,
-        fields!(Ticket(v) {
-            request ["custody"] => *v += 1,
-            unit ["custody"] => *v += 1,
-            attempt ["custody"] => *v += 1,
-        }),
-    );
-}
-
-#[test]
 fn fingerprint_includes_the_previous_holder_after_delivery() {
     let mut a = street();
     let mut b = street();

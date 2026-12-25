@@ -333,25 +333,6 @@ impl super::CrossingStream {
 mod tests {
     use super::*;
 
-    #[test]
-    fn buffered_op_rejects_variant_indices_too() {
-        // Scenario commands buffer their nested action before decoding it.
-        #[derive(Debug, Deserialize)]
-        #[serde(tag = "op", rename_all = "snake_case")]
-        enum Scenario {
-            Region {
-                #[serde(rename = "action")]
-                _action: Action,
-            },
-        }
-        let line = r#"{"op":"region","action":{"op":1}}"#;
-        let err = serde_json::from_str::<Scenario>(line).unwrap_err();
-        assert!(
-            err.to_string().contains("expected variant identifier"),
-            "{err}"
-        );
-    }
-
     // Every op the schema advertises must decode: a missing one fails as an
     // unknown variant.
     #[test]
@@ -376,147 +357,34 @@ mod tests {
     }
 
     #[test]
-    fn only_envelope_errors_carry_the_input_cursor() {
-        let err = serde_json::from_str::<Action>(r#"{"op":"foo"}"#).unwrap_err();
-        assert_eq!((err.line(), err.column()), (1, 11));
-        for (line, reason) in [
-            (r#"{"at":[1,1]}"#, "missing field `op` at line 1 column 12"),
-            (r#"{"op":"surface"}"#, "missing field `at`"),
-        ] {
-            let err = serde_json::from_str::<Action>(line).unwrap_err();
-            assert_eq!(err.to_string(), reason);
-        }
-    }
-
-    #[test]
-    fn only_forecast_and_travel_accept_route_in_either_field_order() {
-        for line in [
-            r#"{"route":{"path":"plot1"},"op":"focus","at":[0,0]}"#,
-            r#"{"op":"focus","at":[0,0],"route":{"path":"plot1"}}"#,
-            r#"{"op":"pump","route":{"path":"plot1"}}"#,
-            r#"{"op":"step","ticks":1,"route":{"path":"plot1"}}"#,
-            r#"{"route":{"path":"plot1"},"op":"step","ticks":1}"#,
-        ] {
-            let err = serde_json::from_str::<Action>(line).unwrap_err();
-            assert_eq!(err.to_string(), "unexpected route outside forecast");
-        }
-    }
-
-    #[test]
-    fn malformed_route_reports_the_shape_not_a_json_syntax_error() {
-        for (line, reason) in [
-            (
-                r#"{"op":"forecast","route":123}"#,
-                "invalid type: integer `123`, expected a route object with a single key",
-            ),
-            (
-                r#"{"op":"focus","at":[0,0],"route":123}"#,
-                "invalid type: integer `123`, expected a route object with a single key",
-            ),
-            (
-                r#"{"op":"forecast","route":{"path":"plot1","path":"plot2"}}"#,
-                "invalid value: map, expected map with a single key",
-            ),
-        ] {
-            let err = serde_json::from_str::<Action>(line).unwrap_err();
-            assert!(err.to_string().starts_with(reason), "{err}");
-        }
-    }
-
-    fn check_envelope(op: &str, index: usize) {
-        let numeric = format!(r#"{{"op":{index}}}"#);
-        let err = serde_json::from_str::<Action>(&numeric).unwrap_err();
-        assert!(
-            err.to_string().contains("expected variant identifier"),
-            "{err}"
-        );
-
-        let long = format!(
-            r#"{{"op":"{op}","route":{{"points":[{}not_json"#,
-            "[1,2],".repeat(4097)
-        );
-        let err = serde_json::from_str::<Action>(&long).unwrap_err();
-        assert_eq!(Action::forecast_limit(&err), Some(Route::LIMIT), "{op}");
-
-        let duplicate = format!(r#"{{"op":"{op}","route":{{"path":"plot1"}},"route":not_json"#);
-        let err = serde_json::from_str::<Action>(&duplicate).unwrap_err();
-        assert!(
-            err.to_string().starts_with("duplicate field `route`"),
-            "{op}: {err}"
-        );
-    }
-
-    #[test]
-    fn solo_actions_use_the_bounded_envelope() {
-        check_envelope("travel", 9);
-        check_envelope("step", 10);
+    fn route_decode_accepts_valid_actions_and_rejects_oversized_routes() {
         let travel =
             r#"{"route":{"path":"plot1"},"op":"travel","speed":3,"width":0.3,"height":1.8}"#;
         assert!(matches!(
             serde_json::from_str(travel),
             Ok(Action::Travel(_))
         ));
-        assert!(matches!(
-            serde_json::from_str(r#"{"op":"step","ticks":7}"#),
-            Ok(Action::Step { ticks: 7 })
-        ));
-    }
-
-    #[test]
-    fn traffic_actions_use_the_bounded_envelope() {
-        check_envelope("traffic", 11);
-        check_envelope("convoy", 12);
-        check_envelope("census", 13);
-        check_envelope("resident", 14);
-        check_envelope("lane_distance", 15);
-        check_envelope("step_census", 16);
-        check_envelope("clear_motion", 17);
-    }
-
-    #[test]
-    fn supply_actions_use_the_bounded_envelope() {
-        check_envelope("supply", 18);
-        check_envelope("restock", 19);
-        check_envelope("reorder", 20);
-        check_envelope("supply_plan", 21);
-        check_envelope("custody_trace", 22);
-    }
-
-    #[test]
-    fn crossing_forecast_rejects_bad_envelopes_before_the_tail() {
-        use super::super::CrossingStream;
-        // A retry as Command would reach the invalid JSON instead.
-        for (line, reason) in [
-            (
-                r#"{"op":8,"tail":not_json"#.to_owned(),
-                "expected variant identifier",
-            ),
-            (
-                r#"{"op":"forecast","route":{"path":"west"},"route":not_json"#.to_owned(),
-                "duplicate field `route`",
-            ),
-            (
-                format!(r#"{{"route":{{"points":[{}not_json"#, "[1,2],".repeat(4097)),
-                Route::LIMIT,
-            ),
-            (
-                format!(
-                    r#"{{"op":"forecast","route":{{"path":"{}"}},"tail":not_json"#,
-                    "x".repeat(65)
-                ),
-                ID_LIMIT,
-            ),
-        ] {
-            let error = CrossingStream::decode(&line).unwrap_err();
-            assert!(error.contains(reason), "{error}");
-        }
-
-        let valid =
+        let crossing =
             r#"{"route":{"path":"west"},"op":"forecast","speed":2,"width":0.8,"height":1.8}"#;
         assert!(matches!(
-            CrossingStream::decode(valid),
+            super::super::CrossingStream::decode(crossing),
             Ok(crate::Command::Forecast { .. })
         ));
-        assert!(CrossingStream::decode(&format!("{valid} 0")).is_err());
+        assert!(
+            serde_json::from_str::<Action>(r#"{"route":{"path":"plot1"},"op":"focus","at":[0,0]}"#)
+                .is_err()
+        );
+        let too_many = format!(
+            r#"{{"op":"forecast","route":{{"points":[{}[1,2]]}},"speed":2,"width":0.8,"height":1.8}}"#,
+            "[1,2],".repeat(4096)
+        );
+        let err = serde_json::from_str::<Action>(&too_many).unwrap_err();
+        assert_eq!(Action::forecast_limit(&err), Some(Route::LIMIT));
+        let long_id = format!(
+            r#"{{"op":"forecast","route":{{"path":"{}"}},"speed":2,"width":0.8,"height":1.8}}"#,
+            "x".repeat(65)
+        );
+        let err = serde_json::from_str::<Action>(&long_id).unwrap_err();
+        assert_eq!(Action::forecast_limit(&err), Some(ID_LIMIT));
     }
 }

@@ -2262,33 +2262,4 @@ mod scale {
         assert!(split.agents[63 * 128].wait_ticks > 0);
         assert_eq!(avenues().agents.len(), 8192);
     }
-
-    #[cfg(not(debug_assertions))]
-    #[test]
-    #[ignore = "release traffic benchmark"]
-    fn city_ticks() {
-        use std::time::Instant;
-        let mut t = avenues();
-        let mut serial = t.clone();
-        t.advance(3200).unwrap();
-        let mut samples = Vec::with_capacity(480);
-        for _ in 0..480 {
-            let start = Instant::now();
-            t.advance(1).unwrap();
-            samples.push(start.elapsed());
-            assert!(t.agents.iter().all(|a| a.state == State::Walking));
-        }
-        samples.sort_unstable();
-        eprintln!(
-            "{:?} [p50,p95,p99,max] {:?}",
-            t.census(),
-            [50, 95, 99, 100].map(|p| samples[(samples.len() * p).div_ceil(100) - 1])
-        );
-        serial.run_ticks(3680, false).unwrap();
-        serial.assert_same_state(&t);
-        t.advance(5000).unwrap();
-        serial.run_ticks(5000, false).unwrap();
-        assert_eq!(t.arrived, 8192);
-        serial.assert_same_state(&t);
-    }
 }

@@ -1,3 +1,4 @@
+use crate::helpers::{scene, step};
 use serde_json::{Value, json};
 use strategy_engine::{
     Command, Session,
@@ -5,14 +6,7 @@ use strategy_engine::{
 };
 
 fn shift() -> Session {
-    let mut s = Session::default();
-    for line in include_str!("../scenes/shift.jsonl").lines() {
-        s.execute(serde_json::from_str(line).unwrap()).unwrap();
-    }
-    s
-}
-fn step(s: &mut Session, ticks: u32) {
-    s.execute(Command::Step { ticks }).unwrap();
+    scene(include_str!("../../scenes/shift.jsonl"))
 }
 fn get(s: &mut Session, cmd: Command) -> Value {
     serde_json::to_value(s.execute(cmd).unwrap()).unwrap()

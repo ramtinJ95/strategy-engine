@@ -1,3 +1,22 @@
+#[path = "common/session.rs"]
+mod helpers;
+
+#[path = "traffic/diversion.rs"]
+mod diversion;
+#[path = "traffic/motion.rs"]
+mod motion;
+#[path = "traffic/production.rs"]
+mod production;
+#[path = "traffic/shuttle.rs"]
+mod shuttle;
+#[path = "traffic/supply.rs"]
+mod supply;
+#[path = "traffic/surface_distance.rs"]
+mod surface_distance;
+#[path = "traffic/work.rs"]
+mod work;
+
+use helpers::step;
 use serde_json::{Value, json};
 use strategy_engine::{
     Command, Part, Session,
@@ -22,9 +41,6 @@ fn flow(count: u16, interval_ticks: u32) -> Flow {
         cargo: None,
         orders: Vec::new(),
     }
-}
-fn step(s: &mut Session, ticks: u32) {
-    s.execute(Command::Step { ticks }).unwrap();
 }
 fn snapshot(s: &Session) -> Value {
     serde_json::to_value(s.traffic().unwrap()).unwrap()

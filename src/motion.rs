@@ -1,6 +1,4 @@
 //! One replayable, fixed-step movement trial. No wall clock, RNG or renderer.
-#[cfg(test)]
-pub(crate) mod fingerprint_tests;
 mod pose;
 pub(crate) use pose::{BOOT_HALF, Footing};
 pub use pose::{Foot, Pose};

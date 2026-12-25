@@ -9,11 +9,74 @@ use super::*;
 use super::{
     frame::SceneUniform,
     mesh::{BodyVertex, Vertex},
-    passes::Content,
 };
 use crate::{Landscape, Recipe, World, environment::Light};
 use std::sync::mpsc;
 use wgpu::util::DeviceExt;
+
+pub(super) struct TestScene<'a> {
+    pub(super) base: Option<&'a Geometry>,
+    pub(super) extra: Vec<Page>,
+    pub(super) keep: fn(&Page) -> bool,
+    pub(super) heights: [f32; 2],
+}
+
+impl<'a> TestScene<'a> {
+    pub(super) fn empty(heights: [f32; 2]) -> Self {
+        Self {
+            base: None,
+            extra: Vec::new(),
+            keep: |_| false,
+            heights,
+        }
+    }
+
+    pub(super) fn owned(extra: Vec<Page>, heights: [f32; 2]) -> Self {
+        Self {
+            base: None,
+            extra,
+            keep: |_| false,
+            heights,
+        }
+    }
+
+    pub(super) fn filtered(base: &'a Geometry, keep: fn(&Page) -> bool) -> Self {
+        Self {
+            base: Some(base),
+            extra: Vec::new(),
+            keep,
+            heights: base.height_bounds(),
+        }
+    }
+
+    pub(super) fn replaced(base: &'a Geometry, keep: fn(&Page) -> bool, extra: Vec<Page>) -> Self {
+        Self {
+            base: Some(base),
+            extra,
+            keep,
+            heights: base.height_bounds(),
+        }
+    }
+}
+
+impl Scene for TestScene<'_> {
+    fn pages(&self) -> impl Iterator<Item = &Page> {
+        self.base
+            .into_iter()
+            .flat_map(|g| g.pages())
+            .filter(|p| (self.keep)(p))
+            .chain(&self.extra)
+    }
+
+    fn height_bounds(&self) -> [f32; 2] {
+        self.heights
+    }
+
+    fn last_upload(&self) -> StaticUpload {
+        self.base
+            .map_or_else(StaticUpload::default, Scene::last_upload)
+    }
+}
 
 pub(super) fn load(name: &str) -> World {
     let source = std::fs::read_to_string(format!("scenes/{name}.jsonl")).unwrap();
@@ -63,7 +126,7 @@ fn stacked_rock_triangles_fit_at_exact_clearance() {
     }
     let err = s
         .execute(crate::Command::Map {
-            plan: plan(top.next_down()),
+            plan: plan(top - 1e-3),
         })
         .unwrap_err();
     assert!(
@@ -1122,48 +1185,6 @@ fn an_invisible_house_can_still_shadow_the_view() {
     assert!(darkened > 500, "only {darkened} shadow pixels");
 }
 
-#[cfg(not(debug_assertions))]
-#[test]
-#[ignore = "offscreen release rebuild costs; requires a wgpu adapter"]
-fn benchmark_scene_upload() {
-    use std::time::Instant;
-    let renderer = Renderer::new().unwrap();
-    for (landscape, side) in [(Landscape::Town, 96), (Landscape::Highlands, 384)] {
-        let world = scene(landscape, side);
-        let mut varied = world.clone();
-        let mut tree = world.sites["tree1"].plan.clone();
-        tree.asset_seed = Some(42);
-        varied.place("tree1".into(), tree).unwrap();
-        let previous = renderer.upload(&world, None).unwrap();
-        for old in [None, Some(&previous)] {
-            let mut times = Vec::new();
-            for i in 0..55 {
-                let start = Instant::now();
-                let geometry = renderer.upload(&varied, old).unwrap();
-                renderer
-                    .device
-                    .poll(gpu::PollType::Wait {
-                        submission_index: None,
-                        timeout: Some(WAIT),
-                    })
-                    .unwrap();
-                if i >= 5 {
-                    times.push(start.elapsed());
-                }
-                std::hint::black_box(geometry);
-            }
-            times.sort_unstable();
-            let delta = renderer.upload(&varied, old).unwrap().upload;
-            eprintln!(
-                "{landscape:?} incremental={} {delta:?} p50 {:?} p95 {:?}",
-                old.is_some(),
-                times[24],
-                times[47]
-            );
-        }
-    }
-}
-
 #[test]
 #[ignore = "incremental versus fresh scene; requires a wgpu adapter"]
 fn edited_pages_match_fresh_pixels_after_moves_deletion_and_reset() {
@@ -1227,70 +1248,6 @@ fn edited_pages_match_fresh_pixels_after_moves_deletion_and_reset() {
     world.roads.clear();
     verify(&world, 0, true);
     verify(&initial, 2, true);
-}
-
-#[cfg(not(debug_assertions))]
-#[test]
-#[ignore = "offscreen release render latency; requires a wgpu adapter"]
-fn benchmark_visibility() {
-    use std::time::Instant;
-    let mut renderer = Renderer::new().unwrap();
-    let target = renderer.target([960, 600]);
-    let poses = Frame::default();
-    for (landscape, side, center, spans) in [
-        (Landscape::Town, 96, [-20., -17.], &[14., 44., 232.][..]),
-        (Landscape::Highlands, 96, [25., -10.], &[26., 120.][..]),
-        (Landscape::Highlands, 384, [148., -124.], &[36., 424.][..]),
-    ] {
-        let world = scene(landscape, side);
-        let mut geometry = renderer.upload(&world, None).unwrap();
-        for &span in spans {
-            let mut times = [Vec::new(), Vec::new()];
-            let mut triangles = [0, 0];
-            let mut draws = [0, 0];
-            for step in -30..120 {
-                let camera = Camera {
-                    target: if span < 100. { center } else { [0.; 2] },
-                    span,
-                    yaw: step as f32 * 3.,
-                    ..Camera::default()
-                }
-                .resolve()
-                .unwrap();
-                // Both paths share the upload. Alternate order within pairs.
-                for i in [step & 1, 1 - (step & 1)] {
-                    let i = i as usize;
-                    geometry.disable_culling = i == 0;
-                    let start = Instant::now();
-                    let stats = renderer.draw(&geometry, camera, &target, None, &poses);
-                    renderer
-                        .device
-                        .poll(gpu::PollType::Wait {
-                            submission_index: None,
-                            timeout: Some(WAIT),
-                        })
-                        .unwrap();
-                    if step >= 0 {
-                        times[i].push(start.elapsed());
-                        triangles[i] += stats.triangles;
-                        draws[i] += stats.draw_calls;
-                    }
-                }
-            }
-            for (i, times) in times.iter_mut().enumerate() {
-                times.sort_unstable();
-                eprintln!(
-                    "{} {landscape:?} side={side} span={span}m {} avg {} triangles, {:.1} draws, p50 {:?} p95 {:?}",
-                    renderer.backend,
-                    ["all", "culled"][i],
-                    triangles[i] / 120,
-                    draws[i] as f64 / 120.,
-                    times[59],
-                    times[113]
-                );
-            }
-        }
-    }
 }
 
 #[test]

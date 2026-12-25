@@ -349,8 +349,6 @@ impl Slot {
             if !Self::empty(&tx, path)? {
                 return Err("slot is not empty".into());
             }
-            #[cfg(test)]
-            probe::interrupt("empty", &tx)?;
             tx.pragma_update(None, "application_id", APP)?;
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.execute_batch(GENERATION)?;
@@ -378,8 +376,6 @@ impl Slot {
             "INSERT OR REPLACE INTO journal VALUES(1,?,?)",
             params![bytes, checkpoint],
         )?;
-        #[cfg(test)]
-        probe::interrupt("journal", &tx)?;
         tx.execute(
             "INSERT OR REPLACE INTO generation VALUES(1,?,?,?,?,?)",
             params![
@@ -390,38 +386,7 @@ impl Slot {
                 checkpoint.is_some()
             ],
         )?;
-        #[cfg(test)]
-        probe::interrupt("generation", &tx)?;
-        #[cfg(test)]
-        probe::interrupt("before-commit", &tx)?;
         tx.commit()?;
-        #[cfg(test)]
-        probe::interrupt("after-commit", &self.db)?;
         Ok(revision)
-    }
-}
-
-#[cfg(test)]
-pub(crate) mod probe {
-    use super::{Connection, Result};
-    use std::{cell::Cell, env, process};
-
-    thread_local! {
-        // Unlike the crash probe, return a failure to the same live writer.
-        pub(crate) static FAIL_WRITE: Cell<Option<&'static str>> = const { Cell::new(None) };
-    }
-
-    pub(crate) fn interrupt(point: &str, db: &Connection) -> Result<()> {
-        if FAIL_WRITE.get() == Some(point) {
-            FAIL_WRITE.set(None);
-            db.cache_flush()?;
-            return Err(format!("interrupted at {point}").into());
-        }
-        // Force dirty pages to disk, then exit without any Rust or SQLite cleanup.
-        if env::var("TEST_SLOT_EXIT").as_deref() == Ok(point) {
-            db.cache_flush().unwrap();
-            process::exit(77);
-        }
-        Ok(())
     }
 }

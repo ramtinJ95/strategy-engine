@@ -1,3 +1,4 @@
+use crate::helpers::step;
 use serde_json::{Value, json};
 use strategy_engine::{
     Command, Session,
@@ -6,7 +7,7 @@ use strategy_engine::{
 
 fn scene(trips: u16, other: bool) -> Session {
     let mut s = Session::default();
-    for line in include_str!("../scenes/diversion.jsonl").lines() {
+    for line in include_str!("../../scenes/diversion.jsonl").lines() {
         let mut v: Value = serde_json::from_str(line).unwrap();
         if v["op"] == "map" && other {
             let sites = v["plan"]["sites"].as_object_mut().unwrap();
@@ -30,9 +31,6 @@ fn scene(trips: u16, other: bool) -> Session {
         s.execute(serde_json::from_value(v).unwrap()).unwrap();
     }
     s
-}
-fn step(s: &mut Session, ticks: u32) {
-    s.execute(Command::Step { ticks }).unwrap();
 }
 fn issue(s: &mut Session, action: Control) {
     s.execute(Command::Convoy { lane: 0, action }).unwrap();

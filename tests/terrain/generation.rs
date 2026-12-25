@@ -1,13 +1,10 @@
+use crate::helpers::send;
 use serde_json::{Value, json};
 use strategy_engine::{Command, Landscape, Motion, MotionStatus, Part, Recipe, Route, Session};
 
-fn send(s: &mut Session, input: Value) -> Value {
-    serde_json::to_value(s.execute(serde_json::from_value(input).unwrap()).unwrap()).unwrap()
-}
-
 #[test]
 fn riverside_plan_reopens_with_a_working_grain_route() {
-    let scene: Value = serde_json::from_str(include_str!("../scenes/river.jsonl")).unwrap();
+    let scene: Value = serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap();
     let plan = send(&mut Session::default(), scene)["plan"].take();
     let plots = plan["sites"].as_object().unwrap();
     let houses = plots
@@ -57,7 +54,7 @@ fn riverside_plan_reopens_with_a_working_grain_route() {
 
 #[test]
 fn a_high_step_becomes_a_terrace_that_walkers_climb_and_loads_go_round() {
-    let mut scene: Value = serde_json::from_str(include_str!("../scenes/river.jsonl")).unwrap();
+    let mut scene: Value = serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap();
     let plan = send(&mut Session::default(), scene.clone())["plan"].take();
     let incline = &plan["bench"]["incline"];
     let [low, high] = [0, 1].map(|i| incline["heights"][i].as_f64().unwrap());
@@ -91,7 +88,7 @@ fn a_high_step_becomes_a_terrace_that_walkers_climb_and_loads_go_round() {
 
 #[test]
 fn a_dry_pass_keeps_its_settlement_and_leaves_out_walls_its_ground_refuses() {
-    let mut scene: Value = serde_json::from_str(include_str!("../scenes/river.jsonl")).unwrap();
+    let mut scene: Value = serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap();
     // This seed's river has no calm bench, so the street keeps the pass.
     scene["recipe"]["seed"] = json!(74);
     let plan = send(&mut Session::default(), scene)["plan"].take();
@@ -166,7 +163,7 @@ fn benchmark_picking() {
 #[test]
 fn generation_is_repeatable_and_the_result_is_a_normal_editable_plan() {
     let mut s = Session::default();
-    let input: Value = serde_json::from_str(include_str!("../scenes/village.jsonl")).unwrap();
+    let input: Value = serde_json::from_str(include_str!("../../scenes/village.jsonl")).unwrap();
     let initial = send(&mut s, input.clone());
     assert_eq!(initial["result"], "generated");
     let plan = &initial["plan"];

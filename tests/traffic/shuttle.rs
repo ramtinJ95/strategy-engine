@@ -1,17 +1,11 @@
+use crate::helpers::scene as load;
 use serde_json::json;
 use strategy_engine::{
     Command, Session,
     traffic::{Phase, State, TrafficStatus},
 };
 
-fn load(scene: &str) -> Session {
-    let mut s = Session::default();
-    for line in scene.lines() {
-        s.execute(serde_json::from_str(line).unwrap()).unwrap();
-    }
-    s
-}
-const RUN: &str = include_str!("../scenes/shuttle.jsonl");
+const RUN: &str = include_str!("../../scenes/shuttle.jsonl");
 
 #[test]
 fn the_same_four_carriers_deliver_twelve_and_never_haul_on_the_way_home() {
@@ -107,7 +101,7 @@ fn a_blocked_convoy_keeps_future_stock_and_invalid_replacements_are_atomic() {
 #[test]
 fn a_run_without_work_can_turn_and_does_not_wait_for_other_lanes() {
     let mut s = Session::default();
-    for line in include_str!("../scenes/avenues.jsonl").lines() {
+    for line in include_str!("../../scenes/avenues.jsonl").lines() {
         let mut cmd = serde_json::from_str(line).unwrap();
         if let Command::Traffic { flows } = &mut cmd {
             flows.truncate(2);

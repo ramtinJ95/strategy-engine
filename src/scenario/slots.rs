@@ -2,8 +2,6 @@
 //! never attached to the writable database.
 use super::{Candidate, Manifest, Scenario};
 #[cfg(test)]
-use crate::slot_store::probe::FAIL_WRITE;
-#[cfg(test)]
 use crate::slot_store::{OLD_GENERATION, OLD_JOURNAL};
 use crate::{
     Command, Plan, Reply, Session,

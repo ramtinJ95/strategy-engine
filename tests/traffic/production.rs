@@ -1,18 +1,13 @@
+use crate::helpers::{send, step};
 use serde_json::{Value, json};
 use strategy_engine::{Command, Session, traffic::TrafficStatus};
 
 fn scene() -> (Session, Value) {
-    let mut lines = include_str!("../scenes/production.jsonl").lines();
+    let mut lines = include_str!("../../scenes/production.jsonl").lines();
     let mut s = Session::default();
     s.execute(serde_json::from_str(lines.next().unwrap()).unwrap())
         .unwrap();
     (s, serde_json::from_str(lines.next().unwrap()).unwrap())
-}
-fn send(s: &mut Session, v: Value) {
-    s.execute(serde_json::from_value(v).unwrap()).unwrap();
-}
-fn step(s: &mut Session, ticks: u32) {
-    s.execute(Command::Step { ticks }).unwrap();
 }
 fn stock(s: &Session, site: &str, good: &str) -> u32 {
     s.traffic()
@@ -30,7 +25,7 @@ fn refill(s: &mut Session) {
     send(
         s,
         json!({"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}}),
-    )
+    );
 }
 
 #[test]

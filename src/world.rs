@@ -1,5 +1,3 @@
-#[cfg(test)]
-use crate::candidate;
 use crate::{
     Cover, Crossing, CrownClearance, DeckPlan, Earthwork, Environment, Hydrology, PickCamera, Prop,
     Relief, Reply, Road, Site, SiteSupport, Terrace, dressing, geometry, in_bounds, network,
@@ -707,8 +705,6 @@ impl World {
     }
 
     pub(crate) fn snapshot_with<'a>(&'a self, closed_road: Option<&'a str>) -> Snapshot<'a> {
-        #[cfg(test)]
-        candidate::tests::SNAPSHOTS.set(candidate::tests::SNAPSHOTS.get() + 1);
         // Generate streets and attach doors to the unmodified layout.
         let generated_roads = routes::generate(self);
         let paths = routes::connect(self, &generated_roads);

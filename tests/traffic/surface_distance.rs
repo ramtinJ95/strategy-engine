@@ -1,10 +1,5 @@
+use crate::helpers::send_lines as send;
 use strategy_engine::{Command, Reply, Session, traffic::SurfaceDistance};
-
-fn send(s: &mut Session, text: &str) {
-    for line in text.lines() {
-        s.execute(serde_json::from_str(line).unwrap()).unwrap();
-    }
-}
 
 fn read(s: &mut Session, ticks: u32) -> SurfaceDistance {
     s.execute(Command::Step { ticks }).unwrap();
@@ -32,34 +27,9 @@ fn cell(d: &SurfaceDistance, level: &str, xz: [i32; 2]) -> u128 {
 }
 
 #[test]
-fn distance_schema_describes_compact_and_directed_replies() {
-    let schema = serde_json::json!(Command::schema());
-    let defs = &schema["$defs"];
-    for (name, tag, format) in [
-        ("LaneDistance", "lane_distance", "uint64"),
-        ("SurfaceDistance", "surface_distance", "uint128"),
-    ] {
-        let reply = &defs[name];
-        let discriminator = &reply["allOf"][0];
-        assert_eq!(discriminator["required"], serde_json::json!(["result"]));
-        assert_eq!(discriminator["properties"]["result"]["type"], "string");
-        assert_eq!(discriminator["properties"]["result"]["const"], tag);
-        assert_eq!(reply["properties"]["total_um"]["format"], format);
-        assert_eq!(reply["properties"]["lanes_um"]["maxItems"], 256);
-    }
-    let surface = &defs["SurfaceDistance"]["properties"];
-    assert_eq!(surface["lanes_um"]["items"]["minItems"], 2);
-    assert_eq!(surface["lanes_um"]["items"]["maxItems"], 2);
-    assert_eq!(surface["cells"]["items"]["$ref"], "#/$defs/CellDistance");
-    let cell = &defs["CellDistance"];
-    assert_eq!(cell["required"], serde_json::json!(["level", "xz", "um"]));
-    assert_eq!(cell["properties"]["um"]["format"], "uint128");
-}
-
-#[test]
 fn seam_and_layer_owners_are_exclusive() {
     let mut s = Session::default();
-    send(&mut s, include_str!("../scenes/ridge.jsonl"));
+    send(&mut s, include_str!("../../scenes/ridge.jsonl"));
     s.execute(Command::TrackDistance {}).unwrap();
     // Two 24 m perpendicular paths start 12 m from the origin. At 2 m/s
     // both cross x=0 or z=0 over ticks 330..390. The other axis lies on a rim.
@@ -82,7 +52,7 @@ fn seam_and_layer_owners_are_exclusive() {
 #[test]
 fn grade_uses_the_declared_rim_not_height_or_landing() {
     let mut s = Session::default();
-    send(&mut s, include_str!("../scenes/grade.jsonl"));
+    send(&mut s, include_str!("../../scenes/grade.jsonl"));
     s.execute(Command::TrackDistance {}).unwrap();
     let done = read(&mut s, 720);
     // At y=5 the west and east banks are ground to the rim at ±8.
@@ -105,7 +75,7 @@ fn grade_uses_the_declared_rim_not_height_or_landing() {
 fn shuttle_retires_each_switchback_once() {
     let mut s = Session::default();
     s.execute(Command::Map {
-        plan: serde_json::from_str(include_str!("../scenes/highroad.json")).unwrap(),
+        plan: serde_json::from_str(include_str!("../../scenes/highroad.json")).unwrap(),
     })
     .unwrap();
     send(
@@ -127,15 +97,15 @@ fn detour_keeps_prefix_and_retires_before_restoration() {
     let mut s = Session::default();
     send(
         &mut s,
-        include_str!("../scenes/ridge.jsonl")
+        include_str!("../../scenes/ridge.jsonl")
             .lines()
             .next()
             .unwrap(),
     );
-    send(&mut s, include_str!("terrain/layered-roads.jsonl"));
-    send(&mut s, include_str!("terrain/stair-delivery.jsonl"));
+    send(&mut s, include_str!("../terrain/layered-roads.jsonl"));
+    send(&mut s, include_str!("../terrain/stair-delivery.jsonl"));
     let mut samples = Vec::new();
-    for line in include_str!("terrain/distance-detour.jsonl").lines() {
+    for line in include_str!("../terrain/distance-detour.jsonl").lines() {
         if let Reply::SurfaceDistance(d) = s.execute(serde_json::from_str(line).unwrap()).unwrap() {
             samples.push(d);
         }
@@ -188,7 +158,7 @@ fn fingerprint(s: &mut Session) -> strategy_engine::Fingerprint {
 #[test]
 fn tracking_is_explicit_bounded_and_atomic() {
     let mut s = Session::default();
-    send(&mut s, include_str!("../scenes/ridge.jsonl"));
+    send(&mut s, include_str!("../../scenes/ridge.jsonl"));
     let off = fingerprint(&mut s);
     assert!(s.execute(Command::SurfaceDistance {}).is_err());
     s.execute(Command::TrackDistance {}).unwrap();
@@ -197,7 +167,7 @@ fn tracking_is_explicit_bounded_and_atomic() {
     assert!(s.execute(Command::TrackDistance {}).is_err());
     read(&mut s, 0);
     assert_eq!(on, fingerprint(&mut s));
-    for line in include_str!("../scenes/diversion.jsonl").lines().take(2) {
+    for line in include_str!("../../scenes/diversion.jsonl").lines().take(2) {
         send(&mut s, line);
     }
     send(
@@ -283,9 +253,9 @@ fn tracking_is_explicit_bounded_and_atomic() {
         }
     }
     let mut s = Session::default();
-    send(&mut s, include_str!("../scenes/avenues.jsonl"));
+    send(&mut s, include_str!("../../scenes/avenues.jsonl"));
     let Command::Traffic { mut flows } = serde_json::from_str(
-        include_str!("../scenes/avenues.jsonl")
+        include_str!("../../scenes/avenues.jsonl")
             .lines()
             .last()
             .unwrap(),

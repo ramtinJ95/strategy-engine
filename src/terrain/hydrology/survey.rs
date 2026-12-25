@@ -1010,53 +1010,6 @@ fn profile_reset_does_not_replenish_the_solve_budget() {
     assert_eq!(budget.relax().unwrap_err(), EXHAUSTED);
 }
 
-#[cfg(not(debug_assertions))]
-#[test]
-#[ignore = "384 m repeated spills, including slow attempts from the paired sweep"]
-fn benchmark_spills() {
-    for (seed, at) in [
-        (73, [48, -40]),
-        (36, [116, 128]),
-        (19, [116, 128]),
-        (107, [164, -140]),
-        (110, [140, 20]),
-        (123, [-80, 60]),
-        (101, [136, 132]),
-        (103, [104, 100]),
-        (13, [-160, -44]),
-        (36, [-52, -132]),
-        (53, [132, 92]),
-        (23, [156, 48]),
-    ] {
-        let relief = crate::Relief {
-            side: 384,
-            seed,
-            half_pass: 10,
-            peak: 14.,
-            age: 0.,
-        };
-        let land = relief.bake().unwrap();
-        let height = lattice_height(&land);
-        let now = std::time::Instant::now();
-        let graph = relief.drainage(|p| height(p) as f32);
-        let solve = now.elapsed();
-        let mut times = Vec::new();
-        let mut accepted = false;
-        for _ in 0..21 {
-            let begin = std::time::Instant::now();
-            let r = std::hint::black_box(graph.river(plan(at, 1450, 20), seed, height));
-            times.push(begin.elapsed());
-            accepted = r.is_ok();
-        }
-        let cold = solve + times.remove(0);
-        times.sort();
-        println!(
-            "{seed} {at:?} accepted={accepted} cold={cold:?} warm median={:?} p95={:?} max={:?}",
-            times[9], times[18], times[19]
-        );
-    }
-}
-
 pub(super) fn sites(
     graph: &Drainage,
     land: &crate::terrain::Field,

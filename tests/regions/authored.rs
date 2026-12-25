@@ -1,10 +1,8 @@
-mod common;
-
-use common::TempDir;
+use crate::common::TempDir;
 use std::fs;
 use strategy_engine::scenario::Scenario;
 
-const READY: &str = include_str!("../scenes/readiness.jsonl");
+const READY: &str = include_str!("../../scenes/readiness.jsonl");
 const EXTENT: &str =
     r#"{"version":1,"origin_m":[-1536,-2304],"regions":[64,64],"exterior":"flat-dry-v1"}"#;
 const LAYOUT: &str = "c2b86fb55eb13bf276ca8276d404057f5a3af36793435a125fb856e356089131";

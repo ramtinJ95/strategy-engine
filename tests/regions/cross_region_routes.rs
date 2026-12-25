@@ -1,4 +1,5 @@
 //! Streamed solo walks must match these resident journeys.
+use crate::helpers::send;
 use glam::DVec3;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -20,7 +21,7 @@ const THRESHOLDS: [[f64; 2]; 6] = [
 
 fn range() -> Recipe {
     let Command::Generate { recipe } =
-        serde_json::from_str(include_str!("../scenes/range.jsonl")).unwrap()
+        serde_json::from_str(include_str!("../../scenes/range.jsonl")).unwrap()
     else {
         unreachable!()
     };
@@ -38,10 +39,6 @@ fn resident(recipe: Recipe) -> Session {
     let mut s = Session::default();
     s.execute(Command::Generate { recipe }).unwrap();
     s
-}
-
-fn send(s: &mut Session, input: Value) -> Value {
-    serde_json::to_value(s.execute(serde_json::from_value(input).unwrap()).unwrap()).unwrap()
 }
 
 fn along(points: &[DVec3], mut distance: f64) -> DVec3 {
@@ -156,10 +153,10 @@ fn both_crates_are_in_transit_at_the_corner_then_delivered() {
 #[test]
 fn a_shared_corner_on_two_levels_is_not_a_transfer() {
     let mut s = Session::default();
-    let mut scene = include_str!("../scenes/ridge.jsonl").lines();
+    let mut scene = include_str!("../../scenes/ridge.jsonl").lines();
     s.execute(serde_json::from_str(scene.next().unwrap()).unwrap())
         .unwrap();
-    for line in include_str!("terrain/layered-roads.jsonl")
+    for line in include_str!("../terrain/layered-roads.jsonl")
         .lines()
         .chain(scene)
     {
@@ -185,7 +182,8 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
         io::Write,
         process::{Command, Stdio},
     };
-    let mut generate: Value = serde_json::from_str(include_str!("../scenes/range.jsonl")).unwrap();
+    let mut generate: Value =
+        serde_json::from_str(include_str!("../../scenes/range.jsonl")).unwrap();
     generate["recipe"]["homes"] = json!(4);
     let pkg = Package::write(
         serde_json::from_value(generate["recipe"].clone()).unwrap(),
@@ -228,7 +226,7 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
     assert_eq!(run(walk, "1", true), expected);
 
     let supply = concat!(
-        include_str!("terrain/pass-supply.jsonl"),
+        include_str!("../terrain/pass-supply.jsonl"),
         "{\"op\":\"reorder\",\"request\":0,\"units\":1}\n",
         "{\"op\":\"restock\",\"stock\":{\"site\":\"plot1\",\"good\":\"ore\",\"units\":1}}\n",
         "{\"op\":\"step\",\"ticks\":270}\n",

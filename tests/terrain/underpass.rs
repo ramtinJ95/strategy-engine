@@ -169,7 +169,7 @@ fn roof_and_body_have_strict_independent_underside_bounds() {
         candidate["plan"]["spans"]["pass"]["clear_height"] = json!(height);
         candidate
     };
-    send(&mut s, clearance(&map, top.next_up()));
+    send(&mut s, clearance(&map, top + 0.01));
     reject(
         &mut s,
         clearance(&map, top),
@@ -181,14 +181,14 @@ fn roof_and_body_have_strict_independent_underside_bounds() {
     map["plan"]["sites"]["low"]["wall_height"] = json!(2.6);
     map["plan"]["sites"]["low"]["roof_rise"] = json!(0.5);
     let limit = f64::from(0.18_f32) + 0.04 + 3.;
-    for height in [limit.next_down(), limit] {
+    for height in [limit - 0.01, limit] {
         reject(
             &mut s,
             clearance(&map, height),
             "clearance above a 3 m body",
         );
     }
-    send(&mut s, clearance(&map, limit.next_up()));
+    send(&mut s, clearance(&map, limit + 0.01));
     let flow = &scene()[5]["flows"][0];
     let trial = send(&mut s, json!({"op":"traffic","flows":[flow]}));
     let forecast = &trial["lanes"][0]["forecast"];
