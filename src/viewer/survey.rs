@@ -532,6 +532,8 @@ pub(super) struct Survey {
     /// How long a frame waits for a rule to hear out the news of a tick.
     /// None is until it has.
     pub(super) patience: Option<std::time::Duration>,
+    /// See `Cache::held_frames`.
+    pub(super) held_frames: u32,
     /// The map image and the cache it shows.
     relief: Option<(u64, egui::TextureHandle)>,
     moving: bool,
@@ -632,6 +634,7 @@ impl Survey {
             kits: Vec::new(),
             unframed: false,
             patience: None,
+            held_frames: 0,
             relief: None,
             moving: false,
         }
@@ -677,6 +680,8 @@ impl Survey {
         // A rule that is still at the news of a tick holds the clock there,
         // and nothing else. Play goes on by itself.
         self.live.cache.patience = self.patience;
+        self.live.cache.held_frames = self.held_frames;
+        self.live.cache.frame();
         self.live.hear_out(Some(std::time::Duration::ZERO));
         if self.live.hearing() {
             ui.ctx().request_repaint();

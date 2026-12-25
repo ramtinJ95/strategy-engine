@@ -124,6 +124,7 @@ impl Survey {
         next.scripts = self.scripts.carry(next.live.cache.rule().source);
         next.effects = self.effects;
         next.patience = self.patience;
+        next.held_frames = self.held_frames;
         next.note(format!("New game · {}", next.title));
         *self = next;
     }

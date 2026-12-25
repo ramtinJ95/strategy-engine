@@ -1380,6 +1380,9 @@ pub(crate) struct Cache {
     /// How long a step waits for that before it leaves the rest to a later
     /// one. None is until it is there: only a window has frames to draw.
     pub(crate) patience: Option<std::time::Duration>,
+    /// Frames for which a rule's answer is left alone. 0 takes it once it is
+    /// there.
+    pub(crate) held_frames: u32,
     /// Whom a delivery took out of their group as it ended or began.
     parted: Vec<traffic::group::Parted>,
     /// Who gives the orders taken now, when it is not the player.
@@ -1445,7 +1448,7 @@ state!(over Cache {
     kept: prepared, people, harm, played, parted, environment, sightings, edits,
         slot = Default::default(), turned = Default::default();
     held: town by worker;
-    made: baked, navigation_enabled, patience, saves, stood,
+    made: baked, navigation_enabled, patience, held_frames, saves, stood,
         #[cfg(feature = "viewer")] overview, #[cfg(feature = "viewer")] reserved_ids,
         #[cfg(feature = "viewer")] spillway, window, side, revision, focus, pins, wanted,
         published, evicted, discarded, layout, #[cfg(feature = "viewer")] id, source, land,
@@ -1548,6 +1551,7 @@ impl Cache {
             following: None,
             untold: false,
             patience: None,
+            held_frames: 0,
             parted: Vec::new(),
             giver: None,
             saves: None,

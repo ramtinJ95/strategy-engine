@@ -252,6 +252,8 @@ cargo check --locked --no-default-features
 
 The last line only confirms that the headless build still compiles; nothing else exercises it routinely.
 
+`cargo test` builds the engine at `opt-level = 1` with debug assertions and overflow checks on (`[profile.test]` in `Cargo.toml`). A defect that shows only in unoptimised code would be missed; to run unoptimised once, use `CARGO_PROFILE_TEST_OPT_LEVEL=0 cargo test --locked`.
+
 When a PR changes rendering, lighting, or viewer controls, also run the relevant targeted ignored capture test (e.g. `cargo test --locked --test agents -- --ignored --test-threads=1 <filter>`) and inspect the capture. Run `--no-default-features` tests, release geometry sweeps, or full region/readiness stress passes only when changing those specific subsystems.
 
 ## Run a session
@@ -2259,7 +2261,8 @@ half a minute.
 
 In `--drive` each frame waits for the script, so a trace plays the same on any
 machine. After `{"op":"window_pace","on":true}` a frame waits no longer than a
-window's does. `tests/traces/live-thinking.jsonl` goes through a hold that way:
+window's does. With `"frames":20` as well, the clock stands for 20 frames whenever a
+script hears news, on any machine. `tests/traces/live-thinking.jsonl` goes through a hold that way:
 `script.hearing_ms` and `wait_for` with `hearing` and `heard` show it.
 
 Before it is applied, a script is asked once for every crew on the jobs on

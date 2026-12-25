@@ -33,6 +33,8 @@ fn within<T>(
 /// What the delivery stands still for at its tick.
 pub(super) struct Awaited {
     since: Instant,
+    /// Frames that began since.
+    frames: u32,
     what: What,
 }
 
@@ -81,6 +83,7 @@ impl Cache {
         };
         Ok(Some(Awaited {
             since: Instant::now(),
+            frames: 0,
             what,
         }))
     }
@@ -138,6 +141,11 @@ impl Cache {
     /// Whether nothing is left of it. Each part of it is waited for this long
     /// at most, or until it is there.
     pub(crate) fn hear_out(&mut self, patience: Option<Duration>) -> Result<bool, String> {
+        // A hold that is counted in frames is as long on any machine: what a
+        // rule says is left alone until they are over, and all else is waited
+        // for.
+        let counts = patience.is_some() && self.held_frames > 0;
+        let patience = patience.filter(|_| !counts);
         if !self.follow_out(patience)? {
             return Ok(false);
         }
@@ -152,8 +160,12 @@ impl Cache {
                 }
                 Some(Awaited {
                     what: What::Heard(heard),
+                    frames,
                     ..
                 }) => {
+                    if counts && *frames < self.held_frames {
+                        return Ok(false);
+                    }
                     let Some(heard) = within(heard, patience) else {
                         return Ok(false);
                     };
@@ -237,6 +249,14 @@ impl Cache {
             self.hear_out(None)?;
         }
         Ok(())
+    }
+
+    /// A frame begins, for a hold that is counted in frames.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn frame(&mut self) {
+        if let Some(awaited) = &mut self.awaited {
+            awaited.frames += 1;
+        }
     }
 
     /// How long the rule has been hearing the news of this tick.
