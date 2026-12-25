@@ -473,7 +473,7 @@ fn spot(map: &mut Map<'_>, t: &Traffic, lot: &Lot, drop: Drop) -> Result<End, St
 
 /// The place nearest by road that can spare all of it. Or else one that can
 /// spare some, or that keeps or makes it and may have some later.
-fn source(
+pub(super) fn source(
     map: &mut Map<'_>,
     t: &Traffic,
     takes: &Amount,
@@ -487,7 +487,7 @@ fn source(
         let spare = t.spares(id, good)?;
         (keeps || spare != 0).then_some((spare < takes.units, spare == 0))
     };
-    let mut places: Vec<_> = (map.nav.paths.iter())
+    let mut places: Vec<_> = (map.nav.paths.iter().filter(|(id, _)| *id != order))
         .filter_map(|(id, door)| Some((known(id)?, door.center.distance(to), id.clone())))
         .collect();
     places.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));

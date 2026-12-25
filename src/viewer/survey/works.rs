@@ -166,7 +166,7 @@ impl Survey {
         };
         let goods = b.takes.goods.iter().zip(&b.requests);
         let lack = |(a, &r): (&'a crate::traffic::Amount, &usize)| {
-            let row = board.waits_for(t.tick, r)?;
+            let row = board.waits_for(t, r)?;
             let why = super::needs::cause(&row, true, |id| self.site_name(id));
             let come = board.requests[r].delivered;
             let good = &a.good;

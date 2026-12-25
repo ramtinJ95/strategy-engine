@@ -1113,16 +1113,13 @@ pub(super) fn activity(
     t: &crate::traffic::Traffic,
     who: impl Fn(&PersonId) -> String,
 ) -> String {
-    if let Some(missing) = missing_hands(job, t, who) {
-        missing
-    } else if job.batch.is_some() {
-        "working".into()
-    } else if let Some(item) = job.missing(&board.stock) {
-        format!("needs {}", item.good)
-    } else if job.finished < job.process.batches {
-        "ready".into()
-    } else {
-        "done".into()
+    use crate::traffic::Does;
+    match job.does(&board.stock, &t.agents) {
+        Does::WaitsForHands => missing_hands(job, t, who).expect("somebody is away"),
+        Does::Works => "working".into(),
+        Does::Lacks(bin) => format!("waits for {}", board.stock[bin].good),
+        Does::Starts => "ready".into(),
+        Does::Rests => "nothing asked".into(),
     }
 }
 
@@ -1133,12 +1130,15 @@ pub(super) fn station_state(
     t: &crate::traffic::Traffic,
     who: impl Fn(&PersonId) -> String,
 ) -> String {
-    let process = &job.process;
+    let units = u64::from(job.process.output.units);
+    let more = match u64::from(job.asked) * units {
+        0 => String::new(),
+        n => format!(" · {n} more to make"),
+    };
     format!(
-        "{} {}/{} · {}",
-        process.output.good,
-        job.finished,
-        process.batches,
+        "{} · {} made{more} · {}",
+        job.process.output.good,
+        u64::from(job.finished) * units,
         activity(job, board, t, who)
     )
 }

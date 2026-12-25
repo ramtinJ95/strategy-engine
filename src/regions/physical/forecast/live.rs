@@ -88,6 +88,7 @@ pub(in crate::regions) enum Update {
     /// The delivery with one of them ordered to strike, or to stop.
     Strike(Prepared, crate::traffic::strike::Order),
     TakeLoad(Prepared, crate::traffic::haul::Taking),
+    OrderedGood(Prepared),
     /// The delivery with whoever had to go somewhere for what goes on in it.
     Moved(Prepared),
     /// The delivery with one order given to several people.
@@ -795,6 +796,7 @@ pub(in crate::regions) fn prepare(
             | Action::CancelWork { .. }
             | Action::Strike { .. }
             | Action::TakeLoad { .. }
+            | Action::OrderGood { .. }
             | Action::Follow { .. }
             | Action::StandClear { .. }
             | Action::Disperse {}
@@ -823,6 +825,7 @@ pub(in crate::regions) fn prepare(
             Given::Cancelled => Update::Cancelled(prepared),
             Given::Strike(order) => Update::Strike(prepared, order),
             Given::TakeLoad(taking) => Update::TakeLoad(prepared, taking),
+            Given::OrderedGood => Update::OrderedGood(prepared),
             Given::Moved => Update::Moved(prepared),
         });
     }
@@ -1115,6 +1118,7 @@ enum Given {
     Cancelled,
     Strike(crate::traffic::strike::Order),
     TakeLoad(crate::traffic::haul::Taking),
+    OrderedGood,
     /// Whoever had to, by themselves.
     Moved,
 }
@@ -1165,6 +1169,28 @@ fn carrier_order(
             t.hold(seat);
             t.leave_group(seat);
             Given::Duty(duty)
+        }
+        Action::OrderGood { site, good, units } => {
+            crate::roles::good(good)?;
+            let door = map.nav.paths.get(site).map(|door| door.center);
+            let door = door.ok_or_else(|| format!("no building at {site}"))?;
+            if let Some(id) = t.brings(site, good) {
+                t.reorder(id, *units)?;
+                return Ok(Given::OrderedGood);
+            }
+            let takes = crate::traffic::Amount {
+                good: good.clone(),
+                units: *units,
+            };
+            let from = build::source(map, t, &takes, (site, door))?;
+            let demand = crate::traffic::Demand {
+                from,
+                to: site.clone(),
+                good: takes.good,
+                units: takes.units,
+            };
+            t.order_good(demand, &mut Profiles::new(map))?;
+            Given::OrderedGood
         }
         Action::CancelWork { order } => {
             t.cancel_build(order, map)?;

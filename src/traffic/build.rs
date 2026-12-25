@@ -302,12 +302,7 @@ impl Traffic {
         }
         let first = board.requests.len();
         for request in requests {
-            let id = board.requests.len();
-            let crews = self.lanes.iter().zip(&mut board.choices);
-            for (_, ids) in crews.filter(|(lane, _)| lane.flow.from == request.demand.from) {
-                ids.push(id);
-            }
-            board.requests.push(request);
+            board.add_request(&self.lanes, request);
         }
         board.works.push(Build {
             id: id.clone(),

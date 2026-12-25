@@ -282,36 +282,19 @@ impl Survey {
             _ if let Some(waits) = waits => waits,
             // Nothing else is wrong while nobody carries.
             _ if self.live.cache.hauling().is_none() => return None,
-            TrafficStatus::Running | TrafficStatus::Complete
+            TrafficStatus::Running | TrafficStatus::Complete | TrafficStatus::Shortage
                 if let Some(short) = self.shortfall() =>
             {
                 short
             }
             _ if !missing.is_empty() => String::new(),
             TrafficStatus::Running => return None,
-            TrafficStatus::Shortage => t
-                .supply
-                .as_ref()
-                .and_then(|b| {
-                    b.production.iter().find_map(|job| {
-                        let item = job.missing(&b.stock)?;
-                        Some(format!(
-                            "{} needs {}",
-                            self.site_name(&job.process.site),
-                            item.good
-                        ))
-                    })
-                })
-                .or_else(|| self.shortfall())
-                // Before an order that only fills up a store.
+            // Before an order that only fills up a store.
+            TrafficStatus::Shortage => (self.live.works())
+                .find(|b| b.phase == crate::traffic::build::Phase::Gathers)
+                .map(|b| format!("{} · {}", self.job_name(&b.work), self.work_sign(b).says()))
                 .or_else(|| {
-                    let mut works = self.live.works();
-                    let b = works.find(|b| b.phase == crate::traffic::build::Phase::Gathers)?;
-                    let says = self.work_sign(b).says();
-                    Some(format!("{} · {says}", self.job_name(&b.work)))
-                })
-                .or_else(|| {
-                    let row = t.supply.as_deref()?.waits(t.tick)?;
+                    let row = t.supply.as_deref()?.waits(t)?;
                     let why = super::needs::cause(&row, true, |id| self.site_name(id));
                     let site = self.site_name(row.site);
                     Some(format!("{site} waits for {} · {why}", row.good))

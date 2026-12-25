@@ -1,8 +1,13 @@
 //! What sites use up. A process waits for its inputs; a need does not wait.
 //! On its tick it takes what its bin holds, and what lacks goes on record
 //! with the order that should have brought it. Nothing is ordered here.
-use super::{Candidate, MAX_FLOWS, Request, Station, Stock, Supply, bin};
-use crate::{script::UnmetNeed, traffic::Traffic};
+use super::{Candidate, MAX_FLOWS, Request, Supply, bin, production::Does};
+#[cfg(feature = "viewer")]
+use super::{Station, Stock};
+use crate::{
+    script::UnmetNeed,
+    traffic::{Agent, Traffic},
+};
 use arrayvec::ArrayVec;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -28,6 +33,14 @@ pub struct Need {
     pub site: String,
     pub good: String,
     pub schedule: Schedule,
+    /// The units it keeps there or on the way, and never less than it takes
+    /// at once.
+    #[serde(default, skip_serializing_if = "none")]
+    pub keeps: u32,
+}
+
+fn none(units: &u32) -> bool {
+    *units == 0
 }
 
 /// A need under way. One that ended keeps its place and its counts.
@@ -46,6 +59,10 @@ pub struct Use {
     pub used: u64,
     /// Whether it went short the last time.
     pub lacked: bool,
+    /// The units it asks to have there or on the way, or what it takes at
+    /// once if that is more.
+    #[serde(skip_serializing_if = "none")]
+    pub(super) keeps: u32,
     /// The tick it is counted from: when it last took any, or was set.
     #[serde(skip)]
     since: u64,
@@ -55,7 +72,7 @@ pub struct Use {
 
 crate::state::state!(plain Schedule, Cause);
 crate::state::state!(Use {
-    kept: site, good, schedule, due, met, missed, used, lacked, since, bin;
+    kept: site, good, schedule, due, met, missed, used, lacked, since, bin, keeps = 0;
 });
 crate::state::state!(Miss { kept: tick, bin, units, order, stopped, at, cause; });
 
@@ -94,7 +111,7 @@ pub(crate) struct Miss {
 }
 
 crate::fingerprint::record!(Schedule: units, ticks);
-crate::fingerprint::record!(Use: site, good, schedule, due, met, missed, used, lacked, since, bin);
+crate::fingerprint::record!(Use: site, good, schedule, due, met, missed, used, lacked, since, bin; skip keeps);
 crate::fingerprint::record!(Miss: tick, bin, units, order, stopped, at, cause);
 
 impl crate::fingerprint::Canonical for Cause {
@@ -207,6 +224,7 @@ impl Supply {
                 missed: 0,
                 used: 0,
                 lacked: false,
+                keeps: 0,
                 since,
                 bin: bin(&mut self.stock, site, good),
             });
@@ -232,13 +250,15 @@ impl Supply {
         self.plan_needs();
     }
 
+    /// The needs are others than they were: so is what is asked for.
     fn plan_needs(&mut self) {
+        self.wake = true;
         let due = self.needs.iter().filter(|n| n.schedule.is_some());
         self.next_need = due.map(|n| n.due).min();
     }
 
     /// Count what was taken, and keep each lack with what it waited for.
-    pub(super) fn record_needs(&mut self, tick: u64, taken: &Taken) {
+    pub(super) fn record_needs(&mut self, tick: u64, taken: &Taken, people: &[Agent]) {
         for &(id, n) in taken {
             let need = &mut self.needs[id];
             let schedule = need.schedule.expect("a due need");
@@ -252,7 +272,7 @@ impl Supply {
             }
             need.missed = need.missed.saturating_add(1);
             let bin = need.bin;
-            let miss = self.trace(tick, bin, schedule.units - n);
+            let miss = self.trace(tick, bin, schedule.units - n, people);
             if self.misses.is_full() {
                 self.misses.remove(0);
                 self.misses_dropped += 1;
@@ -276,8 +296,8 @@ impl Supply {
     }
 
     /// Follow a lack from an empty bin to the one before it, up to where
-    /// goods stand still.
-    fn trace(&self, tick: u64, bin: usize, units: u32) -> Miss {
+    /// goods stand still. With no `people` named everyone counts as there.
+    pub(super) fn trace(&self, tick: u64, bin: usize, units: u32, people: &[Agent]) -> Miss {
         let mut miss = Miss {
             tick,
             bin,
@@ -308,21 +328,43 @@ impl Supply {
                 }
                 continue;
             }
-            let mut makers = self.production.iter().filter(|p| p.output == miss.at);
-            if makers.clone().any(|p| p.due().is_some()) {
-                miss.cause = Cause::Making;
-                return miss;
+            let makers = self.production.iter().filter(|p| p.output == miss.at);
+            let mut lacks = None;
+            let mut waits = false;
+            for maker in makers {
+                match maker.does(&self.stock, people) {
+                    Does::Works | Does::Starts => {
+                        miss.cause = Cause::Making;
+                        return miss;
+                    }
+                    Does::WaitsForHands => waits = true,
+                    Does::Lacks(input) => lacks = lacks.or(Some(input)),
+                    Does::Rests => {}
+                }
             }
-            if makers.clone().any(|p| p.unstaffed(&self.stock)) {
-                miss.cause = Cause::NoWorker;
-                return miss;
-            }
-            match makers.find_map(|p| p.lacks(&self.stock)) {
+            match lacks.filter(|_| !waits) {
                 Some(input) => miss.at = input,
-                None => return miss,
+                None => {
+                    if waits {
+                        miss.cause = Cause::NoWorker;
+                    }
+                    return miss;
+                }
             }
         }
         miss
+    }
+
+    /// What a process lacks for its next batch, if none of it is coming.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn runs_out_of<'a>(&self, tick: u64, job: &'a Station) -> Option<&'a super::Amount> {
+        job.missing(&self.stock)?;
+        let inputs = job.process.inputs.iter().zip(&job.inputs);
+        let mut short = inputs.filter(|(item, bin)| self.stock[**bin].units < item.units);
+        let dry = |bin, units| self.trace(tick, bin, units, &[]).cause == Cause::NothingComing;
+        short
+            .find(|(item, bin)| dry(**bin, item.units))
+            .map(|(item, _)| item)
     }
 
     /// The needs that went short on this tick.
@@ -349,26 +391,6 @@ impl Supply {
             coming: self.coming_to(bin),
             request,
         }
-    }
-}
-
-impl Station {
-    /// The bin that the next batch waits for.
-    fn lacks(&self, stock: &[Stock]) -> Option<usize> {
-        if self.batch.is_some() || self.finished == self.process.batches {
-            return None;
-        }
-        (self.process.inputs.iter().zip(&self.inputs))
-            .find_map(|(a, &i)| (stock[i].units < a.units).then_some(i))
-    }
-
-    /// Whether only the people it takes are missing. With them there, a
-    /// batch is under way as soon as its inputs are.
-    fn unstaffed(&self, stock: &[Stock]) -> bool {
-        self.process.workers != 0
-            && self.due().is_none()
-            && self.finished != self.process.batches
-            && self.lacks(stock).is_none()
     }
 }
 
@@ -450,10 +472,10 @@ impl Supply {
     /// What a need waits for at this tick, as if it went short now, and the
     /// units on order for it.
     #[cfg(feature = "viewer")]
-    pub(crate) fn lack(&self, tick: u64, need: &Use) -> (MissRow<'_>, u32) {
+    pub(crate) fn lack(&self, t: &Traffic, need: &Use) -> (MissRow<'_>, u32) {
         let takes = need.schedule.map_or(0, |s| s.units);
         let units = takes.saturating_sub(self.stock[need.bin].units);
-        let now = self.trace(tick, need.bin, units);
+        let now = self.trace(t.tick, need.bin, units, &t.agents);
         (self.row(&now), self.coming_to(need.bin))
     }
 
@@ -464,19 +486,21 @@ impl Supply {
         std::iter::from_fn(move || on.find(|n| self.bringing(n.bin).is_none()))
     }
 
-    /// The first order with units to come, and what those wait for.
+    /// The first order with units to come, and what those wait for. One for a
+    /// site that uses the good up goes before any that feeds a process.
     #[cfg(feature = "viewer")]
-    pub(crate) fn waits(&self, tick: u64) -> Option<MissRow<'_>> {
-        let mut open = self.requests.iter().filter(|r| !r.closed);
-        let r = open.find(|r| r.coming() != 0)?;
-        Some(self.row(&self.trace(tick, r.target, r.coming())))
+    pub(crate) fn waits(&self, t: &Traffic) -> Option<MissRow<'_>> {
+        let open = (self.requests.iter()).filter(|r| !r.closed && r.coming() != 0);
+        let used = |bin| (self.needs.iter()).any(|n| n.bin == bin && n.schedule.is_some());
+        let r = open.min_by_key(|r| !used(r.target))?;
+        Some(self.row(&self.trace(t.tick, r.target, r.coming(), &t.agents)))
     }
 
     /// What the units still to come by an order wait for. None once all came.
     #[cfg(feature = "viewer")]
-    pub(crate) fn waits_for(&self, tick: u64, order: usize) -> Option<MissRow<'_>> {
+    pub(crate) fn waits_for(&self, t: &Traffic, order: usize) -> Option<MissRow<'_>> {
         let r = &self.requests[order];
-        (r.coming() != 0).then(|| self.row(&self.trace(tick, r.target, r.coming())))
+        (r.coming() != 0).then(|| self.row(&self.trace(t.tick, r.target, r.coming(), &t.agents)))
     }
 
     /// What a site uses up, each with the units it has of it and whether it

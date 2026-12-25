@@ -153,15 +153,8 @@ impl Freight {
             .map(|(bin, &units)| Ok((bin, units.try_into().map_err(|_| "too much restocked")?)))
             .collect::<Result<_, &str>>()?;
         b.next_due = None;
-        b.pending_output = 0;
         for (p, (finished, due)) in b.production.iter_mut().zip(self.jobs) {
-            if finished > p.process.batches
-                || due.is_some_and(|d| {
-                    finished == p.process.batches
-                        || d <= tick
-                        || d - tick > u64::from(p.process.ticks)
-                })
-            {
+            if due.is_some_and(|d| d <= tick || d - tick > u64::from(p.process.ticks)) {
                 return Err("invalid checkpoint station timer".into());
             }
             p.finished = finished;
@@ -169,7 +162,6 @@ impl Freight {
             if let Some(d) = due {
                 b.next_due = Some(b.next_due.map_or(d, |old| old.min(d)));
             }
-            b.pending_output += p.remaining_output().unwrap();
             balance[p.output] += i128::from(finished) * i128::from(p.process.output.units);
             for (&bin, a) in p.inputs.iter().zip(&p.process.inputs) {
                 balance[bin] -=
@@ -208,19 +200,35 @@ impl Freight {
             l.yield_to = c.yield_to;
         }
 
+        // An order grows by what its place is short of, and hands units on to
+        // another for the same place. Together they never come to less.
+        let ordered = |b: &Supply| {
+            let mut all = vec![0u64; b.stock.len()];
+            for r in &b.requests {
+                all[r.target] += u64::from(r.demand.units);
+            }
+            all
+        };
+        let planned = ordered(b);
         let mut total = 0u64;
         for ((r, (unclaimed, delivered)), held) in
             b.requests.iter_mut().zip(self.requests).zip(outstanding)
         {
             let demand = u64::from(delivered) + u64::from(held) + u64::from(unclaimed);
-            if demand != u64::from(r.demand.units) {
-                return Err("checkpoint demand balance mismatch".into());
-            }
+            r.demand.units =
+                u32::try_from(demand).map_err(|_| "checkpoint demand balance mismatch")?;
             r.unclaimed = unclaimed;
             r.delivered = delivered;
             total += u64::from(held);
             balance[r.source] -= i128::from(r.demand.units - unclaimed);
             balance[r.target] += i128::from(delivered);
+        }
+        if ordered(b)
+            .iter()
+            .zip(&planned)
+            .any(|(now, then)| now < then)
+        {
+            return Err("checkpoint demand balance mismatch".into());
         }
         for ((bin, free), expected) in b.stock.iter_mut().zip(self.free).zip(balance) {
             if i128::from(free) != expected {
@@ -229,11 +237,12 @@ impl Freight {
             bin.units = free;
             total += u64::from(free);
         }
-        if total != u64::from(self.total) || self.total.checked_add(b.pending_output).is_none() {
+        if total != u64::from(self.total) {
             return Err("checkpoint stock total mismatch".into());
         }
         b.total = self.total;
         b.wake = self.wake;
+        b.pending_output = b.look_asked().pending_output;
         t.custody.as_mut().unwrap().restore(self.custody, b, tick)
     }
 }
