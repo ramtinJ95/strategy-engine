@@ -50,6 +50,10 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 # Skip debuginfo for heavy third-party dependencies (wgpu, eframe, rusqlite, etc.).
 debug = false
-# Optimise dependencies in dev and test builds; the engine crate stays at opt-level 0, so its compile time and debugging do not change.
+# Optimise dependencies in dev and test builds. In `cargo build` the engine crate stays at opt-level 0, so its compile time and debugging do not change.
 opt-level = 2
 
+[profile.test]
+# The tests and the engine they start. Levels 2 and 3 build longer and run no faster.
+# Debug assertions and overflow checks stay on, as `dev` has them.
+opt-level = 1
