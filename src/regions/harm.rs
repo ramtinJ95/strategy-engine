@@ -133,7 +133,7 @@ impl Cache {
         let agents = self.walked().into_iter().flat_map(|t| &t.agents);
         let aims = agents.filter_map(|a| match &a.strike.as_ref()?.target {
             Target::Part { site, part } => Some((site.clone(), part.clone())),
-            Target::Person(_) => None,
+            Target::Person(_) | Target::Kinds(_) => None,
         });
         self.harm.parts.keys().cloned().chain(aims).collect()
     }
@@ -252,10 +252,11 @@ impl Cache {
         };
         // A blow before it on this tick may have ended their order: it took
         // the target, or them. The first seat goes first.
-        if a.strike.as_ref().is_none_or(|s| s.target != swing.target) {
+        if a.strike.as_ref().and_then(|s| s.now()) != Some(&swing.target) {
             return;
         }
         let (condition, outcome) = match &swing.target {
+            Target::Kinds(_) => return,
             Target::Person(who) => match self.hurt(who, swing.force, &by) {
                 Some(left) => left,
                 None => return,

@@ -104,7 +104,7 @@ fn a_revision_starts_on_its_script_or_not_at_all() {
     // From here on each is that revision with one thing wrong.
     let refused = || scenario.start("r").is_err();
     // A script the manifest does not know of is not passed over.
-    write(RULES, "--!strict\nreturn { version = 1 }\n");
+    write(RULES, "--!strict\nreturn { version = 2 }\n");
     assert!(refused());
     #[cfg(feature = "luau-dispatch")]
     {

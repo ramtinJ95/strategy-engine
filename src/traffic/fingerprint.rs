@@ -133,12 +133,20 @@ impl Canonical for &Strike {
     fn feed(&self, out: &mut Section) {
         let Strike {
             target,
+            prey,
             hit,
             look,
             lost,
             waits: _, // Words for `lost` and `look`.
         } = self;
         target.feed(out);
+        // Only of those who strike at sight.
+        prey.who.iter().for_each(|who| who.feed(out));
+        prey.last.into_iter().flatten().for_each(|n| n.feed(out));
+        prey.chase
+            .then_some(true)
+            .iter()
+            .for_each(|on| on.feed(out));
         hit.map(|h| h.at).feed(out);
         look.feed(out);
         lost.feed(out);

@@ -2,7 +2,7 @@
 //! Never splice the roster: lane priority, work, tickets and release clocks
 //! belong to the same residents before and after the fork.
 use super::{
-    Agent, Lane, Leg, MotionStatus, State, Traffic, TrafficStatus, priority, round::Relay,
+    Agent, Denied, Lane, Leg, MotionStatus, State, Traffic, TrafficStatus, priority, round::Relay,
 };
 use crate::{
     RoadClosure, Snapshot,
@@ -379,18 +379,18 @@ impl Traffic {
     }
 
     /// Refuse to build on ground that somebody walks over, stands or lies on.
-    pub(crate) fn check_retained_paths(&self, area: crate::spatial::Rect) -> Result<(), String> {
+    pub(crate) fn check_retained_paths(&self, area: crate::spatial::Rect) -> Result<(), Denied> {
         use glam::Vec3Swizzles;
         let under = area.expanded(crate::routes::PATH_RADIUS);
         let lies = |a: &Agent| (a.fallen.as_ref()).is_some_and(|f| under.contains(f.at.xz()));
         if let Some((id, a)) = (self.agents.iter().enumerate()).find(|(_, a)| lies(a)) {
-            return Err(format!("{} lies there", a.who(id)));
+            return Err(a.because(id, |who| format!("{who} lies there")));
         }
         self.check_ways(area)
     }
 
     /// The same for what may come to lie on whoever fell.
-    pub(crate) fn check_ways(&self, area: crate::spatial::Rect) -> Result<(), String> {
+    pub(crate) fn check_ways(&self, area: crate::spatial::Rect) -> Result<(), Denied> {
         let keep_clear = area.expanded(crate::routes::PATH_RADIUS);
         match self.retained_carrier(|a, b| keep_clear.cuts(a, b)) {
             Some(id) => Err(self.needs_ground(id)),
@@ -400,7 +400,7 @@ impl Traffic {
 
     /// Why an edit has to wait for someone on ground it would take: they are
     /// on their way over it, or stand there until they are sent on.
-    pub(crate) fn needs_ground(&self, id: usize) -> String {
+    pub(crate) fn needs_ground(&self, id: usize) -> Denied {
         let a = &self.agents[id];
         let stands = (a.walk.as_ref()).is_some_and(|w| w.phase == super::walk::Phase::Stands);
         let what = if stands {
@@ -408,11 +408,11 @@ impl Traffic {
         } else {
             "is still on the old route there"
         };
-        format!("{} {what}", a.who(id))
+        a.because(id, |who| format!("{who} {what}"))
     }
 
     /// Refuse to bring anything down on a carrier or what it tows.
-    pub(crate) fn check_fall(&self, area: crate::spatial::Bounds) -> Result<(), String> {
+    pub(crate) fn check_fall(&self, area: crate::spatial::Bounds) -> Result<(), Denied> {
         use glam::Vec3Swizzles;
         let under = area.expanded(crate::routes::PATH_RADIUS);
         for (i, member, a) in self.members() {
@@ -427,7 +427,7 @@ impl Traffic {
             let p = stand.at;
             let rear = stand.rear().unwrap_or(p);
             if under.contains(p.xz()) || under.cuts(rear.xz(), p.xz()) {
-                return Err(format!("wait for {} to pass", a.who(i)));
+                return Err(a.because(i, |who| format!("wait for {who} to pass")));
             }
         }
         Ok(())
@@ -437,19 +437,19 @@ impl Traffic {
     pub(crate) fn check_decks<'d>(
         &self,
         decks: impl Iterator<Item = &'d crate::terrain::Deck>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Denied> {
         for deck in decks {
             let meets = |a, b| deck.meets(a, b, crate::routes::PATH_RADIUS);
             if let Some(i) = self.retained_carrier(meets) {
-                let who = self.agents[i].who(i);
-                return Err(format!("wait for {who} to clear the crossing"));
+                let why = |who: &str| format!("wait for {who} to clear the crossing");
+                return Err(self.agents[i].because(i, why));
             }
         }
         Ok(())
     }
 
     /// What an edit reports about someone out alone whom it would strand.
-    pub(crate) fn left_out(&self, id: usize, error: String) -> Stranded {
+    pub(crate) fn left_out(&self, id: usize, error: Denied) -> Stranded {
         Stranded {
             lane: self.agents[id].lane,
             request: None,
@@ -470,7 +470,7 @@ impl Traffic {
                 lane: index,
                 request: lane.and_then(|l| Some(l.delivery.as_ref()?.request)),
                 returning: lane.is_some_and(|l| l.returning),
-                error: format!("wait for {} to clear the gate", self.agents[i].who(i)),
+                error: self.agents[i].because(i, |who| format!("wait for {who} to clear the gate")),
                 tickets: self
                     .custody
                     .as_ref()
@@ -507,12 +507,12 @@ impl Traffic {
             } else if let Some(i) = turning {
                 Err((
                     lane.returning,
-                    format!("wait for {} to turn back", people[i].who(first + i)),
+                    people[i].because(first + i, |who| format!("wait for {who} to turn back")),
                 ))
             } else {
                 match lane.replan(&mut relay) {
                     Err(_) if must && relay.shut() => Ok(Err(lane.shut(people, traversal))),
-                    found => found.map(Ok),
+                    found => (found.map(Ok)).map_err(|(back, why)| (back, why.into())),
                 }
             };
             let mut fresh = None;
@@ -551,7 +551,7 @@ impl Traffic {
                         lane: Some(index),
                         request: lane.delivery.as_ref().map(|d| d.request),
                         returning: lane.returning,
-                        error,
+                        error: error.into(),
                         tickets: (self.custody.as_ref())
                             .map_or_else(Vec::new, |c| c.tickets(first..end)),
                     }),
@@ -577,7 +577,7 @@ impl Traffic {
                         lane: None,
                         request: Some(id),
                         returning,
-                        error,
+                        error: error.into(),
                         tickets: Vec::new(),
                     });
                 }
@@ -601,7 +601,8 @@ impl Traffic {
                             lane: Some(i),
                             request: lane.delivery.as_ref().map(|d| d.request),
                             returning: lane.returning,
-                            error: format!("road closure conflicts with lane {j} right of way"),
+                            error: format!("road closure conflicts with lane {j} right of way")
+                                .into(),
                             tickets: self.custody.as_ref().expect("supply").tickets(first..end),
                         });
                     }
@@ -626,7 +627,7 @@ impl Traffic {
                     lane: None,
                     request: None,
                     returning: false,
-                    error,
+                    error: error.into(),
                     tickets: Vec::new(),
                 });
             }

@@ -1,8 +1,9 @@
 --!strict
--- People of this kind strike one part of a wall until it is down, and then go
--- through the breach together: at once when a blow breaks it, or else when the
--- script next looks. So it also goes on after a load, and with a part that
--- comes down later because somebody was under it.
+-- This speaks for people of one kind: it knows where each of them is, and
+-- nothing of anybody else. They strike one part of a wall until it is down,
+-- and then go through the breach together: at once when a blow breaks it, or
+-- else when the script next looks. So it also goes on after a load, and with a
+-- part that comes down later because somebody was under it.
 -- Whoever had an order before keeps it until then, and whoever had their last
 -- one from the player is left alone.
 local KIND = "stranger"
@@ -20,7 +21,7 @@ local AGAIN = 300
 local function strike(ask: Ask, order: Order)
 	local given = 0
 	for _, one in ask.people() do
-		if one.kind == KIND and not one.fallen and given < STRIKERS then
+		if not one.fallen and given < STRIKERS then
 			if ask.person(one.id).told_by == nil then
 				order.strike(one.id, SITE, PART)
 				given += 1
@@ -33,7 +34,7 @@ end
 local function pass(ask: Ask, order: Order, broke: boolean)
 	local names = {}
 	for _, one in ask.people() do
-		if one.kind == KIND and not one.fallen and #names < WAVE then
+		if not one.fallen and #names < WAVE then
 			local now = ask.person(one.id)
 			local x, z = now.x - BEYOND.x, now.z - BEYOND.z
 			local far = x * x + z * z > THERE * THERE
@@ -61,18 +62,23 @@ local function pass(ask: Ask, order: Order, broke: boolean)
 end
 
 return {
-	version = 1,
+	version = 2,
 	every = 60,
-	strike = function(event, ask, order)
-		if event.site == SITE and event.part == PART and event.outcome == "breaks" then
-			pass(ask, order, true)
-		end
-	end,
-	tick = function(event, ask, order)
-		if ask.part(SITE, PART) then
-			strike(ask, order)
-		elseif event.tick % AGAIN == 0 then
-			pass(ask, order, false)
-		end
-	end,
+	voices = {
+		{
+			kinds = { KIND },
+			strike = function(event, ask, order)
+				if event.site == SITE and event.part == PART and event.outcome == "breaks" then
+					pass(ask, order, true)
+				end
+			end,
+			tick = function(event, ask, order)
+				if ask.part(SITE, PART) then
+					strike(ask, order)
+				elseif event.tick % AGAIN == 0 then
+					pass(ask, order, false)
+				end
+			end,
+		},
+	},
 }

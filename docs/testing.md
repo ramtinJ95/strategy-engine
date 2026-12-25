@@ -657,8 +657,8 @@ or a road) joins the delivery by the same rule, with nothing of what is under
 way changed: it is supplied, supplies others, and its places go to whoever is
 free, the nearest first, or stay open until somebody is. **Undo** takes it back
 out until one of its goods is claimed, a batch begins or somebody has a place
-there. The [join trace](../tests/traces/live-joins.jsonl) shows a house and a
-workshop.
+there. The [join trace](../tests/traces/live-joins.jsonl) shows a house, a
+workshop, and a second store that is empty when the first gets bread.
 A building that only receives can be vacated, disconnected or given another
 role during a delivery, once nobody is on the way to it: its orders and needs
 end. What lies there stays, but goes with a building that is vacated. **Undo**
@@ -1043,8 +1043,21 @@ after it.
 ```json
 {"op":"control","control":"strike","carrier":"stranger#1","target":{"part":{"site":"watch2-b3","part":"stakes"}}}
 {"op":"control","control":"strike","carrier":"stranger#1","target":{"person":"plot12.1"}}
+{"op":"control","control":"strike","carrier":"stranger#1","target":{"kinds":["villager"]}}
 {"op":"control","control":"strike","carrier":"stranger#1","target":null}
 ```
+
+With `kinds` for a target they strike at sight: whoever of these kinds they see
+for themselves, the nearest first. They finish the walk they are on until they
+see one, follow while each look has them, and take the next one when that one
+fell or is out of sight. With nobody in sight they stand and look on, until
+they are told otherwise. Whoever loses sight of whom they walk after goes on to
+where they last saw them, and stands there if they see nobody by then, also if
+that one fell or is gone: they do not know. If they see them fall they stop at
+the first place with room. The
+same order again changes nothing. They look once a second and act on it a second
+later. Whom they see is told to nobody. In the reply `strike.prey.who` is whom
+they go for and `strike.prey.last` where they saw them last.
 
 In the reply an agent's `strike` holds the order, with `waits` (`room` or `way`)
 for whoever has no place in reach, `ready` the tick before which no blow of
@@ -1935,7 +1948,7 @@ identity and the tick it took over at.
 
 ### Write a rules module
 
-A script returns one table: `version = 1` and the handlers it wants. The panel
+A script returns one table: `version = 2` and the handlers it wants. The panel
 lists every handler, question and order with its types under **What a script
 can use**; they come from the rows in [`src/dispatch/api.rs`](../src/dispatch/api.rs).
 [`keep-stocked.luau`](../assets/scripts/keep-stocked.luau) uses one of each:
@@ -1943,7 +1956,7 @@ can use**; they come from the rows in [`src/dispatch/api.rs`](../src/dispatch/ap
 ```lua
 --!strict
 return {
-	version = 1,
+	version = 2,
 	arrival = function(event, ask, order)
 		if event.serves ~= "work" and ask.stock(event.site, event.good) < 2 then
 			order.reorder(event.request, 1)
@@ -1966,9 +1979,10 @@ return {
   only a look: a muster of six takes all six off and sends five on one event,
   the sixth on the next, while `group` takes 1,024 for each one beside the
   first, so twenty go at once, and `"hold"` costs 64 for any number. `strike`
-  costs a search, and 64 to stop. Hearing a blow costs
+  costs a search, and 64 to stop or at sight. Hearing a blow costs
   only the handler's own steps: twenty that land in one tick took a script that
-  looks at each of them 240. Each value in an answer costs one more. A 1 MiB heap
+  looks at each of them 240. An order that is not the script's to give costs 64,
+  whatever it is. Each value in an answer costs one more. A 1 MiB heap
   and 16 KiB of text.
 - **Events:** `arrival` is a load that came in, and `serves` says what for: a
   building's own `need`, a `batch` of a workplace, a piece of `work`, or
@@ -1988,11 +2002,31 @@ return {
   somebody from a door that takes reports tells it anew at each look, so check
   who is off the job already. No event says that someone saw something and has
   yet to tell it, or that their news was lost.
-- **`strike`** is a blow that landed: `by`, the `person` or the `site` and
+- **Who knows what:** a module's own handlers speak for the valley, that is for
+  every kind that can `tell` in `assets/villagers.json`. They know those people
+  as they are, and of anybody else only what somebody came home and told. To
+  move people of another kind a module adds a voice for them:
+  `voices = { { kinds = { "stranger" }, tick = ..., strike = ... } }`. A voice
+  knows its own people as they are and nobody else, hears of time and of blows
+  by them, on them or on what stands, and orders only them. Nor can the valley's
+  handlers order whoever is not their own, or have somebody strike a person who
+  was only told of. A module has at most four voices, each kind in one.
+  They share the steps of a tick, the valley's handler first. Nothing passes
+  between them in the script, and the orders of each stand or fall by
+  themselves. Whoever was not told of is answered as an id that never was, and
+  the reasons that `way` and `group` give a voice name nobody but its own; the
+  player reads them in full. That an order was refused can still come of
+  somebody unknown who is in the way. What stands (`part`, `way`) is known to
+  every voice; what is in store only to the valley's.
+- **`strike`** is a blow that landed: `by` whom, the `person` or the `site` and
   `part` it hit, the `harm` it did, what is `left` of what they take
   (`takes`), and the `outcome`: it `holds`, a part `breaks`, a person `falls`,
   or a part `gives`, which can take no more and comes down once nobody is under
-  it. No blow lands then, so `ask.part` tells when it is down. The handler is
+  it. `by` and `person` name only the voice's own people, and are nil for anybody
+  else, told of or not: that a scout once told of them does not say where they are
+  now. Of such a person `harm`, `left` and `takes` are nil too: whoever struck
+  them only sees the outcome. Of a
+  blow between two others it hears nothing. No blow lands then, so `ask.part` tells when it is down. The handler is
   called once for each blow, in the order they landed, after all of that tick
   have, so every question finds things as all of them left it. A blow whose
   target an earlier one took does not land, and a refused order is no event.
@@ -2002,8 +2036,11 @@ return {
   where someone is, what they are doing, and `told_by`, who last told them what
   to do in this delivery, as their card says it: `player` or a script's name.
   One script runs at a time, so that script is the one that asks or one that
-  ran before it; `way`, how many metres someone (or anyone from the door of a
-  building) would walk to a building or a point, or why they cannot, by the
+  ran before it. Of somebody only told of, `person` has the place they were seen
+  at, its `age` in minutes, `gone` once that place was seen empty, and nothing
+  else, and `people` only id and kind; `way`, how many metres someone (or anyone from the door of a
+  building) would walk to a building or a point, or why they cannot, from where
+  they are or were last seen, by the
   search that draws the player's preview. The first
   answer without a way is dear: it goes through all the land they can reach.
   That is kept until the layout changes, so the next ones cost next to nothing.
@@ -2011,13 +2048,14 @@ return {
 - **Questions about what is known** read the records behind the player's Map,
   never where people are: `sightings`, everyone the valley was told of, newest
   first; `ground`, how many of the 8 m squares within so many metres of a point
-  were told of, how long ago, and who was last seen there; `untold`, what
-  somebody's card says they have yet to tell, without the places.
+  were told of, how long ago, and who was last seen there. What somebody has
+  yet to tell no script can ask.
 - **`places`** is every place at a job in this delivery: the site, what it
   `makes` or nil for a carrier's, `who` has it, who `comes` to it after a trip,
   and whether it is `free` or its holder `yields` it, being off the job. A
-  place whose holder fell is free. `people` says whose kind `can_work` and
-  `can_carry`, so a script needs to name no kind.
+  place whose holder fell is free. Only the valley's handlers can ask for it.
+  `people` says whose kind `can_work` and `can_carry`, so a script needs to
+  name no kind.
 - **Questions about work and ways:** `broken`, every part that can go up again,
   with the `order` for it if there is one; `works`, every order for work of
   this delivery with its `phase`, how much came of what it `takes` and who
@@ -2028,18 +2066,19 @@ return {
   the word back to whoever had it before. So an open gate with a `since` from
   before some news is one that could not be shut on it, and one with a later
   `since` was opened: leave that alone.
-- **`sight`** is whom a person or a tower sees now, or how one point looks to
-  them, as `{"op":"sight"}` answers it. The places, the light and the land are
-  those of the event's tick, so it is the same at any speed. It is answered
-  within the event. Someone whose kind does not `tell` in
-  `assets/villagers.json` is refused, which stops the script: what they see,
-  and where from, is nothing the valley was told. Whoever has fallen sees
-  nobody.
+- **`sight`** is how one point looks now to a person or from a tower, as
+  `{"op":"sight"}` answers it. The light and the land are those of the event's
+  tick, so it is the same at any speed. Whom they see there comes with their
+  next report, as a `sighting`. A tower reports nobody: there is no one on it to
+  bring the news. Whoever has fallen sees nothing.
 - **Orders** are the player's commands and go into the same log. The orders
   given on one event are taken together or not at all, and hold from the next
   tick. What is heard later on the same tick finds them given already. `duty`
   takes someone off the job or puts them back, and `send` sends whoever is off
-  it. `strike` has somebody strike a person or a part of a site, or stop.
+  it. `strike` has somebody strike a person or a part of a site, or stop. With a
+  list of kinds, `order.strike(id, { "villager" })`, they strike whoever of these
+  they see. That is for a voice that knows nobody else: it is given no id, place
+  or number of them, and only hears what came of its own people's blows.
   `employ` gives somebody a place at a job, that of the person named last if
   they are off it. No event tells that they came: `person` says where they are.
   `repair` puts a broken part up again as work, `building`, `wall` and
@@ -2081,6 +2120,29 @@ at 13:00, stands on the far bank and goes back to work at 16:00. Then a wall
 with a shut gate closes the bridgehead off and the hours are edited, and the
 next lookout finds no way and stands by the bakery. A save and a load give
 nobody an order twice.
+
+`tests/traces/live-told-only.jsonl` shows who knows what. Strangers stand in
+the hollow, and a script that asks for one of them stops as for an id that never
+was. Another asks for them on every tick: the scout sees them and nothing
+happens, the scout is home and it sends somebody to where they were seen, while
+its voice for the strangers has long taken them to the palisade.
+
+```sh
+STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-told-only.jsonl > target/live-told-only.jsonl
+jq -c '[.script.failed.reason, (.script.orders // [] | map([.tick, .by.voice, .order.op, .order.resident, .order.to]) | last)]' target/live-told-only.jsonl | uniq
+```
+
+`tests/traces/live-strike-at-sight.jsonl` has a voice fight people it does not
+know. Three villagers hold at the gate, and the strangers go to where the gate
+is in sight and strike any villager they see: the first is a carrier in the
+street. The voice hears that somebody fell and takes its people back. Then one
+more stranger strikes at sight by the gate, and a second script stops at its
+first blow and says all it can find out about whom it hit, which is nothing but
+the outcome:
+
+```sh
+STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-strike-at-sight.jsonl > target/live-strike-at-sight.jsonl
+```
 
 [`stand-to.luau`](../assets/scripts/stand-to.luau) uses the reports.
 `tests/traces/live-reports.jsonl` applies it: a scout comes home and tells of
@@ -2143,7 +2205,9 @@ levy, the watch gate, the raid and the repair. `tests/traces/live-day.jsonl`
 plays it from a scout's report to the mended palisade at the next dawn, saves
 while the repair runs, applies another rule and loads the save. The player puts
 the raiders on the ground, sends the scout, takes the miller off work and back
-and adds one fuel; the script does the rest. Play it at 4 Hz, which takes about
+and adds one fuel; the script does the rest. The raiders are a voice of their
+own there: it knows nobody of the levy, sends them to the far side of the gate
+and has them strike whom they see. Play it at 4 Hz, which takes about
 half a minute.
 
 In `--drive` each frame waits for the script, so a trace plays the same on any

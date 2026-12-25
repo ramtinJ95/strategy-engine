@@ -4,7 +4,7 @@
 -- A script remembers nothing from one call to the next: it goes by what it
 -- is told and what it asks.
 return {
-	version = 1,
+	version = 2,
 	arrival = function(event, ask, order)
 		if event.serves ~= "work" and ask.stock(event.site, event.good) < 2 then
 			order.reorder(event.request, 1)

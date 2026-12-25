@@ -10,7 +10,7 @@
 {"op":"pointer","at":[20,300],"action":"hover"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"control","control":"apply_script","script":{"source":"--!strict\nreturn {\n\tversion = 1,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\tlocal works = ask.works()\n\t\tfor _, work in works do\n\t\t\tif work.phase ~= \"stands\" then\n\t\t\t\treturn\n\t\t\tend\n\t\tend\n\t\tif #works == 3 then\n\t\t\treturn\n\t\tend\n\t\tif ask.part(\"shop\", \"wall_front\") then\n\t\t\torder.fit_opening(\"watch2\", 119, -2)\n\t\telse\n\t\t\torder.building(\"shop\", \"workshop\", 124, 6, 5)\n\t\t\torder.wall(\"wall9\", \"palisade\", { 116, 8, 116, 14, 116, 20 })\n\t\tend\n\tend,\n}\n"}}
+{"op":"control","control":"apply_script","script":{"source":"--!strict\nreturn {\n\tversion = 2,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\tlocal works = ask.works()\n\t\tfor _, work in works do\n\t\t\tif work.phase ~= \"stands\" then\n\t\t\t\treturn\n\t\t\tend\n\t\tend\n\t\tif #works == 3 then\n\t\t\treturn\n\t\tend\n\t\tif ask.part(\"shop\", \"wall_front\") then\n\t\t\torder.fit_opening(\"watch2\", 119, -2)\n\t\telse\n\t\t\torder.building(\"shop\", \"workshop\", 124, 6, 5)\n\t\t\torder.wall(\"wall9\", \"palisade\", { 116, 8, 116, 14, 116, 20 })\n\t\tend\n\tend,\n}\n"}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
 {"op":"advance","frames":6}
@@ -45,7 +45,7 @@
 {"op":"pointer","at":[20,300],"action":"hover"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"control","control":"apply_script","script":{"source":"--!strict\nreturn {\n\tversion = 1,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\torder.reorder(0, 1)\n\t\torder.employ(\"plot12.2\", \"plot2\", \"flour\")\n\tend,\n}\n"}}
+{"op":"control","control":"apply_script","script":{"source":"--!strict\nreturn {\n\tversion = 2,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\torder.reorder(0, 1)\n\t\torder.employ(\"plot12.2\", \"plot2\", \"flour\")\n\tend,\n}\n"}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
 {"op":"advance","frames":6}
@@ -55,7 +55,7 @@
 {"op":"pointer","at":[20,300],"action":"hover"}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"control","control":"apply_script","script":{"source":"--!strict\nreturn {\n\tversion = 1,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\torder.reorder(0, 1)\n\t\torder.building(\"raft\", \"house\", 130, -60)\n\tend,\n}\n"}}
+{"op":"control","control":"apply_script","script":{"source":"--!strict\nreturn {\n\tversion = 2,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\torder.reorder(0, 1)\n\t\torder.building(\"raft\", \"house\", 130, -60)\n\tend,\n}\n"}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
 {"op":"advance","frames":6}

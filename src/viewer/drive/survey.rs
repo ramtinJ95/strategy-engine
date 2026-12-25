@@ -2551,7 +2551,7 @@ fn live_roles_put_a_second_mill_and_a_workshop_to_work() {
 #[ignore = "buildings that join the work under way in the default valley; requires a wgpu adapter"]
 fn live_buildings_join_the_work_that_runs() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
-    let mut shot = 0;
+    let (mut shot, mut met) = (0, Vec::new());
     for line in include_str!("../../../tests/traces/live-joins.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert!(f.view.editor_error.is_none(), "{line}");
@@ -2562,6 +2562,7 @@ fn live_buildings_join_the_work_that_runs() {
         let supply = f.traffic.unwrap().supply.as_ref().unwrap();
         let bread = supply.requests.iter().find(|r| r.demand.to == "site1");
         let work = supply.production.iter().find(|p| p.process.site == "site2");
+        let was = std::mem::replace(&mut met, supply.needs.iter().map(|n| n.met).collect());
         match shot {
             1 => assert!(bread.is_none() && work.is_none()),
             2 => assert!(bread.is_some_and(|r| !r.closed) && work.is_none()),
@@ -2576,6 +2577,10 @@ fn live_buildings_join_the_work_that_runs() {
                 let mut out = supply.requests.iter().filter(|r| r.demand.from == "site2");
                 assert!(bread.unwrap().delivered > 0 && work.unwrap().finished > 0);
                 assert!(out.any(|r| r.delivered > 0), "no planks in a store");
+                // A second store came with nothing in it, then the first got
+                // bread: what was ordered from the empty one comes from there.
+                assert!(supply.requests.iter().any(|r| r.demand.from == "site3"));
+                assert!(was.len() == met.len() && was.iter().zip(&met).all(|(a, b)| a < b));
             }
             _ => unreachable!(),
         }

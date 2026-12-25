@@ -21,7 +21,7 @@ const REFERENCE: &str = include_str!("dispatch/working-street.luau");
 
 /// A module whose load handler has this body.
 fn load(body: &str) -> String {
-    format!("--!strict\nreturn {{ version = 1, load = function(job) {body} end }}\n")
+    format!("--!strict\nreturn {{ version = 2, load = function(job) {body} end }}\n")
 }
 
 #[cfg(feature = "viewer")]
@@ -281,6 +281,60 @@ fn scripts_muster_a_group_and_send_a_raid_through_the_breach() {
     }
 }
 
+/// A script asks for strangers on every tick. It is answered as if they never
+/// were until the scout is home, and then with where they were seen. They left
+/// meanwhile, by the voice that knows them all along.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_script_knows_strangers_from_when_a_scout_is_home() {
+    let trace = include_str!("traces/live-told-only.jsonl");
+    // The asking lasts some frames, so the rate sets when the scout goes.
+    let frames = show(Viewer::open(None, 10), trace);
+    let line = |what: &str| trace.lines().position(|l| l.contains(what)).unwrap();
+    let mut reasons: Vec<&str> = (frames.iter())
+        .filter_map(|f| f["script"]["failed"]["reason"].as_str())
+        .collect();
+    reasons.dedup();
+    let never = reasons.pop().unwrap();
+    assert!(!reasons.is_empty() && never.contains("stranger#9"));
+    let same = never.replace("#9", "#1");
+    assert!(reasons.iter().all(|why| *why == same), "{reasons:?}");
+
+    let (seen, told) = (line("\"standing\""), line("\"reported\""));
+    let orders = |f: &Value, voice: bool| -> Vec<Value> {
+        let orders = f["script"]["orders"].as_array().into_iter().flatten();
+        let by = |o: &&Value| o["by"]["voice"].is_array() == voice;
+        orders.filter(by).cloned().collect()
+    };
+    let last = frames.last().unwrap();
+    for f in &frames[seen..] {
+        let script = &f["script"];
+        assert!(script["failed"].is_null() && script["order_refused"].is_null());
+        assert!(f["editor_error"].is_null(), "{}", f["editor_error"]);
+    }
+    assert!(orders(&frames[told - 1], false).is_empty());
+    let given = orders(last, false);
+    let [off, out] = &given[..] else {
+        panic!("{given:?}");
+    };
+    // They set out before the news was told, and it names where they were.
+    let raid = orders(last, true);
+    let gone = raid.last().unwrap();
+    assert_eq!(gone["order"]["op"], "group");
+    assert!(gone["tick"].as_u64() < off["tick"].as_u64());
+    let known = frames[told..].iter().find_map(|f| {
+        let mut list = f["sightings"]["sightings"].as_array()?.iter();
+        list.find(|s| s["who"] == "stranger#1")
+    });
+    let place = &out["order"]["to"]["ground"];
+    assert_eq!(place, &known.unwrap()["at"]);
+    let mut agents = last["traffic"]["agents"].as_array().unwrap().iter();
+    let now = &agents.find(|a| a["person"] == "stranger#1").unwrap()["walk"]["position"];
+    let away = |i: usize, j: usize| place[i].as_f64().unwrap() - now[j].as_f64().unwrap();
+    assert!(away(0, 0).hypot(away(1, 2)) > 10.);
+}
+
 /// A siege day in the default valley by one script, from the scout's morning
 /// over the fight at the shut gate to the mended palisade at the next dawn. What
 /// was saved while that repair ran plays on to the same end in another process,
@@ -378,8 +432,10 @@ fn one_script_runs_a_siege_day_from_the_report_to_the_repair() {
         (given.iter()).any(|o| !o["by"]["on"][on].is_null() && &o["order"]["order"] == what)
     };
     assert!(by("tick", &json!("stand_down")));
-    let struck = |o: &Value| called.contains(&o["order"]["target"]["person"]);
-    assert!(given.iter().any(struck));
+    // They were told to strike whom they see, and nobody by name.
+    let aims = || given.iter().map(|o| &o["order"]["target"]);
+    assert!(aims().any(|t| t["kinds"] == json!(["villager"])));
+    assert!(aims().all(|t| t["person"].is_null()));
     let fell = |id: &Value| {
         let people = list(&fight["groups"][0]["people"]);
         people
@@ -1182,7 +1238,7 @@ fn apply_replaces_only_a_checked_rule_between_ticks() {
         load("return job.last_eligible"),
         load("return os.clock()"),
         load("return job.fre"),
-        "--!strict\nreturn { version = 1, arrival = function(event) end }\n".into(),
+        "--!strict\nreturn { version = 2, arrival = function(event) end }\n".into(),
     ] {
         fs::write(&path, &body).unwrap();
         assert_eq!(send(apply.clone())["result"], "error", "{body}");
@@ -1293,7 +1349,7 @@ fn only_the_expected_healthy_checker_passes() {
     const LIMIT: Duration = Duration::from_secs(10);
     const API: &str = "export type Rules = { version: number }";
     let probe = |cmd: &mut Command, limit| {
-        let good = format!("{API}\0--!strict\nlocal x: Rules = {{ version = 1 }}\nreturn x");
+        let good = format!("{API}\0--!strict\nlocal x: Rules = {{ version = 2 }}\nreturn x");
         client::check(cmd, &good, limit)
     };
     // On a loaded Mac the first launch spent over 10 s in dyld before

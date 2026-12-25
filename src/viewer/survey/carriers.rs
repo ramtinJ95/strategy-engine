@@ -447,6 +447,10 @@ impl Survey {
     pub(super) fn target_name(&self, target: &Target) -> String {
         match target {
             Target::Person(who) => self.carrier_called(who),
+            Target::Kinds(kinds) => {
+                let names: Vec<_> = kinds.iter().map(|kind| kind.name()).collect();
+                format!("any {} they see", names.join(" or "))
+            }
             Target::Part { site, part } => {
                 let part = (self.live.cache.loaded_site(site))
                     .map_or_else(|| part.clone(), |plan| plan.part_called(part));
@@ -530,9 +534,12 @@ impl Survey {
     /// Whom or what somebody strikes, and how far they are with it.
     pub(super) fn strike_now(&self, seat: usize) -> Option<(&Target, String)> {
         let t = self.live.cache.delivery()?;
-        let struck = t.agents.get(seat)?.strikes_at()?;
+        let strike = t.agents.get(seat)?.strike.as_deref()?;
+        // Who looks out for somebody has only the kinds they were given.
+        let struck = strike.now().unwrap_or(&strike.target);
         let target = self.target_name(struck);
         let now = match t.closing(seat) {
+            Closing::Looks => format!("Looks out to strike {target}"),
             Closing::Strikes => format!("Strikes {target}"),
             Closing::Goes if !self.playback.playing() => {
                 format!("Goes to strike {target} · Press Play")
@@ -570,10 +577,12 @@ impl Survey {
             }));
             return Some(facts);
         }
-        if let Some((target, now)) = self.strike_now(id) {
-            let until = match target {
+        if let Some(strike) = r.agent.strike.as_deref() {
+            let (_, now) = self.strike_now(id)?;
+            let until = match strike.target {
                 Target::Person(_) => "Until they fall",
                 Target::Part { .. } => "Until it comes down",
+                Target::Kinds(_) => "Until told otherwise",
             };
             return Some(vec![("Now", now), ("Then", until.into())]);
         }

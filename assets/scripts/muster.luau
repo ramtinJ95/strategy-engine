@@ -55,7 +55,7 @@ local function muster(ask: Ask, order: Order)
 end
 
 return {
-	version = 1,
+	version = 2,
 	every = 300,
 	sighting = function(event, ask, order)
 		if young(ask) then

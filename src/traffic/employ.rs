@@ -4,7 +4,7 @@
 //! counts whoever is off the job. An order is given to a copy of the
 //! delivery, and the copy is dropped on a refusal.
 use super::{
-    Agent, State, Traffic, TrafficStatus, priority, recall,
+    Agent, Denied, State, Traffic, TrafficStatus, priority, recall,
     walk::{Phase, Ways},
 };
 use crate::{
@@ -201,35 +201,32 @@ impl Traffic {
     }
 
     /// Which place at a job is to be filled.
-    fn place(&self, job: &Job, instead_of: Option<&PersonId>) -> Result<usize, String> {
+    fn place(&self, job: &Job, instead_of: Option<&PersonId>) -> Result<usize, Denied> {
         let seats: Vec<_> = (0..self.agents.len())
             .filter(|&seat| self.job(seat).as_ref() == Some(job))
             .collect();
         if seats.is_empty() {
-            return Err(format!("no such work at {} in this delivery", job.site));
+            return Err(format!("no such work at {} in this delivery", job.site).into());
         }
         if let Some(who) = instead_of {
             let seat = (seats.into_iter())
                 .find(|&seat| self.agents[seat].person.as_ref() == Some(who))
                 .ok_or_else(|| format!("{who} does not work there"))?;
-            return self.stays_on(seat).map_or(Ok(seat), Err);
+            return self.stays_on(seat).map_or(Ok(seat), |why| Err(why.into()));
         }
         (seats.iter().copied().find(|&seat| self.free(seat))).ok_or_else(|| {
-            let who = |seat: &usize| self.agents[*seat].who(*seat);
             let off = seats.iter().find(|&&seat| self.stays_on(seat).is_none());
             let leaves = seats
                 .iter()
                 .find(|&&seat| self.agents[seat].moves.is_some());
             match (off, leaves) {
-                (Some(seat), _) => format!(
-                    "it is still the job of {}, who is off it: say that they lose it",
-                    who(seat)
-                ),
-                (_, Some(seat)) => format!(
-                    "{} has that place until their trip ends, and then it is free",
-                    who(seat)
-                ),
-                _ => format!("every place at {} is taken", job.site),
+                (Some(&seat), _) => self.agents[seat].because(seat, |who| {
+                    format!("it is still the job of {who}, who is off it: say that they lose it")
+                }),
+                (_, Some(&seat)) => self.agents[seat].because(seat, |who| {
+                    format!("{who} has that place until their trip ends, and then it is free")
+                }),
+                _ => format!("every place at {} is taken", job.site).into(),
             }
         })
     }
@@ -243,7 +240,7 @@ impl Traffic {
         job: &Job,
         instead_of: Option<&PersonId>,
         ways: &mut impl Ways,
-    ) -> Result<Employed, String> {
+    ) -> Result<Employed, Denied> {
         let board = self.supply.as_ref().ok_or("start a supply trial first")?;
         if !board.right_of_way {
             return Err("people do not give way to each other in this trial".into());
@@ -253,7 +250,7 @@ impl Traffic {
         }
         let seat = (self.seat(who)).ok_or_else(|| format!("nobody here is {who}"))?;
         if let Some(why) = self.bars(who, self.agents[seat].kind, job) {
-            return Err(why);
+            return Err(why.into());
         }
         let old = self.job(seat);
         let place = self.place(job, instead_of)?;
@@ -298,7 +295,7 @@ impl Traffic {
 
     /// Whoever is in this place leaves it for good, and is on no crew. Unless
     /// they were sent somewhere nothing holds them then.
-    fn displace(&mut self, seat: usize, ways: &mut impl Ways) -> Result<(), String> {
+    fn displace(&mut self, seat: usize, ways: &mut impl Ways) -> Result<(), Denied> {
         if self.agents[seat].person.is_none() {
             return Ok(());
         }
@@ -344,7 +341,7 @@ impl Traffic {
     }
 
     /// Off to the door of their new work, unless they are behind it.
-    fn set_off_for(&mut self, seat: usize, site: &str, ways: &mut impl Ways) -> Result<(), String> {
+    fn set_off_for(&mut self, seat: usize, site: &str, ways: &mut impl Ways) -> Result<(), Denied> {
         let door = End::Door(site.into());
         let a = &self.agents[seat];
         let out = (a.walk.as_deref()).filter(|w| w.phase != Phase::Pending);

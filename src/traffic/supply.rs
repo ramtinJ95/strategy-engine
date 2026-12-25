@@ -209,6 +209,8 @@ pub(crate) enum Dispatcher {
 pub(crate) struct Tryout {
     pub traffic: Box<Traffic>,
     pub people: crate::people::People,
+    /// What was told of anybody by then.
+    pub book: crate::sightings::Book,
     pub navigation: std::sync::Arc<crate::regions::Navigation>,
     /// Metres across the land.
     pub side: i32,
@@ -219,9 +221,14 @@ impl Tryout {
     /// Ask a script what each crew would take now, busy or not, by the
     /// checks a decision makes. A job still waiting for its goods is offered
     /// as if they had come. Then tell it of a unit come in for each request,
-    /// of someone seen, and of a tick.
-    pub(crate) fn ask(self, script: &mut crate::dispatch::Draft) -> Result<(), String> {
-        let book = Default::default();
+    /// of someone seen, and of a tick. One of every kind that has to be told
+    /// of is there for that.
+    pub(crate) fn ask(mut self, script: &mut crate::dispatch::Draft) -> Result<(), String> {
+        for kind in crate::Kind::all().filter(|kind| !kind.tells()) {
+            let who = self.people.imagine(kind);
+            (self.book.known.people).insert(who, crate::sightings::Sighted::imagined());
+        }
+        let book = self.book;
         let (people, nav) = (&self.people, &self.navigation);
         let valley = crate::regions::Valley::imagined(*self.traffic, people, nav, self.side, &book);
         let t = &valley.traffic;
@@ -249,7 +256,7 @@ impl Tryout {
             minute: 0,
             time: 0.,
         });
-        let told = crate::script::Report::imagined(people).map(News::Sighting);
+        let told = crate::script::Report::imagined(people, &book).map(News::Sighting);
         let news = arrivals.chain(t.if_unmet().map(News::UnmetNeed));
         let struck = crate::script::Struck::imagined(people);
         let struck = struck.into_iter().map(News::Strike);

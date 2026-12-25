@@ -546,7 +546,7 @@ impl Editor {
                 .stranded
                 .into_iter()
                 .next()
-                .map_or(Ok(()), |no| Err(no.error)),
+                .map_or(Ok(()), |no| Err(no.error.in_full())),
             other => other.map(drop),
         };
         self.resolve();
