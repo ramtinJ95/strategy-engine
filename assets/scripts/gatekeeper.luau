@@ -42,7 +42,7 @@ local function mend(ask: Ask, order: Order, blow: boolean)
 end
 
 return {
-	version = 1,
+	version = 2,
 	every = 60,
 	strike = function(event, ask, order)
 		if event.site == SITE and event.part == PART and event.outcome == "breaks" then

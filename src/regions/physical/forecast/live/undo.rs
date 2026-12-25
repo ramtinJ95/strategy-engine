@@ -4,7 +4,7 @@ use super::{
     Action, Map, Navigation, Owners, Plot, Plots, Prepared, RefitSite, RoadClosure, Simulation,
     Stage, Store, Trial, Update, let_go, migrate, owner, plots::keeps_clear,
 };
-use crate::{regions::Key, state::state};
+use crate::{regions::Key, state::state, traffic::Denied};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -160,16 +160,17 @@ impl Undo {
             let mut map = Map::new(sim, store, &target, revision, owners);
             stage.keeps_orders(&mut map)?;
             migrate(&mut map, &mut prepared, &mut report, current)
-                .map_err(|e| format!("cannot undo: {e}"))?;
-            if let Some(no) = report.stranded.first() {
-                return Err(format!("cannot undo: {}", no.error));
+                .map_err(|e| format!("cannot undo: {}", e.in_full()))?;
+            if let Some(no) = report.stranded.into_iter().next() {
+                return Err(format!("cannot undo: {}", no.error.in_full()));
             }
             if let Some(Prepared {
                 trial: Trial::Traffic(t),
                 ..
             }) = &prepared
             {
-                t.check_decks(target.laid.changed(&current.laid))?;
+                t.check_decks(target.laid.changed(&current.laid))
+                    .map_err(Denied::in_full)?;
             }
             // Whatever comes back answers to the rule for putting it up.
             if let Some(Prepared {
@@ -195,7 +196,9 @@ impl Undo {
                         && !damage
                     {
                         for pad in base.footprints(site.entrance().expect("building")) {
-                            t.check_retained_paths(pad).map_err(blocked)?;
+                            t.check_retained_paths(pad)
+                                .map_err(Denied::in_full)
+                                .map_err(blocked)?;
                         }
                     }
                 }
