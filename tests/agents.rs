@@ -2426,16 +2426,28 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
     // for 128 poses stay allocated; only the active 32-byte pose moves.
     let atlas_bytes = 26 * 4 * (4096 + 1024 + 256 + 64 + 16 + 4 + 1);
     let atlas = json!({"width":64,"height":64,"layers":26,"mip_count":7,"format":"Rgba8Unorm","estimated_resident_bytes":atlas_bytes});
+    // Each load in the kit is worn by a carrier, packed in a cart and laid on
+    // the ground, in quads: a box has 6, a turned part 8 a step and 6 of caps.
+    let kit: Value = serde_json::from_str(include_str!("../assets/villagers.json")).unwrap();
+    let loads = kit["loads"].as_object().unwrap().values();
+    let loads = loads.chain([&kit["unknown"]]).map(|load| {
+        let parts = load["parts"].as_array().unwrap().iter();
+        let cargo = parts
+            .map(|p| p["rings"].as_array().map_or(6, |r| 8 * r.len() as u64 - 2))
+            .sum::<u64>();
+        let grips = if load["arms"] == "grip" { 12 } else { 0 };
+        let worn = 132 + 12 + 36 + grips + cargo; // body, skirt and scarf end, harness
+        let cart = 360 + 3 * cargo;
+        worn + cart + cargo
+    });
     let rest = 2048 * 2048 * 4
         + 3 * 1024 * 1024 * 4 // top-down sky depth, its still copy and the leaning rain's
         + 4 * 16
         + 6 * 4
         + 3 * 240 // camera, sky and rain frames
         + 36 * 4 // shared building cube indices
-        + (5 * (132 + 36) + 4 * 12 + 30 + 2 * 52 + 94 + 48 + 132 + 12 + 252) * 6 * 32 // bodies, harnesses, grips, cargo, the hauler at the shafts and the weapons bundle (quads)
-        + 7 * 12 * 6 * 32 // the skirt and scarf end that hang on each body (quads)
-        + 21_384 * 32 // one kit cart per load, its bed packed with that load
-        + (30 + 94 + 2 * 52 + 48 + 72) * 6 * 32 // each load by itself on the ground (quads)
+        + loads.sum::<u64>() * 6 * 32
+        + (132 + 12 + 12 + 360) * 6 * 32 // the hauler at the shafts and the empty cart (quads)
         + (144 + 132) * 6 * 32 // each kind of body lying where it fell (quads)
         + 4 * 6 * 6 * 32 // the four splinters of a hit (quads)
         + (200 + 81) * 16 // shared oak and fir vertices

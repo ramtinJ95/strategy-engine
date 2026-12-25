@@ -2837,7 +2837,9 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("restock requires --regions --navigation".into());
                 }
-                self.supply_trial()?.restock(stock.clone())?;
+                let kept = (self.roles().into_iter())
+                    .any(|(id, role)| id == stock.site && role.entry().keeps.contains(&stock.good));
+                self.supply_trial()?.restock(stock.clone(), kept)?;
                 self.ordered(&Action::Restock { stock });
                 return Ok(Reply::Traffic(self.traffic()?));
             }
