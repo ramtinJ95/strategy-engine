@@ -232,6 +232,7 @@ impl Traffic {
         let board = self.supply.as_mut().expect("a delivery");
         // Work by the layout feeds everybody, whatever plan came before.
         board.unfed = Some(BTreeMap::new());
+        board.reopened = Some(joins.id.into());
         let to_come: Vec<_> = (gone.iter())
             .flat_map(|id| board.drop_site(id, tick, &self.agents))
             .collect();

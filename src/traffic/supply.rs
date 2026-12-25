@@ -424,6 +424,9 @@ pub struct Supply {
     /// What edits took out, the latest last.
     #[serde(skip)]
     pub(super) released: Vec<Released>,
+    /// Where an edit has just opened orders, until its people have settled.
+    #[serde(skip)]
+    pub(super) reopened: Option<String>,
     /// The units of each bin that went with an edit nobody can take back.
     #[serde(skip)]
     pub(super) discarded: BTreeMap<usize, u64>,
@@ -461,7 +464,7 @@ state!(Supply {
         misses, misses_dropped, next_due, pending_output, choices, released, wake, total,
         scripted, rule_failures, rule_refusals, arrived, lost, restocked = BTreeMap::new(),
         works = Vec::new(), eaters = Vec::new(), unfed = None, discarded = BTreeMap::new();
-    made: #[cfg(test)] refuse_crew = None;
+    made: #[cfg(test)] refuse_crew = None, reopened = None;
 });
 
 impl Lane {
@@ -556,6 +559,7 @@ impl Supply {
             lost: _,      // With the custody it ended.
             restocked: _, // In the stock.
             discarded: _, // No more in it.
+            reopened: _,  // Not between edits.
             right_of_way,
             fair,
             initial_stock,
@@ -867,6 +871,7 @@ impl Traffic {
             requests,
             choices,
             released: Vec::new(),
+            reopened: None,
             discarded: BTreeMap::new(),
             wake: true,
             total: 0,
@@ -1036,6 +1041,7 @@ impl Traffic {
             r.demand.units = units.ok_or("too many units requested")?;
             r.unclaimed += more;
             r.closed = false;
+            board.reopened = Some(r.demand.to.clone());
         }
         board.choose(&self.lanes);
         board.resume_needs(was.needs, self.tick, self.tick - was.tick, &self.agents);

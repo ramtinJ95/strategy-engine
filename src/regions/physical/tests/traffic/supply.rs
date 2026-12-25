@@ -710,7 +710,19 @@ fn supply_sections_and_custody_match_at_one_and_four_workers() {
             }
             // Nobody but the crews, who live nowhere.
             let mut t = t.clone();
-            let (status, board) = (t.status, t.supply.clone());
+            let (status, mut board) = (t.status, t.supply.clone());
+            let crews = crew(&t);
+            let trace = serde_json::to_value(t.custody_trace(Some(0), None).unwrap()).unwrap();
+            let all = board.as_mut().unwrap();
+            // What the crews eat is in one only. Sites come before people.
+            let own = |e: &crate::traffic::needs::Eater| {
+                e.person.as_ref().is_none_or(|p| !crews.contains(p))
+            };
+            (all.misses).retain(|m| m.by.is_none_or(|id| own(&all.eaters[id])));
+            if all.misses.is_empty() {
+                all.misses_dropped = 0;
+            }
+            all.eaters.retain(own);
             t.settle_in(Default::default(), None, None, |_| None, |_| false);
             (t.status, t.supply) = (status, board);
             let mut bare = t.clone();
@@ -726,7 +738,6 @@ fn supply_sections_and_custody_match_at_one_and_four_workers() {
                 serde_json::to_vec(&got).unwrap(),
                 serde_json::to_vec(&want).unwrap()
             );
-            let trace = t.custody_trace(Some(0), None).unwrap();
             println!("\nSUPPLY {}", json!([got, trace]));
         }
     }
@@ -1185,8 +1196,10 @@ fn custody_wrap_after_restock_or_reorder_needs_no_allocations_or_page_reads() {
         // people to do the work.
         let trace = json!({"op":"custody_trace","limit":3});
         let want = r.execute(serde_json::from_value(trace.clone()).unwrap());
-        let got = s.execute(action(trace)).unwrap();
-        let got = anonymous(serde_json::to_string(&got).unwrap());
+        let crews = crew(s.cache.traffic().unwrap());
+        let mut got = s.execute(action(trace)).unwrap();
+        without_meals(&mut got, &crews);
+        let got = anonymous(serde_json::to_string(&got).unwrap(), &crews);
         let mut got: Value = serde_json::from_str(&got).unwrap();
         let orders = got.as_object_mut().unwrap().remove("orders").unwrap();
         assert_eq!(orders.as_array().unwrap().len(), 1);
@@ -4622,7 +4635,9 @@ fn an_undo_gives_a_house_back_its_goods_order_and_need() {
 fn a_need_goes_with_the_person_and_a_house_asks_for_who_lives_there() {
     use crate::traffic::{Traffic, needs::Cause};
     let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let slots = crate::regions::storage::Temporary::new().unwrap();
     let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
     let run = |s: &mut Stream, line: Value| {
         s.execute(action(line)).map(drop).unwrap();
         s.cache.sound().unwrap();
@@ -4698,9 +4713,19 @@ fn a_need_goes_with_the_person_and_a_house_asks_for_who_lives_there() {
         let id = requests.iter().position(|r| r.demand.to == home).unwrap();
         (id, requests[id].unclaimed, requests[id].closed)
     };
+    // Nor does an undo give an order back to nobody.
     let (id, ..) = order(&mut s);
     run(&mut s, json!({"op":"reorder","request":id,"units":50}));
+    run(&mut s, json!({"op":"save_slot","slot":"one-left"}));
     fell(&mut s, &both[1]);
+    assert_eq!(order(&mut s), (id, 0, false));
+    run(&mut s, json!({"op":"load_slot","slot":"one-left"}));
+    run(
+        &mut s,
+        json!({"op":"connect_site","id":home,"connected":false}),
+    );
+    fell(&mut s, &both[1]);
+    run(&mut s, json!({"op":"undo_layout"}));
     assert_eq!(order(&mut s), (id, 0, false));
 }
 

@@ -343,6 +343,23 @@ impl Supply {
                 (row.homes, row.set) = (true, row.schedule.is_some());
             }
         }
+        if let Some(site) = self.reopened.take().filter(|site| houses(site)) {
+            self.drop_orders_for_nobody(&site, people);
+        }
+    }
+
+    /// An order does not outlast the people it is for. It stays open for
+    /// whoever lives there next.
+    fn drop_orders_for_nobody(&mut self, site: &str, people: &[Agent]) {
+        let lives = |a: &Agent| a.fallen.is_none() && a.home.as_deref() == Some(site);
+        if people.iter().any(lives) {
+            return;
+        }
+        for id in 0..self.requests.len() {
+            if self.requests[id].demand.to == site && self.takes_more(id) {
+                self.requests[id].drop_unclaimed();
+            }
+        }
     }
 
     /// Follow the people: everybody on their feet takes what their kind needs
@@ -394,19 +411,13 @@ impl Supply {
             }
         }
         self.seat_eaters(tick, takes);
-        // An order does not outlast the people it is for. It stays open for
-        // whoever lives there next.
-        let ate = (was.0.iter()).filter(|e| e.person.is_some() && e.schedule.is_some());
-        let lives = |a: &Agent, row: &Use| a.fallen.is_none() && a.home.as_ref() == Some(&row.site);
-        let left = ate.filter_map(|e| Some(&self.needs[e.at?]));
-        let left = left.filter(|row| !people.iter().any(|a| lives(a, row)));
-        let left: Vec<_> = left.map(|row| row.bin).collect();
-        for bin in left {
-            for id in 0..self.requests.len() {
-                if self.requests[id].target == bin && self.takes_more(id) {
-                    self.requests[id].drop_unclaimed();
-                }
-            }
+        // Whoever moved out left a house that has another use now, or none.
+        let ate = |a: &&Agent| {
+            let mut ate = was.0.iter().filter(|e| e.schedule.is_some());
+            a.fallen.is_some() && ate.any(|e| e.person.is_some() && e.person == a.person)
+        };
+        for home in people.iter().filter(ate).filter_map(|a| a.home.as_ref()) {
+            self.drop_orders_for_nobody(home, people);
         }
         for (at, due, ticks) in older {
             let theirs = (self.eaters.iter_mut()).filter(|e| e.at == Some(at));
