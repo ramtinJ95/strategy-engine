@@ -2114,6 +2114,14 @@ STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-
 jq -c 'select(.script.orders) | .script.orders[] | [.tick, .by.script, (.by.on|keys[0]), .order.op, .order.people]' target/live-raid.jsonl | uniq
 ```
 
+[`siege-day.luau`](../assets/scripts/siege-day.luau) runs a whole day: meals, the
+levy, the watch gate, the raid and the repair. `tests/traces/live-day.jsonl`
+plays it from a scout's report to the mended palisade at the next dawn, saves
+while the repair runs, applies another rule and loads the save. The player puts
+the raiders on the ground, sends the scout, takes the miller off work and back
+and adds one fuel; the script does the rest. Play it at 4 Hz, which takes about
+half a minute.
+
 In `--drive` each frame waits for the script, so a trace plays the same on any
 machine. After `{"op":"window_pace","on":true}` a frame waits no longer than a
 window's does. `tests/traces/live-thinking.jsonl` goes through a hold that way:
