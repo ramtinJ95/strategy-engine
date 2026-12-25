@@ -4530,6 +4530,11 @@ fn a_load_whose_order_got_another_goes_back_to_where_it_came_from() {
     let resident = other.unwrap().person.clone().unwrap();
     let (taker, load) = (resident.clone(), carrier);
     s.execute(Action::TakeLoad { resident, load }).unwrap();
+    // A save on the way knows that nothing else holds them.
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    s.cache.saves = Some(slots.0.clone());
+    run(&mut s, json!({"op":"save_slot","slot":"comes"}));
+    run(&mut s, json!({"op":"load_slot","slot":"comes"}));
     step_until(
         &mut s,
         |t| matches!(&t.losses()[0].now, Now::Brought { to, .. } if to == "plot1"),

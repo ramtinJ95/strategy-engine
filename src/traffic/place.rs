@@ -257,6 +257,14 @@ impl Traffic {
                 ways.off(a.kind, at.xz(), to.as_ref(), &others)
             })?;
         let to = ways.ground(end.spot()?).ok()?;
+        if to.xz().distance(at.xz()) < 1e-6 {
+            // The place they are at is the nearest.
+            let barred = true;
+            return Some(Walk {
+                barred,
+                ..Walk::standing(at, end, self.tick)
+            });
+        }
         Some(Walk {
             position: Some(at),
             barred: true,
