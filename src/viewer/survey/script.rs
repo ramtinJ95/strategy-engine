@@ -578,6 +578,9 @@ impl Survey {
             let site = self.site_name(&r.demand.to);
             return format!("{units} more {} to {site}", r.demand.good);
         }
+        if let Action::OrderGood { site, good, units } = order {
+            return format!("{units} more {good} to {}", self.site_name(site));
+        }
         if let Action::SetNeed { .. } | Action::Reorder { .. } = order {
             return facts(order, &self.names());
         }

@@ -90,6 +90,7 @@ pub(in crate::regions) enum Update {
     /// The delivery with one of them ordered to strike, or to stop.
     Strike(Prepared, crate::traffic::strike::Order),
     TakeLoad(Prepared, crate::traffic::haul::Taking),
+    OrderedGood(Prepared),
     /// The delivery with whoever had to go somewhere for what goes on in it.
     Moved(Prepared),
     /// The delivery with these at work in places that were nobody's yet.
@@ -799,6 +800,7 @@ pub(in crate::regions) fn prepare(
             | Action::CancelWork { .. }
             | Action::Strike { .. }
             | Action::TakeLoad { .. }
+            | Action::OrderGood { .. }
             | Action::Follow { .. }
             | Action::StandClear { .. }
             | Action::Disperse {}
@@ -828,6 +830,7 @@ pub(in crate::regions) fn prepare(
             Given::Cancelled => Update::Cancelled(prepared),
             Given::Strike(order) => Update::Strike(prepared, order),
             Given::TakeLoad(taking) => Update::TakeLoad(prepared, taking),
+            Given::OrderedGood => Update::OrderedGood(prepared),
             Given::Moved => Update::Moved(prepared),
             Given::Staffed(who) => Update::Staffed(prepared, who),
         });
@@ -1121,6 +1124,7 @@ enum Given {
     Cancelled,
     Strike(crate::traffic::strike::Order),
     TakeLoad(crate::traffic::haul::Taking),
+    OrderedGood,
     /// Whoever had to, by themselves.
     Moved,
     Staffed(Vec<(crate::PersonId, crate::people::Job)>),
@@ -1172,6 +1176,44 @@ fn carrier_order(
             t.hold(seat);
             t.leave_group(seat);
             Given::Duty(duty)
+        }
+        Action::OrderGood { site, good, units } => {
+            crate::roles::good(good)?;
+            let door = map.nav.paths.get(site).map(|door| door.center);
+            let door = door.ok_or_else(|| format!("no building at {site}"))?;
+            let takes = crate::traffic::Amount {
+                good: good.clone(),
+                units: *units,
+            };
+            // From where the good is, whether an order comes from there or
+            // not. One waits at an empty place only if there is none anywhere.
+            let brings = t.brings(site, good);
+            let from = match brings {
+                Some(true) => None,
+                _ => {
+                    let from = build::source(map, t, &takes, (site, door));
+                    let has = |id: &String| t.spares(id, good).is_some_and(|n| n != 0);
+                    if !from.as_ref().is_ok_and(has) {
+                        build::out_of_reach(map.nav, t, good, site)?;
+                    }
+                    match brings {
+                        Some(_) => from.ok().filter(has),
+                        None => Some(from?),
+                    }
+                }
+            };
+            let Some(from) = from else {
+                t.order_more(site, good, *units)?;
+                return Ok(Given::OrderedGood);
+            };
+            let demand = crate::traffic::Demand {
+                from,
+                to: site.clone(),
+                good: takes.good,
+                units: takes.units,
+            };
+            t.order_good(demand, &mut Profiles::new(map))?;
+            Given::OrderedGood
         }
         Action::CancelWork { order } => {
             t.cancel_build(order, map)?;

@@ -370,25 +370,16 @@ impl Traffic {
         (self.unstaffed_orders().iter()).any(|(id, ..)| *id == request)
     }
 
-    /// Everyone a process waits for, by their seat. Those on the way to it
-    /// count once all it needs is there, or somebody is off the job.
+    /// Everyone a process waits for, by their seat.
     pub(crate) fn waits_for(&self, job: &super::Station) -> Vec<usize> {
-        let (Some(crew), Some(board)) = (job.crew, &self.supply) else {
-            return Vec::new();
-        };
-        let away: Vec<_> = (self.agents.iter().enumerate())
-            .filter(|(_, a)| a.lane == Some(crew) && a.away())
-            .map(|(seat, _)| seat)
-            .collect();
-        let short = job.missing(&board.stock).is_some();
-        if job.finished == job.process.batches
-            || short && !away.iter().any(|&seat| self.agents[seat].off)
-        {
+        let does = (self.supply.as_ref()).map(|board| job.does(&board.stock, &self.agents));
+        if does != Some(super::supply::Does::WaitsForHands) {
             return Vec::new();
         }
         // A free place waits for whoever comes to it.
-        (away.into_iter())
-            .map(|seat| self.comer(seat).unwrap_or(seat))
+        (self.agents.iter().enumerate())
+            .filter(|(_, a)| a.lane == job.crew && a.away())
+            .map(|(seat, _)| self.comer(seat).unwrap_or(seat))
             .collect()
     }
 

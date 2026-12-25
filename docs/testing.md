@@ -649,8 +649,8 @@ does. Several share the work evenly, however far they are, and only what does
 not divide goes to the nearest. A building off the road gives
 and takes nothing, and its card says so. Press **P**. Grain goes through the
 gate, flour across the bridge, bread back and on to the houses, which
-[eat it](#let-a-building-use-up-goods). More houses order bread than two
-batches bake, so the work ends short.
+[eat it](#let-a-building-use-up-goods). More houses order bread than the
+grain and the fuel there make, so the work ends short.
 
 A building that comes to stand later (placed, built as work, or given a role
 or a road) joins the delivery by the same rule, with nothing of what is under
@@ -1856,8 +1856,18 @@ end with the work names a tick, or steps until `status` says so.
 ## Let a building use up goods
 
 A site can use up any good on a schedule: so many units, every so many ticks.
-What it has it takes, and what lacks goes on record. Nothing is ordered by
-itself; that is for you or a script.
+What it has it takes, and what lacks goes on record. Work follows what is
+asked. A site keeps the units its role says (`uses.order`), there or on the way,
+and never less than it uses at once, which is also what 0 means. Below that the
+order that brings the good grows by what lacks. So does the order of whoever
+then lacks an input, up to a place that has it or has nobody to ask. A process works while its good is asked for, with inputs for
+at most `makes.batches` batches on hand and on order. With nothing asked it
+rests, and its card says so. The same holds for a plan given to `supply`.
+
+What is asked for is not in a save: each load works it out. In a save from
+before work followed demand, a process that had made all its batches goes back
+to work if its good is asked for, and a site that uses up goods keeps what it
+uses at once until a new delivery starts with what its role says.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-needs.jsonl > target/live-needs.jsonl
@@ -1866,26 +1876,34 @@ jq -c '[.traffic.tick, .traffic.status, .unmet.latest[-1]]' target/live-needs.js
 
 The trace takes the store's carriers off the job until the house has eaten its
 bread, reads the lack on the roof, on the card and in the custody list, and
-puts them back. Then `feed_the_short` orders the next loaf. The bakery gets fuel,
+puts them back. The next loaf is on order by itself, so `feed_the_short` hears
+the lack and adds nothing; the card's button adds one. The bakery gets fuel,
 and its bread goes first to the houses that have had none.
+
+`tests/traces/live-two-days.jsonl` plays into the second day at 4 Hz with no
+script: the houses eat what is made meanwhile, the grain runs out and an order
+is refused, and a restock and the miller's return each start the work again.
 
 - **On the map:** a pip over the roof for each unit, up to five. When the site
   went short the empty pip has a gold ring and the name says what it needs,
   until enough of it is there again.
 - **On the card:** the schedule, with **Less**, **More**, **How often** and
   **Stop**, and **Use up…** for another good of the delivery. A short site
-  names the request that feeds it, with **Order +1** to add a unit there.
+  says what it waits for. **Order +1** asks for one more unit from where the
+  good lies to spare, also where no request brings any: a new one comes from the
+  nearest place by road that has the good or makes it. It is refused, and says
+  why, if the good is missing or lies only where nobody carries it out.
 - **In the custody list:** each lack with its tick, site and good, the request
   that should have brought it, the request where the goods stood still, and why.
   A delivery keeps the latest 256 and says how many came before them. A site
   can use up several goods, at most 256 needs in a delivery.
 
 As a control: `{"op":"control","control":"set_need","site":"plot4","good":"bread","schedule":{"units":1,"ticks":3600}}`,
-with a null `schedule` to end it, and `{"op":"control","control":"reorder","request":3,"units":1}`
-for **Order +1**. **Restock +1** and **Add 1 …** are `{"op":"control","control":"restock","stock":{"site":"plot4","good":"fuel","units":1}}`,
+with a null `schedule` to end it, and `{"op":"control","control":"order_good","site":"plot4","good":"bread","units":1}`
+for **Order +1**; `reorder` adds to a request by its number. **Restock +1** and **Add 1 …** are `{"op":"control","control":"restock","stock":{"site":"plot4","good":"fuel","units":1}}`,
 and a road's **Close road** is `{"op":"control","control":"close_road","id":"stairs","action":"close"}`. A `--regions --navigation` session takes
 `set_need` with the same fields, and a script `order.set_need(site, good, units, ticks)`,
-where 0 units end it. A supply plan lists its own under `needs`.
+where 0 units end it, and `order.good(site, good, units)`, refused as the button is. A supply plan lists its own under `needs`.
 **End delivery** is `{"op":"control","control":"end_delivery"}`, and **Deliver 2 …**
 is `supply` with a `plan`.
 
@@ -1940,8 +1958,8 @@ return {
   order isn't fixed, so a replay could decide otherwise.
 - **Budgets:** 32,768 steps for the loads of a tick and as many for its news,
   64 of them for a question or an order that looks something up, and 6,144 for
-  one that searches the land (`way`, `send`, `call_off`, `gate`, `road`, and
-  `duty` back to work), so five searches fit in a tick. `repair` costs two of
+  one that searches the land (`way`, `send`, `good`, `call_off`, `gate`, `road`,
+  and `duty` back to work), so five searches fit in a tick. `repair` costs two of
   them, so two parts are ordered on a tick. A third is left out and the player
   is told; the first two are taken, and a script that goes by `broken` orders
   the rest at its next looks. `sight` costs 1,024. Taking someone off the job is

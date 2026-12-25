@@ -58,7 +58,7 @@ pub(super) fn work_later(order: &Host<Order>, steps: u64, left: u64) -> bool {
 /// Take what a host function costs out of the steps that are left.
 pub(super) fn charge(left: &mut u64, steps: u64) -> Result<(), String> {
     *left = left.checked_sub(steps).ok_or(if steps >= price::WAY {
-        "too many ways in one tick: five searches fit. Send, strike, back to work, a job, a call-off, a gate and a road take one each, a job instead of somebody two, and a group one and 1,024 steps more for each further person, so 26 at most"
+        "too many ways in one tick: five searches fit. Send, strike, back to work, a job, a good for a site, a call-off, a gate and a road take one each, a job instead of somebody two, and a group one and 1,024 steps more for each further person, so 26 at most"
     } else {
         "too many questions and orders in one tick"
     })?;
@@ -681,6 +681,23 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             };
             Ok(Action::Reorder {
                 request: whole(request)? as usize,
+                units: whole(units)?,
+            })
+        },
+    },
+    // For a site that no request need bring it to yet. It looks for a road
+    // from the nearest place that has the good or makes it.
+    Host {
+        name: "good",
+        signature: "(site: string, good: string, units: number) -> ()",
+        steps: |_| price::WAY,
+        run: |args| {
+            let [Value::Text(site), Value::Text(good), Value::Number(units)] = *args else {
+                return Err("good takes a site, a good and units".into());
+            };
+            Ok(Action::OrderGood {
+                site: site.into(),
+                good: good.into(),
                 units: whole(units)?,
             })
         },

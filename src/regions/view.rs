@@ -1351,6 +1351,7 @@ impl Live {
             | Action::CancelWork { .. }
             | Action::Strike { .. }
             | Action::TakeLoad { .. }
+            | Action::OrderGood { .. }
             | Action::Group { .. }
             | Action::PutPerson { .. } => {
                 let undone = (matches!(action, Action::UndoLayout {}))

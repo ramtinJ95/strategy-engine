@@ -430,7 +430,7 @@ impl Traffic {
             waits.push(Waits::Process {
                 site: job.process.site.clone(),
                 good: job.process.output.good.clone(),
-                left: job.process.batches - job.finished,
+                left: job.asked + u32::from(job.batch.is_some()),
             });
         }
         for (request, demand, units, off) in self.unstaffed_orders() {

@@ -530,6 +530,7 @@ impl<'a> Valley<'a> {
             | Action::Send { .. }
             | Action::Strike { .. }
             | Action::TakeLoad { .. }
+            | Action::OrderGood { .. }
             | Action::CancelWork { .. }
             | Action::Employ { .. } => {
                 let mut map = land.map(&nav);

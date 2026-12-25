@@ -78,6 +78,8 @@ pub(crate) struct Makes {
     pub inputs: Vec<Amount>,
     pub output: Amount,
     pub ticks: u32,
+    /// The batches it keeps inputs for, there and on order. The stores order
+    /// as many of what it makes when work starts, and no more by themselves.
     batches: u32,
     pub workers: u16,
 }
@@ -87,13 +89,19 @@ pub(crate) struct Makes {
 pub(crate) struct Uses {
     pub good: String,
     pub schedule: Schedule,
-    /// The units it orders when work starts.
+    /// The units it orders when work starts, and keeps ahead from then on:
+    /// never less than it uses up at once.
     order: u32,
 }
 
 impl Book {
     fn load(json: &str) -> Result<Self, String> {
-        let book: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let book: Self = serde_json::from_str(json).map_err(|e| {
+            let all: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+            let mut roles = all["roles"].as_array().into_iter().flatten();
+            let bad = roles.find(|role| Entry::deserialize(*role).is_err());
+            bad.map_or(e.to_string(), |role| format!("role {}: {e}", role["id"]))
+        })?;
         let mut seen = HashSet::new();
         for good in &book.goods {
             crate::validate_id(&good.id)?;
@@ -297,12 +305,12 @@ pub(crate) fn unsupplied(at: &str, buildings: &[(&str, Role)]) -> Option<&'stati
 /// Share `units` out evenly in lots over the places. The first ones get what is
 /// left over. A place with goods left in `has` comes before one without, and
 /// what it is asked for is taken off.
-fn deal<'a>(
+pub(crate) fn deal<K: Copy + Ord>(
     units: u32,
     lot: u32,
-    places: &[&'a str],
-    has: &mut BTreeMap<&str, u32>,
-) -> Vec<(&'a str, u32)> {
+    places: &[K],
+    has: &mut BTreeMap<K, u32>,
+) -> Vec<(K, u32)> {
     let mut shares: Vec<_> = places.iter().map(|&at| (at, 0)).collect();
     let mut left = units;
     for i in (0..places.len()).cycle() {
@@ -311,7 +319,7 @@ fn deal<'a>(
         }
         let mut n = lot.min(left);
         if places.iter().any(|at| has.get(at).is_some_and(|&n| n != 0)) {
-            let Some(rest) = has.get_mut(places[i]).filter(|n| **n != 0) else {
+            let Some(rest) = has.get_mut(&places[i]).filter(|n| **n != 0) else {
                 continue;
             };
             n = n.min(*rest);
@@ -508,6 +516,7 @@ pub(crate) fn plan(
             site: id.into(),
             good: uses.good.clone(),
             schedule: uses.schedule,
+            keeps: uses.order,
         })
         .collect();
     // Only what someone has a use for is counted.
@@ -636,5 +645,8 @@ mod tests {
             assert!(book.contains(right));
             assert!(Book::load(&book.replace(right, wrong)).is_err());
         }
+        // One that does not read is named.
+        let why = Book::load(&book.replacen(r#""batches": 2, "#, "", 1)).unwrap_err();
+        assert!(why.contains("mill") && why.contains("batches"), "{why}");
     }
 }

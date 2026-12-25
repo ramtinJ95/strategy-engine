@@ -180,11 +180,10 @@ impl Survey {
         (!latest.is_empty()).then_some(Unmet { older, latest })
     }
 
-    /// What a short need lacks and what that waits for, both as of now, and
-    /// the order that brings it.
-    fn lack(&self, need: &Use) -> Option<(String, Option<usize>)> {
+    /// What a short need lacks and what that waits for, both as of now.
+    fn lack(&self, need: &Use) -> Option<String> {
         let t = self.live.cache.delivery()?;
-        let (row, coming) = t.supply.as_deref()?.lack(t.tick, need);
+        let (row, coming) = t.supply.as_deref()?.lack(t, need);
         let ordered = match coming {
             0 => String::new(),
             n => format!("{n} on order · "),
@@ -195,10 +194,7 @@ impl Survey {
             }
             _ => cause(&row, true, |id| self.site_name(id)),
         };
-        Some((
-            format!("short of {} · {ordered}{why}", need.good),
-            row.order,
-        ))
+        Some(format!("short of {} · {ordered}{why}", need.good))
     }
 
     /// Every need that went short and still lacks.
@@ -228,7 +224,7 @@ impl Survey {
     pub(super) fn shortfall(&self) -> Option<String> {
         let short = self.short();
         let need = short.first()?;
-        let lack = self.lack(need)?.0;
+        let lack = self.lack(need)?;
         Some(match short.iter().filter(|n| n.good == need.good).count() {
             1 => format!("{} is {lack}", self.site_name(&need.site)),
             n => format!("{n} buildings are {lack}"),
@@ -271,6 +267,14 @@ impl Survey {
                     time(makes.ticks.into()),
                 ),
             );
+            if let Some(t) = self.live.cache.delivery()
+                && let Some(board) = &t.supply
+                && let Some(job) = super::super::playback::station_at(id, t)
+            {
+                ui.label(super::super::playback::station_state(job, board, t, |id| {
+                    self.person_name(id)
+                }));
+            }
         }
         if !role.keeps.is_empty() {
             let keeps = role.keeps.join(" and ");
@@ -337,16 +341,8 @@ impl Survey {
             );
             let next = time(need.due - t.tick);
             let count = format!("Had it {} times, went without {}", need.met, need.missed);
-            if short && let Some((lack, request)) = self.lack(need) {
+            if short && let Some(lack) = self.lack(need) {
                 ui.colored_label(GOLD, format!("Now {lack}"));
-                if let Some(request) = request
-                    && ui
-                        .button(format!("Order +1 {good}"))
-                        .on_hover_text(format!("Add one unit to request {request}"))
-                        .clicked()
-                {
-                    order = Some(Control::Reorder { request, units: 1 });
-                }
                 let rows = board.miss_rows(usize::MAX).1;
                 let last = (rows.iter().rev()).find(|m| m.site == id && m.good == *good);
                 if let Some(miss) = last {
@@ -363,6 +359,17 @@ impl Survey {
             }
             ui.colored_label(MUTED, format!("{count} · next in {next}"));
             ui.horizontal(|ui| {
+                if ui
+                    .button(format!("Order +1 {good}"))
+                    .on_hover_text("Have one more brought here, from whoever has it or makes it")
+                    .clicked()
+                {
+                    order = Some(Control::OrderGood {
+                        site: id.into(),
+                        good: good.clone(),
+                        units: 1,
+                    });
+                }
                 let less = egui::Button::new(format!("Less {good}"));
                 if ui.add_enabled(takes > 1, less).clicked() {
                     set(

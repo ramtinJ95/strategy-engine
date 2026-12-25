@@ -74,54 +74,6 @@ impl Supply {
         all.filter(|(i, r)| !r.closed && !self.for_work(*i))
     }
 
-    /// The order from one place to another, open but with nothing more on it:
-    /// [`Supply::reorder`] adds to it. One that closed opens again.
-    pub(in crate::traffic) fn open_order(
-        &mut self,
-        [from, to, good]: [&str; 3],
-        map: &mut impl SupplyMap,
-    ) -> Result<usize, Unjoined> {
-        let same = |(i, r): &(usize, &Request)| {
-            let d = &r.demand;
-            [&*d.from, &*d.to, &*d.good] == [from, to, good] && !self.for_work(*i)
-        };
-        let at = self.requests.iter().enumerate().find(same);
-        let at = at.map(|(i, r)| (i, r.closed));
-        if let Some((i, false)) = at {
-            return Ok(i);
-        }
-        let demand = Demand {
-            from: from.into(),
-            to: to.into(),
-            good: good.into(),
-            units: 0,
-        };
-        let new = Request::compile(demand, &mut self.stock, map)
-            .map_err(|_| Unjoined::NoWay([from.into(), to.into()]))?;
-        if let Some((i, _)) = at {
-            let r = &mut self.requests[i];
-            (r.route, r.closed) = (new.route, false);
-            return Ok(i);
-        }
-        if self.requests.len() == MAX_FLOWS {
-            return Err(FULL);
-        }
-        self.requests.push(new);
-        Ok(self.requests.len() - 1)
-    }
-
-    /// Which orders each crew of carriers can take.
-    pub(in crate::traffic) fn choose(&mut self, lanes: &[Lane]) {
-        let ids = |lane: &Lane| {
-            let theirs = |r: &Request| !r.closed && r.demand.from == lane.flow.from;
-            let all = self.requests.iter().enumerate();
-            all.filter(|(_, r)| !lane.stays() && theirs(r))
-                .map(|(id, _)| id)
-                .collect()
-        };
-        self.choices = lanes.iter().map(ids).collect();
-    }
-
     /// What is left of the work between two layouts, for a plan to share out:
     /// all that differs, and whatever was never ordered.
     fn left(&self, before: &Layout, after: &Layout, back: Option<&str>) -> Left {
@@ -180,19 +132,18 @@ impl Supply {
             let has = has.saturating_sub(other(&bin.site, &bin.good));
             left.has.insert(at, has);
         }
+        // A process works for as long as it is asked to. What it gives where
+        // nobody keeps its good is what lies there and the batches of its role.
         for job in &self.production {
             let (site, good) = (&job.process.site, &job.process.output.good);
-            let keeps = after.roles.get(site);
-            let keeps = keeps.is_some_and(|role| role.entry().keeps.contains(good));
-            let made = job.remaining_output().expect("counted at its start");
-            let made = match keeps {
-                true => made,
-                false => (made.saturating_add(self.stock[job.output].units))
-                    .saturating_sub(other(site, good)),
-            };
             let share = Share::Made(site.clone(), good.clone());
-            let ordered = left.units.entry(share).or_default();
-            *ordered = made.max(*ordered);
+            let role = after.roles.get(site);
+            if role.is_some_and(|role| !role.entry().keeps.contains(good)) {
+                let lies = self.stock[job.output].units;
+                let made = (job.process.batches * job.process.output.units).saturating_add(lies);
+                let made = made.saturating_sub(other(site, good));
+                left.units.entry(share).or_insert(made);
+            }
         }
         left
     }
@@ -200,6 +151,7 @@ impl Supply {
     /// Order what is left by the plan made of it.
     fn order_again(
         &mut self,
+        lanes: &[Lane],
         after: &Layout,
         left: &Left,
         plan: &[Demand],
@@ -213,39 +165,50 @@ impl Supply {
             let r = &mut self.requests[i];
             r.demand.units -= std::mem::take(&mut r.unclaimed);
         }
+        // Every order of the plan is open, also with nothing to bring by it
+        // yet: units go over to it once its source has some.
+        let mut open = |d: &Demand, units| {
+            let full = self.requests.len() == MAX_FLOWS;
+            let d = Demand { units, ..d.clone() };
+            let way = [d.from.clone(), d.to.clone()];
+            let no = |_| if full { FULL } else { Unjoined::NoWay(way) };
+            self.order(lanes, d, map).map_err(no)
+        };
         for d in plan {
-            let i = self.open_order([&d.from, &d.to, &d.good], map)?;
-            self.reorder(i, d.units).map_err(|_| FULL)?;
+            open(d, d.units)?;
         }
-        // Whoever carries from a place knows where to, even if there is
-        // nothing left to bring.
-        let mut keep = BTreeSet::new();
-        for crew in &after.plan.crews {
-            let theirs = |d: &&Demand| d.from == crew.home;
-            if !(self.trade()).any(|(_, r)| theirs(&&r.demand) && r.demand.units != 0)
-                && let Some(d) = after.plan.requests.iter().find(theirs)
-            {
-                keep.insert(self.open_order([&d.from, &d.to, &d.good], map)?);
+        for d in &after.plan.requests {
+            if !left.stays.contains_key(&after.share(d)) {
+                open(d, 0)?;
             }
         }
-        for (i, r) in self.requests.iter_mut().enumerate() {
-            r.closed |= r.demand.units == 0 && !keep.contains(&i);
+        for i in 0..self.requests.len() {
+            let works = self.for_work(i);
+            let r = &mut self.requests[i];
+            let d = &r.demand;
+            let pair = [&d.from, &d.to, &d.good].map(String::clone);
+            r.closed |= d.units == 0 && !works && !left.gives.contains(&pair);
         }
         Ok(())
     }
 
     /// A building does what it did no more. Nobody has claimed anything to it
-    /// or from it, and if it goes nothing lies there.
-    fn drop_site(&mut self, id: &str, tick: u64) {
+    /// or from it, and if it goes nothing lies there. Returns what was still
+    /// to come to it.
+    fn drop_site(&mut self, id: &str, tick: u64) -> Vec<Demand> {
+        let mut to_come = Vec::new();
         for r in (self.requests.iter_mut()).filter(|r| r.demand.to == id) {
-            r.demand.units -= std::mem::take(&mut r.unclaimed);
+            let units = std::mem::take(&mut r.unclaimed);
+            r.demand.units -= units;
             r.closed = true;
-        }
-        for job in self.production.iter().filter(|p| p.process.site == id) {
-            self.pending_output -= job.remaining_output().expect("counted at its start");
+            to_come.push(Demand {
+                units,
+                ..r.demand.clone()
+            });
         }
         self.production.retain(|p| p.process.site != id);
         self.end_needs(id, tick);
+        to_come
     }
 }
 
@@ -265,15 +228,22 @@ impl Traffic {
         let gone = before.roles.iter().filter(changed);
         let gone: BTreeSet<&str> = gone.map(|(id, _)| id.as_str()).collect();
         let board = self.supply.as_mut().expect("a delivery");
-        for id in &gone {
-            board.drop_site(id, tick);
-        }
+        let to_come: Vec<_> = (gone.iter())
+            .flat_map(|id| board.drop_site(id, tick))
+            .collect();
         if let Some(edit) = joins.returns {
             self.rejoin(edit).map_err(|_| FULL)?;
         }
         let board = self.supply.as_mut().expect("a delivery");
-        let left = board.left(before, after, joins.returns.map(|_| joins.id));
-        board.order_again(after, &left, &share(&left), map)?;
+        let mut left = board.left(before, after, joins.returns.map(|_| joins.id));
+        // What somebody makes for a place that is gone goes to the others.
+        for d in to_come.iter().filter(|d| d.units != 0) {
+            let share = before.share(d);
+            if matches!(share, Share::Made(..)) && !left.stays.contains_key(&share) {
+                *left.units.entry(share).or_default() += d.units;
+            }
+        }
+        board.order_again(&self.lanes, after, &left, &share(&left), map)?;
         board.choose(&self.lanes);
         self.drop_crews(after, &gone)?;
 
@@ -291,9 +261,6 @@ impl Traffic {
                 return Err(FULL);
             }
             let job = Station::compile(map, &mut board.stock, process.clone()).map_err(full)?;
-            board.pending_output = (job.remaining_output())
-                .and_then(|n| board.pending_output.checked_add(n))
-                .ok_or(FULL)?;
             if process.workers > 0 {
                 let doorstep = map.doorstep(&process.site).map_err(full)?;
                 stations.push((
@@ -312,8 +279,12 @@ impl Traffic {
             match board.needs.iter().position(|n| same(&n)) {
                 Some(i) if !joins || board.needs[i].schedule.is_some() => {}
                 Some(i) if stood => board.resume_need(i, schedule, tick),
-                _ => (board.set_need(tick, &need.site, &need.good, Some(schedule), &|_| true))
-                    .map_err(full)?,
+                _ => {
+                    (board.set_need(tick, &need.site, &need.good, Some(schedule), &|_| true))
+                        .map_err(full)?;
+                    let set = board.needs.iter_mut().find(|n| same(&&**n));
+                    set.expect("just set").keeps = need.keeps;
+                }
             }
         }
         let mut crews = Vec::new();
@@ -479,6 +450,7 @@ impl Traffic {
     fn crews_changed(&mut self) {
         let board = self.supply.as_mut().expect("a delivery");
         board.choose(&self.lanes);
+        board.pending_output = board.look_asked().pending_output;
         board.wake = true;
         let custody = self.custody.as_mut().expect("a delivery");
         custody.more_requests(board.requests.len());

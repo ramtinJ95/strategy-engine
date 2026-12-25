@@ -23,7 +23,7 @@ fn fixture(north: u16) -> Session {
     s.execute(serde_json::from_value(json!({"op":"supply","plan":{
         "crews":[{"home":"west","count":1},{"home":"west","count":1},{"home":"north","count":north}],
         "stock":[{"site":"west","good":"log","units":2},{"site":"north","good":"ore","units":1}],
-        "requests":[{"from":"west","to":"east","good":"plank","units":3},
+        "requests":[{"from":"west","to":"east","good":"plank","units":6},
                     {"from":"north","to":"south","good":"ore","units":1}],
         "production":[{"site":"west","inputs":[{"good":"log","units":1}],
                        "output":{"good":"plank","units":3},"batches":2,"ticks":2}]
