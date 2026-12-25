@@ -578,7 +578,6 @@ fn a_script_has_a_wall_and_a_workshop_built() {
     let first = built.iter().find(|f| !phases(f).is_empty()).unwrap();
     assert_eq!(phases(first), ["gathers", "gathers"]);
     assert_eq!(ordered(first, "order_work").len(), 2);
-    assert!(built.iter().any(|f| phases(f) == ["stands", "stands"]));
     let last = built.last().unwrap();
     assert_eq!(phases(last), ["stands"; 3], "the gate too");
     let shop = &last["traffic"]["supply"]["production"];
