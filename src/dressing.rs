@@ -817,7 +817,6 @@ fn seed(id: &str, site: &Site) -> u32 {
 mod tests {
     use super::*;
 
-    // Footprint of a placed prop on the ground.
     fn footprint((_, p): &Placed) -> Bounds {
         p.padded(0.).bounds()
     }

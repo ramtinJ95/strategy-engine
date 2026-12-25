@@ -220,7 +220,6 @@ pub(crate) enum Plan {
 }
 
 impl Wing {
-    /// A wing of `plan` on `side`.
     pub(crate) fn new(plan: Plan, side: Flank, offset: f32, width: f32, depth: f32) -> Self {
         Self {
             plan,

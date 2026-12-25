@@ -203,7 +203,6 @@ fn free_places(
 pub(super) struct Lot<'a> {
     parts: &'a Parts,
     rubble: &'a BTreeMap<String, Rubble>,
-    /// Half the plot.
     half: Vec2,
     /// The height of the ground a chunk comes to rest on.
     ground: Box<dyn Fn(Vec2) -> f32 + 'a>,

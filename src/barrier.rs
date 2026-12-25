@@ -384,7 +384,6 @@ pub(crate) enum Width {
     Share(f32),
 }
 
-/// Check that every part falls as rubble the kit describes.
 impl Kit {
     /// The parts of one of its pieces, with what holds each up.
     pub(crate) fn parts(&self, piece: Piece) -> &Parts {
