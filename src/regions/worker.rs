@@ -4,7 +4,7 @@
 use super::{
     Change, Chunk, Key, Probe, Reading,
     harm::Part,
-    physical::{Owners, Prepared, Request, Simulation, Stats, Stood, Town},
+    physical::{Answer, Owners, Prepared, Request, Simulation, Stats, Stood, Town},
     sight::{Asked, Ground, Watcher},
     storage::{Header, Store},
 };
@@ -20,7 +20,8 @@ use std::{
 
 type Saved = Result<(i64, BTreeSet<Key>), String>;
 type Loaded = (u64, Result<(Chunk, Option<RegionMeshes>), String>);
-pub(super) type LiveResult = Result<super::physical::Update, String>;
+pub(super) type LiveResult = Result<super::physical::Answer, String>;
+pub(super) type FollowResult = Result<super::physical::Followed, String>;
 type Setup = (Result<Prepared, String>, Stats);
 #[cfg(test)]
 type Run = Box<dyn FnOnce(&mut Simulation, &mut Store, &Header) + Send>;
@@ -33,7 +34,13 @@ enum Job {
     Copy(std::path::PathBuf, SyncSender<Result<(), String>>),
     Prepare(i64, Request, Arc<super::Navigation>, SyncSender<Setup>),
     /// A delivery that starts while frames go on.
-    Start(i64, Request, Arc<super::Navigation>, SyncSender<LiveResult>),
+    Start(
+        i64,
+        Request,
+        super::Action,
+        Arc<super::Navigation>,
+        SyncSender<LiveResult>,
+    ),
     Live(
         i64,
         super::Action,
@@ -41,10 +48,19 @@ enum Job {
         Option<Box<Prepared>>,
         SyncSender<LiveResult>,
     ),
-    /// Ordered work that is done, and is to stand.
+    /// What follows from a tick, by the session itself.
+    FollowUp(
+        i64,
+        super::physical::FollowUp,
+        Arc<super::Navigation>,
+        Option<Box<Prepared>>,
+        SyncSender<FollowResult>,
+    ),
+    /// Ordered work that is done, and is to stand, as this edit.
     Stand(
         i64,
         usize,
+        super::Action,
         Arc<super::Navigation>,
         Box<Prepared>,
         SyncSender<LiveResult>,
@@ -286,14 +302,15 @@ impl Worker {
                             let result = request.run(&mut sim, &store, &nav, revision);
                             let _ = reply.send((result, sim.stats));
                         }
-                        Some(Job::Start(revision, request, nav, reply)) => {
+                        Some(Job::Start(revision, request, action, nav, reply)) => {
                             let started = request.run(&mut sim, &store, &nav, revision);
-                            let _ = reply.send(started.map(super::physical::Update::Delivery));
+                            let update = started.map(super::physical::Update::Delivery);
+                            let _ = reply.send(update.map(|update| Answer { action, update }));
                         }
                         Some(Job::Live(revision, action, nav, trial, reply)) => {
                             sim.aim = action.aims().then(|| (waiting.clone(), false));
                             let update = super::physical::prepare(
-                                action,
+                                action.clone(),
                                 trial.map(|p| *p),
                                 &mut sim,
                                 &mut store,
@@ -308,10 +325,22 @@ impl Worker {
                             let gave_way = sim.aim.take().is_some_and(|(_, gave_way)| gave_way);
                             let _ = reply.send(match gave_way {
                                 true => Err(super::GAVE_WAY.into()),
-                                false => update,
+                                false => update.map(|update| Answer { action, update }),
                             });
                         }
-                        Some(Job::Stand(revision, build, nav, trial, reply)) => {
+                        Some(Job::FollowUp(revision, follow, nav, trial, reply)) => {
+                            let followed = super::physical::follow_up(
+                                follow,
+                                trial.map(|p| *p),
+                                &mut sim,
+                                &mut store,
+                                &nav,
+                                &header,
+                                revision,
+                            );
+                            let _ = reply.send(followed);
+                        }
+                        Some(Job::Stand(revision, build, action, nav, trial, reply)) => {
                             let update = super::physical::stand(
                                 build, *trial, &mut sim, &mut store, &nav, &header, revision,
                             );
@@ -319,7 +348,7 @@ impl Worker {
                                 layout += 1;
                                 sim.laid = nav.laid.clone();
                             }
-                            let _ = reply.send(update);
+                            let _ = reply.send(update.map(|update| Answer { action, update }));
                         }
                         Some(Job::Hear(hearing, reply)) => {
                             let heard =
@@ -536,8 +565,13 @@ impl Worker {
         result
     }
 
-    pub fn start(&self, revision: i64, request: Request) -> Result<Receiver<LiveResult>, String> {
-        self.request_setup(|nav, tx| Job::Start(revision, request, nav, tx))
+    pub fn start(
+        &self,
+        revision: i64,
+        request: Request,
+        action: super::Action,
+    ) -> Result<Receiver<LiveResult>, String> {
+        self.request_setup(|nav, tx| Job::Start(revision, request, action, nav, tx))
     }
 
     pub fn live(
@@ -556,9 +590,10 @@ impl Worker {
         revision: i64,
         build: usize,
         prepared: Prepared,
+        edit: super::Action,
     ) -> Result<Receiver<LiveResult>, String> {
         let prepared = Box::new(prepared);
-        self.request_setup(|nav, tx| Job::Stand(revision, build, nav, prepared, tx))
+        self.request_setup(|nav, tx| Job::Stand(revision, build, edit, nav, prepared, tx))
     }
 
     /// The answer to what follows from a tick, after all that was asked
@@ -569,12 +604,28 @@ impl Worker {
         action: super::Action,
         prepared: Option<&Prepared>,
     ) -> Result<Receiver<LiveResult>, String> {
+        let prepared = prepared.cloned().map(Box::new);
+        self.after_tick(|nav, tx| Job::Live(revision, action, nav, prepared, tx))
+    }
+
+    /// The same for what the session does by itself.
+    pub fn derive(
+        &self,
+        revision: i64,
+        follow: super::physical::FollowUp,
+        prepared: Option<&Prepared>,
+    ) -> Result<Receiver<FollowResult>, String> {
+        let prepared = prepared.cloned().map(Box::new);
+        self.after_tick(|nav, tx| Job::FollowUp(revision, follow, nav, prepared, tx))
+    }
+
+    fn after_tick<T>(
+        &self,
+        job: impl FnOnce(Arc<super::Navigation>, SyncSender<T>) -> Job,
+    ) -> Result<Receiver<T>, String> {
         let nav = (self.navigation.clone()).ok_or("package has no navigation section")?;
         let (tx, rx) = mpsc::sync_channel(1);
-        let prepared = prepared.cloned().map(Box::new);
-        (self.jobs)
-            .send(Job::Live(revision, action, nav, prepared, tx))
-            .map_err(|e| e.to_string())?;
+        self.jobs.send(job(nav, tx)).map_err(|e| e.to_string())?;
         Ok(rx)
     }
 

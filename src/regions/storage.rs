@@ -370,7 +370,7 @@ pub(super) fn scene_world(
                     .execute(line.clone())
                     .map_err(|e| format!("road {id}: {e}"))?;
             }
-            _ => return Err(super::LAYERS.into()),
+            _ => return Err(super::bake::LAYERS.into()),
         }
     }
     if let Some(id) = races
@@ -982,7 +982,7 @@ impl Store {
             header.plot,
             crate::environment::Light::NOON.direction,
         );
-        if noon[0].max(noon[1]).max_element() > super::PREFETCH_LIMIT {
+        if noon[0].max(noon[1]).max_element() > super::window::PREFETCH_LIMIT {
             return Err("region height range exceeds survey prefetch at maximum span".into());
         }
         Ok((

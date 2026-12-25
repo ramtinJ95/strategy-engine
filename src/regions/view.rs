@@ -1,10 +1,13 @@
 //! Non-blocking view of a package on the viewer's own graphics device.
 use super::{
-    Action, Cache, Carried, Crossing, Key, Renderer, Reply, SIDE, Scene, SiteEdit, SitePreview,
-    WallEdit, WallPreview, numbered, worker::LiveResult,
+    Action, Cache, Carried, Crossing, Key, Reply, SIDE, SiteEdit, SitePreview, WallEdit,
+    WallPreview, numbered, protocol::LiveKind, worker::LiveResult,
 };
 use crate::{
-    Camera, Road, RoadClosure, Site, Trial, World, render::Frame, traffic::Traffic, wall::line_of,
+    Camera, Road, RoadClosure, Site, Trial, World,
+    render::{Frame, Page, Renderer, Scene},
+    traffic::Traffic,
+    wall::line_of,
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use serde::Serialize;
@@ -487,11 +490,8 @@ impl Live {
     /// the order of its numbered names.
     pub fn buildings(&self) -> impl Iterator<Item = (&str, DVec2)> {
         let nav = self.cache.worker.navigation.as_deref();
-        let mut all: Vec<_> = (nav.into_iter().flat_map(|nav| &nav.paths))
-            .map(|(id, entry)| (id.as_str(), entry.center))
-            .collect();
-        all.sort_by_key(|(id, _)| numbered(id));
-        all.into_iter()
+        let doors = nav.map_or_else(Vec::new, |nav| nav.buildings());
+        doors.into_iter().map(|(id, door)| (id, door.center))
     }
 
     /// Every gate and where it stands, loaded or not.
@@ -1328,33 +1328,10 @@ impl Live {
             Action::PreviewSend { resident, to } => return self.aim_send(resident, to),
             Action::PreviewPut { kind, at } => return self.aim_put(kind, at),
             Action::PreviewGroup { people, order } => return self.aim_group(people, order),
-            Action::Supply { .. }
-            | Action::PlaceSite { .. }
-            | Action::RefitSite(_)
-            | Action::VacateSite { .. }
-            | Action::MoveSite { .. }
-            | Action::UndoLayout {}
-            | Action::Road { .. }
-            | Action::RoadWidth { .. }
-            | Action::PinRoad { .. }
-            | Action::ConnectSite { .. }
-            | Action::RoadClosure { .. }
-            | Action::GateClosure { .. }
-            | Action::Wall { .. }
-            | Action::FitOpening { .. }
-            | Action::RemoveBarrier { .. }
-            | Action::Break { .. }
-            | Action::Repair { .. }
-            | Action::Duty { .. }
-            | Action::Employ { .. }
-            | Action::Send { .. }
-            | Action::OrderWork { .. }
-            | Action::CancelWork { .. }
-            | Action::Strike { .. }
-            | Action::TakeLoad { .. }
-            | Action::OrderGood { .. }
-            | Action::Group { .. }
-            | Action::PutPerson { .. } => {
+            action
+                if matches!(action, Action::Supply { .. })
+                    || action.live().is_some_and(|live| live != LiveKind::Aim) =>
+            {
                 let undone = (matches!(action, Action::UndoLayout {}))
                     .then(|| Some(edit_name(&self.cache.edits.last()?.0)));
                 self.pending = Some(self.cache.request_live(action)?);
@@ -1419,7 +1396,7 @@ impl Live {
             .filter_map(|e| e.approach.as_ref())
             .flat_map(|a| a.paint.iter().copied());
         let mut pages = renderer.region_base(&roads, &paths, fitted, None, nav.bench)?;
-        let mut uploaded = pages.iter().map(super::Page::bytes).sum::<u64>();
+        let mut uploaded = pages.iter().map(Page::bytes).sum::<u64>();
         let ribbon = pages.pop().expect("base includes ribbons");
         self.cache.window.upload = crate::render::StaticUpload {
             ribbon_bytes: ribbon.bytes(),
@@ -1431,7 +1408,7 @@ impl Live {
         for resident in self.cache.window.residents.values_mut() {
             resident.props = resident.chunk.props(&clear, &self.cache.worker);
             resident.dressing = renderer.dressing_page(&resident.props)?;
-            uploaded += resident.dressing.as_ref().map_or(0, super::Page::bytes);
+            uploaded += resident.dressing.as_ref().map_or(0, Page::bytes);
         }
         if let Some(bytes) = bytes {
             *bytes += uploaded;
@@ -2063,7 +2040,7 @@ impl Cache {
     }
 
     pub(crate) fn fixed_geometry_bytes(&self) -> u64 {
-        self.window.fixed.iter().map(super::Page::bytes).sum()
+        self.window.fixed.iter().map(Page::bytes).sum()
     }
 
     /// The request includes a prefetch margin. Crossing a cell edge need
