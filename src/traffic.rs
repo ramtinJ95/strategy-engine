@@ -1849,6 +1849,9 @@ fn move_agents(
                 continue;
             }
             if lane.held || lane.waits() {
+                if lane.waits() && a.position.is_some() {
+                    a.state = State::Waiting;
+                }
                 a.wait_ticks = tick.saturating_sub(a.release + a.elapsed);
                 // A held crew can still receive orders, even if the group it
                 // yields to has hit an obstacle. Yielding alone is not progress.

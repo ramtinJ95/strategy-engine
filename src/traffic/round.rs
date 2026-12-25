@@ -364,29 +364,41 @@ fn files_off_the_road_give_way_unless_they_only_cross() {
 #[test]
 fn a_crew_with_no_way_left_stops_and_goes_on_once_one_opens() {
     use crate::{RoadClosure, Session, Trial, traffic::TrafficStatus};
-    /// Land that is shut just ahead of whoever is out, or open.
-    struct Land(bool);
+    /// Land that is shut between these pairs of houses, just ahead of whoever
+    /// is out.
+    struct Land(&'static [[&'static str; 2]]);
+    const ALL: &[[&str; 2]] = &[["mill", "store"], ["mill", "bakery"]];
+    impl Land {
+        fn keeps(&self, leg: &Leg) -> bool {
+            let (from, to, _) = leg.endpoints();
+            self.0.contains(&[from, to]) || self.0.contains(&[to, from])
+        }
+    }
     impl Relay for Land {
         fn leg(&mut self, leg: &Leg, _: Option<&str>) -> Result<Arc<Leg>, String> {
-            if self.0 {
+            if self.keeps(leg) {
                 return Err("no way".into());
             }
             Ok(Leg::compiled(leg.forecast.clone()))
         }
         fn shut(&self) -> bool {
-            self.0
+            !self.0.is_empty()
         }
-        fn cut(&mut self, _: &Leg, from: f64) -> Result<Option<f64>, String> {
-            Ok(self.0.then_some(from + 2.))
+        fn cut(&mut self, leg: &Leg, from: f64) -> Result<Option<f64>, String> {
+            Ok(self.keeps(leg).then_some(from + 2.))
         }
     }
-    let mut s = Session::default();
-    for line in include_str!("../../scenes/supply.jsonl").lines().take(2) {
-        s.execute(serde_json::from_str(line).unwrap()).unwrap();
-    }
-    let Some(Trial::Traffic(mut t)) = s.trial.take() else {
-        unreachable!()
+    let play = |scene: &str| {
+        let mut s = Session::default();
+        for line in scene.lines().take(2) {
+            s.execute(serde_json::from_str(line).unwrap()).unwrap();
+        }
+        let Some(Trial::Traffic(t)) = s.trial.take() else {
+            unreachable!()
+        };
+        t
     };
+    let mut t = play(include_str!("../../scenes/supply.jsonl"));
     let edit = |t: &mut super::Traffic, must, shut| {
         let mut reply = RoadClosure {
             id: "wall".into(),
@@ -402,15 +414,48 @@ fn a_crew_with_no_way_left_stops_and_goes_on_once_one_opens() {
     t.advance(300).unwrap();
     assert!(out(&t).iter().flatten().count() > 0);
     // The player's own edit is refused, and so changes nothing for them.
-    assert!(edit(&mut t.clone(), false, true) > 0);
+    assert!(edit(&mut t.clone(), false, ALL) > 0);
     // What cannot be refused stops them where they are, with what they carry.
-    assert_eq!(edit(&mut t, true, true), 0);
+    assert_eq!(edit(&mut t, true, ALL), 0);
     let stopped = out(&t);
     t.advance(600).unwrap();
     assert_eq!(out(&t), stopped);
-    assert_eq!(edit(&mut t, false, false), 0);
+    assert_eq!(edit(&mut t, false, &[]), 0);
     for _ in 0..40 {
         t.advance(500).unwrap();
     }
     assert_eq!(t.status, TrafficStatus::Shortage);
+
+    // Two crews stop, one after the other, while a third goes on. Whenever
+    // that is, the way opens to them at once and as much gets delivered.
+    const TO: [[&str; 2]; 4] = [
+        ["store", "mill"],
+        ["mill", "bakery"],
+        ["bakery", "store"],
+        ["store", "mill"],
+    ];
+    let mut t = play(include_str!("../../scenes/production.jsonl"));
+    let end = |t: &mut super::Traffic| {
+        for _ in 0..80 {
+            t.advance(500).unwrap();
+        }
+        let board = t.supply.as_ref().unwrap();
+        let there = board.requests.iter().map(|r| r.delivered);
+        (t.status, there.collect::<Vec<_>>())
+    };
+    let whole = end(&mut t.clone());
+    assert!(whole.1.iter().all(|&units| units > 0), "{whole:?}");
+    while t.status == TrafficStatus::Running {
+        for i in 0..3 {
+            let (one, both) = (&TO[i..=i], &TO[i..i + 2]);
+            let (mut t, at) = (t.clone(), t.tick);
+            assert_eq!(edit(&mut t, true, one), 0);
+            t.advance(400).unwrap();
+            assert_eq!(edit(&mut t, true, both), 0);
+            t.advance(1200).unwrap();
+            assert_eq!(edit(&mut t, false, &[]), 0, "{both:?} at {at}");
+            assert_eq!(end(&mut t), whole, "{both:?} at {at}");
+        }
+        t.advance(250).unwrap();
+    }
 }

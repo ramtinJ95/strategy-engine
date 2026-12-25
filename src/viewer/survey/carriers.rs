@@ -729,7 +729,9 @@ impl Survey {
             State::Queued if let Some(who) = r.yield_walker => {
                 format!("Lets {} by first", name(who))
             }
-            State::Queued if let Some(who) = r.yield_to.and_then(|l| t.first_of(l)) => {
+            State::Queued | State::Waiting
+                if let Some(who) = r.yield_to.and_then(|l| t.first_of(l)) =>
+            {
                 format!("Lets the crew of {} through first", name(who))
             }
             State::Queued => "About to set out".into(),

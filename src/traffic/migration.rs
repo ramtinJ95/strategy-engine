@@ -503,6 +503,7 @@ impl Traffic {
             .distance
             .as_ref()
             .map(|_| self.surface_distance().expect("tracked"));
+        let rested = priority::resting(&self.lanes, &self.agents);
         let mut first = 0;
         for (index, lane) in self.lanes.iter_mut().enumerate() {
             // What had no way before does not keep an edit from being made.
@@ -603,6 +604,8 @@ impl Traffic {
                 }
             }
             if board.right_of_way {
+                priority::ask_anew(&mut self.lanes, &self.agents, &rested);
+                let rests = priority::resting(&self.lanes, &self.agents);
                 // Pending grants can be arbitrated again. Nobody already on
                 // the street may be demoted to the queue to resolve a conflict.
                 let mut first = 0;
@@ -610,10 +613,12 @@ impl Traffic {
                     let end = first + usize::from(lane.flow.count);
                     if lane.active > lane.arrived
                         && !lane.waits()
+                        && !rests[i]
                         && let Some((j, _)) = self.lanes.iter().enumerate().find(|(j, other)| {
                             i != *j
                                 && other.active > other.arrived
                                 && !other.waits()
+                                && !rests[*j]
                                 && lane.conflicts(other)
                         })
                     {
@@ -628,7 +633,6 @@ impl Traffic {
                     }
                     first = end;
                 }
-                priority::admit(&mut self.lanes, &self.agents, None);
             }
         }
         if !reply.stranded.is_empty() {

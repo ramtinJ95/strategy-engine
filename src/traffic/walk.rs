@@ -1528,7 +1528,7 @@ impl Traffic {
                 let lane = &self.lanes[a.lane?];
                 // A crew that lets another through is not on its way yet. One
                 // that only waits for someone alone is next.
-                let stays = lane.yield_to.is_some() || lane.held && a.position.is_none();
+                let stays = a.position.is_none() && (lane.yield_to.is_some() || lane.held);
                 if matches!(a.state, State::Idle | State::Arrived) || stays {
                     return None;
                 }

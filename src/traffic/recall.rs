@@ -125,6 +125,11 @@ impl Agent {
         (self.recall.as_ref()).is_some_and(|r| !matches!(r.phase, Phase::On { .. }))
     }
 
+    /// Whether they stand beside the file, or step out of it or back in.
+    pub(super) fn turned_aside(&self) -> bool {
+        (self.recall.as_ref()).is_some_and(|r| matches!(r.phase, Phase::Aside { .. }))
+    }
+
     /// Where on the leg someone is who still walks it to its end: None for
     /// one still behind the door, who comes after everyone out on the road.
     fn coming(&self) -> Option<Option<u64>> {
@@ -542,10 +547,13 @@ impl Traffic {
         let order = Agent::next_to_leave(&self.agents[first..first + crew]);
         let a = &mut self.agents[id];
         a.off = !on;
-        // Whoever has not left the file yet just walks on with it.
+        // Whoever has not left the file yet just walks on with it. While it
+        // stands before a shut way the road home may be another crew's.
         if !a.withdrawn() {
             a.recall = recall.map(Recall::new);
-            a.step_out(order);
+            if !self.lanes[lane].stops(a) {
+                a.step_out(order);
+            }
         }
         if a.withdrawn() && a.state == State::Blocked {
             a.state = State::Waiting;
