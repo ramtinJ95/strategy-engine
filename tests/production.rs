@@ -207,3 +207,41 @@ fn a_need_keeps_the_chain_at_work_and_a_restock_starts_it_again() {
     }
     assert!(state(&s).1 == short && stock(&s, "store", "grain") > 0);
 }
+
+/// Two places can bring the bread and only one has any: what is ordered from
+/// the other goes over to it, once, and stays there when both have some.
+#[test]
+fn what_is_ordered_follows_the_goods_among_those_who_bring_them() {
+    let (mut s, _) = scene();
+    let bread = |site: &str, units: u32| json!({"site":site,"good":"bread","units":units});
+    let order = |from: &str| json!({"from":from,"to":"bakery","good":"bread","units":1});
+    send(
+        &mut s,
+        json!({"op":"supply","plan":{
+            "crews":[{"home":"store","count":1},{"home":"mill","count":1}],
+            "stock":[bread("mill", 8), bread("bakery", 1)],
+            "requests":[order("store"), order("mill")],
+            "needs":[{"site":"bakery","good":"bread","schedule":{"units":1,"ticks":6000},"keeps":3}]}}),
+    );
+    let orders = |s: &Session| {
+        let board = s.traffic().unwrap().supply.as_ref().unwrap();
+        let units: Vec<_> = board.requests.iter().map(|r| r.demand.units).collect();
+        (units, board.needs[0].missed)
+    };
+    step(&mut s, 3600);
+    step(&mut s, 2300);
+    assert_eq!(
+        (orders(&s), stock(&s, "bakery", "bread")),
+        ((vec![0, 2], 0), 3)
+    );
+
+    send(&mut s, json!({"op":"restock","stock":bread("store", 8)}));
+    let mut before = orders(&s).0;
+    for _ in 0..60 {
+        step(&mut s, 600);
+        let (now, missed) = orders(&s);
+        assert!(missed == 0 && now.iter().zip(&before).all(|(now, then)| now >= then));
+        before = now;
+    }
+    assert!(before[0] > 0 && before[1] > 2, "{before:?}");
+}

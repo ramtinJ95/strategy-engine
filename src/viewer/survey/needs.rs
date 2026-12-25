@@ -128,7 +128,7 @@ impl Survey {
     /// What a short need lacks and what that waits for, both as of now.
     fn lack(&self, need: &Use) -> Option<String> {
         let t = self.live.cache.delivery()?;
-        let (row, coming) = t.supply.as_deref()?.lack(t.tick, need);
+        let (row, coming) = t.supply.as_deref()?.lack(t, need);
         let ordered = match coming {
             0 => String::new(),
             n => format!("{n} on order · "),

@@ -75,6 +75,8 @@ pub(crate) struct Makes {
     pub inputs: Vec<Amount>,
     pub output: Amount,
     pub ticks: u32,
+    /// The batches it keeps inputs for, there and on order. The stores order
+    /// as many of what it makes when work starts, and no more by themselves.
     batches: u32,
     pub workers: u16,
 }
@@ -84,13 +86,19 @@ pub(crate) struct Makes {
 pub(crate) struct Uses {
     pub good: String,
     pub schedule: Schedule,
-    /// The units it orders when work starts.
+    /// The units it orders when work starts, and keeps ahead from then on:
+    /// never less than it uses up at once.
     order: u32,
 }
 
 impl Book {
     fn load(json: &str) -> Result<Self, String> {
-        let book: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let book: Self = serde_json::from_str(json).map_err(|e| {
+            let all: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+            let mut roles = all["roles"].as_array().into_iter().flatten();
+            let bad = roles.find(|role| Entry::deserialize(*role).is_err());
+            bad.map_or(e.to_string(), |role| format!("role {}: {e}", role["id"]))
+        })?;
         let mut seen = HashSet::new();
         for good in &book.goods {
             crate::validate_id(&good.id)?;
@@ -545,5 +553,8 @@ mod tests {
             assert!(book.contains(right));
             assert!(Book::load(&book.replace(right, wrong)).is_err());
         }
+        // One that does not read is named.
+        let why = Book::load(&book.replacen(r#""batches": 2, "#, "", 1)).unwrap_err();
+        assert!(why.contains("mill") && why.contains("batches"), "{why}");
     }
 }

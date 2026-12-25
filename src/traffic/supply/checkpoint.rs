@@ -200,20 +200,35 @@ impl Freight {
             l.yield_to = c.yield_to;
         }
 
+        // An order grows by what its place is short of, and hands units on to
+        // another for the same place. Together they never come to less.
+        let ordered = |b: &Supply| {
+            let mut all = vec![0u64; b.stock.len()];
+            for r in &b.requests {
+                all[r.target] += u64::from(r.demand.units);
+            }
+            all
+        };
+        let planned = ordered(b);
         let mut total = 0u64;
         for ((r, (unclaimed, delivered)), held) in
             b.requests.iter_mut().zip(self.requests).zip(outstanding)
         {
             let demand = u64::from(delivered) + u64::from(held) + u64::from(unclaimed);
-            // An order also grows by what its place is short of.
-            let units = u32::try_from(demand).ok();
-            r.demand.units = (units.filter(|&n| n >= r.demand.units))
-                .ok_or("checkpoint demand balance mismatch")?;
+            r.demand.units =
+                u32::try_from(demand).map_err(|_| "checkpoint demand balance mismatch")?;
             r.unclaimed = unclaimed;
             r.delivered = delivered;
             total += u64::from(held);
             balance[r.source] -= i128::from(r.demand.units - unclaimed);
             balance[r.target] += i128::from(delivered);
+        }
+        if ordered(b)
+            .iter()
+            .zip(&planned)
+            .any(|(now, then)| now < then)
+        {
+            return Err("checkpoint demand balance mismatch".into());
         }
         for ((bin, free), expected) in b.stock.iter_mut().zip(self.free).zip(balance) {
             if i128::from(free) != expected {
@@ -227,7 +242,7 @@ impl Freight {
         }
         b.total = self.total;
         b.wake = self.wake;
-        b.look_asked();
+        b.pending_output = b.look_asked().pending_output;
         t.custody.as_mut().unwrap().restore(self.custody, b, tick)
     }
 }

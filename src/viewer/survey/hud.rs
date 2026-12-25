@@ -282,7 +282,7 @@ impl Survey {
             _ if let Some(waits) = waits => waits,
             // Nothing else is wrong while nobody carries.
             _ if self.live.cache.hauling().is_none() => return None,
-            TrafficStatus::Running | TrafficStatus::Complete
+            TrafficStatus::Running | TrafficStatus::Complete | TrafficStatus::Shortage
                 if let Some(short) = self.shortfall() =>
             {
                 short
@@ -292,19 +292,8 @@ impl Survey {
             TrafficStatus::Shortage => t
                 .supply
                 .as_ref()
-                .and_then(|b| {
-                    b.production.iter().find_map(|job| {
-                        let item = job.missing(&b.stock)?;
-                        Some(format!(
-                            "{} needs {}",
-                            self.site_name(&job.process.site),
-                            item.good
-                        ))
-                    })
-                })
-                .or_else(|| self.shortfall())
-                .or_else(|| {
-                    let row = t.supply.as_deref()?.waits(t.tick)?;
+                .and_then(|board| {
+                    let row = board.waits(t)?;
                     let why = super::needs::cause(&row, true, |id| self.site_name(id));
                     let site = self.site_name(row.site);
                     Some(format!("{site} waits for {} · {why}", row.good))

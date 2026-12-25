@@ -14,6 +14,44 @@ use std::collections::BTreeMap;
 const LOTS: u32 = 1024;
 
 impl Candidate {
+    /// What is ordered follows the goods. Units that nobody has claimed and
+    /// their source cannot cover go over to the other orders for that place
+    /// whose source has some to spare. With none to spare nothing moves, and
+    /// what has moved is covered, so that it does not move back.
+    pub(super) fn follow_stock(&mut self, board: &Supply) {
+        let mut spare: ArrayVec<i64, MAX_BINS> = self.free.iter().map(|&n| n.into()).collect();
+        for (r, &n) in board.requests.iter().zip(&self.unclaimed) {
+            spare[r.source] -= i64::from(n);
+        }
+        for from in 0..board.requests.len() {
+            let Request { source, target, .. } = board.requests[from];
+            // No more than the order has, so it fits.
+            let lacks = (-spare[source]).clamp(0, self.unclaimed[from].into()) as u32;
+            if lacks == 0 || !board.takes_more(from) {
+                continue;
+            }
+            let has = board.bring(target).filter_map(|id| {
+                let r = &board.requests[id];
+                let n = u32::try_from(spare[r.source]).unwrap_or(u32::MAX);
+                let n = n.min(u32::MAX - self.units[id]);
+                (spare[r.source] > 0 && n != 0 && !r.route.barred).then_some((id, n))
+            });
+            let mut has: BTreeMap<usize, u32> = has.collect();
+            let all = has.values().fold(0, |all: u32, &n| all.saturating_add(n));
+            let units = lacks.min(all);
+            let to = self.least_first(board, has.keys().copied());
+            for (to, n) in crate::roles::deal(units, units / LOTS + 1, &to, &mut has) {
+                self.moves.push((from, to, n));
+                self.units[from] -= n;
+                self.unclaimed[from] -= n;
+                self.units[to] += n;
+                self.unclaimed[to] += n;
+                spare[source] += i64::from(n);
+                spare[board.requests[to].source] -= i64::from(n);
+            }
+        }
+    }
+
     /// Work out what every process is asked for, and order what is short all
     /// the way up. Done again with nothing changed, it changes nothing.
     pub(super) fn ask(&mut self, board: &Supply) {
@@ -56,7 +94,7 @@ impl Candidate {
         let mut short: ArrayVec<i64, MAX_BINS> = self.free.iter().map(|&n| -i64::from(n)).collect();
         for (id, r) in board.requests.iter().enumerate().filter(|(_, r)| !r.closed) {
             short[r.source] += i64::from(self.unclaimed[id]);
-            short[r.target] -= i64::from(r.demand.units + self.more[id] - r.delivered);
+            short[r.target] -= i64::from(self.units[id] - r.delivered);
         }
         for ((job, &asked), (_, batch)) in
             (board.production.iter().zip(&self.asked)).zip(&self.batches)
@@ -77,16 +115,29 @@ impl Candidate {
         short
     }
 
+    /// These orders, those first whose source has the least still to bring to
+    /// anyone, and of equals the one that was asked for the least. Else each
+    /// unit that is short would go to the same one of several.
+    fn least_first(
+        &self,
+        board: &Supply,
+        orders: impl Iterator<Item = usize>,
+    ) -> ArrayVec<usize, MAX_FLOWS> {
+        let to_bring = |source: usize| -> u64 {
+            (board.requests.iter().zip(&self.units))
+                .filter(|(r, _)| r.source == source && !r.closed)
+                .map(|(r, &units)| u64::from(units - r.delivered))
+                .sum()
+        };
+        let mut orders: ArrayVec<_, MAX_FLOWS> = orders.collect();
+        orders.sort_by_cached_key(|&id| (to_bring(board.requests[id].source), self.units[id]));
+        orders
+    }
+
     /// Add what a bin is short of to the orders that bring it, in lots, by
     /// the rule that dealt them out when work started.
     fn top_up(&mut self, board: &Supply, bin: usize, units: i64, short: &[i64]) -> bool {
-        let from: ArrayVec<usize, MAX_FLOWS> = (0..board.requests.len())
-            .filter(|&id| {
-                board.requests[id].target == bin
-                    && board.takes_more(id)
-                    && !board.comes_from(board.requests[id].source, bin)
-            })
-            .collect();
+        let from = self.least_first(board, board.bring(bin));
         if from.is_empty() {
             return false;
         }
@@ -108,8 +159,9 @@ impl Candidate {
             .collect();
         let mut more = false;
         for (id, n) in crate::roles::deal(units, lot, &from, &mut has) {
-            let n = n.min(u32::MAX - board.requests[id].demand.units - self.more[id]);
+            let n = n.min(u32::MAX - self.units[id]);
             self.more[id] += n;
+            self.units[id] += n;
             self.unclaimed[id] += n;
             more |= n != 0;
         }
@@ -118,6 +170,17 @@ impl Candidate {
 }
 
 impl Traffic {
+    /// A delivery out of a save goes on. The save does not hold what is asked
+    /// for, and one from before work followed it goes by it from now on.
+    pub(crate) fn taken_up(&mut self) {
+        if let Some(board) = &mut self.supply {
+            let now = board.look_asked();
+            board.wake |= now.pending_output != board.pending_output
+                || !now.moves.is_empty()
+                || now.more.iter().any(|&n| n != 0);
+        }
+    }
+
     /// The order that brings a good to a site and takes more.
     pub(crate) fn brings(&self, site: &str, good: &str) -> Option<usize> {
         let board = self.supply.as_ref()?;
@@ -145,7 +208,8 @@ impl Traffic {
         then.ask(&board);
         then.publish_orders(&mut board);
         let r = &board.requests[id];
-        let lack = board.trace(self.tick, r.target, units);
+        // Whoever is off can be put back. Goods that are nowhere cannot.
+        let lack = board.trace(self.tick, r.target, units, &[]);
         if lack.cause == Cause::NothingComing {
             let bin = &board.stock[lack.at];
             return Err(format!(
@@ -204,13 +268,24 @@ impl Supply {
     }
 
     /// Work out again what every process is asked for, without an order.
-    pub(super) fn look_asked(&mut self) {
+    pub(super) fn look_asked(&mut self) -> Candidate {
         let mut now = Candidate::new(self);
+        now.follow_stock(self);
         now.ask(self);
-        for (job, asked) in self.production.iter_mut().zip(now.asked) {
+        for (job, &asked) in self.production.iter_mut().zip(&now.asked) {
             job.asked = asked;
         }
-        self.pending_output = now.pending_output;
+        now
+    }
+
+    /// The orders that bring goods to a bin and take more, but for those that
+    /// would only bring its own goods round to it.
+    fn bring(&self, bin: usize) -> impl Iterator<Item = usize> {
+        (0..self.requests.len()).filter(move |&id| {
+            self.requests[id].target == bin
+                && self.takes_more(id)
+                && !self.comes_from(self.requests[id].source, bin)
+        })
     }
 
     /// Whether orders bring the goods of one bin on from another.

@@ -19,6 +19,7 @@ use crate::{
 use arrayvec::ArrayVec;
 use needs::{MISSES, Miss, Taken};
 pub use needs::{Need, Schedule, Use};
+pub(crate) use production::Does;
 pub use production::{Amount, Batch, Process, Station};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -290,8 +291,12 @@ pub(crate) const MAX_BINS: usize = MAX_FLOWS * (2 + 8 + 1 + 1);
 // on the stack, not in the trial, its clones or its fingerprint.
 struct Candidate {
     free: ArrayVec<u32, MAX_BINS>,
-    /// Units to add to each order, and those nobody has claimed with them.
+    /// Units that go over from one order to another, by their places.
+    moves: Vec<(usize, usize, u32)>,
+    /// Units to add to each order, and with both what each comes to and what
+    /// nobody has claimed of it.
     more: ArrayVec<u32, MAX_FLOWS>,
+    units: ArrayVec<u32, MAX_FLOWS>,
     unclaimed: ArrayVec<u32, MAX_FLOWS>,
     /// The batches each process is asked for beside the one under way.
     asked: ArrayVec<u32, MAX_FLOWS>,
@@ -306,7 +311,9 @@ impl Candidate {
     fn new(board: &Supply) -> Self {
         Self {
             free: board.stock.iter().map(|b| b.units).collect(),
+            moves: Vec::new(),
             more: board.requests.iter().map(|_| 0).collect(),
+            units: board.requests.iter().map(|r| r.demand.units).collect(),
             unclaimed: board.requests.iter().map(|r| r.unclaimed).collect(),
             asked: board.production.iter().map(|s| s.asked).collect(),
             batches: board
@@ -322,6 +329,9 @@ impl Candidate {
     }
 
     fn publish_orders(&self, board: &mut Supply) {
+        for &(from, to, units) in &self.moves {
+            board.move_units(from, to, units);
+        }
         for (id, (&more, &unclaimed)) in self.more.iter().zip(&self.unclaimed).enumerate() {
             if more != 0 {
                 board.reorder(id, more).expect("an open order with room");
@@ -333,7 +343,7 @@ impl Candidate {
         }
     }
 
-    fn publish(self, tick: u64, board: &mut Supply) {
+    fn publish(self, tick: u64, board: &mut Supply, people: &[super::Agent]) {
         self.publish_orders(board);
         for (bin, units) in board.stock.iter_mut().zip(self.free) {
             bin.units = units;
@@ -344,7 +354,7 @@ impl Candidate {
         board.next_due = self.next_due;
         board.pending_output = self.pending_output;
         board.total = self.total;
-        board.record_needs(tick, &self.taken);
+        board.record_needs(tick, &self.taken, people);
     }
 }
 
@@ -861,7 +871,7 @@ impl Traffic {
             board.stock[bin].units += item.units;
             board.initial_stock.push(item);
         }
-        board.look_asked();
+        board.pending_output = board.look_asked().pending_output;
         Self::with_lanes(lanes, false, Some(board))
     }
 
@@ -1223,7 +1233,7 @@ impl Traffic {
         // No more rule calls. Publish production and claims before any
         // crew turns, reroutes or receives a ticket.
         let board = self.supply.as_mut().expect("supply trial");
-        candidate.publish(tick, board);
+        candidate.publish(tick, board, &self.agents);
         let mut offset = 0;
         let mut rerouted = false;
         let mut changed = false;
@@ -1299,8 +1309,7 @@ impl Supply {
             })
             .collect();
         if self.fair {
-            let ordered = |id: usize| self.requests[id].demand.units + candidate.more[id];
-            let had = |id: usize| ordered(id) - candidate.unclaimed[id];
+            let had = |id: usize| candidate.units[id] - candidate.unclaimed[id];
             eligible.sort_unstable_by_key(|&id| (had(id), id));
         }
         let mut eligible = eligible.into_iter().peekable();
@@ -1402,6 +1411,16 @@ impl Supply {
         r.unclaimed += units;
         self.wake = true;
         Ok(())
+    }
+
+    /// Hand units that nobody has claimed from one order on to another for the
+    /// same place. Nothing else takes any off an open order.
+    fn move_units(&mut self, from: usize, to: usize, units: u32) {
+        let [a, b] = (self.requests.get_disjoint_mut([from, to])).expect("two orders");
+        a.demand.units -= units;
+        a.unclaimed -= units;
+        b.demand.units += units;
+        b.unclaimed += units;
     }
 
     /// Whether a request or a process takes from a bin or brings to it.

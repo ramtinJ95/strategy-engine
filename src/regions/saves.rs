@@ -321,6 +321,9 @@ impl Cache {
                 cache.rule_changed();
             }
             cache.sound().map_err(&damaged)?;
+            if let Some(Trial::Traffic(t)) = cache.prepared.as_mut().map(|p| &mut p.trial) {
+                t.taken_up();
+            }
             if let Some((at, pins)) = view {
                 let around = Area::around(at, [DVec2::ZERO; 2]);
                 cache.focus(at, pins.into_iter().collect(), around, None)?;

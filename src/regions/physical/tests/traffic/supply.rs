@@ -1079,11 +1079,21 @@ fn a_good_is_ordered_for_a_place_that_nothing_served_or_the_order_says_what_lack
     step_until(&mut s, |t| came(t, "plot2") == [(1, 1)]);
     s.cache.sound().unwrap();
 
+    // A need that is added is asked for at once, not when it first falls due.
+    step_until(&mut s, |t| t.status != TrafficStatus::Running);
+    s.execute(action(
+        json!({"op":"set_need","site":"plot4","good":"bread",
+        "schedule":{"units":3,"ticks":100_000}}),
+    ))
+    .unwrap();
+    s.execute(action(json!({"op":"step","ticks":1}))).unwrap();
+    assert_eq!(came(s.cache.traffic().unwrap(), "plot4"), [(2, 3)]);
+
     // A script hears of what a site went without, and can order on that.
     #[cfg(feature = "luau-dispatch")]
     {
         let more = "return { version = 1, unmet_need = function(event, ask, order)
-                order.reorder(event.request, 1)
+                order.good(event.site, event.good, 1)
             end }";
         s.cache.apply_rule(crate::dispatch::Draft::fixture(more));
         let need = json!({"op":"set_need","site":"plot4","good":"bread",
@@ -1093,9 +1103,10 @@ fn a_good_is_ordered_for_a_place_that_nothing_served_or_the_order_says_what_lack
         let trace = s.execute(action(json!({"op":"custody_trace"}))).unwrap();
         let trace = serde_json::to_value(trace).unwrap();
         let mut orders = trace["orders"].as_array().unwrap().iter();
-        assert!(orders.any(
-            |o| o["order"]["op"] == "reorder" && o["by"]["on"]["unmet_need"]["site"] == "plot4"
-        ));
+        assert!(
+            orders.any(|o| o["order"]["op"] == "order_good"
+                && o["by"]["on"]["unmet_need"]["site"] == "plot4"),
+        );
     }
 }
 
@@ -2116,6 +2127,16 @@ fn a_save_kept_from_the_first_engine_that_saved_state_still_loads() {
         .unwrap();
     // From before a save held a rule.
     assert_eq!(s.cache.rule().name, "built_in");
+    // And from when a process stopped for good after its batches. Now it goes
+    // by what is asked, from the load on.
+    let asked = |s: &mut Stream| {
+        let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+        Vec::from_iter(board.production.iter().map(|job| job.asked))
+    };
+    let at_once = asked(&mut s);
+    s.execute(Action::Step { ticks: 1 }).unwrap();
+    assert!(at_once.iter().any(|&n| n != 0));
+    assert_eq!(at_once, asked(&mut s));
     for ticks in [0, 600] {
         s.execute(Action::Step { ticks }).unwrap();
         s.cache.sound().unwrap();
@@ -5459,6 +5480,28 @@ fn a_batch_waits_for_its_worker_and_the_same_person_goes_on_with_it() {
     assert_eq!(hands(&s), 0);
     run(&mut s, json!({"op":"undo_layout"}));
     assert_eq!(s.cache.people, employed);
+    // The last batch makes all that is asked for. Left standing, it still
+    // waits for its worker, by the custody list as by the card.
+    run(
+        &mut s,
+        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":1}],
+            "stock":[{"site":"plot1","good":"grain","units":1}],
+            "requests":[{"from":"plot1","to":"plot2","good":"grain","units":1}],
+            "production":[{"site":"plot2","inputs":[{"good":"grain","units":1}],
+                "output":{"good":"flour","units":2},"batches":1,"ticks":900,"workers":1}],
+            "needs":[{"site":"plot2","good":"flour","schedule":{"units":1,"ticks":600}}]}}),
+    );
+    let job = |t: &crate::traffic::Traffic| t.supply.as_ref().unwrap().production[0].clone();
+    step_until(&mut s, |t| job(t).batch.is_some());
+    let id = who(&mut s, 1);
+    run(&mut s, json!({"op":"duty","resident":id,"on":false}));
+    run(&mut s, json!({"op":"step","ticks":1200}));
+    let t = s.cache.traffic().unwrap();
+    assert_eq!((job(t).asked, t.waits_for(&job(t))), (0, vec![1]));
+    let trace = s.execute(action(json!({"op":"custody_trace"}))).unwrap();
+    let trace = serde_json::to_value(trace).unwrap();
+    let miss = trace["unmet"].as_array().unwrap().last().unwrap();
+    assert_eq!(miss["cause"], "no_worker", "{miss}");
 }
 
 #[test]
@@ -5470,8 +5513,7 @@ fn work_that_somebody_leaves_goes_to_another_and_everyone_has_theirs_the_next_da
     s.cache.saves = Some(slots.0.join("saves"));
     let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
     let made = |t: &crate::traffic::Traffic, job: usize| {
-        let job = &t.supply.as_ref().unwrap().production[job];
-        (job.finished, job.process.batches)
+        t.supply.as_ref().unwrap().production[job].finished
     };
     s.execute(bread(1)).unwrap();
     // Three crews of two carry. Then come the miller and the baker.
@@ -5536,8 +5578,8 @@ fn work_that_somebody_leaves_goes_to_another_and_everyone_has_theirs_the_next_da
     // The one who lost it has no work, and takes the seat that is free now.
     assert_eq!(job(&s, &miller), (None, None));
     run(&mut s, give(&miller, &crew));
-    // All the flour is made, and bread until the fuel here is used up.
-    step_until(&mut s, |t| made(t, 0).0 == made(t, 0).1 && made(t, 1).0 > 0);
+    // Both work again, until the fuel here is used up.
+    step_until(&mut s, |t| made(t, 0) > 0 && made(t, 1) > 0);
     step_until(&mut s, |t| t.status == TrafficStatus::Shortage);
     // What the seat did before is still on record as the other's.
     let trace = s

@@ -129,7 +129,7 @@ impl Survey {
         let board = t.supply.as_deref()?;
         (b.phase == Phase::Gathers).then_some(())?;
         (b.takes.goods.iter().zip(&b.requests)).find_map(|(a, &r)| {
-            let row = board.waits_for(t.tick, r)?;
+            let row = board.waits_for(t, r)?;
             let why = super::needs::cause(&row, true, |id| self.site_name(id));
             let come = board.requests[r].delivered;
             let good = &a.good;

@@ -1,6 +1,7 @@
 //! Finite production jobs, independent of the carrier roster. Change the
 //! ledger only at tick boundaries, never as a side effect of reading it.
 use super::{Candidate, Stock, Supply, SupplyMap, bin};
+use crate::traffic::Agent;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -88,8 +89,25 @@ pub struct Station {
     pub(in crate::traffic) output: usize,
 }
 
+/// What a process does, or what it stands still for. The card, the pin and
+/// the custody list all go by this one answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Does {
+    /// Nobody asks for more.
+    Rests,
+    /// All it takes is there: a batch starts with the next dispatch.
+    Starts,
+    Works,
+    WaitsForHands,
+    /// The bin that its next batch waits for.
+    Lacks(usize),
+}
+
 crate::state::state!(plain Process, Batch);
-crate::state::state!(Station { kept: process, finished, batch, crew, inputs, output, asked = 0; });
+crate::state::state!(Station {
+    kept: process, finished, batch, crew, inputs, output;
+    made: asked = 0;
+});
 
 // Whether a batch waits and how many people it takes are suffixes of their
 // sections: a process that runs by itself has neither.
@@ -140,9 +158,10 @@ impl Station {
             if item.units == 0 {
                 return Err("production quantities must be positive".into());
             }
-        }
-        if process.output.units.checked_mul(process.batches).is_none() {
-            return Err("too many planned output units".into());
+            // It orders inputs, and a store what it makes, by so many batches.
+            if item.units.checked_mul(process.batches).is_none() {
+                return Err(format!("too many units of {} in its batches", item.good));
+            }
         }
         let mut inputs = vec![];
         for item in &process.inputs {
@@ -164,19 +183,39 @@ impl Station {
         })
     }
 
+    /// Someone on the way to it counts as missing once all else is there, and
+    /// someone off the job always: their return is what it needs first. A
+    /// batch that they left waits for them, whatever is asked for beside it.
+    pub(crate) fn does(&self, stock: &[Stock], people: &[Agent]) -> Does {
+        if self.batch.is_none() && self.asked == 0 {
+            return Does::Rests;
+        }
+        let crew = || (people.iter()).filter(|a| a.lane.is_some() && a.lane == self.crew);
+        let lacks = (self.batch.is_none())
+            .then(|| self.shortage(|i| stock[i].units))
+            .flatten();
+        if crew().any(|a| a.off) || lacks.is_none() && crew().any(Agent::away) {
+            return Does::WaitsForHands;
+        }
+        match lacks {
+            Some((_, bin)) => Does::Lacks(bin),
+            None if self.batch.is_some() => Does::Works,
+            None => Does::Starts,
+        }
+    }
+
+    #[cfg(feature = "viewer")]
     pub(crate) fn missing(&self, stock: &[Stock]) -> Option<&Amount> {
         if self.batch.is_some() || self.asked == 0 {
             return None;
         }
-        self.shortage(|i| stock[i].units)
+        self.shortage(|i| stock[i].units).map(|(item, _)| item)
     }
 
-    fn shortage(&self, free: impl Fn(usize) -> u32) -> Option<&Amount> {
-        self.process
-            .inputs
-            .iter()
-            .zip(&self.inputs)
-            .find_map(|(a, &i)| (free(i) < a.units).then_some(a))
+    /// The first input that is not all there, and its bin.
+    fn shortage(&self, free: impl Fn(usize) -> u32) -> Option<(&Amount, usize)> {
+        (self.process.inputs.iter().zip(&self.inputs))
+            .find_map(|(a, &i)| (free(i) < a.units).then_some((a, i)))
     }
 
     /// When the batch under way is finished, unless it waits.
@@ -214,6 +253,7 @@ impl Candidate {
             }
         }
         self.use_up(tick, &board.needs);
+        self.follow_stock(board);
         self.ask(board);
         for (at, station) in stations.iter().enumerate() {
             let out = station.process.output.units;

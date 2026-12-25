@@ -1618,6 +1618,9 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
                 let requests = &t.supply.as_ref().unwrap().requests;
                 assert_eq!((requests[2].delivered, requests[3].delivered), (2, 2));
                 assert!(f.view.speed == 4 && says("At Store · Nothing left to carry"));
+                // The notice goes by what the houses wait for, not by any lack.
+                let says = |text| f.view.labels.iter().any(|l| l.0.contains(text));
+                assert!(says("no fuel is coming to Bakery") && !says("needs grain"));
             }
             // Taken off on the way, they bring back what they carry.
             7 => {

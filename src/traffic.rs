@@ -27,6 +27,8 @@ pub mod strike;
 use stand::Member;
 mod supply;
 pub mod walk;
+#[cfg(feature = "viewer")]
+pub(crate) use supply::Does;
 pub(crate) use supply::needs;
 pub use supply::{
     Amount, Batch, Crew, Demand, Need, Process, Schedule, Serves, Station, Stock, Supply,
