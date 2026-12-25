@@ -2239,7 +2239,7 @@ impl Session {
                     return Err("start a supply trial first".into());
                 };
                 let units = stock.units;
-                let bin = t.restock(stock)?;
+                let bin = t.restock(stock, false)?;
                 if let Some(folds) = self.recorder.as_mut().and_then(|r| r.folds_mut()) {
                     folds.restocked[bin] += u128::from(units);
                 }
