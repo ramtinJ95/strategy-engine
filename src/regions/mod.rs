@@ -478,8 +478,13 @@ pub struct Carried {
 }
 
 /// Serialized by a save, which keeps no queries.
-#[derive(Clone, Debug, JsonSchema, Serialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, Debug, JsonSchema, Serialize, Deserialize)]
+#[serde(
+    remote = "Self",
+    tag = "op",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum Action {
     /// Replace the focus and up to four independent actor pins.
     Focus {
@@ -504,16 +509,17 @@ pub enum Action {
     },
     Capture {},
     /// One terminal motion, without starting a trial. Requires --navigation.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing, deserialize_with = "decode::unrouted")]
     Forecast(Forecast),
     /// Prepare a complete solo walk before accepting its first tick.
-    #[serde(skip_serializing)]
+    #[serde(skip_serializing, deserialize_with = "decode::unrouted")]
     Travel(Forecast),
     /// Stage a building edit without publishing its layout or traffic.
     PreviewSite {
         edit: SiteEdit,
         /// It would be ordered as work: whoever is there now is not in its
         /// way.
+        #[serde(default)]
         ordered: bool,
     },
     /// Fit a new 5 m building. Without a door or turn it faces the closest
@@ -614,6 +620,7 @@ pub enum Action {
     PreviewWall {
         edit: WallEdit,
         /// As for a building.
+        #[serde(default)]
         ordered: bool,
     },
     /// Take down one wall piece or opening, or with line every piece of the
@@ -877,8 +884,10 @@ pub enum Action {
     /// Door-to-door itinerary only; no physical clearance check. Requires --navigation.
     Route {
         #[schemars(length(min = 1, max = 64))]
+        #[serde(deserialize_with = "route_id")]
         from: String,
         #[schemars(length(min = 1, max = 64))]
+        #[serde(deserialize_with = "route_id")]
         to: String,
     },
 }
