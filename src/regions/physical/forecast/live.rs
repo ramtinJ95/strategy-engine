@@ -739,103 +739,104 @@ pub(in crate::regions) fn prepare(
     revision: i64,
 ) -> Result<Update, String> {
     let mut stage = Stage::new(nav, header, revision);
-    if matches!(action, Action::UndoLayout {}) {
-        stage.mind_orders(prepared.as_ref(), sim, store);
-        return Undo::apply(&stage, store, sim, prepared);
-    }
-    if let Action::PreviewSend { resident, to } = action {
-        let place = to.clone();
-        let sent = prepare(
-            Action::Send {
+    match action {
+        Action::UndoLayout {} => {
+            stage.mind_orders(prepared.as_ref(), sim, store);
+            Undo::apply(&stage, store, sim, prepared)
+        }
+        Action::PreviewSend { resident, to } => {
+            let send = Action::Send {
                 resident: resident.clone(),
-                to,
-            },
-            prepared,
-            sim,
-            store,
-            nav,
-            header,
-            revision,
-        );
-        let sent = sent.map(|update| match update {
-            Update::Send(prepared, ..) => prepared.trial,
-            _ => unreachable!("sent"),
-        });
-        let way = sent.map(|trial| match trial {
-            Trial::Traffic(t) => t.line_ahead(t.seat(&resident).expect("whoever was sent")),
-            _ => unreachable!("a delivery"),
-        });
-        let (points, refusal) = match way {
-            Ok(points) => (points, None),
-            Err(e) => (Vec::new(), Some(e)),
-        };
-        return Ok(Update::SendPreview(Box::new(
-            crate::traffic::walk::Outlook {
+                to: to.clone(),
+            };
+            let sent = prepare(send, prepared, sim, store, nav, header, revision);
+            let way = sent.map(|update| match update {
+                Update::Send(
+                    Prepared {
+                        trial: Trial::Traffic(t),
+                        ..
+                    },
+                    ..,
+                ) => t.line_ahead(t.seat(&resident).expect("whoever was sent")),
+                _ => unreachable!("a delivery with them sent"),
+            });
+            let (points, refusal) = match way {
+                Ok(points) => (points, None),
+                Err(e) => (Vec::new(), Some(e)),
+            };
+            let outlook = crate::traffic::walk::Outlook {
                 resident,
-                to: place,
+                to,
                 points,
                 refusal,
-            },
-        )));
-    }
-    if matches!(action, Action::Group { .. } | Action::PreviewGroup { .. }) {
-        // Many ask for one place: only the first without a way is dear.
-        super::Closed::keep(&mut sim.closed, nav, revision);
-    }
-    if let Action::PreviewGroup { people, order } = action {
-        return preview_group(people, order, prepared, &stage, sim, store)
-            .map(|look| Update::GroupPreview(Box::new(look)));
-    }
-    if let Action::Group { people, order } = &action {
-        let given = group_order(people, order, prepared, &stage, sim, store)?;
-        let (prepared, given) = given.map_err(|no| crate::traffic::group::refusal(&no))?;
-        return Ok(Update::Group(prepared, people.clone(), given));
-    }
-    if let Action::PreviewPut { kind, at } = action {
-        let put = Action::PutPerson { kind, at };
-        let put = prepare(put, prepared, sim, store, nav, header, revision).map(|u| match u {
-            Update::Put(.., end) => crate::people::Out::at(end),
-            _ => unreachable!("put"),
-        });
-        return Ok(Update::PutPreview(Box::new(
-            crate::traffic::walk::Landing {
+            };
+            Ok(Update::SendPreview(Box::new(outlook)))
+        }
+        Action::PreviewPut { kind, at } => {
+            let put = Action::PutPerson { kind, at };
+            let put = prepare(put, prepared, sim, store, nav, header, revision).map(|u| match u {
+                Update::Put(.., end) => crate::people::Out::at(end),
+                _ => unreachable!("put"),
+            });
+            let spot = (put.as_ref().ok()).and_then(|out| Some(out.point()?.to_array()));
+            let landing = crate::traffic::walk::Landing {
                 kind,
                 at,
-                spot: put
-                    .as_ref()
-                    .ok()
-                    .and_then(|out| Some(out.point()?.to_array())),
+                spot,
                 refusal: put.err(),
-            },
-        )));
-    }
-    if matches!(
-        action,
+            };
+            Ok(Update::PutPreview(Box::new(landing)))
+        }
+        Action::PreviewGroup { people, order } => {
+            // Many ask for one place: only the first without a way is dear.
+            super::Closed::keep(&mut sim.closed, nav, revision);
+            preview_group(people, order, prepared, &stage, sim, store)
+                .map(|look| Update::GroupPreview(Box::new(look)))
+        }
+        Action::Group { people, order } => {
+            super::Closed::keep(&mut sim.closed, nav, revision);
+            let given = group_order(&people, &order, prepared, &stage, sim, store)?;
+            let (prepared, given) = given.map_err(|no| crate::traffic::group::refusal(&no))?;
+            Ok(Update::Group(prepared, people, given))
+        }
         Action::Duty { .. }
-            | Action::Employ { .. }
-            | Action::Send { .. }
-            | Action::PutPerson { .. }
-            | Action::CancelWork { .. }
-            | Action::Strike { .. }
-            | Action::TakeLoad { .. }
-            | Action::OrderGood { .. }
-    ) {
-        let seeks = matches!(action, Action::Strike { .. }).then_some(nav);
-        let given = on_delivery(prepared, &stage, sim, store, seeks, |t, map| {
-            carrier_order(t, map, &action)
-        });
-        let (prepared, given) = given?;
-        return Ok(match given {
-            Given::Duty(who, duty) => Update::Duty(prepared, who, duty),
-            Given::Employed(who, employed) => Update::Employed(prepared, who, employed),
-            Given::Send(who, sent) => Update::Send(prepared, who, sent),
-            Given::Put(kind, at) => Update::Put(prepared, kind, at),
-            Given::Cancelled(order) => Update::Cancelled(prepared, order),
-            Given::Strike(who, order) => Update::Strike(prepared, who, order),
-            Given::TakeLoad(who, taking) => Update::TakeLoad(prepared, who, taking),
-            Given::OrderedGood => Update::OrderedGood(prepared),
-        });
+        | Action::Employ { .. }
+        | Action::Send { .. }
+        | Action::PutPerson { .. }
+        | Action::CancelWork { .. }
+        | Action::Strike { .. }
+        | Action::TakeLoad { .. }
+        | Action::OrderGood { .. } => {
+            let seeks = matches!(action, Action::Strike { .. }).then_some(nav);
+            let given = on_delivery(prepared, &stage, sim, store, seeks, |t, map| {
+                carrier_order(t, map, &action)
+            });
+            let (prepared, given) = given?;
+            Ok(match given {
+                Given::Duty(who, duty) => Update::Duty(prepared, who, duty),
+                Given::Employed(who, employed) => Update::Employed(prepared, who, employed),
+                Given::Send(who, sent) => Update::Send(prepared, who, sent),
+                Given::Put(kind, at) => Update::Put(prepared, kind, at),
+                Given::Cancelled(order) => Update::Cancelled(prepared, order),
+                Given::Strike(who, order) => Update::Strike(prepared, who, order),
+                Given::TakeLoad(who, taking) => Update::TakeLoad(prepared, who, taking),
+                Given::OrderedGood => Update::OrderedGood(prepared),
+            })
+        }
+        action => layout_edit(stage, action, prepared, sim, store, nav),
     }
+}
+
+/// An edit of the layout, an order for work, or a look at either.
+fn layout_edit(
+    mut stage: Stage<'_>,
+    action: Action,
+    prepared: Option<Prepared>,
+    sim: &mut Simulation,
+    store: &mut Store,
+    nav: &Arc<Navigation>,
+) -> Result<Update, String> {
+    let (header, revision) = (stage.header, stage.revision);
     stage.mind_orders(prepared.as_ref(), sim, store);
     // Whoever is in the place of an order holds it once it is to stand.
     let ordered = matches!(

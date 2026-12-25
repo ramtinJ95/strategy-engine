@@ -490,11 +490,8 @@ impl Live {
     /// the order of its numbered names.
     pub fn buildings(&self) -> impl Iterator<Item = (&str, DVec2)> {
         let nav = self.cache.worker.navigation.as_deref();
-        let mut all: Vec<_> = (nav.into_iter().flat_map(|nav| &nav.paths))
-            .map(|(id, entry)| (id.as_str(), entry.center))
-            .collect();
-        all.sort_by_key(|(id, _)| numbered(id));
-        all.into_iter()
+        let doors = nav.map_or_else(Vec::new, |nav| nav.buildings());
+        doors.into_iter().map(|(id, door)| (id, door.center))
     }
 
     /// Every gate and where it stands, loaded or not.

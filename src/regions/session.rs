@@ -31,7 +31,6 @@ pub(crate) struct Cache {
     pub(super) baked: Baked,
     pub(super) navigation_enabled: bool,
     pub(super) prepared: Option<physical::Prepared>,
-    /// Everyone registered in this valley.
     pub(super) people: People,
     /// What is left of the parts that were hit.
     pub(super) harm: harm::Harm,
@@ -280,15 +279,9 @@ impl Cache {
 
     /// Every building with its role, in the order of their numbered names.
     pub(crate) fn roles(&self) -> Vec<(&str, crate::Role)> {
-        let nav = self.worker.navigation.as_deref();
-        let mut all: Vec<_> = (nav.into_iter().flat_map(|nav| &nav.paths))
-            .map(|(id, door)| (id.as_str(), door.role))
-            .collect();
-        all.sort_by_key(|(id, _)| numbered(id));
-        all
+        (self.worker.navigation.as_deref()).map_or_else(Vec::new, Navigation::roles)
     }
 
-    /// The work this layout has.
     pub(crate) fn work(&self) -> Result<traffic::SupplyPlan, String> {
         let nav = self.worker.navigation()?;
         crate::roles::plan(&self.roles(), &self.people.asked(), |from, to| {
@@ -440,7 +433,6 @@ impl Cache {
         Self::census(&self.people, self.walked())
     }
 
-    /// Where everybody is.
     #[cfg(feature = "viewer")]
     pub(crate) fn whereabouts(&self) -> impl Iterator<Item = At> {
         let t = self.walked();

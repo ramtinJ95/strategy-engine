@@ -278,6 +278,21 @@ impl crate::network::Routing<'static> for Navigation {
 }
 
 impl Navigation {
+    /// Every building's door in the order of their numbered names.
+    pub(super) fn buildings(&self) -> Vec<(&str, &Entrance)> {
+        let mut all: Vec<_> = (self.paths.iter())
+            .map(|(id, e)| (id.as_str(), e))
+            .collect();
+        all.sort_by_key(|(id, _)| super::numbered(id));
+        all
+    }
+
+    /// What each building does, in the same order.
+    pub(super) fn roles(&self) -> Vec<(&str, crate::Role)> {
+        let doors = self.buildings().into_iter();
+        doors.map(|(id, door)| (id, door.role)).collect()
+    }
+
     /// Whether a building stands at a site.
     pub(super) fn stands(&self, id: &str) -> bool {
         self.paths.contains_key(id)

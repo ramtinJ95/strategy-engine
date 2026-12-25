@@ -3,7 +3,6 @@
 use super::{Map, Navigation, Profiles};
 use crate::{
     people::{Job, PersonId},
-    regions::numbered,
     roles,
     traffic::{
         SupplyPlan, Traffic,
@@ -54,7 +53,7 @@ pub(super) fn follow(
             joined.then(|| nav.far(from, to)).flatten()
         };
         let layout = |nav: &Navigation, people: &roles::Asked| {
-            let all = roles(nav);
+            let all = nav.roles();
             let plan = roles::plan(&all, people, |from, to| far(nav, from, to));
             Layout {
                 // Nobody here has anything for another.
@@ -62,7 +61,7 @@ pub(super) fn follow(
                 roles: all.iter().map(|&(id, role)| (id.into(), role)).collect(),
             }
         };
-        let share = |left: &_| roles::orders(&roles(nav), &lives, |a, b| far(nav, a, b), left);
+        let share = |left: &_| roles::orders(&nav.roles(), &lives, |a, b| far(nav, a, b), left);
         let mut next = t.clone();
         match next.follow_layout(
             &layout(was, &live),
@@ -81,14 +80,6 @@ pub(super) fn follow(
             Err(why) => return Err(why.to_string()),
         }
     }
-}
-
-/// What each building does, in the order that work starts by.
-fn roles(nav: &Navigation) -> Vec<(&str, crate::Role)> {
-    let doors = nav.paths.iter();
-    let mut all: Vec<_> = doors.map(|(id, door)| (id.as_str(), door.role)).collect();
-    all.sort_by_key(|(id, _)| numbered(id));
-    all
 }
 
 impl Map<'_> {
