@@ -3,11 +3,11 @@
 //! the list of who left which work.
 use super::{
     Camera, GOLD, INK, MUTED, Rect, Survey, Ui,
-    carriers::capital,
     controls::{Control, Stage},
     egui,
     preview::{BLOCKED, CLEAR},
 };
+use crate::viewer::format::{capital, shortened};
 use crate::{
     Kind, PersonId,
     harm::Target,
@@ -15,7 +15,7 @@ use crate::{
     regions::Doing,
     traffic::{
         BODY, Traffic,
-        group::{CANNOT, GroupOrder, Mustered, NEXT_REASON, Parted, Refused, Waits},
+        group::{CANNOT, GroupOrder, Mustered, Parted, Refused, Waits},
         strike::{Closing, Wait},
         walk::Place,
     },
@@ -94,25 +94,6 @@ fn choice(mut people: Vec<PersonId>) -> Control {
         },
         _ => Control::ChoosePeople { people },
     }
-}
-
-/// Who cannot follow an order, from the engine's text of its refusal.
-fn refusals(text: &str) -> Vec<Refused> {
-    let mut refused: Vec<Refused> = Vec::new();
-    for part in text.split(NEXT_REASON) {
-        match (part.split_once(CANNOT), refused.last_mut()) {
-            (Some((who, why)), _) => {
-                let who = who.split(", ").filter_map(|id| id.parse().ok());
-                refused.extend(who.map(|resident| Refused {
-                    resident,
-                    why: why.into(),
-                }));
-            }
-            (None, Some(last)) => last.why += &format!("{NEXT_REASON}{part}"),
-            (None, None) => {}
-        }
-    }
-    refused
 }
 
 /// How far somebody is with what they were ordered, the furthest first: the
@@ -379,7 +360,7 @@ impl Survey {
         if let Some(aim) = aim.filter(|aim| aim.found) {
             self.group.refused.clone_from(&aim.look.refused);
         } else if let Some(text) = self.live.error.as_ref().filter(|e| e.contains(CANNOT)) {
-            self.group.refused = refusals(text);
+            self.group.refused = super::refusal::refusals(text);
         }
     }
 
@@ -498,7 +479,7 @@ impl Survey {
             return false;
         }
         let area = Rect::from_two_pos(drag.from, drag.to);
-        let scale = response.rect.size() / egui::vec2(camera.size[0] as f32, camera.size[1] as f32);
+        let projector = crate::viewer::geometry::ViewportProjector::new(camera, response.rect);
         let mut people = if drag.adds {
             self.chosen_so_far()
         } else {
@@ -512,8 +493,7 @@ impl Survey {
             a.is_some_and(|a| a.fallen.is_none() && (out || a.lane.is_some()))
         };
         for (seat, at, out) in self.whereabouts() {
-            let at = camera.project((at + DVec3::Y * (BODY.y * 0.5)).as_vec3());
-            let at = response.rect.min + egui::vec2(at.x, at.y) * scale;
+            let at = projector.at_d(at + DVec3::Y * (BODY.y * 0.5));
             if area.contains(at)
                 && up(seat, out)
                 && let Some(id) = self.person(seat)
@@ -572,7 +552,7 @@ impl Survey {
     }
 
     /// Who cannot follow an order, a line for each reason.
-    fn refused(&self, refused: &[Refused]) -> String {
+    pub(super) fn refused(&self, refused: &[Refused]) -> String {
         let mut why: Vec<&str> = Vec::new();
         for r in refused {
             if !why.contains(&r.why.as_str()) {
@@ -585,11 +565,6 @@ impl Survey {
             format!("{who} cannot · {}", self.blocker(why))
         };
         why.into_iter().map(line).collect::<Vec<_>>().join("\n")
-    }
-
-    /// The same from the engine's text of a refused order.
-    pub(super) fn group_blocker(&self, text: &str) -> String {
-        format!("Nobody was ordered\n{}", self.refused(&refusals(text)))
     }
 
     /// The box, the marks of the chosen and of whoever is in a group, and
@@ -1043,14 +1018,6 @@ fn wait_lines<'a>(
         }
     };
     lines.into_iter().map(say).collect()
-}
-
-/// All of these names, or the first of them and how many more.
-fn shortened(names: Vec<String>, most: usize) -> String {
-    match names.len() {
-        n if n > most + 1 => format!("{} and {} more", names[..most].join(", "), n - most),
-        _ => names.join(", "),
-    }
 }
 
 /// A metre to the right on screen.

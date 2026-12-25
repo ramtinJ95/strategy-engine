@@ -5,6 +5,8 @@ use controls::Stage;
 pub use controls::{Control, Drawer};
 pub mod drive;
 mod editor;
+mod format;
+mod geometry;
 mod heatmap;
 mod hud;
 mod navigation;
@@ -966,20 +968,14 @@ fn overlay(
     playback: &Playback,
 ) {
     let painter = ui.painter_at(rect);
-    if let Some(id) = &editor.heatmap {
+    if let Some(id) = &editor.heatmap.field {
         editor.land().paint(&painter, rect, camera, id);
     }
     if let Some(brush) = brush {
         editor.land().footprint(&painter, rect, camera, brush);
     }
-    let project = |point| {
-        let p = camera.project(point);
-        rect.min
-            + egui::vec2(
-                p.x * rect.width() / camera.size[0] as f32,
-                p.y * rect.height() / camera.size[1] as f32,
-            )
-    };
+    let projector = geometry::ViewportProjector::new(camera, rect);
+    let project = |point| projector.at(point);
     if let Some(points) = &editor.wall {
         let cursor = ui
             .ctx()

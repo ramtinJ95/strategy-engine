@@ -86,7 +86,7 @@ pub(super) fn repair_menu(ui: &mut Ui, id: &str, site: &Site) -> Option<Control>
     ui.menu_button("Order repair", |ui| {
         for part in &site.broken {
             let raised = site.clone().mend_part(part);
-            let name = super::barriers::title(&site.part_called(part));
+            let name = crate::viewer::format::title(&site.part_called(part));
             let label = match raised.as_deref() {
                 Ok([]) | Err(_) => name,
                 Ok(raised) => {
@@ -184,7 +184,7 @@ impl Survey {
             let row = t.stopped(board.waits_for(t, r)?);
             let why = match b.crowded {
                 true => NO_ROOM.into(),
-                false => super::needs::cause(&row, true, |id| self.site_name(id)),
+                false => crate::viewer::format::cause(&row, true, |id| self.site_name(id)),
             };
             let come = board.requests[r].delivered;
             let good = &a.good;
@@ -381,11 +381,10 @@ impl Survey {
     /// waits for the player.
     pub(super) fn paint_works(&mut self, p: &egui::Painter, rect: Rect, camera: Camera) {
         self.live.keep_drafts();
-        let scale = rect.size() / Vec2::from(camera.size.map(|n| n as f32));
+        let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
         let pixel = |at: glam::DVec2| {
             let (_, y) = self.live.cache.ground_line(&[at], 0.05).pop()?;
-            let v = camera.project(glam::vec3(at.x as f32, y? as f32, at.y as f32));
-            Some(rect.min + Vec2::new(v.x, v.y) * scale)
+            Some(projector.ground(at, y? as f32))
         };
         for b in self.live.works() {
             let (_, stuck) = self.work_state(b);
@@ -416,11 +415,8 @@ pub(super) fn ahead(
     goods: &crate::regions::GoodsAhead,
     color: Color32,
 ) {
-    let scale = rect.size() / Vec2::from(camera.size.map(|n| n as f32));
-    let pixel = |v: glam::DVec3| {
-        let v = camera.project(v.as_vec3());
-        rect.min + Vec2::new(v.x, v.y) * scale
-    };
+    let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
+    let pixel = |v: glam::DVec3| projector.at_d(v);
     let lines = goods.ways.iter().map(|way| {
         let line = way.iter().map(|&v| pixel(v + glam::DVec3::Y * 0.1));
         line.collect::<Vec<_>>()

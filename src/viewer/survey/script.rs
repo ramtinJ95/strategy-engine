@@ -167,23 +167,6 @@ fn loses(order: &Action, who: &PersonId) -> bool {
     matches!(order, Action::Employ { instead_of: Some(old), .. } if old == who)
 }
 
-/// What is wrong with a script, in the panel's words.
-fn explain(reason: &str) -> String {
-    let said = match reason {
-        "expected --!strict" => "The first line must be --!strict",
-        "step budget" => "Too many steps in one tick · Does a loop never end?",
-        "VM memory" => "It needs too much memory",
-        "expected one number" | "expected a u32 load" => "A load must be one whole number",
-        "load exceeds stock, demand or crew capacity" => {
-            "It asks for more than the crew, the stock or the order has"
-        }
-        "cannot skip the last eligible request" => "It returned 0 with no other job left to take",
-        "checker unavailable" => "The script checker is missing or cannot run",
-        other => return other.replace("step budget", "too many steps in one tick"),
-    };
-    said.into()
-}
-
 fn unfit_line(unfit: &script::Unfit) -> String {
     let whose = match unfit.in_force {
         true => "The saved rule",
@@ -191,7 +174,10 @@ fn unfit_line(unfit: &script::Unfit) -> String {
     };
     let name = label(&unfit.text.name);
     match &unfit.reason {
-        Some(why) => format!("{whose}, {name}, does not run here: {}", explain(why)),
+        Some(why) => format!(
+            "{whose}, {name}, does not run here: {}",
+            super::refusal::explain(why)
+        ),
         None => format!("{whose}, {name}, runs here again · Apply script puts it in force"),
     }
 }
@@ -297,7 +283,10 @@ impl Survey {
                 ));
             }
             Err(reason) => {
-                self.live.error = Some(format!("Script not applied: {}", explain(&reason)));
+                self.live.error = Some(format!(
+                    "Script not applied: {}",
+                    super::refusal::explain(&reason)
+                ));
                 self.scripts.refused = Some(Refused { script, reason });
             }
         }
@@ -332,7 +321,7 @@ impl Survey {
             let note = format!(
                 "{} failed · {} · Crews now follow: {}{}",
                 label(&failed.name),
-                self.with_names(&explain(&failed.reason)),
+                self.with_names(&super::refusal::explain(&failed.reason)),
                 self.running_rule(),
                 self.left_off(),
             );
@@ -702,11 +691,17 @@ impl Survey {
         } else if let Some(missing) = missing {
             ui.colored_label(GOLD, missing);
         } else if let Some(refused) = &self.scripts.refused {
-            ui.colored_label(GOLD, format!("Not applied · {}", explain(&refused.reason)));
+            ui.colored_label(
+                GOLD,
+                format!("Not applied · {}", super::refusal::explain(&refused.reason)),
+            );
             ui.colored_label(MUTED, "Crews keep the running rule");
         }
         if let Some(script::Failed { failure, .. }) = self.live.cache.rule_failed() {
-            let (name, why) = (label(&failure.name), explain(&failure.reason));
+            let (name, why) = (
+                label(&failure.name),
+                super::refusal::explain(&failure.reason),
+            );
             ui.colored_label(
                 GOLD,
                 format!("{name} failed at tick {} · {why}", failure.tick),

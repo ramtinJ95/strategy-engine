@@ -7,11 +7,12 @@ use super::{
     egui,
     preview::{self, BLOCKED, CLEAR},
 };
+use crate::viewer::format::title;
 use crate::viewer::hud::{self, BACK, CANCEL, VACATE};
 use crate::{
     ClosureAction, Site,
     regions::{Cache, WallEdit, view::SiteTool},
-    traffic::build::{Job, ORDER},
+    traffic::build::Job,
     wall::line_of,
 };
 use glam::{DVec2, Vec3Swizzles};
@@ -24,21 +25,6 @@ const ROAD_PULL: i32 = 2;
 const DOOR_BESIDE: f64 = 5.;
 /// The part of a wall's height the cursor can point at, in metres.
 const WALL_HEIGHT: f32 = 4.;
-
-/// `wall12` as the player reads it: "Wall 12".
-pub(super) fn title(id: &str) -> String {
-    let name = id.trim_end_matches(|c: char| c.is_ascii_digit());
-    let number = &id[name.len()..];
-    let mut words: String = name.replace(['-', '_'], " ").trim().into();
-    if let Some(first) = words.get_mut(..1) {
-        first.make_ascii_uppercase();
-    }
-    if number.is_empty() {
-        words
-    } else {
-        format!("{words} {number}")
-    }
-}
 
 /// Parts as the player reads them. A prop that came off a wall of `site`, as
 /// `sign/board`, goes by its own name, however many parts it had.
@@ -493,20 +479,8 @@ impl Survey {
         camera: Camera,
     ) -> Rect {
         let roads = &self.live.roads;
-        let pixel = |at: DVec2, lift: f32| {
-            let v = camera.project(glam::vec3(
-                at.x as f32,
-                self.ground_y(at)? + lift,
-                at.y as f32,
-            ));
-            Some(
-                rect.min
-                    + egui::vec2(
-                        v.x * rect.width() / camera.size[0] as f32,
-                        v.y * rect.height() / camera.size[1] as f32,
-                    ),
-            )
-        };
+        let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
+        let pixel = |at: DVec2, lift: f32| Some(projector.ground(at, self.ground_y(at)? + lift));
         let metres = |at: [i32; 2]| glam::IVec2::from(at).as_dvec2();
         let placed: &[[i32; 2]] = match &roads.tool {
             Some(SiteTool::Wall { points, .. }) => points,
@@ -663,28 +637,6 @@ impl Survey {
         bounds
     }
 
-    /// A wall refusal in the player's words. The tool knows which line it
-    /// draws, so a line in its own way reads differently from a neighbour.
-    fn wall_blocker(&self, edit: &WallEdit, reason: &str) -> String {
-        if let (WallEdit::Wall { id, .. }, Some(other)) = (
-            edit,
-            reason.strip_prefix("sites require 1.5 m of clearance from "),
-        ) && line_of(other).0 == id
-        {
-            return "Doubles back · Go on or turn at the tower".into();
-        }
-        if reason.contains("wall crosses road")
-            && !reason.contains("too wide for a gate")
-            && matches!(
-                self.live.roads.tool,
-                Some(SiteTool::Wall { gates: true, .. })
-            )
-        {
-            return "No gate fits this crossing · Try a straight, square stretch".into();
-        }
-        self.blocker(reason)
-    }
-
     /// Whether a wall or a gate is being aimed.
     pub(super) fn barrier_tool(&self) -> bool {
         matches!(
@@ -696,154 +648,4 @@ impl Survey {
 
 fn gate(id: &str) -> bool {
     line_of(id).1.is_some_and(|piece| piece.starts_with("gate"))
-}
-
-/// A refusal over someone in the way, by the name on their card.
-pub(super) fn person_refusal(reason: &str) -> Option<String> {
-    let rest = reason.rsplit(": ").next()?;
-    let rest = rest.strip_prefix("wait for ").unwrap_or(rest);
-    // A name can hold a space.
-    [
-        (" to pass", "has to pass first · Try again soon"),
-        (" to clear the crossing", "is in the way · Try again soon"),
-        (" to clear the gate", "is under it · Try again soon"),
-        (
-            " stands in the way",
-            "stands in the way · Send them on first",
-        ),
-        (
-            " is to stand there",
-            "is on the way there · Send them elsewhere first",
-        ),
-        (" stands there", "waits there · Send them on first"),
-        (" lies there", "fell there"),
-        (
-            " is still on the old route there",
-            "is still on the way through · Try again soon",
-        ),
-    ]
-    .iter()
-    .find_map(|(what, says)| Some(format!("{} {says}", rest.strip_suffix(what)?)))
-}
-
-/// Refusals of the wall rules in the player's words, or None for a rule
-/// that is not about walls. `comes` tells of ordered work whether somebody
-/// has goods for it in hand, and so cannot be called off yet.
-pub(super) fn refusal(
-    reason: &str,
-    name: &dyn Fn(&str) -> String,
-    comes: &dyn Fn(&str) -> bool,
-) -> Option<String> {
-    let has = |text: &str| reason.contains(text);
-    if let Some((id, why)) =
-        (reason.strip_prefix("cannot edit ")).and_then(|rest| rest.split_once(": "))
-    {
-        let edited = name(id);
-        // All it can say more is what work it bars.
-        let named = |id: &str| match id.starts_with(ORDER) {
-            true => name(id),
-            false => edited.clone(),
-        };
-        let why = refusal(why, &named, comes)?;
-        return Some(format!("{edited} unchanged · {why}"));
-    }
-    if has(" is ordered · ") {
-        return Some(reason.into());
-    }
-    if let Some(words) = person_refusal(reason) {
-        return Some(words);
-    }
-    if let Some(id) = reason
-        .strip_prefix("the leaves of gate ")
-        .and_then(|rest| rest.strip_suffix(" are off their hinges"))
-    {
-        return Some(format!("{} cannot close · A leaf is down", name(id)));
-    }
-    for (before, after, says) in [
-        (
-            "gate ",
-            " is already in that position",
-            " stands that way already",
-        ),
-        ("road ", " is already closed", " is closed already"),
-        (
-            "",
-            " takes no more than it needs",
-            " takes no more than it needs",
-        ),
-    ] {
-        let id = (reason.strip_prefix(before)).and_then(|rest| rest.strip_suffix(after));
-        if let Some(id) = id {
-            return Some(name(id) + says);
-        }
-    }
-    if let Some(id) = (reason.strip_prefix("unknown authored road "))
-        .or_else(|| reason.strip_prefix("unknown gate "))
-    {
-        return Some(format!("There is no {id} here"));
-    }
-    if let Some((_, id)) = reason.split_once(" would block the approach to ") {
-        return Some(format!("Blocks the path to the {}", name(id)));
-    }
-    if let Some((id, _)) = reason
-        .strip_prefix("would cut ")
-        .and_then(|rest| rest.split_once(" off from its road"))
-        .or_else(|| reason.split_once(" needs a road approach;"))
-    {
-        return Some(format!("Cuts off the {}", name(id)));
-    }
-    if (has("no road connection from ") || has("no open way from "))
-        && let Some(order) = reason.split(' ').find(|word| word.starts_with(ORDER))
-    {
-        let when = match comes(order) {
-            true => "once its goods have come",
-            false => "first",
-        };
-        return Some(format!(
-            "Goods come this way for {} · Call it off {when}",
-            name(order)
-        ));
-    }
-    let words = if has("too wide for a gate") {
-        "Too wide for a gate · Repave the road to 2 m first"
-    } else if has("wall crosses road") {
-        "Crosses the road · Needs a gate"
-    } else if has("gate ") && has(" is on too steep a slope:") {
-        "Too steep for a gate · Find a level stretch"
-    } else if has("tower ") && has(" is on too steep a slope:") {
-        "Too steep for a tower · Set it on flatter ground"
-    } else if has(" is on too steep a slope for a ") {
-        "Too steep for this wall · Go round the slope"
-    } else if has(" would stand on a retaining wall") {
-        "On the terrace wall · Move clear"
-    } else if has(" would stand on a bridge or stairs") {
-        "On a bridge or stairs · Move clear"
-    } else if has("needs level ground") {
-        "Too near a slope · This wall needs level ground"
-    } else if has(" would enter the river") {
-        "In the water · Move inland"
-    } else if has("wall arms must be cardinal") {
-        "Keep 4–82 m from the tower"
-    } else if has("of panel or meet the opening flush") {
-        "Gate too near a tower, gate or wall end · Leave 2 m of wall"
-    } else if has("openings on one arm must be") {
-        "Too close to the next gate"
-    } else if has("an opening must lie on an arm") {
-        "Too close to the tower or wall end"
-    } else if has(" already has an opening at ") {
-        "There is a gate here already"
-    } else if has("is not the tower of a laid line") || has("was edited piece by piece") {
-        "This wall has gaps · Remove it and draw it again"
-    } else if has(" before taking it down") {
-        "Reopen the gate first"
-    } else if has("no road connection from ") || has("no open way from ") {
-        "A delivery needs this way"
-    } else if has("is broken and cannot be laid again") {
-        "The wall is broken here · Remove the broken piece first"
-    } else if has("is broken and cannot be built anew") {
-        "The building is broken · Undo the break or vacate it first"
-    } else {
-        return None;
-    };
-    Some(words.into())
 }

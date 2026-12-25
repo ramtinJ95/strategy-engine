@@ -322,14 +322,8 @@ pub(super) fn ghost(
     } else {
         CLEAR
     };
-    let project = |at: DVec2, y: f32| {
-        let v = camera.project(glam::vec3(at.x as f32, y, at.y as f32));
-        rect.min
-            + egui::vec2(
-                v.x * rect.width() / camera.size[0] as f32,
-                v.y * rect.height() / camera.size[1] as f32,
-            )
-    };
+    let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
+    let project = |at: DVec2, y: f32| projector.ground(at, y);
     let y = preview
         .foundation
         .as_ref()

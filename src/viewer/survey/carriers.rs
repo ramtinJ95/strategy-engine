@@ -15,17 +15,11 @@ use crate::traffic::{
     strike::{Closing, Wait},
     walk::{self, Place},
 };
+use crate::viewer::format::capital;
 use crate::viewer::playback::custody::Names;
 use crate::{At, Kind, Listed, PersonId};
 use glam::Vec2;
 use serde::Serialize;
-
-/// A word at the start of a line.
-pub(super) fn capital(word: &str) -> String {
-    let mut rest = word.chars();
-    let first = rest.next().map(|c| c.to_uppercase().to_string());
-    first.unwrap_or_default() + rest.as_str()
-}
 
 /// The picked carrier in a driver reply.
 #[derive(Serialize)]
@@ -78,7 +72,7 @@ impl Survey {
         };
         let job = t.works_on(seat);
         let what = match job {
-            Some(job) => super::barriers::title(&job.process.output.good) + " maker",
+            Some(job) => crate::viewer::format::title(&job.process.output.good) + " maker",
             None if t.builds_on(id).is_some() => "Builder".into(),
             None => "Carrier".into(),
         };
@@ -716,7 +710,7 @@ impl Survey {
                     _ if let Some(job) = t.works_on(id)
                         && let Some(board) = &t.supply =>
                     {
-                        super::super::playback::station_state(job, board, t, |id| {
+                        crate::viewer::format::station_state(job, board, t, |id| {
                             self.person_name(id)
                         })
                     }

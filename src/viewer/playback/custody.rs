@@ -99,8 +99,7 @@ fn unmet(ui: &mut Ui, rows: &[MissRow<'_>], dropped: u64, names: &Names) {
                     }
                     (Some(order), _) => format!("request {order}"),
                 };
-                let why =
-                    crate::viewer::survey::needs::cause(m, false, |id| names.of(id).to_owned());
+                let why = crate::viewer::format::cause(m, false, |id| names.of(id).to_owned());
                 let person = m.person.map(ToString::to_string);
                 let who = match (person.as_deref(), m.site) {
                     (Some(who), Some(site)) => format!("{} at {}", names.of(who), names.of(site)),

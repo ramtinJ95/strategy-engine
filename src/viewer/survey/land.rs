@@ -199,21 +199,7 @@ impl Survey {
                         && draft != current.relief.seed
                         && self.live.cache.hands_free().is_ok()
                     {
-                        if error.starts_with("spillway cannot sustain") {
-                            format!(
-                                "The river cannot flow safely downhill on seed {draft}. Valley unchanged. Try Next or lower the peak."
-                            )
-                        } else if error.starts_with("session edit ")
-                            || error.starts_with("a saved change")
-                        {
-                            format!(
-                                "Your changes don’t fit seed {draft}. Valley unchanged. Try Next."
-                            )
-                        } else {
-                            format!(
-                                "Couldn’t fit the river and town on seed {draft}. Valley unchanged. Try Next or adjust the land."
-                            )
-                        }
+                        super::refusal::unfit_seed(&error, draft)
                     } else {
                         error
                     },

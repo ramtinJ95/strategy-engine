@@ -136,11 +136,8 @@ impl Survey {
         if roads.tool.is_some() || roads.draft.is_some() || trying {
             return;
         }
-        let scale = rect.size() / Vec2::from(camera.size.map(|n| n as f32));
-        let pixel = |at: glam::Vec2, y: f32| {
-            let at = camera.project(glam::vec3(at.x, y, at.y));
-            rect.min + Vec2::new(at.x, at.y) * scale
-        };
+        let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
+        let pixel = |at: glam::Vec2, y: f32| projector.at(glam::vec3(at.x, y, at.y));
         // Names stand on the roof, not in the doorway.
         let point = |place: &Place| {
             let model = match &place.thing {

@@ -1,10 +1,11 @@
 //! One overlay for every scalar land field: a muted colour ramp laid on the
 //! ground. Each field is one row of `FIELDS`, read from what the land model
 //! stores; nothing here recomputes the model. Presentation only.
+use super::geometry::ViewportProjector;
 use super::{Camera, Rect, egui};
 use crate::Hydrology;
 use crate::terrain::{Field, Lattice, Sample};
-use glam::{DVec2, Vec3};
+use glam::DVec2;
 
 /// Metres between drawn and summarised points.
 const STEP: usize = 2;
@@ -50,15 +51,14 @@ const FIELDS: [Row; 5] = [
 /// whose paint scales the inputs.
 type Key = (&'static str, Vec<(u64, DVec2, usize)>, Option<Hydrology>);
 
-thread_local! {
-    /// The last range scanned. Stamps never repeat, so a hit is that land.
-    static RANGE: std::cell::RefCell<Option<(Key, Option<[f64; 2]>)>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-#[cfg(test)]
-thread_local! {
-    static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+/// The field a scene lays on its ground, and the last range it scanned.
+/// Stamps never repeat, so a hit is that land.
+#[derive(Default)]
+pub(super) struct Heatmap {
+    pub field: Option<String>,
+    scanned: std::cell::RefCell<Option<(Key, Option<[f64; 2]>)>>,
+    #[cfg(test)]
+    scans: std::cell::Cell<usize>,
 }
 
 /// The shown land: each grid with the square of metre points it owns
@@ -68,6 +68,7 @@ pub(super) struct Land<'a> {
     pub grids: Vec<(DVec2, usize, &'a Lattice)>,
     pub relief: Option<&'a Field>,
     pub hydrology: Option<Hydrology>,
+    pub heatmap: &'a Heatmap,
 }
 
 /// A field over the shown land, as the frame state reports it.
@@ -133,11 +134,17 @@ impl Land<'_> {
                 .collect(),
             self.hydrology,
         );
-        if let Some(range) = RANGE.with_borrow(|c| c.as_ref().filter(|c| c.0 == key).map(|c| c.1)) {
+        let scanned = &self.heatmap.scanned;
+        if let Some(range) = scanned
+            .borrow()
+            .as_ref()
+            .filter(|c| c.0 == key)
+            .map(|c| c.1)
+        {
             return range;
         }
         #[cfg(test)]
-        SCANS.set(SCANS.get() + 1);
+        self.heatmap.scans.set(self.heatmap.scans.get() + 1);
         // Each grid's closed square, keeping the points it owns.
         let owned = self.grids.iter().flat_map(|&(min, side, grid)| {
             let n = side + 1;
@@ -150,7 +157,7 @@ impl Land<'_> {
             .fold(None, |r, v| {
                 Some(r.map_or([v, v], |[a, b]: [f64; 2]| [a.min(v), b.max(v)]))
             });
-        RANGE.set(Some((key, range)));
+        *scanned.borrow_mut() = Some((key, range));
         range
     }
 
@@ -187,7 +194,7 @@ impl Land<'_> {
         };
         let scale = |v: f64| if row.3 { v.ln_1p() } else { v };
         let span = scale(max - min).max(f64::EPSILON);
-        let size = rect.size() / egui::vec2(camera.size[0] as f32, camera.size[1] as f32);
+        let projector = ViewportProjector::new(camera, rect);
         let mut mesh = egui::Mesh::default();
         for &(min_p, side, grid) in &self.grids {
             let (first, n) = (mesh.vertices.len() as u32, (side / STEP + 1) as u32);
@@ -198,8 +205,7 @@ impl Land<'_> {
                     .map_or(egui::Color32::TRANSPARENT, |v| {
                         ramp((scale(v - min) / span) as f32)
                     });
-                let at = camera.project(Vec3::new(p.x as f32, grid.sample(p).0 + 0.05, p.y as f32));
-                mesh.colored_vertex(rect.min + egui::vec2(at.x, at.y) * size, color);
+                mesh.colored_vertex(projector.ground(p, grid.sample(p).0 + 0.05), color);
                 if !i.is_multiple_of(n) && i / n > 0 {
                     let [a, b, c, d] = [i - n - 1, i - n, i - 1, i].map(|k| k + first);
                     mesh.add_triangle(a, b, d);
@@ -237,18 +243,14 @@ impl Land<'_> {
         let Some((centre, core, radius)) = stroke.footprint() else {
             return;
         };
-        let size = rect.size() / egui::vec2(camera.size[0] as f32, camera.size[1] as f32);
+        let projector = ViewportProjector::new(camera, rect);
         let height = |p: DVec2| {
             let p = p.round();
             self.owner(p).map(|g| g.sample(p).0)
         };
         // Off the shown land a ring keeps the centre's height.
         let floor = height(centre).unwrap_or(0.);
-        let ground = |p: DVec2| {
-            let y = height(p).unwrap_or(floor) + 0.05;
-            let at = camera.project(Vec3::new(p.x as f32, y, p.y as f32));
-            rect.min + egui::vec2(at.x, at.y) * size
-        };
+        let ground = |p: DVec2| projector.ground(p, height(p).unwrap_or(floor) + 0.05);
         let ring = |r: f64| -> Vec<egui::Pos2> {
             (0..=72)
                 .map(|i| {
@@ -323,9 +325,9 @@ fn every_field_reads_the_solved_land_and_changes_nothing() {
     let at = |land: &Land, p: DVec2, id| land.summary(id, p.as_vec2().to_array()).unwrap();
     let slope = at(&land, steep, "slope");
     // A second query of the same land reuses the scan.
-    let scans = SCANS.get();
+    let scans = land.heatmap.scans.get();
     assert_eq!(at(&land, DVec2::ZERO, "slope").max, slope.max);
-    assert_eq!(SCANS.get(), scans);
+    assert_eq!(land.heatmap.scans.get(), scans);
     assert_eq!((slope.value, slope.at), (Some(slope.max), steep.to_array()));
     // Section discharge on a dry bank is not water.
     let dry = points.clone().find(|&p| {
@@ -344,6 +346,7 @@ fn every_field_reads_the_solved_land_and_changes_nothing() {
         ],
         relief: None,
         hydrology: None,
+        heatmap: &Heatmap::default(),
     };
     for dx in [
         half as f64 - 1.,

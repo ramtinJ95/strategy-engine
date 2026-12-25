@@ -2,6 +2,7 @@
 //! existing device and texture; the grid shows residency, not a second map.
 mod barriers;
 mod carriers;
+mod commands;
 mod game;
 mod groups;
 mod hud;
@@ -14,6 +15,7 @@ pub(super) mod needs;
 mod pins;
 mod placement;
 mod preview;
+mod refusal;
 mod roads;
 mod saves;
 mod script;
@@ -139,7 +141,7 @@ impl Stage for Survey {
         }
         match self.site(id) {
             Some(site) if site.defence() => self.barrier_name(id),
-            Some(site) => barriers::title(controls::kind(site)),
+            Some(site) => super::format::title(controls::kind(site)),
             // A wall piece in a region that is not loaded still has a line.
             None if crate::wall::line_of(id).1.is_some() => self.barrier_name(id),
             None => "Building".into(),
@@ -154,11 +156,6 @@ impl Stage for Survey {
     fn cutaway(&self) -> Option<&str> {
         self.cutaway.as_deref()
     }
-    fn set_interface(&mut self, shown: bool) -> Result<(), String> {
-        self.hud.hidden = !shown;
-        self.hud.hint_start = None;
-        Ok(())
-    }
     fn drawer(&self) -> Option<controls::Drawer> {
         self.hud.drawer
     }
@@ -171,225 +168,6 @@ impl Stage for Survey {
         self.hud.drawer = panel;
         self.hud.asking = None;
         Ok(())
-    }
-    fn home(&mut self) -> Result<(), String> {
-        if !self.kits.is_empty() {
-            let extent = self.extent();
-            self.navigation.frame_from(extent, KITS_YAW);
-            return self.set_drawer(None);
-        }
-        let settlement = Navigation::survey(&self.live, self.entrances.len() >= 2);
-        self.navigation.travel(settlement.goal());
-        self.set_drawer(None)
-    }
-    fn go_to(&mut self, place: &str) -> Result<(), String> {
-        self.visit(place)
-    }
-    fn select_road(&mut self, id: String) -> Result<(), String> {
-        if !self.live.roads.lines.contains_key(&id) {
-            return Err("unknown road".into());
-        }
-        self.set_selected(None);
-        self.live.roads.selected = Some(id);
-        Ok(())
-    }
-    fn layout(&mut self, edit: controls::LayoutEdit) -> Result<(), String> {
-        use controls::LayoutEdit;
-        self.live.execute(match edit {
-            LayoutEdit::Road { points, width } => Action::Road {
-                id: self.live.new_road_id(),
-                level: None,
-                points,
-                width,
-                deck: Some(self.live.roads.crossing.clone()),
-            },
-            LayoutEdit::Width { id, width } => Action::RoadWidth { id, width },
-            LayoutEdit::Closure { id, action } => Action::RoadClosure { id, action },
-            LayoutEdit::Pin { id, pinned } => Action::PinRoad { id, pinned },
-            LayoutEdit::Connect { id, connected } => Action::ConnectSite { id, connected },
-            LayoutEdit::Role { id, role } => Action::RefitSite(crate::regions::RefitSite {
-                id,
-                door: None,
-                turn: None,
-                size: None,
-                role: Some(role),
-            }),
-            LayoutEdit::Turn { id, turn } => Action::RefitSite(crate::regions::RefitSite {
-                turn: turn.or_else(|| self.live.cache.facing(&id, None)),
-                id,
-                door: None,
-                size: None,
-                role: None,
-            }),
-        })
-    }
-    fn wall(&mut self, edit: controls::WallEdit) -> Result<(), String> {
-        use controls::WallEdit;
-        self.live.execute(match edit {
-            WallEdit::Lay {
-                points,
-                openings,
-                kit,
-            } => Action::Wall {
-                id: self.live.new_wall_id(),
-                points,
-                openings,
-                kit: kit.unwrap_or_else(crate::barrier::default_kit),
-                top: None,
-            },
-            WallEdit::Fit { wall, at } => Action::FitOpening { wall, at },
-            WallEdit::Remove { id, line } => Action::RemoveBarrier { id, line },
-            WallEdit::Closure { id, action } => Action::GateClosure { id, action },
-            WallEdit::Break { id, part } => Action::Break { id, part },
-        })
-    }
-    fn work(&mut self, edit: controls::WorkEdit) -> Result<(), String> {
-        use controls::WorkEdit;
-        self.live.execute(match edit {
-            WorkEdit::As(work) => {
-                self.live.build_as(work);
-                return Ok(());
-            }
-            WorkEdit::Order(work, worker) => Action::OrderWork {
-                work,
-                worker,
-                takes: None,
-                from: None,
-            },
-            WorkEdit::Cancel(order) => Action::CancelWork { order },
-        })
-    }
-    fn save(&mut self, slot: &str) -> Result<(), String> {
-        Survey::save(self, slot)
-    }
-    fn load(&mut self, slot: &str) -> Result<(), String> {
-        Survey::load(self, slot)
-    }
-    fn new_game(&mut self, revision: Option<String>) -> Result<(), String> {
-        Survey::new_game(self, revision)
-    }
-    fn set_speed(&mut self, rate: u32) -> Result<(), String> {
-        if let Some(why) = self.live.locked {
-            return Err(why.into());
-        }
-        self.playback.set_rate(rate)?;
-        self.autoplay = false;
-        Ok(())
-    }
-    fn select_carrier(&mut self, id: PersonId) -> Result<(), String> {
-        self.pick_carrier(id).map(drop)
-    }
-    fn follow(&mut self, carrier: Option<PersonId>) -> Result<(), String> {
-        self.follow_carrier(carrier)
-    }
-    fn start_work(&mut self) -> Result<(), String> {
-        self.live.execute(Action::StartWork {})
-    }
-    fn supply(&mut self, plan: Option<SupplyPlan>) -> Result<(), String> {
-        let plan = plan.map(|plan| Action::Supply { plan });
-        self.live.execute(plan.unwrap_or(Action::ClearMotion {}))
-    }
-    fn duty(&mut self, resident: PersonId, on: bool) -> Result<(), String> {
-        if on && self.sending.as_ref() == Some(&resident) {
-            self.stop_sending();
-        }
-        self.live.execute(Action::Duty { resident, on })
-    }
-    fn employ(
-        &mut self,
-        resident: PersonId,
-        (site, makes): (String, Option<String>),
-        instead_of: Option<PersonId>,
-    ) -> Result<(), String> {
-        if self.sending.as_ref() == Some(&resident) {
-            self.stop_sending();
-        }
-        self.live.after_preview(Action::Employ {
-            resident,
-            site,
-            makes,
-            instead_of,
-        })
-    }
-    fn set_need(
-        &mut self,
-        site: String,
-        good: String,
-        schedule: Option<crate::traffic::Schedule>,
-    ) -> Result<(), String> {
-        if schedule.is_some() {
-            crate::roles::good(&good)?;
-        }
-        self.live.execute(Action::SetNeed {
-            site,
-            good,
-            schedule,
-        })
-    }
-    fn order_good(&mut self, site: String, good: String, units: u32) -> Result<(), String> {
-        (self.live).after_preview(Action::OrderGood { site, good, units })
-    }
-    fn reorder(&mut self, request: usize, units: u32) -> Result<(), String> {
-        self.live.execute(Action::Reorder { request, units })
-    }
-    fn restock(&mut self, stock: Stock) -> Result<(), String> {
-        self.live.execute(Action::Restock { stock })
-    }
-    fn send(&mut self, resident: PersonId, to: crate::traffic::walk::Place) -> Result<(), String> {
-        self.live.after_preview(Action::Send { resident, to })?;
-        self.ordered = true;
-        Ok(())
-    }
-    fn put_person(&mut self, kind: crate::Kind, at: [f64; 2]) -> Result<(), String> {
-        self.live.after_preview(Action::PutPerson { kind, at })
-    }
-    fn aim_put(&mut self, kind: crate::Kind, at: [f64; 2]) -> Result<(), String> {
-        self.live.execute(Action::PreviewPut { kind, at })
-    }
-    fn remove_person(&mut self, resident: PersonId) -> Result<(), String> {
-        self.live.after_preview(Action::RemovePerson { resident })
-    }
-    fn strike(
-        &mut self,
-        resident: PersonId,
-        target: Option<crate::harm::Target>,
-    ) -> Result<(), String> {
-        self.live
-            .after_preview(Action::Strike { resident, target })?;
-        self.ordered = true;
-        Ok(())
-    }
-    fn take_load(&mut self, resident: PersonId, load: PersonId) -> Result<(), String> {
-        (self.live).after_preview(Action::TakeLoad { resident, load })
-    }
-    fn aim_send(
-        &mut self,
-        resident: PersonId,
-        to: crate::traffic::walk::Place,
-    ) -> Result<(), String> {
-        self.live.execute(Action::PreviewSend { resident, to })
-    }
-    fn choose_people(&mut self, people: Vec<PersonId>) -> Result<(), String> {
-        self.choose(people)
-    }
-    fn order_group(
-        &mut self,
-        people: Vec<PersonId>,
-        order: crate::traffic::group::GroupOrder,
-    ) -> Result<(), String> {
-        self.live.after_preview(Action::Group { people, order })?;
-        self.ordered = true;
-        Ok(())
-    }
-    fn aim_group(
-        &mut self,
-        people: Vec<PersonId>,
-        order: crate::traffic::group::GroupOrder,
-    ) -> Result<(), String> {
-        self.live.execute(Action::PreviewGroup { people, order })
-    }
-    fn apply_script(&mut self, script: crate::Script) -> Result<(), String> {
-        Survey::apply_script(self, script)
     }
     fn set_selected(&mut self, id: Option<String>) {
         self.carrier = None;
@@ -422,25 +200,23 @@ impl Stage for Survey {
             grids: self.live.cache.owned_grids().collect(),
             relief: None,
             hydrology: self.live.cache.land.map(|l| l.1),
+            heatmap: &self.heatmap,
         }
     }
     fn heatmap(&self) -> Option<&str> {
-        self.heatmap.as_deref()
+        self.heatmap.field.as_deref()
     }
     fn set_heatmap(&mut self, field: Option<String>) {
-        self.heatmap = field;
+        self.heatmap.field = field;
     }
-    fn set_sight(&mut self, viewer: Option<crate::regions::Viewer>) -> Result<(), String> {
-        self.watch(viewer)
+    fn restock(&mut self, stock: Stock) -> Result<(), String> {
+        self.live.execute(Action::Restock { stock })
     }
-    fn read_parted(&mut self) -> Result<(), String> {
-        Survey::read_parted(self);
-        self.read_left();
-        Ok(())
+    fn reorder(&mut self, request: usize, units: u32) -> Result<(), String> {
+        self.live.execute(Action::Reorder { request, units })
     }
-    fn set_reports(&mut self, shown: bool) -> Result<(), String> {
-        self.reports.shown = shown;
-        Ok(())
+    fn live(&mut self) -> Option<&mut Survey> {
+        Some(self)
     }
 }
 
@@ -454,12 +230,6 @@ impl PlaybackTarget for Live {
     }
     fn step(&mut self, ticks: u32) -> Result<(), String> {
         self.execute(Action::Step { ticks })
-    }
-    fn restock(&mut self, stock: Stock) {
-        self.error = self.execute(Action::Restock { stock }).err();
-    }
-    fn reorder(&mut self, request: usize) {
-        self.error = self.execute(Action::Reorder { request, units: 1 }).err();
     }
     fn orders(&self) -> Vec<crate::traffic::custody::Ordered<'_>> {
         self.cache.orders().collect()
@@ -514,7 +284,7 @@ pub(super) struct Survey {
     pub(super) falling: Vec<(String, String)>,
     cutaway: Option<String>,
     pub(super) effects: crate::render::Effects,
-    heatmap: Option<String>,
+    heatmap: super::heatmap::Heatmap,
     sight: sight::Sight,
     reports: sightings::Reports,
     scene_dirty: bool,
@@ -624,7 +394,7 @@ impl Survey {
             falling: Vec::new(),
             cutaway: None,
             effects: Default::default(),
-            heatmap: None,
+            heatmap: Default::default(),
             sight: Default::default(),
             reports: Default::default(),
             scene_dirty: false,
@@ -981,7 +751,10 @@ impl Survey {
                 (entrances.iter().position(|e| e == id)).map_or("Building", |n| names[n].as_str())
             };
             let who = |id: &PersonId| people.of(&id.to_string()).to_owned();
-            self.playback.orders(ui, &mut self.live, site, who);
+            let trial = self.live.cache.trial();
+            if let Some(control) = self.playback.orders(ui, trial, site, who) {
+                self.control(control);
+            }
             if let Some(control) = self.work_rows(ui, None) {
                 self.control(control);
             }
@@ -1202,7 +975,7 @@ impl Survey {
         let Some(s) = &self.status else { return };
         self.hud.marks = self.paint_map(s);
         let p = ui.painter_at(rect);
-        if let (Some(id), Some(camera)) = (&self.heatmap, self.displayed) {
+        if let (Some(id), Some(camera)) = (&self.heatmap.field, self.displayed) {
             self.land().paint(&p, rect, camera, id);
         }
         if let (Some(brush), Some(camera)) = (&self.brush, self.displayed) {

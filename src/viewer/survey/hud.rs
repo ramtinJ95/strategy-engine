@@ -295,7 +295,7 @@ impl Survey {
                 .map(|b| format!("{} · {}", self.job_name(&b.work), self.work_sign(b).says()))
                 .or_else(|| {
                     let row = t.stopped(t.supply.as_deref()?.waits(t)?);
-                    let why = super::needs::cause(&row, true, |id| self.site_name(id));
+                    let why = crate::viewer::format::cause(&row, true, |id| self.site_name(id));
                     let site = self.site_name(row.site?);
                     Some(format!("{site} waits for {} · {why}", row.good))
                 })
@@ -638,8 +638,11 @@ impl Survey {
                         if self.hud.drawer != Some(Drawer::Scenario) {
                             let enabled = !self.busy() && self.live.idle();
                             let names = self.names();
-                            self.playback
-                                .supply_controls(ui, &mut self.live, enabled, &names);
+                            if let Some(control) =
+                                (self.playback).supply_controls(ui, &self.live, enabled, &names)
+                            {
+                                self.control(control);
+                            }
                         }
                     }
                 },

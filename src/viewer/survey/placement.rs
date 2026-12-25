@@ -5,6 +5,7 @@ use super::{
     egui,
 };
 use crate::harm::Target;
+use crate::viewer::format::plural;
 use crate::viewer::hud::{self, APPLY, BACK, CANCEL, MOVE, ROTATE, TURN, UNDO, VACATE};
 use crate::{
     Role, Side,
@@ -129,10 +130,6 @@ fn role_menu(
         .on_disabled_hover_text(block.unwrap_or_default());
     });
     action
-}
-
-pub(super) fn plural(n: usize) -> &'static str {
-    if n == 1 { "" } else { "s" }
 }
 
 impl Survey {
