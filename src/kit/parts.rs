@@ -8,7 +8,6 @@
 //! pieces for picking, probes, shelter and support; the renderer draws
 //! the same recipe once per placement from one shared mesh.
 use super::Finish;
-use crate::geometry::Placement;
 use glam::Vec3;
 use serde::Deserialize;
 use std::{
@@ -589,6 +588,21 @@ fn arc(rise: f32, segments: u8, k: u8, radius: f32, z: f32) -> Corner {
         anchor: Vec3::new(cos, 1., 0.),
         offset: Vec3::new(cos * radius, sin * (rise + radius) - rise, z),
     }
+}
+
+/// One placement of a shared kit part (assets/parts.json). Its pieces
+/// are the part expanded in this frame, so picking, probes, shelter and
+/// support read the same record that the renderer instances.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Placement {
+    pub part: PartId,
+    pub center: Vec3,
+    /// Unit axes. Recipe anchors scale with `half` along each.
+    pub units: [Vec3; 3],
+    pub half: Vec3,
+    /// Paints for the recipe's placed and wall slots.
+    pub slots: [crate::basis::Paint; 2],
+    pub pieces: Range<usize>,
 }
 
 #[cfg(test)]

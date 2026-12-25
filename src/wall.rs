@@ -1094,8 +1094,11 @@ fn the_kit_check_refuses_what_a_wall_command_could_not_lay() {
         )
     };
     let gate = frame(3.5, 3., 0.35, 3.);
-    let load =
-        |panel: &str, tower, opening: &str| crate::barrier::load(&kit(panel, tower, opening));
+    let load = |panel: &str, tower, opening: &str| {
+        let kits = crate::barrier::load(&kit(panel, tower, opening))?;
+        kits.iter()
+            .try_for_each(|(_, kit)| crate::geometry::check_drawn(kit))
+    };
     load(panel, 5., &gate).unwrap();
     for (panel, tower, opening) in [
         // Thinner than any site may be.

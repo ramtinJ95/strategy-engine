@@ -25,7 +25,7 @@ use crate::kit::vehicles::VEHICLES;
 use crate::routes::Ribbon;
 use crate::spatial::{Bounds, Rect};
 use crate::support::WALL;
-use crate::{Archetype, PlacedSite, Road, Side, Site, generate::Stream};
+use crate::{Archetype, PlacedSite, Road, Side, Site, basis::Stream};
 use glam::{DVec2, Vec3Swizzles};
 use std::{borrow::Cow, collections::BTreeMap};
 

@@ -2,10 +2,10 @@
 //! visible, selectable, solid and shadow-casting. No separate icon pass.
 use super::{
     Model, Paint, STONE, TIMBER, Vec3,
-    house::{RoofFrame, STACKS, on_side},
+    house::{RoofFrame, on_side},
     painted,
 };
-use crate::Landmark;
+use crate::{Landmark, kit::STACKS};
 
 const UP: Vec3 = Vec3::Y;
 

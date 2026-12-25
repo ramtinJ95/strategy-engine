@@ -2,7 +2,7 @@
 //! needs only its Site and the shared part definitions, never a random stream.
 use crate::{
     Landmark, Role, Side, Site,
-    generate::{Few, Stream},
+    basis::{Few, Stream},
 };
 use glam::DVec2;
 use schemars::JsonSchema;
@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 
 pub(crate) mod dressing;
 pub(crate) mod parts;
+pub(crate) mod rubble;
 pub(crate) mod vehicles;
 pub(crate) mod villagers;
 
@@ -467,6 +468,38 @@ impl Fixture {
     }
 }
 
+/// The kit parts on each side of a building, seen from before its door:
+/// front, back, left and right.
+pub(crate) type Sides = [&'static str; 4];
+pub(crate) const WALLS: Sides = ["wall_front", "wall_back", "wall_left", "wall_right"];
+pub(crate) const ROOFS: Sides = ["roof_front", "roof_back", "roof_left", "roof_right"];
+pub(crate) const WHEELS: Sides = ["wheel_front", "wheel_back", "wheel_left", "wheel_right"];
+pub(crate) const WINGS: Sides = ["wing_front", "wing_back", "wing_left", "wing_right"];
+pub(crate) const WING_ROOFS: Sides = [
+    "wing_roof_front",
+    "wing_roof_back",
+    "wing_roof_left",
+    "wing_roof_right",
+];
+pub(crate) const STACKS: Sides = ["stack_front", "stack_back", "stack_left", "stack_right"];
+/// What sits astride a ridge along the front, and one running back from it.
+pub(crate) const TURRETS: [&str; 2] = ["turret", "turret_deep"];
+
+/// Every part a building can draw, for its kit to say what holds it up.
+pub(crate) fn building_parts() -> Vec<&'static str> {
+    let sides = [WALLS, ROOFS, WHEELS, WINGS, WING_ROOFS, STACKS]
+        .into_iter()
+        .flatten();
+    let rest = [
+        "door_a", "door_b", "hearth", "chimney", "ridge", "loft", "post_a", "post_b", "canopy",
+    ];
+    sides.chain(rest).chain(TURRETS).collect()
+}
+
+pub(crate) fn bays(length: f32) -> u32 {
+    ((length / 2.).round() as u32).clamp(1, 11) | 1
+}
+
 /// The lowest wall that takes a loading bay under its lintel.
 const LOADING_WALL: f32 = 3.75;
 
@@ -707,7 +740,7 @@ pub(crate) struct BuildingKit {
     pub town_eave_lip: f32,
     /// What holds up each part of a building, whatever its archetype.
     pub parts: crate::support::Parts,
-    pub rubble: std::collections::BTreeMap<String, crate::barrier::Rubble>,
+    pub rubble: std::collections::BTreeMap<String, rubble::Rubble>,
     rotors: std::collections::BTreeMap<String, Rotor>,
     shapes: Vec<Building>,
     /// The roles along the street of a generated river valley, plot by plot,
@@ -756,8 +789,8 @@ impl BuildingKit {
         if !(1.0..=1.04).contains(&kit.door.width) || !(2.1..=2.28).contains(&kit.door.head) {
             return Err("door needs width 1..1.04 m and head 2.1..2.28 m".into());
         }
-        kit.parts.check(&crate::geometry::building_parts())?;
-        crate::barrier::check_rubble(&kit.parts, &kit.rubble)?;
+        kit.parts.check(&building_parts())?;
+        rubble::check_rubble(&kit.parts, &kit.rubble)?;
         for (name, bay) in [("window", &kit.window), ("slit", &kit.slit)] {
             if !(0.25..=0.95).contains(&bay.width)
                 || !(0.4..=1.8).contains(&bay.sill)
@@ -1064,7 +1097,14 @@ impl BuildingKit {
         site.role = Some(role).filter(|role| role.id() != shape.id());
     }
 
-    pub(crate) fn validate(&self, site: &Site, door: Side, c: Construction) -> Result<(), String> {
+    /// A building's plan by the kit's own rules; `validate` adds the roofs
+    /// and parts its wings build.
+    pub(crate) fn validate_plan(
+        &self,
+        site: &Site,
+        door: Side,
+        c: Construction,
+    ) -> Result<(), String> {
         // The body's own rules apply to the parcel less its wings.
         let mut parcel = site.clone();
         parcel.door = Some(door);
@@ -1110,12 +1150,6 @@ impl BuildingKit {
         let rise = site.roof_rise.ok_or("kit requires roof_rise")?;
         if !self.clears_door(self.eaves(c), span as f32, wall, rise) {
             return Err("eaves obstruct the doorway; raise wall_height or lower roof_rise".into());
-        }
-        if !c.wings.is_empty() && !crate::geometry::wing_clears(&parcel, self) {
-            return Err("a wing's roof must stay under the body's eaves".into());
-        }
-        if !c.wings.is_empty() && !crate::geometry::wing_room(&parcel, self) {
-            return Err("a wing may not stand on what the building builds outside its body".into());
         }
         Ok(())
     }
@@ -1209,7 +1243,7 @@ pub(crate) const ROUND_NECK: f32 = 0.5;
 /// wall's middle as that allows; a side wing stands flush with the back
 /// wall, at the wall's positive end if `back`.
 fn on_bays(wall: f32, width: f32, side: Flank, back: bool) -> (f32, f32) {
-    let halves = 2 * crate::geometry::bays(wall);
+    let halves = 2 * bays(wall);
     let half = wall / halves as f32;
     let mut m = ((width / half).round() as u32).clamp(1, halves);
     while (m as f32) * half < WING_WIDTH - 1e-4 && m < halves {

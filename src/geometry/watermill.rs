@@ -2,9 +2,9 @@
 mod yard;
 use super::{
     Model, Paint, STONE, Site, TIMBER, finish,
-    house::{ROOFS, RoofFrame, bays, clear, on_side},
+    house::{RoofFrame, bays, clear, on_side},
 };
-use crate::kit::Fixture;
+use crate::kit::{Fixture, ROOFS};
 use glam::Vec3;
 use std::f32::consts::PI;
 

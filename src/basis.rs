@@ -43,11 +43,6 @@ pub(crate) const FLOOR: f32 = 0.18;
 pub(crate) const BODY_CLEARANCE: f64 = FLOOR as f64 + 0.04;
 pub(crate) const MAX_BODY_HEIGHT: f64 = 3.;
 
-/// How far every part of an open opening keeps clear of the passage, so
-/// the check made at the origin holds once the gate stands at any height
-/// and its single-precision geometry is moved there.
-pub(crate) const PASSAGE_MARGIN: f64 = 0.02;
-
 /// Red, green, blue and a finish code.
 pub(crate) type Paint = [u8; 4];
 
@@ -103,6 +98,67 @@ pub(crate) fn segment_fraction(p: DVec2, a: DVec2, b: DVec2) -> f64 {
 /// The point of the segment from `a` to `b` nearest to `p`.
 pub(crate) fn segment_project(p: DVec2, a: DVec2, b: DVec2) -> DVec2 {
     a + (b - a) * segment_fraction(p, a, b)
+}
+
+/// A walk over the lattice of metres lifted by `lift` over `height`, out
+/// to `half` metres from the middle. Along a straight segment the height is
+/// linear until it crosses a cell edge (integer x or z) or the fixed
+/// diagonal (integer x-z), so it is split there, not at a sampling interval
+/// that can miss a crest.
+pub(crate) fn lattice_profile(
+    points: Vec<DVec3>,
+    lift: f64,
+    half: i32,
+    mut height: impl FnMut(DVec2) -> Result<f64, String>,
+) -> Result<Vec<DVec3>, String> {
+    let mut path = vec![points[0]];
+    let mut cuts = Vec::new();
+    let range = f64::from(half);
+    for pair in points.windows(2) {
+        let [a, b] = [pair[0], pair[1]].map(|p| DVec2::new(p.x, p.z));
+        cuts.clear();
+        for (start, end, limit) in [
+            (a.x, b.x, half),
+            (a.y, b.y, half),
+            (a.x - a.y, b.x - b.y, 2 * half),
+        ] {
+            let lo = (start.min(end).floor() as i32 + 1).max(-limit);
+            let hi = (start.max(end).ceil() as i32 - 1).min(limit);
+            for k in lo..=hi {
+                let t = (f64::from(k) - start) / (end - start);
+                if t > 1e-14 && t < 1. - 1e-14 && a.lerp(b, t).abs().max_element() <= range + 1e-9 {
+                    cuts.push(t);
+                }
+            }
+        }
+        cuts.sort_unstable_by(f64::total_cmp);
+        cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-13);
+        let mut last_flat = None;
+        for t in cuts.iter().copied().chain([1.]) {
+            let p = if t == 1. {
+                pair[1]
+            } else {
+                let at = a.lerp(b, t);
+                DVec3::new(at.x, lift + height(at)?, at.y)
+            };
+            // Skip redundant cuts in the pass and outside the hills.
+            if p.y == lift && path.last().unwrap().y == lift && t != 1. {
+                last_flat = Some(p);
+                continue;
+            }
+            let add_flat = p.y != lift && last_flat.is_some();
+            if path.len() + 1 + usize::from(add_flat) > 4096 {
+                return Err("terrain profile exceeds 4096 points".into());
+            }
+            if p.y != lift
+                && let Some(flat) = last_flat.take()
+            {
+                path.push(flat);
+            }
+            path.push(p);
+        }
+    }
+    Ok(path)
 }
 
 /// SplitMix64. Freeze the integer stream rather than depending on a

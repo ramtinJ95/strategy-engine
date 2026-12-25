@@ -8,9 +8,9 @@
 //! holds each of them up, as those of a wall or a building do.
 use super::Finish;
 use super::parts::{PartId, parts};
+use super::rubble::{Rubble, check_rubble};
 use crate::{
-    barrier::{Rubble, check_rubble},
-    geometry::{Paint, finish},
+    basis::{Paint, finish},
     support::{Parts, WALL},
 };
 use glam::{Vec2, Vec3};

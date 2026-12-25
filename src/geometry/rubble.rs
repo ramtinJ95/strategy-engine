@@ -4,8 +4,9 @@
 use super::{BODY_CLEARANCE, FLOOR, Model, Paint, Placement, Rotor, Section, Shape, Span, ground};
 use crate::{
     Part, Site,
-    barrier::{Kit, Piece, Rubble, seat::Seat},
+    barrier::{Kit, Piece, seat::Seat},
     basis::Stream,
+    kit::rubble::{Rubble, Takes},
     spatial::{Bounds, Frame, Rect},
     support::Parts,
 };
@@ -42,6 +43,7 @@ type Drawn = (Shape, Paint);
 type Standing = (Bounds, [f32; 2]);
 
 /// The part names each piece of a kit draws, with every option fitted.
+#[cfg(test)]
 pub(crate) fn drawn_parts(kit: &Kit) -> [(Piece, Vec<&str>); 3] {
     let level = Seat::level(0.);
     let plot = |size: [f64; 2]| Site::new([0.; 2], size, None);
@@ -896,7 +898,7 @@ impl Site {
 
     /// What its own kit says of the material of a part. None for one that
     /// falls as nothing.
-    fn made_of(&self, part: &str) -> Option<&'static crate::barrier::Rubble> {
+    fn made_of(&self, part: &str) -> Option<&'static Rubble> {
         let rubble = match &self.barrier {
             Some(barrier) => &barrier.kit.kit().rubble,
             None if self.dressing().is_some() => &crate::kit::dressing::DRESSING.rubble,
@@ -988,9 +990,9 @@ impl Site {
     pub(crate) fn costs<'p>(
         &self,
         parts: impl IntoIterator<Item = &'p str>,
-    ) -> Result<crate::barrier::Takes, String> {
+    ) -> Result<Takes, String> {
         self.held().ok_or("its kit names no parts to build")?;
-        let mut all = crate::barrier::Takes::default();
+        let mut all = Takes::default();
         for made in parts.into_iter().filter_map(|part| self.made_of(part)) {
             all.add(&made.costs)?;
         }

@@ -5,10 +5,7 @@
 //! use; the code knows no kit by name.
 use super::Field;
 pub(super) use crate::basis::Pigment;
-use crate::{
-    Road,
-    geometry::{Paint, Shape},
-};
+use crate::{Road, basis::Paint, geometry::Shape};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1145,10 +1142,10 @@ impl Field {
     /// for every body traffic sends along it.
     pub(crate) fn check_walks(
         &self,
-        legs: impl IntoIterator<Item = ([DVec2; 2], crate::routes::Ribbon)>,
+        legs: impl IntoIterator<Item = ([DVec2; 2], crate::basis::Ribbon)>,
     ) -> Result<(), String> {
         for ([a, b], ribbon) in legs {
-            for width in crate::traffic::bodies(ribbon) {
+            for width in crate::kit::vehicles::bodies(ribbon) {
                 let near = format!(
                     "the leg [{:.1},{:.1}]-[{:.1},{:.1}] for a {width:.2} m body",
                     a.x, a.y, b.x, b.y
@@ -1351,14 +1348,15 @@ impl<'d> Decks<'d> {
         half: i32,
     ) -> Result<Vec<DVec3>, String> {
         if self.0.is_empty() {
-            return Field::profile_with(points, lift, half, |p| ground.height(p));
+            return crate::basis::lattice_profile(points, lift, half, |p| ground.height(p));
         }
         let mut path = vec![points[0]];
         let rest = |ground: &mut _, path: &mut Vec<DVec3>, to: DVec3| -> Result<(), String> {
             let from = *path.last().unwrap();
             if from.xz() != to.xz() {
-                let leg =
-                    Field::profile_with(vec![from, to], lift, half, |p| Ground::height(ground, p))?;
+                let leg = crate::basis::lattice_profile(vec![from, to], lift, half, |p| {
+                    Ground::height(ground, p)
+                })?;
                 path.extend_from_slice(&leg[1..]);
             }
             Ok(())
@@ -1811,7 +1809,7 @@ mod tests {
         let deck = |points: serde_json::Value| json!({"native_width":1.2,"cart":true,"points":points,"deck":{"kit":"timber"}});
         let widest = |w: &World| -> Vec<_> {
             let legs = w.snapshot().walked_legs().unwrap().into_iter();
-            legs.map(|(leg, r)| (leg, crate::traffic::bodies(r).fold(0., f64::max)))
+            legs.map(|(leg, r)| (leg, crate::kit::vehicles::bodies(r).fold(0., f64::max)))
                 .collect()
         };
         // A spur meets the bridge's west side at z = -49; nothing meets
@@ -1823,7 +1821,7 @@ mod tests {
         );
         let (field, legs) = (w.relief.as_ref().unwrap(), widest(&w));
         let [west, east] = [130., 136.].map(|x| field.decks.iter().find(|d| d.a.x == x).unwrap());
-        let cart = crate::traffic::bodies(crate::routes::Ribbon::Cart).fold(0., f64::max);
+        let cart = crate::kit::vehicles::bodies(crate::basis::Ribbon::Cart).fold(0., f64::max);
         let junction = west.station_along(DVec2::new(130., -49.));
         let open = west.openings(field, &legs, 0.06);
         let [lo, hi] = [junction - cart * 0.5, junction + cart * 0.5];

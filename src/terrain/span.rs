@@ -934,7 +934,7 @@ fn half_metre_clearance_is_independent_of_span_ids() {
 
     // Straddle powers of two where adding a buffer can lose one bit.
     // In Z the two landing caps, not the rock faces, determine the gap.
-    let mut rng = crate::generate::Stream::new(73, 4);
+    let mut rng = crate::basis::Stream::new(73, 4);
     for exponent in 4..=13 {
         let edge = 2_f64.powi(exponent);
         let ulp = edge - edge.next_down();

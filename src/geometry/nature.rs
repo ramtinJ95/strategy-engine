@@ -1,6 +1,6 @@
 //! Outdoor props share the site's triangle and block assembly.
 use super::{Model, Paint, Part, Shape, Site, Vec3, finish, ground};
-use crate::{Prop, generate::Stream, spatial::Bounds};
+use crate::{Prop, basis::Stream, spatial::Bounds};
 use bytemuck::{Pod, Zeroable};
 use std::sync::LazyLock;
 

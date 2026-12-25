@@ -24,7 +24,7 @@ use super::{
 use crate::{
     PlacedSite,
     barrier::seat::Seat,
-    generate::Stream,
+    basis::Stream,
     geometry::{Cast, Shape},
 };
 use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
@@ -1131,66 +1131,13 @@ impl Field {
         (self.decks()).profile(&mut &*self, points, lift, size, self.plan.half())
     }
 
-    // Along a straight segment the height is linear until we cross a cell
-    // edge (integer x or z) or the fixed diagonal (integer x-z). Split
-    // there, not at an arbitrary sampling interval that can miss a crest.
     pub(crate) fn profile_with(
         points: Vec<DVec3>,
         lift: f64,
         half: i32,
-        mut height: impl FnMut(DVec2) -> Result<f64, String>,
+        height: impl FnMut(DVec2) -> Result<f64, String>,
     ) -> Result<Vec<DVec3>, String> {
-        let mut path = vec![points[0]];
-        let mut cuts = Vec::new();
-        let range = f64::from(half);
-        for pair in points.windows(2) {
-            let [a, b] = [pair[0], pair[1]].map(|p| DVec2::new(p.x, p.z));
-            cuts.clear();
-            for (start, end, limit) in [
-                (a.x, b.x, half),
-                (a.y, b.y, half),
-                (a.x - a.y, b.x - b.y, 2 * half),
-            ] {
-                let lo = (start.min(end).floor() as i32 + 1).max(-limit);
-                let hi = (start.max(end).ceil() as i32 - 1).min(limit);
-                for k in lo..=hi {
-                    let t = (f64::from(k) - start) / (end - start);
-                    if t > 1e-14
-                        && t < 1. - 1e-14
-                        && a.lerp(b, t).abs().max_element() <= range + 1e-9
-                    {
-                        cuts.push(t);
-                    }
-                }
-            }
-            cuts.sort_unstable_by(f64::total_cmp);
-            cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-13);
-            let mut last_flat = None;
-            for t in cuts.iter().copied().chain([1.]) {
-                let p = if t == 1. {
-                    pair[1]
-                } else {
-                    let at = a.lerp(b, t);
-                    DVec3::new(at.x, lift + height(at)?, at.y)
-                };
-                // Skip redundant cuts in the pass and outside the hills.
-                if p.y == lift && path.last().unwrap().y == lift && t != 1. {
-                    last_flat = Some(p);
-                    continue;
-                }
-                let add_flat = p.y != lift && last_flat.is_some();
-                if path.len() + 1 + usize::from(add_flat) > 4096 {
-                    return Err("terrain profile exceeds 4096 points".into());
-                }
-                if p.y != lift
-                    && let Some(flat) = last_flat.take()
-                {
-                    path.push(flat);
-                }
-                path.push(p);
-            }
-        }
-        Ok(path)
+        crate::basis::lattice_profile(points, lift, half, height)
     }
 }
 

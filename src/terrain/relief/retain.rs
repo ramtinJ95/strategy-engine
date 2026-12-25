@@ -7,7 +7,7 @@ use super::{
     deck::{Pigment, paint},
 };
 use crate::{
-    geometry::Paint,
+    basis::Paint,
     spatial::{Bounds, Rect},
 };
 use glam::{DVec2, IVec2};

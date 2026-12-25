@@ -295,3 +295,12 @@ const FACES: [[[usize; 3]; 4]; 6] = {
         face(4, 0, 2),
     ]
 };
+
+/// The widths of every body that moves on a leg of this ribbon: a walker,
+/// a walker with a load, and whatever is towed there.
+pub(crate) fn bodies(ribbon: Ribbon) -> impl Iterator<Item = f64> {
+    let vehicle = VEHICLES.on(ribbon).map(|(_, v)| 2. * v.half_width);
+    [crate::basis::WIDTH, crate::basis::LOADED_WIDTH]
+        .into_iter()
+        .chain(vehicle)
+}
