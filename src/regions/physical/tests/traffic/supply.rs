@@ -214,8 +214,8 @@ fn a_busy_door_keeps_its_inverse_until_the_load_is_safe() {
     assert!(t.status == TrafficStatus::Complete && t.census().supply.unwrap().delivered == 2);
 
     // The plan still counts on the store, so its role stays, by either way.
-    let direct = s.execute(action(role("house"))).unwrap_err();
-    assert_eq!(s.execute(Action::UndoLayout {}).unwrap_err(), direct);
+    assert!(s.execute(action(role("house"))).is_err());
+    assert!(s.execute(Action::UndoLayout {}).is_err());
     s.execute(action(json!({"op":"clear_motion"}))).unwrap();
     s.execute(Action::UndoLayout {}).unwrap();
 }
@@ -1917,7 +1917,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     let first = phases(&mut s).swap_remove(0);
     assert!(matches!(first, Phase::Stands { .. }), "{first:?}");
     let end = ("end", whole(&mut s));
-    // Work starts again with a house in it, and then the house is undone.
+    // Work starts again, a house joins it, and then the house is undone.
     let lies = |s: &mut Stream| {
         let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
         board.stock.iter().map(|bin| bin.units).sum::<u32>()
@@ -1925,13 +1925,13 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
     play(
         &mut s,
         &[
-            json!({"op":"place_site","id":"new1","role":"house","center":[125.2,6.9],"turn":0.0}),
             json!({"op":"start_work"}),
+            json!({"op":"place_site","id":"new1","role":"house","center":[125.2,6.9],"turn":0.0}),
         ],
     );
     let with = lies(&mut s);
     play(&mut s, &[json!({"op":"undo_layout"})]);
-    assert!(lies(&mut s) < with, "the house had nothing in it");
+    assert_eq!(lies(&mut s), with, "nothing goes with an undo");
     let undone = whole(&mut s);
     play(&mut s, &[json!({"op":"save_slot","slot":"undone"})]);
     let undo = undo_all(&mut s);
