@@ -328,35 +328,23 @@ mod tests {
 
     #[test]
     fn finish_codes_are_stable_and_invalid_definitions_fail() {
-        assert_eq!(size_of::<super::super::Vertex>(), 16);
+        assert_eq!(size_of::<super::super::mesh::Vertex>(), 16);
         for (i, &(code, name)) in finish::BUILTINS.iter().enumerate() {
             assert_eq!(code, i as u8);
             assert_eq!(finish_code(name).unwrap(), i as u8);
         }
-        // All module-scope constants in the shader are built-in finish bytes,
-        // but for the sizes of the grid of lamps.
-        // Check the declarations, not a second list of shader special cases.
-        let shader = gpu::naga::front::wgsl::parse_str(include_str!("settlement.wgsl")).unwrap();
-        for (_, constant) in shader.constants.iter() {
-            let name = constant.name.as_deref().unwrap();
-            let gpu::naga::Expression::Literal(gpu::naga::Literal::U32(code)) =
-                shader.global_expressions[constant.init]
-            else {
+        // The shaders name every built-in finish by its byte.
+        let source = crate::render::shaders::settlement();
+        let shader = gpu::naga::front::wgsl::parse_str(&source).unwrap();
+        for &(code, name) in finish::BUILTINS {
+            let (_, constant) = (shader.constants.iter())
+                .find(|(_, c)| c.name.as_deref() == Some(&name.to_uppercase()))
+                .unwrap_or_else(|| panic!("no shader finish {name}"));
+            let init = &shader.global_expressions[constant.init];
+            let gpu::naga::Expression::Literal(gpu::naga::Literal::U32(byte)) = *init else {
                 panic!("{name} must be a finish byte");
             };
-            if let Some(size) = match name {
-                "LAMP_GRID" => Some(crate::render::lamps::GRID),
-                "LAMP_CELL" => Some(crate::render::lamps::CELL),
-                _ => None,
-            } {
-                assert_eq!(code as usize, size, "{name}");
-                continue;
-            }
-            let &(expected, builtin) = finish::BUILTINS
-                .get(code as usize)
-                .unwrap_or_else(|| panic!("unknown shader finish {name} = {code}"));
-            assert_eq!(code, u32::from(expected));
-            assert_eq!(name, builtin.to_uppercase());
+            assert_eq!(byte, u32::from(code), "{name}");
         }
         assert!(finish_code("unknown").is_err());
         for (field, value, message) in [

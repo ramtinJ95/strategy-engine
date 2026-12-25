@@ -267,7 +267,7 @@ fn daylight_moon_contrast() {
     let mut r = Renderer::new().unwrap();
     // Mark bodies in a spare flag bit. Resolved red = walker, green =
     // grass, blue = moon visibility on grass (or solid blue for dirt).
-    let shader = include_str!("../settlement.wgsl");
+    let shader = crate::render::shaders::settlement();
     let finish = "round(paint.a * 255.));";
     let output = "return vec4f(tone_map(lit), 1.);";
     assert_eq!(shader.matches(finish).count(), 1);

@@ -1,9 +1,8 @@
-// Appended to settlement.wgsl, whose `shade` body becomes `lit_surface`
-// (see render::water::shader), so water takes exactly the light, haze and
-// exposure of every solid surface before it lets the bed through.
+// Over common.wgsl and surface.wgsl (see render::shaders::water), so water
+// takes exactly the light, haze and exposure of every solid surface before
+// it lets the bed through. WATER_EXTINCTION, SAMPLES and their
+// SAMPLE_OFFSETS from the pixel centre come from render::shaders::water.
 
-// WATER_EXTINCTION comes from render::water::EXTINCTION, and SAMPLES with
-// their SAMPLE_OFFSETS from the pixel centre from render::multisample.
 // The solid pass's depth, read-only in the water pass.
 @group(1) @binding(0) var bed_depth: texture_depth_multisampled_2d;
 
@@ -11,7 +10,7 @@
     let surface = lit_surface(s);
     let slope = vec2f(dpdx(s.clip.z), dpdy(s.clip.z));
     // Water depth: light from the bed fades with the water it crosses.
-    if !effect(64u) {
+    if !effect(EFFECT_WATER_DEPTH) {
         return surface;
     }
     // Both projections are orthographic, so clip depth grows linearly
