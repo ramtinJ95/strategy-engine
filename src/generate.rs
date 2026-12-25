@@ -12,7 +12,7 @@ mod defences;
 mod parcels;
 pub(crate) const RAMP: &str = "ramp";
 pub use crate::basis::Few;
-pub(crate) use crate::basis::Stream;
+use crate::basis::Stream;
 pub use cover::Cover;
 /// The through road every Highlands recipe generates.
 pub(crate) const PASS: &str = "pass";
@@ -972,8 +972,6 @@ impl Recipe {
                 // Bounded rejection, expanding into the outskirts on dense maps.
                 let mut placed = None;
                 let found = (0..256).any(|attempt| {
-                    #[cfg(test)]
-                    ATTEMPTS.set(ATTEMPTS.get() + 1);
                     let extra = (attempt / 16) * 4;
                     site.center = if let (Some(street), Some(link)) = (market, link) {
                         let sign = if roll.pick(2) == 0 { -1. } else { 1. };
@@ -1071,9 +1069,6 @@ impl Recipe {
         unplaced
     }
 }
-
-#[cfg(test)]
-thread_local! { static ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 #[cfg(test)]
 mod forest;

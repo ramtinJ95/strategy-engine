@@ -150,7 +150,7 @@ impl Fallen {
 }
 
 fn standing(ends: [DVec3; 2]) -> Standing {
-    let plan = crate::routes::projection(ends);
+    let plan = crate::spatial::projection(ends);
     (plan, ends.map(|end| end.y as f32))
 }
 
@@ -1032,7 +1032,7 @@ fn every_kit_drops_what_it_carried_and_leaves_the_way_its_rubble_says() {
 #[test]
 fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
     let kit = crate::kit::kit().unwrap();
-    let known = super::building_parts();
+    let known = crate::kit::building_parts();
     let bodies = crate::Archetype::all().flat_map(|a| kit.variants(a, crate::Side::East).unwrap());
     for (variant, site) in bodies {
         let name = variant.name;

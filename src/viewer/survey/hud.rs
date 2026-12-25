@@ -293,7 +293,7 @@ impl Survey {
                 .unwrap_or_else(|| "Delivery short of supplies".into()),
             TrafficStatus::Stalled => "Delivery blocked".into(),
             TrafficStatus::Complete if let Some(unserved) = self.unserved() => unserved,
-            TrafficStatus::Complete if self.live.result_seen => return None,
+            TrafficStatus::Complete if self.result_seen => return None,
             TrafficStatus::Complete => "Delivery complete".into(),
         };
         let well = self.shortfall().is_none() && self.unserved().is_none();
@@ -485,7 +485,8 @@ impl Survey {
         }
         if self.hud.hidden {
             if keys && !self.busy() && !self.live.committing() {
-                self.playback.clock_keys(ui, &mut self.live, recording);
+                self.playback
+                    .clock_keys(ui, &mut (&mut self.live, &mut self.toast), recording);
             }
             return None;
         }
@@ -530,7 +531,11 @@ impl Survey {
                     self.toggle(Drawer::Clock);
                 }
                 ui.add_enabled_ui(!self.busy() && !self.live.committing(), |ui| {
-                    self.playback.clock_controls(ui, &mut self.live, recording);
+                    self.playback.clock_controls(
+                        ui,
+                        &mut (&mut self.live, &mut self.toast),
+                        recording,
+                    );
                     if let Some(rate) = self.playback.rate_button(ui) {
                         self.control(Control::Speed { rate });
                     }

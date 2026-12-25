@@ -24,6 +24,7 @@ const TRAFFIC_BYTES: usize = HEADER_BYTES + MAX_AGENTS * ROW_BYTES + MAX_FLOWS *
 const FREIGHT_BYTES: usize = Freight::MAX_BYTES - "null".len();
 pub(crate) const MAX_CHECKPOINT: usize =
     TRAFFIC_BYTES.next_multiple_of(1 << 20) + FREIGHT_BYTES.next_multiple_of(1 << 20);
+const _: () = assert!(MAX_CHECKPOINT <= crate::slot_store::MAX_CHECKPOINT_BYTES);
 
 #[cfg(test)]
 mod tests;

@@ -8,11 +8,11 @@
 //! engine. Its own handlers speak for the valley, and each of its `voices` for
 //! people of other kinds: what one is told the others never hear. A valley's published revision has a script (`scenario::Start`), and
 //! a save has the one in force (`script::Slot`); journals do not yet.
+#[cfg(test)]
+use crate::script::Dispatcher;
 use crate::{
-    Session,
-    scenario::read_regular,
     script::{Answered, Ask, Host, LIBRARY, MAX_SOURCE, News, Orders, Untaken, Voice},
-    traffic::{Denied, Dispatcher, Job, Reason, group},
+    traffic::{Denied, Job, Reason, group},
 };
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
@@ -150,7 +150,7 @@ impl Speaker {
 }
 
 pub(crate) struct Draft {
-    path: Option<PathBuf>,
+    pub(crate) path: Option<PathBuf>,
     pub(crate) name: String,
     source: String,
     vm: vm::Vm,
@@ -201,7 +201,7 @@ impl Draft {
         strict(&module(&self.source)?)
     }
 
-    fn stage(path: &Path, text: &str) -> Result<Self, String> {
+    pub(crate) fn stage(path: &Path, text: &str) -> Result<Self, String> {
         let draft = Self::admit(text.to_owned())?;
         // A resident scene has no command log to put a script's orders in.
         if draft.listens() {
@@ -524,51 +524,6 @@ impl Draft {
         self.decided = true;
         Ok(all)
     }
-}
-
-impl Session {
-    /// Explicitly select a trusted local draft, with no recording or save path.
-    /// The caller replays the adjacent .jsonl in this fresh session.
-    pub fn dispatch_draft(path: &Path) -> Result<Self, String> {
-        if path.extension().is_none_or(|s| s != "luau") {
-            return Err("select a .luau draft beside its .jsonl scene".into());
-        }
-        let source = read_regular(path, "dispatch script", MAX_SOURCE as u64)?;
-        let draft = Draft::stage(path, &source).map_err(|why| rejected(path, &why, &source))?;
-        Ok(Self {
-            dispatcher: Dispatcher::Luau(Box::new(draft)),
-            ..Self::default()
-        })
-    }
-
-    /// The only reread. At this command boundary no tick or VM call is active.
-    pub fn reapply_dispatch(&mut self) -> Result<(), String> {
-        let Dispatcher::Luau(current) = &mut self.dispatcher else {
-            return Err("no dispatch draft".into());
-        };
-        let path = current.path.clone().ok_or("no dispatch draft")?;
-        current.rejected = None;
-        let source = read_regular(&path, "dispatch script", MAX_SOURCE as u64)?;
-        match Draft::stage(&path, &source) {
-            Ok(next) => {
-                **current = next;
-                Ok(())
-            }
-            Err(why) => {
-                let error = rejected(&path, &why, &source);
-                current.rejected = Some(source);
-                Err(error)
-            }
-        }
-    }
-}
-
-fn rejected(path: &Path, reason: &str, source: &str) -> String {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    format!(
-        "{} rejected: {reason}: {source:?}",
-        name.chars().take(64).collect::<String>()
-    )
 }
 
 #[test]

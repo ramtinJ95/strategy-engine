@@ -223,13 +223,9 @@ impl Worker {
         let jobs = Jobs(jobs, waiting.clone());
         let (send, ready) = mpsc::sync_channel(1);
         let (answer, physical) = mpsc::sync_channel(1);
-        #[cfg(test)]
-        let wider = crate::routes::WIDER.get();
         let thread = thread::Builder::new()
             .name("regions".into())
             .spawn(move || {
-                #[cfg(test)]
-                crate::routes::WIDER.set(wider);
                 // Loads can be queued on either side of a live edit, at
                 // the same save revision. Tag the layout actually read.
                 let mut layout = 0;

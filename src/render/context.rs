@@ -330,14 +330,6 @@ pub(super) fn pipeline(
         multiview_mask: None,
         cache: None,
     };
-    #[cfg(test)]
-    if matches!(input, Input::Trees) {
-        assert_eq!(
-            descriptor.vertex.compilation_options.constants,
-            trees::CONSTANTS,
-            "{entry}"
-        );
-    }
     device.create_render_pipeline(&descriptor)
 }
 
@@ -689,6 +681,8 @@ impl Renderer {
                 + self.flues.buffer.size()
                 + self.template.size()
                 + self.cube.size()
+                + self.parts.vertices.size()
+                + self.parts.indices.size()
                 + size_of_val(&*crate::geometry::nature::DIRECTIONS) as u64
                 + self
                     .trees

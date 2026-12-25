@@ -6,7 +6,7 @@ use crate::{
 use glam::DVec2;
 use std::collections::BTreeMap;
 
-pub(crate) use crate::basis::JOINT;
+use crate::basis::JOINT;
 
 pub(crate) fn arm(end: [i32; 2], tower: [i32; 2]) -> Result<DVec2, String> {
     let delta = glam::IVec2::from(end).as_dvec2() - glam::IVec2::from(tower).as_dvec2();
@@ -348,7 +348,7 @@ impl World {
         self.commit(next)
     }
 
-    pub fn wall_line(&self, wall: &str) -> Result<Line, String> {
+    pub(crate) fn wall_line(&self, wall: &str) -> Result<Line, String> {
         let not_a_line = || format!("{wall} is not the tower of a laid line");
         let tower = self.sites.get(wall).ok_or_else(not_a_line)?;
         let (kit, top) = match &tower.barrier {
@@ -490,7 +490,7 @@ fn key(center: DVec2) -> [i64; 2] {
 }
 
 impl World {
-    pub fn wall_crossings(
+    pub(crate) fn wall_crossings(
         &self,
         kit: &str,
         points: [[i32; 2]; 3],

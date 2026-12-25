@@ -604,7 +604,7 @@ pub(super) fn write(db: &Connection, map: &Snapshot) -> Result<()> {
 // Keep the full projected model, not just its centre or trunk. This also
 // runs in the strip baker before it drops each assembled prop.
 pub(super) fn cover(db: &Connection, side: i32, id: &str, site: &PlacedSite) -> Result<()> {
-    let b = crate::routes::projection(site.model.bounds);
+    let b = crate::spatial::projection(site.model.bounds);
     let [x, z] = owner(side, b.min - DVec2::splat(1e-8));
     let [u, v] = owner(side, b.max + DVec2::splat(1e-8));
     db.prepare_cached("INSERT INTO nav_cover VALUES(?,0,?,?,?,?)")?

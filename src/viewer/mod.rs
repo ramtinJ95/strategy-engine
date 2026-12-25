@@ -260,6 +260,16 @@ trait SceneHost {
     fn last_frame(&self) -> &crate::render::Frame;
     fn surface_current(&self) -> f32;
     fn turning_pieces(&self) -> u32;
+    fn playback(&self) -> &Playback;
+    fn playback_mut(&mut self) -> &mut Playback;
+    fn brush(&self) -> Option<&crate::Stroke>;
+    fn stage_valley(&mut self, draft: valley::Draft) -> Result<(), String>;
+    fn valley_state(&self) -> Option<serde_json::Value>;
+    fn can_switch(&self) -> bool;
+    fn invalidate(&mut self);
+    fn camera(&self) -> Option<Camera>;
+    fn traffic(&self) -> Option<&crate::traffic::Traffic>;
+    fn error(&self) -> Option<&str>;
 }
 
 impl SceneHost for Workbench {
@@ -297,6 +307,40 @@ impl SceneHost for Workbench {
     fn turning_pieces(&self) -> u32 {
         self.geometry.as_ref().map_or(0, Scene::turning_pieces)
     }
+    fn playback(&self) -> &Playback {
+        &self.playback
+    }
+    fn playback_mut(&mut self) -> &mut Playback {
+        &mut self.playback
+    }
+    fn brush(&self) -> Option<&crate::Stroke> {
+        self.brush.as_ref()
+    }
+    fn stage_valley(&mut self, draft: valley::Draft) -> Result<(), String> {
+        Workbench::stage_valley(self, draft)
+    }
+    fn valley_state(&self) -> Option<serde_json::Value> {
+        self.editor
+            .valley
+            .as_ref()
+            .map(|valley| serde_json::to_value(valley).expect("valley state serializes"))
+    }
+    fn can_switch(&self) -> bool {
+        !self.editor.dragging()
+    }
+    fn invalidate(&mut self) {
+        self.rendered = None;
+        self.playback.advanced = None;
+    }
+    fn camera(&self) -> Option<Camera> {
+        Some(self.navigation.camera())
+    }
+    fn traffic(&self) -> Option<&crate::traffic::Traffic> {
+        self.editor.session.traffic()
+    }
+    fn error(&self) -> Option<&str> {
+        self.editor.error.as_deref()
+    }
 }
 
 impl SceneHost for Survey {
@@ -332,9 +376,47 @@ impl SceneHost for Survey {
     fn turning_pieces(&self) -> u32 {
         self.live.cache.scene().turning_pieces()
     }
+    fn playback(&self) -> &Playback {
+        &self.playback
+    }
+    fn playback_mut(&mut self) -> &mut Playback {
+        &mut self.playback
+    }
+    fn brush(&self) -> Option<&crate::Stroke> {
+        self.brush.as_ref()
+    }
+    fn stage_valley(&mut self, draft: valley::Draft) -> Result<(), String> {
+        Survey::stage_valley(self, draft)
+    }
+    fn valley_state(&self) -> Option<serde_json::Value> {
+        Survey::valley_state(self)
+    }
+    fn can_switch(&self) -> bool {
+        self.ready()
+    }
+    fn invalidate(&mut self) {
+        self.displayed = None;
+        self.playback.advanced = None;
+    }
+    fn camera(&self) -> Option<Camera> {
+        self.displayed
+    }
+    fn traffic(&self) -> Option<&crate::traffic::Traffic> {
+        self.live.cache.delivery()
+    }
+    fn error(&self) -> Option<&str> {
+        self.live.error.as_deref()
+    }
 }
 
 impl Mode {
+    fn edit(&self) -> Option<&Workbench> {
+        match self {
+            Self::Edit(w) => Some(w),
+            Self::Survey(_) => None,
+        }
+    }
+
     fn survey(&self) -> Option<&Survey> {
         match self {
             Self::Survey(s) => Some(s),
@@ -1311,14 +1393,7 @@ impl Viewer {
             self.renderer.show_passes(self.profiler.enabled());
             self.renderer.settle_passes();
             if std::mem::take(&mut self.rebase) {
-                match &mut self.mode {
-                    Mode::Survey(s) => {
-                        s.playback.hold(ui);
-                    }
-                    Mode::Edit(w) => {
-                        w.playback.hold(ui);
-                    }
-                }
+                self.mode.host_mut().playback_mut().hold(ui);
             }
             match &mut self.mode {
                 Mode::Edit(w) => {
@@ -1415,11 +1490,10 @@ impl Viewer {
         let mut sample = Sample::default();
         let at_tick = self.at_tick || self.screenshot.is_some();
         let trial = self.mode.shown().trial().filter(|_| at_tick);
-        let seconds = match (trial, &self.mode) {
-            (Some(trial), _) => trial.seconds(),
-            (None, Mode::Edit(w)) => w.playback.seconds(ui),
-            (None, Mode::Survey(s)) => s.playback.seconds(ui),
-        };
+        let seconds = trial.map_or_else(
+            || self.mode.host().playback().seconds(ui),
+            crate::Trial::seconds,
+        );
         if let Some(camera) = camera {
             self.set_target(camera);
             let target = &self.surface.as_ref().unwrap().0;

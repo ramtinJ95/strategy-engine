@@ -110,7 +110,7 @@ impl Survey {
 
     pub(super) fn note(&mut self, note: String) {
         self.live.note = Some(note);
-        self.live.roads.toast_start = None;
+        self.toast = None;
     }
 
     pub fn poll_load(&mut self, renderer: &Renderer, wait: Duration) -> bool {
@@ -126,7 +126,7 @@ impl Survey {
         let shown = built.and_then(|next| self.show_next(next, renderer));
         if let Err(error) = shown {
             self.live.clear_feedback();
-            self.live.error = Some(error);
+            self.set_error(Some(error));
         }
         true
     }

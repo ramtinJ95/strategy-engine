@@ -12,7 +12,7 @@ use crate::people::{At, People, Person, PersonId};
 use crate::sightings::{Around, Book, Moment, Sighted, Sighting};
 use crate::state::Saved;
 use crate::traffic::{
-    Denied, Dispatcher, Doing, Reason, Schedule, Serves, Traffic, Tryout, build,
+    Denied, Doing, Reason, Schedule, Serves, Traffic, build,
     employ::Opening,
     group::{GroupOrder, NEXT_REASON},
     walk::Place,
@@ -894,11 +894,35 @@ impl From<Option<String>> for Script {
     }
 }
 
+/// A rule lives on its session, never in cloneable traffic or the worker
+/// pool. Only the serial decision loop borrows it.
+#[derive(Default)]
+pub(crate) enum Dispatcher {
+    #[default]
+    Native,
+    #[cfg(feature = "luau-dispatch")]
+    Luau(Box<crate::dispatch::Draft>),
+}
+
+/// A delivery snapshot on which a candidate script can be exercised before
+/// admission, on any thread.
+pub(crate) trait Tryout {
+    #[cfg(feature = "luau-dispatch")]
+    fn ask(self, script: &mut crate::dispatch::Draft) -> Result<(), String>;
+}
+
+impl Tryout for () {
+    #[cfg(feature = "luau-dispatch")]
+    fn ask(self, _: &mut crate::dispatch::Draft) -> Result<(), String> {
+        Ok(())
+    }
+}
+
 impl Script {
     /// Check the script, try it on the jobs of the delivery it is for, and
     /// make its rule. Takes as long as the checker does, and touches no
     /// session.
-    pub(crate) fn admit(self, jobs: Option<Tryout>) -> Result<Dispatcher, String> {
+    pub(crate) fn admit<T: Tryout>(self, jobs: Option<T>) -> Result<Dispatcher, String> {
         let source = match self {
             Self::BuiltIn => return Ok(Dispatcher::Native),
             Self::Named(name) => match LIBRARY.iter().find(|s| s.0 == name) {
@@ -963,8 +987,22 @@ impl Dispatcher {
         }
     }
 
-    fn source(&self) -> Option<&str> {
+    pub(crate) fn source(&self) -> Option<&str> {
         self.draft().map(|d| d.source())
+    }
+
+    pub(crate) fn begin_loads(&mut self) {
+        if let Some(draft) = self.draft_mut() {
+            draft.begin_loads();
+        }
+    }
+
+    pub(crate) fn load_units(
+        &mut self,
+        job: &crate::traffic::Job<'_>,
+    ) -> Option<Result<u32, Reason>> {
+        let draft = self.draft_mut().filter(|d| d.loads())?;
+        Some(draft.decide(job))
     }
 
     pub(crate) fn listens(&self) -> bool {
@@ -995,7 +1033,7 @@ impl Dispatcher {
         self.draft().is_none_or(|d| d.decided)
     }
 
-    fn mark_decided(&mut self) {
+    pub(crate) fn mark_decided(&mut self) {
         if let Some(draft) = self.draft_mut() {
             draft.decided = true;
         }
@@ -1045,9 +1083,13 @@ impl Dispatcher {
 
 #[cfg(not(feature = "luau-dispatch"))]
 impl Dispatcher {
-    fn source(&self) -> Option<&str> {
+    pub(crate) fn source(&self) -> Option<&str> {
         None
     }
+
+    pub(crate) fn begin_loads(&mut self) {}
+
+    pub(crate) fn mark_decided(&mut self) {}
 
     pub(crate) fn listens(&self) -> bool {
         false
@@ -1068,8 +1110,6 @@ impl Dispatcher {
     fn decided(&self) -> bool {
         true
     }
-
-    fn mark_decided(&mut self) {}
 
     fn text(&self) -> Option<Text> {
         None

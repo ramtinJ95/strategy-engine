@@ -1,4 +1,4 @@
-use crate::{generate::Stream, terrain::Lattice};
+use crate::{basis::Stream, terrain::Lattice};
 use glam::{DVec2, DVec3, Vec2};
 use serde::Deserialize;
 use std::{collections::BTreeMap, f32::consts::TAU, sync::LazyLock};

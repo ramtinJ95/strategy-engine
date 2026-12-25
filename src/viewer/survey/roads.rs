@@ -446,9 +446,23 @@ impl Survey {
                 "Building vacated · Plot kept".into()
             }
         } else {
+            self.toast = None;
             return self.delivery_notice(ui, rect);
         };
-        let Some(fade) = super::hud::Fade::of(ui, &mut self.live.roads.toast_start, 6.) else {
+        let depth = self.live.roads.undo_depth;
+        if self
+            .toast
+            .as_ref()
+            .is_none_or(|t| t.note != note || t.depth != depth)
+        {
+            self.toast = Some(super::Toast {
+                note: note.clone(),
+                depth,
+                start: None,
+            });
+        }
+        let toast = self.toast.as_mut().unwrap();
+        let Some(fade) = super::hud::Fade::of(ui, &mut toast.start, 6.) else {
             return self.delivery_notice(ui, rect);
         };
         let mut undo = false;

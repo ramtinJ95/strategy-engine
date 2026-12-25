@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, ops::Range, sync::LazyLock};
 pub(crate) mod seat;
 
 pub use crate::kit::rubble::Takes;
-pub(crate) use crate::kit::rubble::{Rubble, check_rubble};
+use crate::kit::rubble::{Rubble, check_rubble};
 
 pub(crate) const DEFAULT_KIT: &str = "stone";
 /// The longest panel, tower or opening of a wall line. Streamed regions
@@ -465,6 +465,7 @@ pub(crate) fn load(text: &str) -> Result<Vec<(String, Kit)>, String> {
     Ok(kits.into_iter().collect())
 }
 
+#[cfg(any(feature = "viewer", test))]
 pub fn kit_names() -> impl Iterator<Item = &'static str> {
     kits()
         .unwrap_or_default()

@@ -1,7 +1,8 @@
 use super::{GOLD, Ui, egui};
+use crate::regions::Ordered;
 use crate::traffic::{
     Traffic,
-    custody::{Holder, Ordered, Row, Stage},
+    custody::{Holder, Row, Stage},
     needs::MissRow,
 };
 use crate::viewer::hud::CUSTODY;

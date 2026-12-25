@@ -179,8 +179,6 @@ pub(crate) struct Roads {
     pub undo_depth: usize,
     pub undone: Option<String>,
     pub undone_edit: Option<&'static str>,
-    #[serde(skip)]
-    pub toast_start: Option<f64>,
 }
 
 #[derive(Serialize)]
@@ -234,8 +232,6 @@ pub(crate) struct Live {
     pub last_vacated: bool,
     /// What just happened to the whole session, until the next edit.
     pub note: Option<String>,
-    /// The player has looked at the result of the delivery, now complete.
-    pub result_seen: bool,
     pub error: Option<String>,
     /// How what is ordered will look, by order, on the layout it was drawn
     /// for.
@@ -314,7 +310,6 @@ impl Live {
             removed: Vec::new(),
             last_vacated: false,
             note: None,
-            result_seen: false,
             roads: Roads {
                 width: 2. * crate::routes::ROAD_RADIUS,
                 ..Default::default()
@@ -502,7 +497,6 @@ impl Live {
         self.roads.last_repair = None;
         self.roads.last_order = None;
         self.roads.undone = None;
-        self.roads.toast_start = None;
         self.roads.added = false;
         self.last_vacated = false;
     }
@@ -753,7 +747,6 @@ impl Live {
         if aim.preview.refusal.is_some() {
             if !self.queued_points.is_empty() {
                 self.queued_points.clear();
-                self.roads.toast_start = None;
                 return Err("Wall point blocked · Later points not added".into());
             }
             return Ok(());
@@ -1092,7 +1085,6 @@ impl Live {
                 .or_else(|| self.roads.road_preview.as_ref()?.points.last());
             if click && last != Some(&at) {
                 if draft.len() + 1 + self.queued_points.len() >= 32 {
-                    self.roads.toast_start = None;
                     return Err("Road full · Finish this stretch first".into());
                 }
                 self.queued_points.push_back(at);
@@ -1148,7 +1140,6 @@ impl Live {
             self.finish_after_point = false;
             if !self.queued_points.is_empty() {
                 self.queued_points.clear();
-                self.roads.toast_start = None;
                 return Err("Road point blocked · Later points not added".into());
             }
         }
@@ -1162,7 +1153,6 @@ impl Live {
         }
         let points = self.roads.draft.clone().expect("drawing a road");
         if points.len() < 2 {
-            self.roads.toast_start = None;
             return Err("Choose at least two road points".into());
         }
         self.after_preview(Action::Road {

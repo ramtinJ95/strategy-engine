@@ -535,7 +535,7 @@ impl World {
         }
         self.check_plot_with_model(id, &placed, Some(&placed))?;
         if placed.door.is_some() || placed.defence() {
-            let building = routes::projection(placed.model.bounds);
+            let building = crate::spatial::projection(placed.model.bounds);
             if self.sites.iter().any(|(key, tree)| {
                 key != id && tree.high_crown && building.overlaps(tree.crown_envelope())
             }) {
@@ -604,7 +604,7 @@ impl World {
                 ));
             }
             if (other.door.is_some() || other.defence())
-                && crown.is_some_and(|c| c.overlaps(routes::projection(other.model.bounds)))
+                && crown.is_some_and(|c| c.overlaps(crate::spatial::projection(other.model.bounds)))
             {
                 return Err("tree would intersect a building or its attachments".into());
             }
@@ -936,7 +936,7 @@ fn relief_wins_an_initial_overlap_with_rock1() {
     };
     assert_eq!(
         sweep(&s.world),
-        ("$terrain".into(), crate::Part::Relief, 0.)
+        (crate::basis::TERRAIN.into(), crate::Part::Relief, 0.)
     );
     // Keep the assembled site at the same elevation and prove it really ties.
     s.world.relief = None;

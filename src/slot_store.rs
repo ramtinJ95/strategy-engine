@@ -3,12 +3,12 @@
 //! binds the generation, the manifest and the journal head together.
 use crate::{
     fingerprint::{Canonical, Section},
-    traffic::checkpoint::MAX_CHECKPOINT,
     validate_id,
 };
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, limits::Limit, params};
 use std::{
-    fs,
+    fs::{self, File},
+    io::{self, Read},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -37,11 +37,14 @@ pub(crate) const OLD_JOURNAL: &str =
 const GENERATION: &str = "CREATE TABLE generation(id INTEGER PRIMARY KEY CHECK(id=1), slot TEXT NOT NULL, revision INTEGER NOT NULL, manifest TEXT NOT NULL, seal TEXT NOT NULL, direct INTEGER NOT NULL CHECK(direct IN(0,1))) STRICT";
 const JOURNAL: &str = "CREATE TABLE journal(id INTEGER PRIMARY KEY CHECK(id=1), trace BLOB NOT NULL, checkpoint BLOB) STRICT";
 pub(crate) const MAX_TRACE: usize = 2 << 20;
+/// Upper bound on a checkpoint blob stored beside a trace. Verified against
+/// `traffic::checkpoint::MAX_CHECKPOINT` at compile time.
+pub(crate) const MAX_CHECKPOINT_BYTES: usize = 10 << 20;
 // Both blobs share one record. Allow 4 KiB for record framing. SQLite
 // can allocate the replacement before freeing the old overflow pages;
 // budget two full payloads plus 2 MiB for schema, generation and paging.
-const MAX_RECORD: usize = MAX_TRACE + MAX_CHECKPOINT + 4096;
-pub(crate) const MAX_FILE: u64 = (2 * (MAX_TRACE + MAX_CHECKPOINT) + (2 << 20)) as u64;
+const MAX_RECORD: usize = MAX_TRACE + MAX_CHECKPOINT_BYTES + 4096;
+pub(crate) const MAX_FILE: u64 = (2 * (MAX_TRACE + MAX_CHECKPOINT_BYTES) + (2 << 20)) as u64;
 
 /// Replace what a named slot holds with one payload under its manifest, in
 /// the same file and the same transaction as a scenario's save. Returns how
@@ -389,4 +392,34 @@ impl Slot {
         tx.commit()?;
         Ok(revision)
     }
+}
+
+pub(crate) fn read_regular(
+    path: &Path,
+    name: &str,
+    limit: u64,
+) -> std::result::Result<String, String> {
+    let error = |e| format!("{name}: {e}");
+    let info = fs::symlink_metadata(path).map_err(error)?;
+    if !info.is_file() || info.len() > limit {
+        return Err(format!("{name}: expected regular file up to {limit} bytes"));
+    }
+    read_checked(File::open(path).map_err(error)?, info.len(), limit).map_err(error)
+}
+
+fn read_checked(input: impl Read, expected: u64, limit: u64) -> io::Result<String> {
+    let mut text = String::new();
+    input.take(limit + 1).read_to_string(&mut text)?;
+    if text.len() as u64 != expected {
+        return Err(io::Error::other("size changed during read"));
+    }
+    Ok(text)
+}
+
+#[test]
+fn growth_after_stat_reads_only_one_extra_byte() {
+    let mut growing = &b"12345678"[..];
+    let error = read_checked(&mut growing, 4, 4).unwrap_err();
+    assert_eq!(error.to_string(), "size changed during read");
+    assert_eq!(growing, b"678");
 }

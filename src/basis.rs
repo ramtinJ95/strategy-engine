@@ -13,6 +13,9 @@ pub(crate) const REGION_SIDE: i32 = 48;
 /// The level every unsupported road and site stands on.
 pub const GROUND: &str = "ground";
 
+/// The sentinel site id returned when a ray or sight cast hits terrain relief.
+pub(crate) const TERRAIN: &str = "$terrain";
+
 /// Every joint along a line lies on this grid, so neighbouring pieces
 /// share one exact number for the edge between them: every sum and half
 /// of a grid value is exact, in memory and in a saved plan. A kit keeps

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 use wgpu::{self as gpu, util::DeviceExt};
 
-const SIDE: usize = 64;
+pub(super) const SIDE: usize = 64;
 const LEVELS: u32 = SIDE.ilog2() + 1;
 const SOURCE: &str = include_str!("../../assets/finishes.json");
 static FINISHES: LazyLock<Result<Vec<Finish>, String>> =

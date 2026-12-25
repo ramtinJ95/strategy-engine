@@ -250,7 +250,7 @@ impl Cache {
 
     pub(crate) fn work(&self) -> Result<traffic::SupplyPlan, String> {
         let nav = self.worker.navigation()?;
-        crate::roles::plan(&self.roles(), &self.people.asked(), |from, to| {
+        crate::traffic::plan::plan(&self.roles(), &self.people.asked(), |from, to| {
             nav.far(from, to)
         })
     }
@@ -568,6 +568,7 @@ impl Cache {
                     Resident {
                         chunk,
                         pages,
+                        #[cfg(feature = "viewer")]
                         props,
                         dressing,
                     },
@@ -1190,8 +1191,8 @@ impl Cache {
         self.slot.refused()
     }
 
-    pub(crate) fn tryout(&self) -> Option<traffic::Tryout> {
-        Some(traffic::Tryout {
+    pub(crate) fn tryout(&self) -> Option<super::rules::Tryout> {
+        Some(super::rules::Tryout {
             traffic: Box::new(self.walked()?.clone()),
             people: self.people.clone(),
             book: self.sightings.book.clone(),

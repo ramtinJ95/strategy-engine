@@ -2,8 +2,13 @@
 //! the generated `prelude`, then common.wgsl, then the files its pipelines
 //! draw with, so no number is written twice and no source is cut apart.
 
-use super::{MOTION_PERIOD, SKY_FADED_TEXEL, effects::EFFECTS, lamps, mesh, multisample, smoke};
-use crate::{environment, geometry::finish};
+use super::{
+    MOTION_PERIOD, SKY_FADED_TEXEL, atlas, effects::EFFECTS, lamps, mesh, multisample, rain, smoke,
+};
+use crate::{
+    environment,
+    geometry::{finish, nature},
+};
 use std::fmt::Write;
 use wgpu as gpu;
 
@@ -48,10 +53,14 @@ pub(super) fn prelude() -> String {
     let mut float = |name: &str, value: f32| writeln!(out, "const {name} = {value:?};").unwrap();
     float("MOTION_PERIOD", MOTION_PERIOD as f32);
     float("RAIN_FALL", environment::RAIN_FALL);
+    float("RAIN_MIN_SQUARE", rain::MIN_SQUARE);
     float("WIND_FULL", environment::Wind::FULL);
     float("SKY_FADED_TEXEL", SKY_FADED_TEXEL);
     float("LAMP_BEHIND", lamps::BEHIND);
     float("CURRENT_STEP", finish::CURRENT_STEP);
+    float("ATLAS_SIDE", atlas::SIDE as f32);
+    float("BANK_GREEN", f32::from(mesh::BANK_GREEN));
+    float("BANK_WET_SPAN", mesh::BANK_WET_SPAN);
     let mut whole = |name: &str, value: u32| writeln!(out, "const {name} = {value}u;").unwrap();
     for row in &EFFECTS {
         whole(
@@ -59,6 +68,7 @@ pub(super) fn prelude() -> String {
             row.flag,
         );
     }
+    whole("DIRECTIONS_PAIRS", (nature::DIRECTIONS.len() / 2) as u32);
     whole("LAMP_GRID", lamps::GRID as u32);
     whole("LAMP_CELL", lamps::CELL as u32);
     whole("LAMP_MOST", lamps::MOST as u32);
@@ -68,6 +78,9 @@ pub(super) fn prelude() -> String {
     whole("PUFFS", smoke::PUFFS);
     whole("PLACED_SLOT", mesh::PLACED_SLOT.into());
     whole("WALL_SLOT", mesh::WALL_SLOT.into());
+    whole("TUNIC_TAG", mesh::TUNIC_TAG.into());
+    whole("CAP_TAG", mesh::CAP_TAG.into());
+    whole("MOVING_FLAG", mesh::MOVING_FLAG);
     whole("GLOW", finish::GLOW.into());
     for &(code, name) in finish::BUILTINS {
         whole(&name.to_uppercase(), code.into());

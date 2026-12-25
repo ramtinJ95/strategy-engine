@@ -1,6 +1,4 @@
 //! How a site stands in the way of roads: its frame, setback, parcel and door.
-#[cfg(test)]
-use super::WIDER;
 use super::{DOOR_LANDING, PATH_RADIUS, ROAD_RADIUS, SETBACK};
 use crate::spatial::{Bounds, Frame, Rect};
 use crate::{Side, Site};
@@ -64,9 +62,6 @@ impl Site {
     }
 
     pub(crate) fn setback(&self) -> Rect {
-        #[cfg(test)]
-        return self.padded(SETBACK + WIDER.get());
-        #[cfg(not(test))]
         self.padded(SETBACK)
     }
 

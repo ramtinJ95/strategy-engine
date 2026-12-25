@@ -13,8 +13,8 @@ use crate::{
     script::{Giver, Unfit},
     slot_store,
     state::{Fields, state},
-    traffic::custody::Ordered,
 };
+pub(crate) type Ordered<'a> = crate::traffic::custody::Ordered<'a, Action>;
 use glam::DVec2;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

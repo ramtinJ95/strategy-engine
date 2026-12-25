@@ -204,37 +204,3 @@ fn regroup_disjoint_lanes_has_bounded_work_and_no_tick_allocations() {
     assert_eq!(t.districts.len(), 253);
     compare(&t);
 }
-
-#[test]
-#[ignore = "provisional timings; only the comparison count gates regressions"]
-fn measure_regroup() {
-    let mut t = disjoint();
-    for n in [3, 8, 64, 256] {
-        let lanes = &t.lanes[..n];
-        t.districts = Districts::single(n, n);
-        for (label, group) in [
-            ("old", Districts::reference as fn(&mut Districts, &[Lane])),
-            ("new", Districts::partition),
-        ] {
-            REGROUP_CHECKS.set(0);
-            group(&mut t.districts, lanes);
-            let work = REGROUP_CHECKS.get();
-            assert_eq!(t.districts.len(), n);
-            let runs = if n < 16 { 20000 } else { 100 };
-            let mut times = [0; 7];
-            for time in &mut times {
-                let start = std::time::Instant::now();
-                for _ in 0..runs {
-                    group(&mut t.districts, std::hint::black_box(lanes));
-                    std::hint::black_box(&t.districts);
-                }
-                *time = start.elapsed().as_nanos() / runs;
-            }
-            times.sort_unstable();
-            eprintln!(
-                "{label} {n} lanes: {work} checks, {} ns per regroup (provisional)",
-                times[3]
-            );
-        }
-    }
-}

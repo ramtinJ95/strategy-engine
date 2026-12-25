@@ -198,7 +198,8 @@ impl Survey {
                     .on_hover_text(APPLY.label("Finish drawing this road"))
                     .clicked()
                 {
-                    self.live.error = self.live.finish_road().err();
+                    let error = self.live.finish_road().err();
+                    self.set_error(error);
                 }
                 if ui
                     .add_enabled(n > 0, egui::Button::new(BACK.label("Back")))
@@ -702,7 +703,8 @@ impl Survey {
         if self.live.roads.draft.is_some() {
             let double = response.double_clicked_by(primary) || response.triple_clicked_by(primary);
             if enter || (double && self.live.roads.confirming) {
-                self.live.error = self.live.finish_road().err();
+                let error = self.live.finish_road().err();
+                self.set_error(error);
             } else if clicked || !self.live.roads.confirming {
                 let pos = response
                     .hover_pos()
@@ -712,7 +714,7 @@ impl Survey {
                     Some(self.live.snap(glam::dvec2(p.x, p.z)).to_array())
                 }) {
                     if let Err(error) = self.live.aim_road(at, clicked, double) {
-                        self.live.error = Some(error);
+                        self.set_error(Some(error));
                     }
                 } else if !self.live.roads.confirming {
                     self.live.roads.road_preview = None;

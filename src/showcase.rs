@@ -11,7 +11,7 @@ use crate::{
 };
 use glam::{DVec2, IVec2};
 
-pub(crate) use crate::basis::Variant;
+use crate::basis::Variant;
 
 /// An entry built on the ground: a site or road of this id.
 #[derive(Clone, Debug)]

@@ -82,8 +82,6 @@ pub use terrain::{
     Masonry, NorthSouthBank, PAINTABLE, Paint, Relief, Span, SpanOrientation, Spillway, Step,
     Stroke, Support, Terrace, Water, WaterInput,
 };
+use traffic::Traffic;
 pub(crate) use world::PlacedSite;
 pub use world::{Snapshot, World};
-// Sibling modules outside the simulation core still name this as `super::DVec2`.
-use glam::DVec2;
-use traffic::Traffic;

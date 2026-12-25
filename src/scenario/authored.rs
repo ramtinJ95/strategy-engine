@@ -1,6 +1,10 @@
 //! Opt-in inputs for an authored region extent, not a resident manifest or bake.
 use super::{Canonical, Command, Scenario, Section, load, read};
-use crate::{Plan, Session, World, regions::SIDE, routes::projection, spatial::Bounds};
+use crate::{
+    Plan, Session, World,
+    regions::SIDE,
+    spatial::{Bounds, projection},
+};
 use glam::DVec2;
 use serde::Deserialize;
 

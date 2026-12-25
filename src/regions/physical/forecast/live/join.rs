@@ -53,14 +53,16 @@ pub(super) fn follow(
         };
         let layout = |nav: &Navigation, people: &roles::Asked| {
             let all = nav.roles();
-            let plan = roles::plan(&all, people, |from, to| far(nav, from, to));
+            let plan = crate::traffic::plan::plan(&all, people, |from, to| far(nav, from, to));
             Layout {
                 // Nobody here has anything for another.
                 plan: plan.unwrap_or_else(|_| SupplyPlan::nobody()),
                 roles: all.iter().map(|&(id, role)| (id.into(), role)).collect(),
             }
         };
-        let share = |left: &_| roles::orders(&nav.roles(), &lives, |a, b| far(nav, a, b), left);
+        let share = |left: &_| {
+            crate::traffic::plan::orders(&nav.roles(), &lives, |a, b| far(nav, a, b), left)
+        };
         let mut next = t.clone();
         match next.follow_layout(
             &layout(was, &live),

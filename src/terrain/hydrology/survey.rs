@@ -1386,7 +1386,7 @@ fn survey_flank(relief: crate::Relief, fixed: Option<[i32; 2]>) {
                     "WIDE {}",
                     serde_json::json!({
                         "key": [side,seed,peak as u8,half_pass,at[0],at[1],q,runoff],
-                        "work": charges(&work), "error": error, "bent": work.bent
+                        "work": charges(&work), "error": error
                     })
                 );
                 assert_ne!(
@@ -1479,7 +1479,7 @@ fn stress_spills() {
                     let reason = result.err();
                     println!(
                         "STRESS {}",
-                        serde_json::json!({"key":[side,seed,q,runoff],"at":at,"us":us,"work":charges(&work),"error":reason,"bent":work.bent})
+                        serde_json::json!({"key":[side,seed,q,runoff],"at":at,"us":us,"work":charges(&work),"error":reason})
                     );
                     assert_ne!(reason.as_deref(), Some(EXHAUSTED), "{relief:?}, {h:?}");
                 }

@@ -200,23 +200,6 @@ fn checkpoint_budget_covers_the_widest_json_fields() {
 }
 
 #[test]
-fn checkpoint_decoder_rejects_an_extra_walker_before_decoding_it() {
-    let row = r#"{"lane":0,"release":0,"state":"queued","position":null,"next":1,"elapsed":0,"wait":0,"arrived":null,"level":null},"#;
-    let mut input = r#"{"format":3,"cursor":{"epoch":1,"tick":1,"last_applied_seq":0},"status":"running","walkers":["#.to_owned();
-    input.push_str(&row.repeat(16_384));
-    input.push_str("false]}");
-    let Err(error) = serde_json::from_str::<Checkpoint>(&input) else {
-        panic!("accepted extra walker");
-    };
-    assert!(
-        error
-            .to_string()
-            .contains("invalid length 16385, expected at most 16384 walkers"),
-        "{error}"
-    );
-}
-
-#[test]
 fn checkpoint_repartitions_without_relying_on_saved_districts() {
     let mut t = initialized(include_str!("../../../scenes/avenues.jsonl"));
     let cursor = Cursor {

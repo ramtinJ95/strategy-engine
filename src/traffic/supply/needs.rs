@@ -19,15 +19,7 @@ use std::collections::BTreeMap;
 
 pub(crate) const MISSES: usize = 256;
 
-/// So many units, every so many ticks.
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Schedule {
-    #[schemars(range(min = 1))]
-    pub units: u32,
-    #[schemars(range(min = 1))]
-    pub ticks: u32,
-}
+pub use crate::roles::Schedule;
 
 /// A good that a site uses up, or in a house everyone who lives there. The
 /// first units go within one period, and a change of schedule does not start
@@ -84,7 +76,7 @@ pub struct Eater {
     pub short: Option<u64>,
 }
 
-crate::state::state!(plain Schedule, Cause);
+crate::state::state!(plain Cause);
 crate::state::state!(Use {
     kept: site, good, schedule, due, met, missed, used, lacked, bin, keeps = 0, homes = false,
         set = true;
@@ -130,7 +122,6 @@ pub(crate) struct Miss {
     pub cause: Cause,
 }
 
-crate::fingerprint::record!(Schedule: units, ticks);
 crate::fingerprint::record!(Use: site, good, schedule, homes, set, due, met, missed, used, lacked, bin, keeps);
 crate::fingerprint::record!(Eater: person, good, at, schedule, keeps, due, met, missed, short);
 crate::fingerprint::record!(Miss: tick, by, bin, units, order, stopped, at, cause);

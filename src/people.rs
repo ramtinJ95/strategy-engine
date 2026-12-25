@@ -5,8 +5,8 @@
 //! moves into a free place before anyone new is registered for it.
 use crate::{
     Kind, Role,
+    basis::Stream,
     fingerprint::{Canonical, Section},
-    generate::Stream,
     harm::Condition,
     kit::villagers::Heals,
     motion::End,

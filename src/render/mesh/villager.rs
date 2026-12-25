@@ -78,12 +78,15 @@ pub(super) struct Rig {
     pub(super) vertices: Vec<BodyVertex>,
 }
 
+pub(in crate::render) const TUNIC_TAG: u8 = 64;
+pub(in crate::render) const CAP_TAG: u8 = 128;
+
 // Reserve two high bits in the walker template only, after validating
 // the underlying atlas finish. Both GPU passes use the same cap marker.
 pub(super) fn pigment(swatch: Swatch) -> (Paint, u8) {
     let (rgb, finish, tag) = match swatch {
-        Swatch::Tunic => ([0; 3], finish::PLASTER, 64),
-        Swatch::Cap => ([0; 3], finish::PLASTER, 128),
+        Swatch::Tunic => ([0; 3], finish::PLASTER, TUNIC_TAG),
+        Swatch::Cap => ([0; 3], finish::PLASTER, CAP_TAG),
         Swatch::Leather => ([71, 44, 35], finish::PLAIN, 0),
         Swatch::Linen => ([244, 224, 181], finish::PLASTER, 0),
         Swatch::Plain(rgb) => (rgb, finish::PLAIN, 0),

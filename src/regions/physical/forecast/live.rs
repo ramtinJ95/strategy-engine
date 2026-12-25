@@ -43,6 +43,7 @@ use plots::{LayoutGuard, LayoutTx, Plots};
 pub(in crate::regions) use town::{Stood, Town};
 pub(in crate::regions) use undo::Undo;
 pub(in crate::regions) use valley::Heard;
+#[cfg(feature = "luau-dispatch")]
 pub(crate) use valley::Valley;
 
 pub(super) enum RoomRefusal {
@@ -1811,6 +1812,7 @@ impl Navigation {
     }
 
     /// The street a door at `at` can reach, if there is one.
+    #[cfg(any(feature = "viewer", test))]
     fn within_reach(&self, at: DVec2) -> Option<(f64, DVec2)> {
         const REACH: f64 = 16.;
         self.street(at).filter(|(_, to)| to.length() <= REACH)
@@ -1818,6 +1820,7 @@ impl Navigation {
 
     /// The least turn from the grid that stands square to the street by
     /// `at`, if there is one.
+    #[cfg(feature = "viewer")]
     pub(in crate::regions) fn squared(&self, at: DVec2) -> Option<f64> {
         Some(self.within_reach(at)?.0)
     }
@@ -1826,6 +1829,7 @@ impl Navigation {
     /// there as it stands to its own: a door that faces the road still
     /// does. Its own is the one its path joins, or without a path the
     /// nearest. None if it stands askew, or either place has no street.
+    #[cfg(any(feature = "viewer", test))]
     pub(in crate::regions) fn restood(
         &self,
         id: &str,
@@ -1845,6 +1849,7 @@ impl Navigation {
 
     /// The turn that brings a building's door round to the road nearest
     /// to `at`, every wall staying where it is on the building.
+    #[cfg(feature = "viewer")]
     pub(in crate::regions) fn facing(&self, at: DVec2, door: crate::Side) -> Option<f64> {
         Some(faced(self.street(at)?, door))
     }
@@ -1878,6 +1883,7 @@ impl Navigation {
 }
 
 /// The turn that brings `door` round to a street that runs and lies so.
+#[cfg(any(feature = "viewer", test))]
 fn faced((street, to): (f64, DVec2), door: crate::Side) -> f64 {
     let quarters = door.normal().angle_to(front(street, to).normal());
     within(street + quarters.to_degrees(), 360.)

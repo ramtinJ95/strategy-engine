@@ -683,7 +683,7 @@ impl Stands {
                 part: m.part,
             },
             None => Blocker {
-                id: "$terrain".into(),
+                id: crate::basis::TERRAIN.into(),
                 part: Part::Relief,
             },
         });

@@ -11,7 +11,9 @@ use crate::{
         Stream,
         identity::{self, Bake},
     },
-    script, validate_id,
+    script,
+    slot_store::read_regular,
+    validate_id,
 };
 pub use authored::{AuthoredBounds, AuthoredDescription, AuthoredIdentity, AuthoredSource};
 pub use host::{Host, ScenarioCommand};
@@ -22,8 +24,7 @@ pub use slots::{Play, recovery};
 #[cfg(any(test, feature = "viewer"))]
 pub(crate) use start::Start;
 use std::{
-    fs::{self, File},
-    io::{self, Read},
+    io,
     path::{Path, PathBuf},
 };
 
@@ -144,7 +145,7 @@ impl Scenario {
         if let Some(recipe) = valley(&command).filter(|_| !bake) {
             let script = rules(&dir)?;
             let described = script.as_deref().map(Rules::of).transpose()?;
-            Script::from(script).admit(None).map_err(refused)?;
+            Script::from(script).admit(None::<()>).map_err(refused)?;
             return Ok(Manifest {
                 format: VALLEY,
                 revision: revision.into(),
@@ -273,32 +274,6 @@ fn refused(reason: String) -> String {
 
 fn read(dir: &Path, name: &str, limit: u64) -> Result<String, String> {
     read_regular(&dir.join(name), name, limit)
-}
-
-pub(crate) fn read_regular(path: &Path, name: &str, limit: u64) -> Result<String, String> {
-    let error = |e| format!("{name}: {e}");
-    let info = fs::symlink_metadata(path).map_err(error)?;
-    if !info.is_file() || info.len() > limit {
-        return Err(format!("{name}: expected regular file up to {limit} bytes"));
-    }
-    read_checked(File::open(path).map_err(error)?, info.len(), limit).map_err(error)
-}
-
-fn read_checked(input: impl Read, expected: u64, limit: u64) -> io::Result<String> {
-    let mut text = String::new();
-    input.take(limit + 1).read_to_string(&mut text)?;
-    if text.len() as u64 != expected {
-        return Err(io::Error::other("size changed during read"));
-    }
-    Ok(text)
-}
-
-#[test]
-fn growth_after_stat_reads_only_one_extra_byte() {
-    let mut growing = &b"12345678"[..];
-    let error = read_checked(&mut growing, 4, 4).unwrap_err();
-    assert_eq!(error.to_string(), "size changed during read");
-    assert_eq!(growing, b"678");
 }
 
 fn load(dir: &Path, expected: Option<&str>) -> Result<(Command, String), String> {

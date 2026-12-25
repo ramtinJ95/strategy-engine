@@ -453,7 +453,7 @@ pub enum Reply<'a> {
     Motion(&'a Motion),
     Traffic(&'a Traffic),
     Fingerprint(Fingerprint),
-    CustodyTrace(traffic::custody::Trace<'a>),
+    CustodyTrace(traffic::custody::Trace<'a, crate::regions::Action>),
     Reassigned(traffic::custody::Reassignment),
     SupplyPlan {
         plan: traffic::SupplyPlan,
@@ -483,7 +483,7 @@ impl Command {
         generator.subschema_for::<kit::BuildingKit>();
         generator.subschema_for::<traffic::LaneDistance>();
         generator.subschema_for::<traffic::SurfaceDistance>();
-        generator.subschema_for::<traffic::custody::Trace>();
+        generator.subschema_for::<traffic::custody::Trace<crate::regions::Action>>();
         generator.subschema_for::<traffic::custody::Reassignment>();
         generator.subschema_for::<RoadClosure>();
         generator.root_schema_for::<Self>()
@@ -1045,7 +1045,7 @@ impl Session {
                 let Some(Trial::Traffic(t)) = &self.trial else {
                     return Err("start a supply trial first".into());
                 };
-                return t.custody_trace(since, limit).map(Reply::CustodyTrace);
+                return t.custody_trace_for(since, limit).map(Reply::CustodyTrace);
             }
             Command::Restock { stock } => {
                 let Some(Trial::Traffic(t)) = &mut self.trial else {
@@ -1176,4 +1176,59 @@ impl Session {
         // Only edits reach here; `apply` settles the session once admitted.
         Ok(Reply::Applied)
     }
+
+    /// Explicitly select a trusted local draft, with no recording or save path.
+    /// The caller replays the adjacent .jsonl in this fresh session.
+    #[cfg(feature = "luau-dispatch")]
+    pub fn dispatch_draft(path: &std::path::Path) -> Result<Self, String> {
+        if path.extension().is_none_or(|s| s != "luau") {
+            return Err("select a .luau draft beside its .jsonl scene".into());
+        }
+        let source = crate::slot_store::read_regular(
+            path,
+            "dispatch script",
+            crate::script::MAX_SOURCE as u64,
+        )?;
+        let draft = crate::dispatch::Draft::stage(path, &source)
+            .map_err(|why| rejected_draft(path, &why, &source))?;
+        Ok(Self {
+            dispatcher: crate::script::Dispatcher::Luau(Box::new(draft)),
+            ..Self::default()
+        })
+    }
+
+    /// The only reread. At this command boundary no tick or VM call is active.
+    #[cfg(feature = "luau-dispatch")]
+    pub fn reapply_dispatch(&mut self) -> Result<(), String> {
+        let crate::script::Dispatcher::Luau(current) = &mut self.dispatcher else {
+            return Err("no dispatch draft".into());
+        };
+        let path = current.path.clone().ok_or("no dispatch draft")?;
+        current.rejected = None;
+        let source = crate::slot_store::read_regular(
+            &path,
+            "dispatch script",
+            crate::script::MAX_SOURCE as u64,
+        )?;
+        match crate::dispatch::Draft::stage(&path, &source) {
+            Ok(next) => {
+                **current = next;
+                Ok(())
+            }
+            Err(why) => {
+                let error = rejected_draft(&path, &why, &source);
+                current.rejected = Some(source);
+                Err(error)
+            }
+        }
+    }
+}
+
+#[cfg(feature = "luau-dispatch")]
+fn rejected_draft(path: &std::path::Path, reason: &str, source: &str) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    format!(
+        "{} rejected: {reason}: {source:?}",
+        name.chars().take(64).collect::<String>()
+    )
 }

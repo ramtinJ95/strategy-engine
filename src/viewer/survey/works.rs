@@ -119,10 +119,11 @@ impl Survey {
     }
 
     pub(super) fn lost_with(&self, order: &str) -> String {
-        let came = (self.build(order)).is_some_and(|b| {
-            let board = self.live.cache.delivery().and_then(|t| t.supply.as_ref());
-            board.is_some_and(|board| board.came_for(b) > 0)
-        });
+        let came = self
+            .live
+            .cache
+            .delivery()
+            .is_some_and(|t| t.came_for(order));
         match came {
             true => format!(" · {LOST}"),
             false => String::new(),

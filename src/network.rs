@@ -598,7 +598,7 @@ impl<'a> Network<'a> {
                 at: p[i],
                 level: levels[i],
             }));
-            let area = boxes[i].padded();
+            let area = boxes[i].expanded(EPS);
             candidates.clear();
             // The old 1024-segment limit penalized long, sparse roads.
             // Instead bound actual intersection work in dense layouts.
@@ -649,7 +649,7 @@ impl<'a> Network<'a> {
     // touches, including collinear overlaps and T junctions.
     fn attach(&self, p: DVec2, level: &str) -> Vec<(usize, usize)> {
         self.index
-            .candidates(Bounds::segment(p, p).padded())
+            .candidates(Bounds::segment(p, p).expanded(EPS))
             .filter_map(|id| {
                 let s = &self.segments[id];
                 if !s.contains(p, level) {
@@ -771,15 +771,6 @@ impl<'a> Network<'a> {
         path.push(start);
         path.reverse();
         Some(path)
-    }
-}
-
-impl Bounds {
-    fn padded(self) -> Self {
-        Self {
-            min: self.min - DVec2::splat(EPS),
-            max: self.max + DVec2::splat(EPS),
-        }
     }
 }
 

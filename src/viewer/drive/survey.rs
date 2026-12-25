@@ -3660,64 +3660,6 @@ fn cross_range(name: &str, scene: &str) {
     std::fs::remove_file(path).unwrap();
 }
 
-#[cfg(not(debug_assertions))]
-#[test]
-#[ignore = "release survey sweep; requires a wgpu adapter"]
-fn benchmark_survey() {
-    use std::time::{Duration, Instant};
-    let (mut driver, _, path) = survey_fixture("sweep", RANGE);
-    driver.execute(Action::Settle {}).unwrap();
-    let drain = |v: &Viewer| {
-        v.renderer
-            .device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: Some(Duration::from_secs(10)),
-            })
-            .unwrap();
-    };
-    drain(&driver.viewer);
-    let mut times = Vec::new();
-    let mut held = 0;
-    let mut peak = 0;
-    let mut published = 0;
-    for key in [Key::D, Key::A] {
-        let event = |pressed| Event::Key {
-            key,
-            physical_key: Some(key),
-            pressed,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        };
-        driver.paint(vec![event(true)]).unwrap();
-        drain(&driver.viewer);
-        for _ in 0..300 {
-            let t = Instant::now();
-            driver.advance(1).unwrap();
-            drain(&driver.viewer);
-            times.push(t.elapsed());
-            let crate::viewer::Mode::Survey(s) = &driver.viewer.mode else {
-                unreachable!()
-            };
-            let status = s.status.as_ref().unwrap();
-            if !status.covered {
-                held += 1;
-            }
-            peak = peak.max(status.gpu_bytes);
-            published = status.published;
-        }
-        driver.paint(vec![event(false)]).unwrap();
-    }
-    times.sort();
-    println!(
-        "{} survey: 600 frames, p50 {:?} p95 {:?} p99 {:?}, {held} held, {published} published, {peak} peak static bytes",
-        driver.viewer.renderer.backend, times[300], times[570], times[594]
-    );
-    assert!(published > 30 && peak < 3 * 1024 * 1024);
-    drop(driver);
-    std::fs::remove_file(path).unwrap();
-}
-
 #[test]
 #[ignore = "built-in live valley; requires a wgpu adapter"]
 fn streamed_valley_previews_commits_and_undoes_new_land() {

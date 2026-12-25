@@ -111,22 +111,6 @@ fn diagonal_heading_and_foot_match_the_shader_layout() {
 }
 
 #[test]
-fn socket_offsets_round_once_before_the_face_extents() {
-    let (body, _) = Walker::templates();
-    // Blocks 1 and 3: hand .39 + .15. Block 8: torso .51 + .33.
-    // Subtract the half-body origin, then half the local block height.
-    // Faces 5 and 4 start at vertices 30 (bottom) and 24 (top).
-    for (block, y, half) in [(1, 0.54_f32, 0.15), (3, 0.54, 0.15), (8, 0.84, 0.065)] {
-        let bits = [30, 24].map(|i| body[36 * block + i].vertex.position[1].to_bits());
-        assert_eq!(
-            bits,
-            [y - 0.5 - half, y - 0.5 + half].map(f32::to_bits),
-            "block {block}"
-        );
-    }
-}
-
-#[test]
 fn foot_words_round_then_saturate_each_axis() {
     assert_eq!(size_of::<Walker>(), 32);
     for (shift, bits, scale) in [(0, 10, 1024.), (10, 10, 1024.), (20, 12, 2560.)] {

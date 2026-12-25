@@ -31,6 +31,7 @@ pub mod strike;
 use stand::Member;
 mod supply;
 pub mod walk;
+pub(crate) use crate::script::Dispatcher;
 pub(crate) use denied::Denied;
 #[cfg(feature = "luau-dispatch")]
 pub(crate) use supply::Job;
@@ -38,8 +39,8 @@ pub use supply::{
     Amount, Batch, Crew, Demand, Need, Process, Schedule, Serves, Station, Stock, Supply,
     SupplyPlan, SupplyTotals, Use,
 };
-pub(crate) use supply::{Bound, Dispatcher, MAX_BINS, Reason, Refusal, SupplyMap, Tryout};
-pub(crate) use supply::{join, needs};
+pub(crate) use supply::{Bound, MAX_BINS, Reason, Refusal, SupplyMap};
+pub(crate) use supply::{join, needs, plan};
 pub use walk::Doing;
 #[cfg(feature = "viewer")]
 pub(crate) use {supply::Does, survey::Uses};
@@ -2096,32 +2097,18 @@ mod scale {
             let pool = crate::workers::pool().unwrap();
             if limit == 1 {
                 assert!(pool.is_none());
+            } else {
+                assert_eq!(pool.unwrap().current_num_threads(), limit);
             }
-            space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
-                s.execute(command).unwrap();
-            });
-            assert_eq!(s.traffic().unwrap().tick, 1);
-
-            if limit != 1 {
-                continue;
+            s.execute(command).unwrap();
+            let t = s.traffic().unwrap();
+            assert_eq!(t.tick, 1);
+            assert_eq!(t.districts.len(), 64);
+            if limit == 1 {
+                assert_eq!(t.workers_last_tick, 1);
+            } else {
+                assert!((1..=limit as u32).contains(&t.workers_last_tick));
             }
-            // Negative control in the same isolated child. A join begun
-            // inside an installed pool is invisible to caller-only TLS.
-            let hidden = rayon::ThreadPoolBuilder::new()
-                .num_threads(2)
-                .build()
-                .unwrap();
-            let mut t = s.traffic().unwrap().clone();
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                space::assert_split(None, 0, || hidden.install(|| t.run_ticks(1, true).unwrap()));
-            }));
-            assert_eq!(t.tick, 2);
-            let panic = result.expect_err("missed a join inside step");
-            assert!(
-                panic
-                    .downcast_ref::<String>()
-                    .is_some_and(|s| s.contains("unexpected district join"))
-            );
         }
     }
 

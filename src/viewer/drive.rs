@@ -965,10 +965,7 @@ impl Driver {
                     paint,
                 };
                 self.viewer.gate()?;
-                match &mut self.viewer.mode {
-                    Mode::Edit(w) => w.stage_valley(draft)?,
-                    Mode::Survey(s) => s.stage_valley(draft)?,
-                }
+                self.viewer.mode.host_mut().stage_valley(draft)?;
                 self.paint(vec![])?;
             }
             Action::Click { label } => {
@@ -1175,28 +1172,14 @@ impl Driver {
         let replay_state = replay_state.then(|| self.replay_state()).transpose()?;
         let (size, scale) = (self.size(), self.ctx.zoom_factor());
         let v = &self.viewer;
+        let host = v.mode.host();
+        let edit = v.mode.edit();
         let survey = v.mode.survey();
-        let (edit, camera, regions, traffic, playing, editor_error) = match &v.mode {
-            Mode::Edit(w) => (
-                Some(w),
-                Some(w.navigation.camera()),
-                None,
-                w.editor.session.traffic(),
-                w.playback.playing(),
-                w.editor.error.as_deref(),
-            ),
-            Mode::Survey(s) => (
-                None,
-                s.displayed,
-                s.status.as_ref(),
-                s.live.cache.delivery(),
-                s.playback.playing(),
-                s.live.error.as_deref(),
-            ),
-        };
+        let camera = host.camera();
+        let editor_error = host.error();
         Ok(Reply::Frame(Frame {
             motion: edit.and_then(|w| w.editor.session.motion()),
-            traffic,
+            traffic: host.traffic(),
             comparison: edit.and_then(|w| w.playback.comparison.as_ref()),
             world: edit.map(|w| &w.editor.session.world),
             view: View {
@@ -1213,7 +1196,7 @@ impl Driver {
                     (self.viewport.max * scale).into(),
                 ],
                 camera,
-                regions,
+                regions: survey.and_then(|s| s.status.as_ref()),
                 roads: survey.map(|s| &s.live.roads),
                 selected: v.mode.shown().selected(),
                 hovered: survey.and_then(|s| s.hovered()).map(String::as_str),
@@ -1228,18 +1211,12 @@ impl Driver {
                 sees,
                 sightings,
                 reports: survey.is_some_and(Survey::reports_shown),
-                brush: match &v.mode {
-                    Mode::Edit(w) => w.brush.as_ref(),
-                    Mode::Survey(s) => s.brush.as_ref(),
-                },
+                brush: host.brush(),
                 minute: v.mode.shown().environment().minute(),
                 environment: v.mode.shown().environment().report(),
                 sound: v.sound.report(&v.mode.shown().levels(), self.mix.faults()),
-                playing,
-                speed: match &v.mode {
-                    Mode::Edit(w) => w.playback.rate(),
-                    Mode::Survey(s) => s.playback.rate(),
-                },
+                playing: host.playback().playing(),
+                speed: host.playback().rate(),
                 carrier: survey.and_then(Survey::picked),
                 chosen: survey.map_or(&[], Survey::chosen),
                 refused: survey.map_or(&[], Survey::refused_last),
@@ -1247,8 +1224,8 @@ impl Driver {
                 left_work: survey.map_or_else(Vec::new, Survey::left_unread),
                 groups: survey.map_or_else(Vec::new, |s| s.live.cache.groups()),
                 household: survey.and_then(Survey::household),
-                people: match &v.mode {
-                    Mode::Survey(s) if inspect => Some(s.live.cache.listing()?),
+                people: match survey {
+                    Some(s) if inspect => Some(s.live.cache.listing()?),
                     _ => None,
                 },
                 profiler: v.profiler.enabled(),
@@ -1259,12 +1236,7 @@ impl Driver {
                 script: survey.map(Survey::script_state),
                 unmet: survey.and_then(Survey::unmet),
                 recipe: edit.and_then(|w| w.editor.recipe),
-                valley: match &v.mode {
-                    Mode::Edit(w) => w.editor.valley.as_ref().map(|valley| {
-                        serde_json::to_value(valley).expect("valley state serializes")
-                    }),
-                    Mode::Survey(s) => s.valley_state(),
-                },
+                valley: host.valley_state(),
                 copied_text: self.copied.as_deref(),
                 labels: &self.labels,
                 stats: v.stats,
@@ -1415,10 +1387,7 @@ impl Driver {
         }
         self.throttle()?;
         self.viewer.recording.lap(|p| &mut p.throttle_ns);
-        let playback = match &mut self.viewer.mode {
-            Mode::Edit(w) => &mut w.playback,
-            Mode::Survey(s) => &mut s.playback,
-        };
+        let playback = self.viewer.mode.host_mut().playback_mut();
         playback.advanced = None;
         playback.display_time = Some(self.clock);
         // Timings are of frames that are drawn.
@@ -1510,15 +1479,10 @@ impl Driver {
             self.composite()
         };
         let recording = &mut self.viewer.recording;
-        let ticks = match &self.viewer.mode {
-            Mode::Edit(w) => w.playback.advanced,
-            Mode::Survey(s) => {
-                if let Some(status) = &s.status {
-                    recording.survey_paint(status);
-                }
-                s.playback.advanced
-            }
-        };
+        if let Some(status) = self.viewer.mode.survey().and_then(|s| s.status.as_ref()) {
+            recording.survey_paint(status);
+        }
+        let ticks = self.viewer.mode.host().playback().advanced;
         recording.finish(ticks, gpu);
         self.viewport = result?;
         Ok(())

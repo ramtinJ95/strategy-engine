@@ -103,6 +103,7 @@ pub(super) struct Resident {
     pub(super) pages: Vec<Page>,
     /// Yard props, derived from this region's sites and the current
     /// navigation, by id. Replaced on every navigation change.
+    #[cfg(feature = "viewer")]
     pub(super) props: BTreeMap<String, PlacedSite>,
     pub(super) dressing: Option<Page>,
 }
@@ -114,10 +115,12 @@ impl Resident {
 
     /// Everything that stands here: the package's sites and what is set out
     /// beside them.
+    #[cfg(feature = "viewer")]
     pub(super) fn sites(&self) -> impl Iterator<Item = (&String, &PlacedSite)> {
         self.chunk.sites.iter().chain(&self.props)
     }
 
+    #[cfg(feature = "viewer")]
     pub(super) fn site(&self, id: &str) -> Option<&PlacedSite> {
         (self.chunk.sites.get(id)).or_else(|| self.props.get(id))
     }

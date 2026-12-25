@@ -424,7 +424,7 @@ impl Survey {
         };
         if let Err(error) = result {
             self.live.clear_feedback();
-            self.live.error = Some(error);
+            self.set_error(Some(error));
         }
     }
 

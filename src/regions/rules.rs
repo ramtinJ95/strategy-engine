@@ -3,16 +3,82 @@
 //! takes its orders on the delivery by the handlers that take the player's;
 //! they go into the same log here with the name of who gave them. A replay
 //! takes them from there and must not run a handler for them again.
-use super::{Action, Cache, Reply, physical, worker};
+use super::{Action, Cache, Ordered, Reply, physical, worker};
 use crate::{
     Trial,
     script::{Giver, News, Report, Struck, Tellers, Tick, Turned},
-    traffic::custody::{Ordered, Trace},
+    traffic::custody::Trace,
 };
+#[cfg(feature = "viewer")]
+use std::time::Instant;
 use std::{
     sync::mpsc::{Receiver, RecvTimeoutError},
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+/// A delivery as it stood at one tick, and whose it is. A rule can be tried
+/// on it on any thread; nothing is loaded or ordered.
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) struct Tryout {
+    pub traffic: Box<crate::traffic::Traffic>,
+    pub people: crate::people::People,
+    /// What was told of anybody by then.
+    pub book: crate::sightings::Book,
+    pub navigation: std::sync::Arc<super::Navigation>,
+    /// Metres across the land.
+    pub side: i32,
+}
+
+impl crate::script::Tryout for Tryout {
+    /// Ask a script what each crew would take now, busy or not, by the
+    /// checks a decision makes. A job still waiting for its goods is offered
+    /// as if they had come. Then tell it of a unit come in for each request,
+    /// of someone seen, and of a tick. One of every kind that has to be told
+    /// of is there for that.
+    #[cfg(feature = "luau-dispatch")]
+    fn ask(mut self, script: &mut crate::dispatch::Draft) -> Result<(), String> {
+        for kind in crate::Kind::all().filter(|kind| !kind.tells()) {
+            let who = self.people.imagine(kind);
+            (self.book.known.people).insert(who, crate::sightings::Sighted::imagined());
+        }
+        let book = self.book;
+        let (people, nav) = (&self.people, &self.navigation);
+        let valley = super::Valley::imagined(*self.traffic, people, nav, self.side, &book);
+        let t = &valley.traffic;
+        if t.supply.is_none() {
+            return Ok(());
+        }
+        if script.loads() {
+            t.try_loads(|job| match job {
+                None => {
+                    script.begin_loads();
+                    Ok(0)
+                }
+                Some(job) => script.decide(job),
+            })?;
+        }
+        let tick = News::Tick(Tick {
+            tick: 0,
+            minute: 0,
+            time: 0.,
+        });
+        let told = Report::imagined(people, &book).map(News::Sighting);
+        let struck = Struck::imagined(people).into_iter().map(News::Strike);
+        for news in t
+            .try_news()
+            .into_iter()
+            .chain(struck)
+            .chain(told)
+            .chain([tick])
+        {
+            // Only whether the script fails counts here, and a refused order
+            // is no failure.
+            let _refused = script.hear(&valley, &news, true)?;
+        }
+        script.decided = false;
+        Ok(())
+    }
+}
 
 pub(super) fn within<T>(
     answer: &Receiver<Result<T, String>>,
@@ -24,7 +90,7 @@ pub(super) fn within<T>(
     };
     match answer {
         Err(RecvTimeoutError::Timeout) => None,
-        Err(RecvTimeoutError::Disconnected) => Some(Err("the region worker stopped".into())),
+        Err(RecvTimeoutError::Disconnected) => Some(Err(super::WORKER_STOPPED.into())),
         Ok(answer) => Some(answer),
     }
 }
@@ -34,6 +100,7 @@ pub(super) fn recv<T>(answer: &Receiver<Result<T, String>>) -> Result<T, String>
 }
 
 pub(super) struct Awaited {
+    #[cfg(feature = "viewer")]
     since: Instant,
     frames: u32,
     what: What,
@@ -75,6 +142,7 @@ impl Cache {
             return Ok(None);
         };
         Ok(Some(Awaited {
+            #[cfg(feature = "viewer")]
             since: Instant::now(),
             frames: 0,
             what,
@@ -228,6 +296,7 @@ impl Cache {
         }))
     }
 
+    #[cfg(feature = "viewer")]
     pub(crate) fn waits(&self) -> bool {
         self.awaited.is_some() || self.untold || self.follows()
     }
@@ -252,6 +321,7 @@ impl Cache {
         }
     }
 
+    #[cfg(feature = "viewer")]
     pub(crate) fn hearing_for(&self) -> Option<Duration> {
         let heard = |a: &&Awaited| matches!(a.what, What::Heard(_));
         (self.awaited.as_ref().filter(heard)).map(|a| a.since.elapsed())
@@ -295,11 +365,11 @@ impl Cache {
         &self,
         since: Option<u64>,
         limit: Option<usize>,
-    ) -> Result<Trace<'_>, String> {
+    ) -> Result<Trace<'_, Action>, String> {
         let Some(Trial::Traffic(t)) = self.prepared.as_ref().map(|p| &p.trial) else {
             return Err("start a supply trial first".into());
         };
-        let mut trace = t.custody_trace(since, limit)?;
+        let mut trace = t.custody_trace_for(since, limit)?;
         for row in trace.active.iter_mut().chain(&mut trace.events) {
             row.name = row.person.and_then(|id| self.name(id));
         }

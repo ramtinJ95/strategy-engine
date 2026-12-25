@@ -1,10 +1,7 @@
-use super::{DVec2, Site, World};
+use super::{Site, World};
 use crate::basis::{EPS, GROUND};
-use crate::spatial::Bounds;
-pub(crate) use crate::spatial::projection;
-use glam::Vec3Swizzles;
-#[cfg(test)]
-use std::cell::Cell;
+use crate::spatial::{Bounds, projection};
+use glam::{DVec2, Vec3Swizzles};
 
 mod auto;
 mod graph;
@@ -19,12 +16,6 @@ pub(crate) use site::apron;
 pub(crate) use crate::basis::{
     CART_WIDTH, DOOR_LANDING, MAX_CART_POINTS, PATH_RADIUS, ROAD_RADIUS, SETBACK,
 };
-#[cfg(test)]
-thread_local! {
-    /// An engine that wants this much more room around everything.
-    pub(crate) static WIDER: Cell<f64> = const { Cell::new(0.) };
-    pub(crate) static PAIRS: Cell<usize> = const { Cell::new(0) };
-}
 
 /// A single-surface road or doorway connection. Plain arrays are the
 /// original wire format. On layered maps they must avoid crossings and
@@ -498,38 +489,11 @@ impl World {
 }
 
 impl Bounds {
-    pub(crate) fn expanded(self, margin: f64) -> Self {
-        Self {
-            min: self.min - margin,
-            max: self.max + margin,
-        }
-    }
-    pub(crate) fn crowds(self, other: Self) -> bool {
-        #[cfg(test)]
-        PAIRS.set(PAIRS.get() + 1);
-        self.min.cmplt(other.max).all() && other.min.cmplt(self.max).all()
-    }
-
-    // Clip a segment to the open interior. Touching a padded edge is legal:
-    // that's precisely where a detour follows the side of a building.
-    pub(crate) fn cuts(&self, a: DVec2, b: DVec2) -> bool {
-        self.clip(a, b).is_some()
-    }
-
     fn rim(self, clearance: f64) -> impl Iterator<Item = Bounds> {
         let [a, b, c, d] = self.corners();
         [(a, b), (b, c), (c, d), (d, a)]
             .into_iter()
             .map(move |(a, b)| Bounds::segment(a, b).expanded(clearance))
-    }
-
-    pub(crate) fn corners(&self) -> [DVec2; 4] {
-        [
-            self.min,
-            DVec2::new(self.max.x, self.min.y),
-            self.max,
-            DVec2::new(self.min.x, self.max.y),
-        ]
     }
 }
 

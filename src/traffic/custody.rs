@@ -412,7 +412,7 @@ fn reply_tag(schema: &mut schemars::Schema) {
 
 #[derive(Debug, Serialize, JsonSchema)]
 #[schemars(transform = reply_tag, rename = "CustodyTrace")]
-pub struct Trace<'a> {
+pub struct Trace<'a, O = ()> {
     pub tick: u64,
     pub oldest: u64,
     /// True if the ring has dropped a prefix, independent of pagination.
@@ -429,7 +429,7 @@ pub struct Trace<'a> {
     /// The latest orders the delivery took, oldest first. Only a streamed
     /// session keeps who gave them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub orders: Vec<Ordered<'a>>,
+    pub orders: Vec<Ordered<'a, O>>,
     /// The loads that fell with their carrier, oldest first, and what has
     /// become of each.
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
@@ -445,9 +445,10 @@ fn is_zero(n: &u64) -> bool {
 
 /// An order that a delivery took, on the tick it took it.
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct Ordered<'a> {
+#[schemars(rename = "Ordered")]
+pub struct Ordered<'a, O = ()> {
     pub tick: u64,
-    pub order: &'a crate::regions::Action,
+    pub order: &'a O,
     /// The script that gave it. The player's orders have none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub by: Option<&'a crate::script::Giver>,
@@ -497,6 +498,14 @@ impl Traffic {
         since: Option<u64>,
         limit: Option<usize>,
     ) -> Result<Trace<'_>, String> {
+        self.custody_trace_for(since, limit)
+    }
+
+    pub(crate) fn custody_trace_for<O>(
+        &self,
+        since: Option<u64>,
+        limit: Option<usize>,
+    ) -> Result<Trace<'_, O>, String> {
         let limit = limit.unwrap_or(64);
         if !(1..=256).contains(&limit) {
             return Err("custody trace limit must be 1 to 256".into());

@@ -1038,16 +1038,10 @@ fn find_worker(
 
 fn propagate_system_error(sim: &mut Simulation, revision: i64, err: &str) -> Result<(), String> {
     if sim.revision != revision {
-        return Err("stale physical read".into());
+        return Err(crate::regions::STALE_READ.into());
     }
     sim.go_on()?;
-    if matches!(
-        err,
-        "stale physical read"
-            | "stale layout edit"
-            | "forecast exceeds page budget"
-            | crate::regions::GAVE_WAY
-    ) {
+    if crate::regions::is_system_error(err) {
         return Err(err.to_owned());
     }
     Ok(())

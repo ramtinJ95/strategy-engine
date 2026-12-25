@@ -100,7 +100,7 @@ impl Stage for Survey {
         self.person_name(id)
     }
     fn advances(&self) -> bool {
-        self.live.has_clock()
+        self.live.locked.is_none()
     }
     fn levels(&self) -> crate::sound::Levels {
         let camera = self.navigation.camera();
@@ -184,7 +184,7 @@ impl Stage for Survey {
         &mut self.effects
     }
     fn report(&mut self, error: Option<String>) {
-        self.live.error = error;
+        self.set_error(error);
     }
     // Streamed regions keep their solved water, not the drainage graph.
     fn land(&self) -> super::heatmap::Land<'_> {
@@ -212,6 +212,12 @@ impl Stage for Survey {
     }
 }
 
+pub(super) struct Toast {
+    pub(super) note: String,
+    pub(super) depth: usize,
+    pub(super) start: Option<f64>,
+}
+
 impl PlaybackTarget for Live {
     fn trial(&self) -> Option<&Trial> {
         self.cache.trial()
@@ -222,7 +228,7 @@ impl PlaybackTarget for Live {
     fn step(&mut self, ticks: u32) -> Result<(), String> {
         self.execute(Action::Step { ticks })
     }
-    fn orders(&self) -> Vec<crate::traffic::custody::Ordered<'_>> {
+    fn orders(&self) -> Vec<crate::regions::Ordered<'_>> {
         self.cache.orders().collect()
     }
     fn clear(&mut self) {
@@ -230,7 +236,28 @@ impl PlaybackTarget for Live {
     }
     fn show_error(&mut self, error: String) {
         self.error = Some(error);
-        self.roads.toast_start = None;
+    }
+}
+
+impl PlaybackTarget for (&mut Live, &mut Option<Toast>) {
+    fn trial(&self) -> Option<&Trial> {
+        self.0.trial()
+    }
+    fn has_clock(&self) -> bool {
+        self.0.has_clock()
+    }
+    fn step(&mut self, ticks: u32) -> Result<(), String> {
+        self.0.step(ticks)
+    }
+    fn orders(&self) -> Vec<crate::regions::Ordered<'_>> {
+        self.0.orders()
+    }
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+    fn show_error(&mut self, error: String) {
+        self.0.show_error(error);
+        *self.1 = None;
     }
 }
 
@@ -298,6 +325,9 @@ pub(super) struct Survey {
     pub(super) held_frames: u32,
     relief: Option<(u64, egui::TextureHandle)>,
     moving: bool,
+    /// The player has looked at the result of the delivery, now complete.
+    result_seen: bool,
+    toast: Option<Toast>,
 }
 
 impl Survey {
@@ -392,6 +422,15 @@ impl Survey {
             held_frames: 0,
             relief: None,
             moving: false,
+            result_seen: false,
+            toast: None,
+        }
+    }
+
+    pub(super) fn set_error(&mut self, error: Option<String>) {
+        self.live.error = error;
+        if self.live.error.is_some() {
+            self.toast = None;
         }
     }
 
@@ -507,14 +546,15 @@ impl Survey {
         if self.live.committing() || self.live.hearing() || previewing {
             self.playback.hold(ui);
         } else {
-            self.playback.begin_frame(ui, &mut self.live, recording);
+            self.playback
+                .begin_frame(ui, &mut (&mut self.live, &mut self.toast), recording);
         }
         self.live.poll();
         if self.poll_sight(None) {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(8));
         }
-        self.live.result_seen &= self.completed();
+        self.result_seen &= self.completed();
         self.check_carrier();
         self.check_order();
         self.poll_script(std::time::Duration::ZERO);
@@ -532,8 +572,7 @@ impl Survey {
                 self.set_cutaway(None);
             }
         }
-        let order =
-            (self.selected_site()).filter(|id| id.starts_with(crate::traffic::build::ORDER));
+        let order = (self.selected_site()).filter(|id| crate::traffic::build::is_order(id));
         if order.is_some_and(|id| !self.live.works().any(|b| b.id == *id)) {
             self.selection = Selection::Nothing;
         }
@@ -773,7 +812,7 @@ impl Survey {
     fn delivery_controls(&mut self, ui: &mut Ui) {
         self.put_buttons(ui);
         ui.separator();
-        self.live.result_seen = self.completed();
+        self.result_seen = self.completed();
         let names: Vec<_> = self.entrances.iter().map(|id| self.site_name(id)).collect();
         if self.live.cache.hauling().is_some() {
             let entrances = &self.entrances;

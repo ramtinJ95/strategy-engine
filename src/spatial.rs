@@ -25,6 +25,28 @@ impl Bounds {
     pub fn overlaps(self, other: Self) -> bool {
         self.min.cmple(other.max).all() && self.max.cmpge(other.min).all()
     }
+    pub(crate) fn expanded(self, margin: f64) -> Self {
+        Self {
+            min: self.min - margin,
+            max: self.max + margin,
+        }
+    }
+    pub(crate) fn crowds(self, other: Self) -> bool {
+        self.min.cmplt(other.max).all() && other.min.cmplt(self.max).all()
+    }
+    // Clip a segment to the open interior. Touching a padded edge is legal:
+    // that's precisely where a detour follows the side of a building.
+    pub(crate) fn cuts(&self, a: DVec2, b: DVec2) -> bool {
+        self.clip(a, b).is_some()
+    }
+    pub(crate) fn corners(&self) -> [DVec2; 4] {
+        [
+            self.min,
+            DVec2::new(self.max.x, self.min.y),
+            self.max,
+            DVec2::new(self.min.x, self.max.y),
+        ]
+    }
     /// The parameters along `a` to `b` strictly inside the box. A segment
     /// running along an edge stays outside.
     pub fn clip(self, a: DVec2, b: DVec2) -> Option<[f64; 2]> {

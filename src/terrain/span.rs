@@ -718,7 +718,7 @@ impl Spans {
         let terrace_base = terrace.map(|t| {
             let shelf = t.slabs().next().unwrap();
             [
-                crate::routes::projection([shelf.min, shelf.max]),
+                crate::spatial::projection([shelf.min, shelf.max]),
                 t.flight().bounds(0.),
                 landing(t.landings()[1]),
             ]

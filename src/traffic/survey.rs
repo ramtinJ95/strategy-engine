@@ -258,9 +258,7 @@ impl Traffic {
             open: to_come
                 .into_iter()
                 .any(|i| trip.ribbon_at(i) == Ribbon::Open),
-            work: [from, to]
-                .iter()
-                .any(|id| id.starts_with(super::build::ORDER)),
+            work: [from, to].iter().any(|id| super::build::is_order(id)),
             cause: leg.cause.clone(),
             once: !lane.leg.course.open,
             stopped: lane.stops(a),

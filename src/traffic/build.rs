@@ -28,6 +28,11 @@ const MOST: usize = 64;
 /// What the id of every order starts with. No site can be called so.
 pub(crate) const ORDER: &str = "build#";
 
+/// Whether `id` is a work-order site id rather than a standing building.
+pub(crate) fn is_order(id: &str) -> bool {
+    id.starts_with(ORDER)
+}
+
 /// What there is to build. The layout edit it ends in.
 #[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -626,7 +631,7 @@ impl Traffic {
         };
         (board.stock.iter().enumerate())
             .filter(|&(i, bin)| bin.units != 0 && !board.works(i) && !board.used_up(i))
-            .filter(|(_, bin)| !bin.site.contains('#'))
+            .filter(|(_, bin)| !is_order(&bin.site))
             .map(|(_, bin)| bin.clone())
             .collect()
     }

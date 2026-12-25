@@ -7,11 +7,9 @@ use super::{
         Agent, Lane, MAX_AGENTS, MAX_FLOWS, Traffic, TrafficStatus, priority, space::Districts,
     },
     Demand, Request, Station, Supply, SupplyMap, SupplyPlan, needs,
+    plan::{Left, Share},
 };
-use crate::{
-    Role,
-    roles::{Left, Share},
-};
+use crate::Role;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The work that a layout has.

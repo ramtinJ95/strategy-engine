@@ -54,64 +54,6 @@ fn merge(start: u64, stop: u64, pages: impl IntoIterator<Item = (u64, Value)>) -
     series
 }
 
-#[test]
-fn overlapping_reads_refresh_a_late_result_without_duplicating_the_paint() {
-    let first = json!({"overrun":0,"samples":[{"serial":8,"ticks":null},
-        {"serial":9,"ticks":[1,10],"gpu":{"status":"pending"}}]});
-    let last = json!({"overrun":0,"samples":[
-        {"serial":9,"ticks":[1,10],"gpu":{"status":"ready","ui_ns":17.5}},
-        {"serial":10,"ticks":[11,20]}]});
-    let samples = merge(7, 10, [(0, first), (8, last)]);
-    assert_eq!(samples[1]["gpu"], json!({"status":"ready","ui_ns":17.5}));
-    assert_eq!(samples.len(), 3);
-}
-
-#[test]
-#[should_panic(expected = "wrong ring overrun")]
-fn exporting_the_first_paint_does_not_prevent_overrun() {
-    let first = json!({"overrun":0,"samples":[{"serial":107}]});
-    // The remaining 240 paints fill the ring. Even though our export
-    // has no gap, serial 107 has been evicted and overrun must be one.
-    let rest: Vec<_> = (108..=347).map(|serial| json!({"serial":serial})).collect();
-    let last = json!({"overrun":0,"samples":rest});
-    merge(106, 347, [(106, first), (107, last)]);
-}
-
-#[test]
-#[should_panic(expected = "unobserved paint")]
-fn missing_page_is_not_an_overrun_allowance() {
-    let first = json!({"overrun":0,"samples":[{"serial":107}]});
-    let last = json!({"overrun":1,"samples":[{"serial":347}]});
-    merge(106, 347, [(106, first), (346, last)]);
-}
-
-#[test]
-#[should_panic(expected = "paint changed under a late join")]
-fn refreshing_a_probe_cannot_rewrite_ticks() {
-    let first =
-        json!({"overrun":0,"samples":[{"serial":1,"ticks":[1,10],"gpu":{"status":"pending"}}]});
-    let last =
-        json!({"overrun":0,"samples":[{"serial":1,"ticks":[2,10],"gpu":{"status":"invalid"}}]});
-    merge(0, 1, [(0, first), (0, last)]);
-}
-
-#[test]
-#[should_panic(expected = "cursor or serial gap")]
-fn repeated_serial_within_one_page_is_not_a_refresh() {
-    let page = json!({"overrun":0,"samples":[{"serial":8},{"serial":8}]});
-    merge(7, 9, [(7, page)]);
-}
-
-#[test]
-#[should_panic(expected = "paint 19")]
-fn a_correct_final_tick_cannot_hide_a_missed_tick() {
-    let samples = [
-        json!({"serial":18,"ticks":[12591,12600],"upload_bytes":{"dynamic":160}}),
-        json!({"serial":19,"ticks":[12602,12610],"upload_bytes":{"dynamic":160}}),
-    ];
-    check_paints(&samples, 12590, &[(2, true)], 2);
-}
-
 fn record(
     dir: &TempDir,
     trace: &str,

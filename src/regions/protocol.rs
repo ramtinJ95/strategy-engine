@@ -201,7 +201,20 @@ pub struct SitePreview {
     pub goods: Option<GoodsAhead>,
 }
 
+pub(crate) const WORKER_STOPPED: &str = "the region worker stopped";
+pub(crate) const STALE_READ: &str = "stale physical read";
+pub(crate) const STALE_EDIT: &str = "stale layout edit";
+pub(crate) const FORECAST_BUDGET: &str = "forecast exceeds page budget";
 pub(crate) const GAVE_WAY: &str = "the aim gave way";
+
+/// Whether `why` is a transient worker, revision, budget, or aim-yield failure
+/// that must propagate rather than be treated as a domain refusal.
+pub(crate) fn is_system_error(why: &str) -> bool {
+    matches!(
+        why,
+        WORKER_STOPPED | STALE_READ | STALE_EDIT | FORECAST_BUDGET | GAVE_WAY
+    )
+}
 
 pub(crate) const SHUT_BY: &str = "Shut off by ";
 
@@ -915,7 +928,7 @@ impl Action {
         generator.subschema_for::<NavigationReply>();
         generator.subschema_for::<crate::RoadClosure>();
         generator.subschema_for::<traffic::LaneDistance>();
-        generator.subschema_for::<traffic::custody::Trace>();
+        generator.subschema_for::<traffic::custody::Trace<Action>>();
         generator.root_schema_for::<Self>()
     }
 }
@@ -971,7 +984,7 @@ pub enum Reply<'a> {
     SupplyPlan {
         plan: traffic::SupplyPlan,
     },
-    CustodyTrace(traffic::custody::Trace<'a>),
+    CustodyTrace(traffic::custody::Trace<'a, Action>),
     Census {
         #[serde(flatten)]
         trial: Option<traffic::Census>,

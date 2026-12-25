@@ -9,6 +9,7 @@ mod physical;
 mod protocol;
 mod rules;
 mod saves;
+pub(crate) use saves::Ordered;
 mod session;
 pub(crate) mod sight;
 pub use sight::Viewer;
@@ -39,7 +40,9 @@ pub use protocol::{
     Action, Broken, Carried, Change, Crossing, DoorPath, GoodsAhead, NavigationReply, RefitSite,
     RefittedSite, Repaired, Reply, SiteEdit, SitePreview, WallEdit, WallPreview,
 };
-pub(crate) use protocol::{GAVE_WAY, SHUT_BY, built_anew};
+pub(crate) use protocol::{
+    GAVE_WAY, SHUT_BY, STALE_READ, WORKER_STOPPED, built_anew, is_system_error,
+};
 #[cfg(feature = "viewer")]
 pub(crate) use saves::Retake;
 pub use saves::SlotReport;

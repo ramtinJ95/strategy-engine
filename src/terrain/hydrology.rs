@@ -207,8 +207,6 @@ struct Work {
     // Soft limits charge optional geometry to the same counters but
     // reserve a full edit profile in both whole-solve budgets.
     refining: bool,
-    #[cfg(test)]
-    bent: bool,
 }
 
 const EXHAUSTED: &str = "spillway cannot sustain a descending channel: fit work limit exceeded";
@@ -226,8 +224,6 @@ impl Work {
             samples: 0,
             side: 2 * half as usize,
             refining: false,
-            #[cfg(test)]
-            bent: false,
         }
     }
 
@@ -693,10 +689,6 @@ impl Drainage {
                     let Some(low) = endpoint(MIN_LPS) else {
                         continue;
                     };
-                    #[cfg(test)]
-                    {
-                        work.bent = true;
-                    }
                     if matches!(release, MIN_LPS | MAX_LPS) {
                         work.refining = false;
                         work.attempt()?;

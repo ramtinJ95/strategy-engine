@@ -56,6 +56,7 @@ state!(Harm {
 });
 state!(Giving { kept: next, tries, why; });
 
+#[cfg(feature = "viewer")]
 #[derive(Clone, Copy)]
 pub(crate) struct Harmed<'a> {
     pub site: &'a str,
@@ -202,6 +203,7 @@ impl Cache {
         Ok(())
     }
 
+    #[cfg(feature = "viewer")]
     pub(crate) fn follows(&self) -> bool {
         self.following.is_some()
     }
@@ -341,7 +343,7 @@ impl Cache {
                 self.follow_from(Ok(ans))?;
                 Ok(Ok(()))
             }
-            Err(why) if is_worker_failure(&why) => Err(why),
+            Err(why) if super::is_system_error(&why) => Err(why),
             Err(why) => Ok(Err(why)),
         }
     }
@@ -356,7 +358,7 @@ impl Cache {
                 self.followed(Ok(followed))?;
                 Ok(Ok(()))
             }
-            Err(why) if is_worker_failure(&why) => Err(why),
+            Err(why) if super::is_system_error(&why) => Err(why),
             Err(why) => Ok(Err(why)),
         }
     }
@@ -462,15 +464,4 @@ impl Cache {
         );
         self.mend(|site, part| gone.iter().any(|(s, p)| s == site && p == part));
     }
-}
-
-fn is_worker_failure(why: &str) -> bool {
-    matches!(
-        why,
-        "the region worker stopped"
-            | "stale physical read"
-            | "stale layout edit"
-            | "forecast exceeds page budget"
-            | super::GAVE_WAY
-    )
 }

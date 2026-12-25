@@ -668,7 +668,7 @@ impl Plot {
 
     pub(super) fn barrier(id: &str, site: Site, baked: Option<Key>) -> Self {
         let model = crate::geometry::Model::build(id, &site, 0., 0.);
-        let cover = crate::routes::projection(model.bounds).expanded(crate::network::EPS);
+        let cover = crate::spatial::projection(model.bounds).expanded(crate::network::EPS);
         Self::Barrier {
             site: std::sync::Arc::new(site),
             baked,
@@ -691,7 +691,7 @@ impl Plot {
         if let Some(base) = &foundation {
             base.extend(&mut model, &site);
         }
-        let cover = crate::routes::projection(model.bounds).expanded(crate::network::EPS);
+        let cover = crate::spatial::projection(model.bounds).expanded(crate::network::EPS);
         Self::Building {
             site: Box::new(site),
             foundation,

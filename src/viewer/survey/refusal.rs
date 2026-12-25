@@ -1,7 +1,7 @@
 use super::{Survey, controls::Stage as _, works::NOT_BUILT};
 use crate::regions::{WallEdit, view::SiteTool};
 use crate::traffic::{
-    build::ORDER,
+    build::is_order,
     group::{CANNOT, NEXT_REASON, Refused},
 };
 use crate::viewer::hud::{APPLY, ROTATE};
@@ -16,7 +16,7 @@ impl DisplayNames<'_> {
     fn of(&self, id: &str) -> String {
         let survey = self.survey;
         match &self.edited {
-            Some(edited) if !id.starts_with(ORDER) => edited.clone(),
+            Some(edited) if !is_order(id) => edited.clone(),
             // Walls, gates and people have their names by now.
             _ if id.contains(' ') => id.into(),
             // Or lie where nothing is loaded.
@@ -289,7 +289,7 @@ fn rule(reason: &str, names: &DisplayNames) -> Option<String> {
         return Some(format!("Cuts off the {}", names.of(id)));
     }
     if (has("no road connection from ") || has("no open way from "))
-        && let Some(order) = reason.split(' ').find(|word| word.starts_with(ORDER))
+        && let Some(order) = reason.split(' ').find(|word| is_order(word))
     {
         let when = match names.survey.goods_come(order) {
             true => "once its goods have come",

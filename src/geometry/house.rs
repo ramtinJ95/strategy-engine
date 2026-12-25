@@ -18,8 +18,6 @@ const UP: Vec3 = Vec3::Y;
 mod walls;
 mod wing;
 pub(crate) use crate::kit::bays;
-#[cfg(test)]
-pub(crate) use crate::kit::building_parts;
 use crate::kit::{ROOFS, Sides, TURRETS, WALLS, WHEELS, WING_ROOFS, WINGS};
 use glam::{Vec2, Vec3Swizzles};
 use wing::WingFrame;

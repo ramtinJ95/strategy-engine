@@ -21,6 +21,9 @@ mod structures;
 mod terrain;
 mod villager;
 pub(crate) use villager::Load;
+pub(super) use villager::{CAP_TAG, TUNIC_TAG};
+
+pub(super) const MOVING_FLAG: u32 = 1 << 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -274,7 +277,9 @@ impl Blocks {
     }
 }
 
-const GRASS: Paint = [126, 151, 92, finish::GRASS];
+pub(super) const BANK_GREEN: u8 = 151;
+pub(super) const BANK_WET_SPAN: f32 = 35.;
+const GRASS: Paint = [126, BANK_GREEN, 92, finish::GRASS];
 const ROAD: Paint = [186, 139, 88, finish::DIRT];
 const PATH: Paint = [225, 185, 124, finish::DIRT];
 

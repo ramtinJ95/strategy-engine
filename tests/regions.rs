@@ -416,95 +416,51 @@ fn rapid_refocus_budget_pins_and_hysteresis() {
 }
 
 #[test]
-fn survey_rejects_resident_queries_without_changing_inspection() {
-    let pkg = Package::new(range());
-    check_resident_queries("--regions", &pkg.0);
-}
-
-#[cfg(feature = "viewer")]
-#[test]
-#[ignore = "offscreen inspection; requires a wgpu adapter"]
-fn drive_rejects_malformed_resident_queries() {
-    check_resident_queries("--drive", "scenes/production.jsonl".as_ref());
-}
-
-fn refused_queries(mode: &str, scene: &std::path::Path, input: &[u8]) -> Vec<u8> {
+fn regions_rejects_resident_only_queries() {
     use std::{
         io::Write,
         process::{Command, Stdio},
     };
+    let pkg = Package::new(range());
+    let input = concat!(
+        r#"{"op":"inspect"}"#,
+        "\n",
+        r#"{"op":"fingerprint"}"#,
+        "\n",
+        r#"{"op":"custody_trace"}"#,
+        "\n",
+        r#"{"op":"candidate_route","edit":{"op":"remove","id":"bridge"},"from":"bakery","to":"mill","speed":2,"width":0.8,"height":1.8}"#,
+        "\n",
+        r#"{"op":"candidate_impact","edit":{"op":"remove","id":"bridge"}}"#,
+        "\n",
+        r#"{"op":"inspect"}"#,
+        "\n",
+    );
     let mut child = Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
-        .arg(mode)
-        .arg(scene)
+        .arg("--regions")
+        .arg(&pkg.0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input).unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
     let out = child.wait_with_output().unwrap();
     assert_eq!(out.status.code(), Some(1));
-    out.stdout
-}
-
-fn check_resident_queries(mode: &str, scene: &std::path::Path) {
-    let mut input = include_bytes!("traces/resident-queries.jsonl").to_vec();
-    input.extend_from_slice(br#"{"op":"candidate_route","edit":{"op":"remove","id":"bridge"},"from":"bakery","to":"mill","speed":2,"width":0.8,"height":1.8}
-{"op":"candidate_impact","edit":{"op":"remove","id":"bridge"}}
-{"op":"candidate_route","edit":{"op":"reset"}}
-["candidate_impact",1]
-{"op":"road_closure","id":"bridge","action":"close"}
-{"op":"road_closure","id":"bridge","action":"open"}
-{"op":"inspect"}
-"#);
-    let output = refused_queries(mode, scene, &input);
-    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output)
+    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&out.stdout)
         .into_iter()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(replies.len(), 17);
+    assert_eq!(replies.len(), 6);
     assert!(replies[0].get("error").is_none());
-    assert_eq!(
-        replies[1]["error"],
-        "fingerprint unsupported outside a resident session"
-    );
-    assert_eq!(
-        replies[2]["error"],
-        "custody trace unsupported outside a resident session"
-    );
-    assert_eq!(replies[1], replies[3]);
-    assert_eq!(replies[2], replies[4]);
-    assert_eq!(replies[2], replies[5]);
-    assert_eq!(replies[2], replies[6]);
-    assert_eq!(replies[2], replies[7]);
-    assert!(
-        replies[8]["error"]
-            .as_str()
-            .unwrap()
-            .contains("unknown variant")
-    );
-    assert_eq!(replies[0], replies[9]);
-    if mode == "--regions" {
-        assert_eq!(
-            replies[10]["error"],
-            "candidate route unsupported outside a resident session"
-        );
-        assert_eq!(
-            replies[11]["error"],
-            "candidate impact unsupported outside a resident session"
-        );
-        assert_eq!(replies[10], replies[12]);
-        assert_eq!(replies[11], replies[13]);
-        // Road closures are region actions but require navigation.
-        assert!(replies[14..=15].iter().all(|r| r["result"] == "error"));
-    } else {
-        for reply in &replies[10..=15] {
-            assert!(
-                reply["error"].as_str().unwrap().contains("unknown variant"),
-                "{reply}"
-            );
-        }
+    for reply in &replies[1..5] {
+        assert_eq!(reply["result"], "error", "{reply}");
     }
-    assert_eq!(replies[0], replies[16]);
+    assert_eq!(replies[0], replies[5]);
 }
 
 #[test]

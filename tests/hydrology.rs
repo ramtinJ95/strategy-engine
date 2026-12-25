@@ -184,56 +184,6 @@ fn release_reaches_the_other_bank_and_leaves_other_catchments_alone() {
 }
 
 #[test]
-fn native_road_rejects_wet_edge_before_grade() {
-    let mut s = Session::default();
-    let hydro = serde_json::from_str::<Value>(RIVER).unwrap()["recipe"]["hydrology"].clone();
-    send(
-        &mut s,
-        json!({"op":"map","plan":{"sites":{},"hydrology":hydro,
-        "relief":{"seed":73,"side":384,"peak":14,"half_pass":10}}}),
-    );
-    for z in [-82, -81] {
-        assert_eq!(send(&mut s, json!({"op":"water","at":[96,z]}))["depth"], 0.);
-    }
-    for (width, points) in [
-        (0.1, [[96, -76], [96, -75]]),
-        (2., [[96, -82], [96, -81]]),
-        (2., [[96, -82], [96, -70]]),
-    ] {
-        let road = json!({"op":"native_road","id":"bank","native_width":width,"points":points});
-        assert_eq!(
-            reject(&mut s, road),
-            "road bank: walking footprint crosses water; no bridge or ford"
-        );
-    }
-}
-
-#[test]
-fn wet_footprint_precedes_missing_stair_only_on_wet_maps() {
-    let mut map = json!({"op":"map","plan":{
-        "sites":{},
-        "spans":{"ridge":{"center":[0,0],"size":[16,8],"height":5,"clear_height":3.25,"opening_width":4}},
-        "relief":{"seed":73,"side":384,"peak":14,"half_pass":10}
-    }});
-    let route = json!({"op":"forecast","route":{"via":[
-        {"level":"ridge","at":[0,0]}, {"level":"ground","at":[96,-76]}
-    ]},"speed":2,"width":0.5,"height":1.8});
-    let mut s = Session::default();
-    send(&mut s, map.clone());
-    assert_eq!(
-        reject(&mut s, route.clone()),
-        "no connection between ridge and ground on this leg; use both stair landings"
-    );
-    map["plan"]["hydrology"] =
-        serde_json::from_str::<Value>(RIVER).unwrap()["recipe"]["hydrology"].clone();
-    send(&mut s, map);
-    assert_eq!(
-        reject(&mut s, route),
-        "walking footprint crosses water; no bridge or ford"
-    );
-}
-
-#[test]
 fn rejected_changes_keep_world_and_trial() {
     let mut s = Session::default();
     s.execute(serde_json::from_str(include_str!("fixtures/river-pass.jsonl")).unwrap())

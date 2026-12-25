@@ -6,6 +6,7 @@ mod demand;
 mod fingerprint_tests;
 pub(crate) mod join;
 pub(crate) mod needs;
+pub(crate) mod plan;
 mod production;
 #[cfg(test)]
 mod retry;
@@ -15,7 +16,7 @@ use super::{
 };
 use crate::{
     PersonId,
-    script::{Arrival, News},
+    script::{Arrival, Dispatcher, News},
     state::state,
 };
 use arrayvec::ArrayVec;
@@ -200,82 +201,6 @@ pub(crate) enum Bound {
 
 /// Why a rule's decision did not stand.
 pub(crate) type Reason = std::borrow::Cow<'static, str>;
-
-/// A rule lives on its session, never in cloneable traffic or the worker
-/// pool. Only the serial decision loop borrows it.
-#[derive(Default)]
-pub(crate) enum Dispatcher {
-    #[default]
-    Native,
-    #[cfg(feature = "luau-dispatch")]
-    Luau(Box<crate::dispatch::Draft>),
-}
-
-/// A delivery as it stood at one tick, and whose it is. A rule can be tried
-/// on it on any thread; nothing is loaded or ordered.
-pub(crate) struct Tryout {
-    pub traffic: Box<Traffic>,
-    pub people: crate::people::People,
-    /// What was told of anybody by then.
-    pub book: crate::sightings::Book,
-    pub navigation: std::sync::Arc<crate::regions::Navigation>,
-    /// Metres across the land.
-    pub side: i32,
-}
-
-#[cfg(feature = "luau-dispatch")]
-impl Tryout {
-    /// Ask a script what each crew would take now, busy or not, by the
-    /// checks a decision makes. A job still waiting for its goods is offered
-    /// as if they had come. Then tell it of a unit come in for each request,
-    /// of someone seen, and of a tick. One of every kind that has to be told
-    /// of is there for that.
-    pub(crate) fn ask(mut self, script: &mut crate::dispatch::Draft) -> Result<(), String> {
-        for kind in crate::Kind::all().filter(|kind| !kind.tells()) {
-            let who = self.people.imagine(kind);
-            (self.book.known.people).insert(who, crate::sightings::Sighted::imagined());
-        }
-        let book = self.book;
-        let (people, nav) = (&self.people, &self.navigation);
-        let valley = crate::regions::Valley::imagined(*self.traffic, people, nav, self.side, &book);
-        let t = &valley.traffic;
-        let Some(board) = &t.supply else {
-            return Ok(());
-        };
-        let mut offer = Candidate::new(board);
-        for (r, left) in board.requests.iter().zip(&offer.unclaimed) {
-            if offer.free[r.source] == 0 {
-                offer.free[r.source] = *left;
-            }
-        }
-        if script.loads() {
-            let carriers = t.hands().into_iter().take(board.choices.len());
-            for (crew, count) in carriers.enumerate() {
-                script.begin_loads();
-                if count != 0 {
-                    board.choose_load(crew, count, &offer, |job| script.decide(job))?;
-                }
-            }
-        }
-        let arrivals = (0..board.requests.len()).map(|request| t.arrival(request, 1));
-        let tick = News::Tick(crate::script::Tick {
-            tick: 0,
-            minute: 0,
-            time: 0.,
-        });
-        let told = crate::script::Report::imagined(people, &book).map(News::Sighting);
-        let news = arrivals.chain(t.if_unmet().map(News::UnmetNeed));
-        let struck = crate::script::Struck::imagined(people);
-        let struck = struck.into_iter().map(News::Strike);
-        for news in news.chain(struck).chain(told).chain([tick]) {
-            // Only whether the script fails counts here, and a refused order
-            // is no failure.
-            let _refused = script.hear(&valley, &news, true)?;
-        }
-        script.decided = false;
-        Ok(())
-    }
-}
 
 fn native_load(row: &Job<'_>) -> u32 {
     row.free.min(row.unclaimed).min(u32::from(row.capacity))
@@ -1194,10 +1119,7 @@ impl Traffic {
     pub(super) fn dispatch(&mut self, tick: u64, rule: &mut Dispatcher) -> Result<(), Refusal> {
         #[cfg(feature = "luau-dispatch")]
         let mut asked = false;
-        #[cfg(feature = "luau-dispatch")]
-        if let Dispatcher::Luau(script) = rule {
-            script.begin_loads();
-        }
+        rule.begin_loads();
         #[cfg(test)]
         let refuse = self.supply.as_ref().unwrap().refuse_crew;
         self.dispatch_with(tick, |row| {
@@ -1205,25 +1127,63 @@ impl Traffic {
             if Some(row.crew) == refuse {
                 return Err("rule refused".into());
             }
-            match rule {
-                #[cfg(feature = "luau-dispatch")]
-                Dispatcher::Luau(script) if script.loads() => {
-                    asked = true;
-                    script.decide(row)
-                }
-                _ => Ok(native_load(row)),
+            #[cfg(feature = "luau-dispatch")]
+            if let Some(decision) = rule.load_units(row) {
+                asked = true;
+                return decision;
             }
+            Ok(native_load(row))
         })?;
         #[cfg(feature = "luau-dispatch")]
-        if let Dispatcher::Luau(script) = rule
-            && asked
-        {
-            script.decided = true;
+        if asked {
+            rule.mark_decided();
             self.supply.as_mut().expect("supply trial").scripted = true;
         }
         Ok(())
     }
 
+    /// Exercise a load-decision callback on every crew's current jobs without
+    /// changing the trial. A job still waiting for goods is offered as if they
+    /// had arrived. Passes `None` before each crew starts and `Some(job)` for
+    /// each job decision.
+    #[cfg(feature = "luau-dispatch")]
+    pub(crate) fn try_loads(
+        &self,
+        mut step: impl FnMut(Option<&Job<'_>>) -> Result<u32, Reason>,
+    ) -> Result<(), Reason> {
+        let Some(board) = &self.supply else {
+            return Ok(());
+        };
+        let mut offer = Candidate::new(board);
+        for (r, left) in board.requests.iter().zip(&offer.unclaimed) {
+            if offer.free[r.source] == 0 {
+                offer.free[r.source] = *left;
+            }
+        }
+        let carriers = self.hands().into_iter().take(board.choices.len());
+        for (crew, count) in carriers.enumerate() {
+            let _ = step(None)?;
+            if count != 0 {
+                board.choose_load(crew, count, &offer, |job| step(Some(job)))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Representative arrival and unmet-need news for trying a script on this
+    /// delivery.
+    #[cfg(feature = "luau-dispatch")]
+    pub(crate) fn try_news(&self) -> Vec<News> {
+        let Some(board) = &self.supply else {
+            return Vec::new();
+        };
+        (0..board.requests.len())
+            .map(|request| self.arrival(request, 1))
+            .chain(self.if_unmet().map(News::UnmetNeed))
+            .collect()
+    }
+
+    #[cfg(feature = "luau-dispatch")]
     fn hands(&self) -> Vec<u16> {
         let mut people = self.agents.as_slice();
         (self.lanes.iter())

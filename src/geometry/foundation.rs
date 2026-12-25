@@ -31,7 +31,7 @@ impl Model {
                 if extent[0].y > 0.01 {
                     continue;
                 }
-                let mut area = crate::routes::projection(extent);
+                let mut area = crate::spatial::projection(extent);
                 if parcel.contains(area.min.midpoint(area.max)) {
                     slab.min = slab.min.min(area.min);
                     slab.max = slab.max.max(area.max);

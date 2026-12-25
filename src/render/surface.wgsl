@@ -40,7 +40,7 @@ fn current(paint: vec4f, finish: u32) -> vec2f {
     var flags = u32(round(v.paint.a * 255.));
     var quad = vec2f(0.);
     if index >= first_moving {
-        flags |= 1u << 8u;
+        flags |= MOVING_FLAG;
         let corner = (index - first_moving) % 4u;
         quad = array(vec2f(0,0), vec2f(1,0), vec2f(1,1), vec2f(0,1))[corner];
     }
@@ -99,13 +99,12 @@ struct Stroke {
 // Hold the middle of a magnified brush mark, with at least a pixel of
 // transition. Return to trilinear before minification.
 fn stroke(texels: vec2f, layer: i32, footprint: f32) -> Stroke {
-    const side = 64.;
     let span = footprint * 16.;
     let width = clamp(span, 0.3, 1.);
     let margin = vec2f(0.5 * width);
     let f = fract(texels);
     let edge = (f - clamp(f, margin, 1. - margin)) / width;
-    let st = (floor(texels) + 0.5 + edge) / side;
+    let st = (floor(texels) + 0.5 + edge) / ATLAS_SIDE;
     let lod = log2(max(1., span));
     return Stroke(textureSampleLevel(atlas, brush, st, layer, lod),
                   textureSampleLevel(atlas, brush, st, layer + 1, lod));
@@ -770,7 +769,7 @@ fn lit_surface(s: Surface) -> vec4f {
                 0.5*fleck + 0.25*rough + 0.25*meadow);
             // SCREE vertices encode bank wetness in green. Smooth the
             // bed and the first damp bank ring without replacing their colour.
-            let wet = (151. - 255. * s.pigment.g) / 35.;
+            let wet = (BANK_GREEN - 255. * s.pigment.g) / BANK_WET_SPAN;
             normal = normalize(mix(n, vec3f(0.,1.,0.), smoothstep(0.1, 0.5, wet)));
             let exposure = 1. - normal.y + 0.20*(fleck - 0.5) + 0.13*smoothstep(5.,14.,p.y);
             bare = smoothstep(0.15,0.37,exposure);
@@ -796,7 +795,7 @@ fn lit_surface(s: Surface) -> vec4f {
         }
     } else if material != PLAIN && painted {
         var m: Mapping;
-        if s.finish_flags <= 255u {
+        if (s.finish_flags & MOVING_FLAG) == 0u {
             m = mapping(p, n, material);
         } else {
             // Invert the interpolated unit square to recover the two face

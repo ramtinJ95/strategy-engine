@@ -38,7 +38,7 @@ fn hung(p: vec3f, drop: f32) -> vec3f {
 // Only trees have an instance-rate stream. The ordinary project entry
 // keeps its first_moving convention, including in pages adjacent to trees.
 // The overrides come from render::trees::CONSTANTS.
-@group(0) @binding(BIND_DIRECTIONS) var<uniform> directions: array<vec4f,350>;
+@group(0) @binding(BIND_DIRECTIONS) var<uniform> directions: array<vec4f, DIRECTIONS_PAIRS>;
 override MIN_SCALE: f32;
 override SCALE_STEP: f32;
 override RIM_HEIGHT: f32;
@@ -343,7 +343,7 @@ fn pose(b: Body) -> vec3f {
     let left = foot(b.feet.x);
     let right = foot(b.feet.y);
     var p = b.local * size.xyx;
-    if b.paint.a >= 128. / 255. {
+    if b.paint.a >= f32(CAP_TAG) / 255. {
         let cut = f32(b.outfit >> 30u);
         p.x *= 0.87 + cut * 0.09;
         p.z *= 0.91 + cut * 0.06;
@@ -372,14 +372,14 @@ fn pose(b: Body) -> vec3f {
 fn dressed(p: vec3f, paint: vec4f, outfit: u32, index: u32) -> Surface {
     let finish = u32(round(paint.a * 255.));
     var rgb = paint.rgb;
-    if (finish & 192u) != 0u {
-        let dye = outfit >> select(0u, 15u, (finish & 128u) != 0u);
+    if (finish & (TUNIC_TAG | CAP_TAG)) != 0u {
+        let dye = outfit >> select(0u, 15u, (finish & CAP_TAG) != 0u);
         rgb = vec3f(vec3u(dye, dye >> 5u, dye >> 10u) & vec3u(31u)) / 31.;
     }
     // Expanded ABC / ACD faces use the same local 16 px/m mapping as doors.
     let quad = array(vec2f(0,0), vec2f(1,0), vec2f(1,1),
                      vec2f(0,0), vec2f(1,1), vec2f(0,1))[index % 6u];
-    return Surface(clip(scene.view, p), p, rgb, quad, (finish & ~192u) | 256u, vec2f(0.));
+    return Surface(clip(scene.view, p), p, rgb, quad, (finish & ~(TUNIC_TAG | CAP_TAG)) | MOVING_FLAG, vec2f(0.));
 }
 
 struct Rigid {

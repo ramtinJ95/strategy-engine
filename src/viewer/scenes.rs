@@ -229,10 +229,7 @@ impl Viewer {
     }
 
     fn can_switch(&self) -> bool {
-        match &self.mode {
-            Mode::Survey(s) => s.ready(),
-            Mode::Edit(w) => !w.editor.dragging(),
-        }
+        self.mode.host().can_switch()
     }
 
     pub(super) fn select_scene(&mut self, scene: BuiltinScene) -> Result<(), String> {
@@ -315,16 +312,7 @@ impl Viewer {
         self.renderer.restart_passes();
         // Every scene draws into the same target. Invalidate the picture,
         // not the scene's geometry, camera or already resident region pages.
-        match &mut self.mode {
-            Mode::Edit(w) => {
-                w.rendered = None;
-                w.playback.advanced = None;
-            }
-            Mode::Survey(s) => {
-                s.displayed = None;
-                s.playback.advanced = None;
-            }
-        }
+        self.mode.host_mut().invalidate();
         self.rebase = true;
     }
 

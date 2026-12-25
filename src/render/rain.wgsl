@@ -41,7 +41,7 @@ fn drop_light(p: vec3f) -> vec3f {
     let across = rows[0].xyz;
     let span = 2. / length(across);
     // Mirror render::rain::square.
-    let square = exp2(ceil(log2(max(span * 2., 16.)) - 1e-4));
+    let square = exp2(ceil(log2(max(span * 2., RAIN_MIN_SQUARE)) - 1e-4));
     let high = square * 0.25;
     let turn = high / RAIN_FALL;
     let clock = scene.seconds / turn + hash(vec2f(f32(drop) * 0.731, 3.7));

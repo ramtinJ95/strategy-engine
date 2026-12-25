@@ -89,7 +89,7 @@ impl<'a> Mesh<'a> {
                             field.vertex(i),
                             [
                                 (126. - 15. * w) as u8,
-                                (151. - 35. * w) as u8,
+                                (f32::from(BANK_GREEN) - BANK_WET_SPAN * w) as u8,
                                 (92. - 12. * w) as u8,
                                 finish::SCREE,
                             ],

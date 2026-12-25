@@ -82,6 +82,8 @@ impl Survey {
         self.live.entrances_changed = true;
         self.scene_dirty = true;
         self.hud.looked.clear();
+        self.result_seen = false;
+        self.toast = None;
         self.catch_up();
         super::controls::Stage::set_selected(self, None);
         previous

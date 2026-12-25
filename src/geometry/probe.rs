@@ -270,7 +270,9 @@ type Contact<'a> = (f64, &'a str, Part, &'a str);
 pub(crate) fn contact_order((t, id): (f64, &str), (old, other): (f64, &str)) -> std::cmp::Ordering {
     t.partial_cmp(&old)
         .expect("finite sweep time")
-        .then_with(|| (id != "$terrain", id).cmp(&(other != "$terrain", other)))
+        .then_with(|| {
+            (id != crate::basis::TERRAIN, id).cmp(&(other != crate::basis::TERRAIN, other))
+        })
 }
 
 impl Cast {
@@ -283,7 +285,7 @@ impl Cast {
     ) {
         for (i, &cast) in casts.iter().enumerate() {
             if let Some((t, part, level)) = land(cast) {
-                emit(i, (t, "$terrain", part, level));
+                emit(i, (t, crate::basis::TERRAIN, part, level));
             }
         }
         for (id, site) in sites {

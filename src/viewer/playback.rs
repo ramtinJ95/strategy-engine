@@ -7,7 +7,7 @@ use super::{
     Editor, GOLD, Probe, comparison::Comparison, drive::DisplayTime, pressed_once,
     recording::Recorder,
 };
-use crate::traffic::custody::Ordered;
+use crate::regions::Ordered;
 use crate::{
     Command, MotionStatus, PersonId, Route, TICK_HZ, Trial,
     traffic::{Stock, TrafficStatus},

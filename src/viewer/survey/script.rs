@@ -4,13 +4,9 @@ use crate::viewer::{egui, hud::SMALL};
 use crate::{
     ClosureAction, PersonId, Rule, Script,
     environment::hour,
-    regions::{Action, Cache},
-    script::{self, Giver, News, Task},
-    traffic::{
-        Dispatcher,
-        custody::Ordered,
-        group::{CANNOT, GroupOrder, NEXT_REASON},
-    },
+    regions::{Action, Cache, Ordered},
+    script::{self, Dispatcher, Giver, News, Task},
+    traffic::group::{CANNOT, GroupOrder, NEXT_REASON},
     viewer::controls::Stage,
 };
 use schemars::JsonSchema;

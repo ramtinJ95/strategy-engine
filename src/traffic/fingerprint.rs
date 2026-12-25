@@ -434,13 +434,9 @@ impl Traffic {
         }
         if let Some(board) = supply {
             board.fingerprint(&mut initializer, &mut stock, &mut production);
-            match rule {
-                super::Dispatcher::Native => {}
-                #[cfg(feature = "luau-dispatch")]
-                super::Dispatcher::Luau(draft) => {
-                    "rules".feed(&mut initializer);
-                    draft.source().feed(&mut initializer);
-                }
+            if let Some(source) = rule.source() {
+                "rules".feed(&mut initializer);
+                source.feed(&mut initializer);
             }
         }
 
