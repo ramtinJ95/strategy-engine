@@ -119,14 +119,16 @@ end
 
 -- Those of the levy who are at work, or those who were called from it, by the
 -- player's order or by another.
-local function levy(ask: Ask, off: boolean, player: boolean?): { string }
+local function levy(ask: Ask, called: boolean, player: boolean?): { string }
 	local names = {}
 	for _, id in LEVY do
 		local now = ask.person(id)
+		-- Once a delivery has ended nobody has work to be off.
+		local came = now.off or now.doing == "waiting" and near(now, GATE)
 		-- Between deliveries they are at home and have no work to leave.
 		if
 			not now.fallen
-			and now.off == off
+			and came == called
 			and now.doing ~= "home"
 			and (now.told_by == "player") == (player == true)
 		then

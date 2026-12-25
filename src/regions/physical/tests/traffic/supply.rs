@@ -2931,6 +2931,21 @@ fn a_script_cannot_tell_who_was_not_told_of_from_nobody() {
             tick = function(event, ask) ask.places() end } } }";
         let work = answer(&mut s, work.into());
         assert!(work.1.is_some(), "{work:?}");
+        // A seat at home shows nobody either.
+        let mut seats = s.cache.traffic().unwrap().agents.iter();
+        let home = seats.find(|a| a.rests_indoors() && a.home.is_some());
+        let home = home.unwrap().person.as_ref().unwrap().to_string();
+        let [home, never] = [&home, "plot99.1"].map(|id| {
+            let asks = format!(
+                "return {{ version = 2, every = 60, voices = {{ {{ kinds = {{ 'stranger' }},
+                    tick = function(event, ask)
+                        for _, one in ask.people() do if one.id == '{id}' then event.wrong() end end
+                        ask.person('{id}')
+                    end }} }} }}"
+            );
+            answer(&mut s, asks).1.unwrap().replace(id, "them")
+        });
+        assert_eq!(home, never);
         (all, [site, work])
     };
     let (there, never) = (answers(true), answers(false));
