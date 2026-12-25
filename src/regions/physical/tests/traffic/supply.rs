@@ -5008,8 +5008,8 @@ fn nobody_stands_where_a_crew_has_to_set_down_its_goods() {
     let mut s = pkg.stream();
     for line in [
         json!({"op":"start_work"}),
-        json!({"op":"break","id":"watch2-b1","part":"stakes"}),
-        json!({"op":"order_work","work":{"kind":"repair","id":"watch2-b1","part":"stakes"},
+        json!({"op":"break","id":"watch2-b2","part":"stakes"}),
+        json!({"op":"order_work","work":{"kind":"repair","id":"watch2-b2","part":"stakes"},
             "takes":{"goods":[{"good":"planks","units":2}],"ticks":1}}),
         json!({"op":"restock","stock":{"site":"plot1","good":"planks","units":2}}),
     ] {
@@ -5017,6 +5017,14 @@ fn nobody_stands_where_a_crew_has_to_set_down_its_goods() {
     }
     let pile = s.cache.traffic().unwrap().builds()[0].drop.side;
     let one = sent(&mut s, &[[134.4, 6.]], pile.to_array());
+    step_until(&mut s, |t| stands(t, t.seat(&one[0]).unwrap()));
+    // All ways are looked for anew, past whoever stands there by now.
+    assert!(!matches!(
+        s.cache.traffic().unwrap().builds()[0].phase,
+        Phase::Stands { .. }
+    ));
+    let other = json!({"op":"break","id":"watch2-b4","part":"stakes"});
+    s.execute(action(other)).unwrap();
     step_until(&mut s, |t| {
         matches!(t.builds()[0].phase, Phase::Stands { .. })
     });

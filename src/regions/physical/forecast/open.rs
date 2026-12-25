@@ -475,7 +475,11 @@ impl<'a> Map<'a> {
                         };
                         for &to in places {
                             let at = roads.at.get(to as usize).copied().unwrap_or(aim);
-                            if land.round(sim, at)?.is_some() {
+                            let room = match to == last {
+                                true => land.comes(sim, c, at)?,
+                                false => land.round(sim, at)?.is_some(),
+                            };
+                            if room {
                                 let cost = cost + here.distance(at) * open;
                                 reach(&mut known, &mut queue, id, to, at, cost);
                             }

@@ -248,7 +248,7 @@ impl Ahead {
         let (lo, hi) = self.bounds;
         (p - lo).min_element() > -PAST
             && (hi - p).min_element() > -PAST
-            && self.line.windows(2).any(|l| passes(l[0], l[1], p))
+            && self.line.windows(2).any(|l| passes([l[0], l[1]], p, PAST))
     }
 }
 
@@ -276,7 +276,7 @@ impl Claims {
         };
         self.bodies
             .iter()
-            .any(|&p| passes(from, to, p) && nearer(p))
+            .any(|&p| passes([from, to], p, PAST) && nearer(p))
     }
 
     /// The same for someone who steps aside to here from their way at `road`.
@@ -288,30 +288,31 @@ impl Claims {
 /// Whether someone on their way at `road` can step aside to here and back
 /// past everybody who stands.
 fn steps_to(spots: &[DVec2], road: DVec2, side: DVec2) -> bool {
-    apart(spots, side, SIDESTEP) && !spots.iter().any(|&p| passes(road, side, p))
+    apart(spots, side, SIDESTEP) && !spots.iter().any(|&p| passes([road, side], p, PAST))
 }
 
 /// Whether a crew on one of these ways runs into whoever stands here.
 fn crossed(crews: &[[DVec2; 2]], p: DVec2) -> bool {
-    crews.iter().any(|&[a, b]| passes(a, b, p))
+    crews.iter().any(|&leg| passes(leg, p, PAST))
 }
 
 fn apart(spots: &[DVec2], p: DVec2, room: f64) -> bool {
     (spots.iter()).all(|q| (p - q).abs().max_element() >= room)
 }
 
-/// Whether someone who walks from `a` to `b` runs into whoever stands at `p`.
-fn passes(a: DVec2, b: DVec2, p: DVec2) -> bool {
+/// Whether someone who walks from `a` to `b` comes nearer than this to whoever
+/// stands at `p`.
+pub(crate) fn passes([a, b]: [DVec2; 2], p: DVec2, room: f64) -> bool {
     let (from, line) = (a - p, b - a);
     let mut t = (0_f64, 1_f64);
     for axis in 0..2 {
         if line[axis].abs() < 1e-9 {
-            if from[axis].abs() >= PAST {
+            if from[axis].abs() >= room {
                 return false;
             }
             continue;
         }
-        let [u, v] = [-PAST, PAST].map(|edge| (edge - from[axis]) / line[axis]);
+        let [u, v] = [-room, room].map(|edge| (edge - from[axis]) / line[axis]);
         t = (t.0.max(u.min(v)), t.1.min(u.max(v)));
     }
     t.0 < t.1
@@ -1407,7 +1408,7 @@ impl Traffic {
             let line = way.leg.between_places(0., way.leg.forecast.distance);
             let first = line.windows(2).find_map(|l| {
                 let meets = |(who, a): &(usize, &Agent)| {
-                    *who != id && a.spots().any(|p| passes(l[0].xz(), l[1].xz(), p))
+                    *who != id && a.spots().any(|p| passes([l[0].xz(), l[1].xz()], p, PAST))
                 };
                 self.agents.iter().enumerate().find(meets)
             });

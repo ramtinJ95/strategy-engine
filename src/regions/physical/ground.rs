@@ -440,6 +440,18 @@ impl<'a> Survey<'a> {
         Ok(Some(round))
     }
 
+    /// Whether the way to a place can end there from this cell beside it. Those
+    /// who stand by it are in the way only if they are too near to that walk,
+    /// as they are told when they look for a place to stand.
+    pub fn comes(&mut self, sim: &mut Simulation, c: IVec2, p: DVec2) -> Result<bool, String> {
+        let leg = [middle(self.side, c), p];
+        let others = std::mem::take(&mut self.others);
+        let fits = self.round(sim, p);
+        self.others = others;
+        let meets = |&(q, room): &(DVec2, f64)| crate::traffic::walk::passes(leg, q, room);
+        Ok(fits?.is_some() && !self.others.iter().any(meets))
+    }
+
     /// Whether a body can go straight from one place to another.
     pub fn sees(&mut self, sim: &mut Simulation, a: DVec2, b: DVec2) -> Result<bool, String> {
         // Where the middles of the cells are whole numbers.
