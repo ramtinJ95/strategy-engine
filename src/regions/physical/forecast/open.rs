@@ -624,19 +624,15 @@ impl<'a> Map<'a> {
         })
     }
 
-    /// What bars the way that the last search did not find, for the player: a
-    /// shut gate that would let them through, or else the last thing on the
-    /// straight line from the goal to all it reached.
-    pub(super) fn shuts_off(&mut self, goal: DVec2, start: DVec2) -> Result<String, String> {
+    /// The shut gate that would open the way to a place that the last search
+    /// did not find, for the player. None if no gate alone would.
+    pub(super) fn shuts_off(&mut self, goal: DVec2) -> Result<Option<String>, String> {
         let side = self.sim.side;
         let part = self.sim.closed.as_ref().and_then(|c| c.parts.last());
         let Some(part) = part else {
-            return Ok("Something is in the way".into());
+            return Ok(None);
         };
         let gait = part.gait;
-        let steps = (goal.distance(start) / super::super::ground::CELL).ceil();
-        let line = (0..=steps as i32).map(|i| goal.lerp(start, f64::from(i) / steps.max(1.)));
-        let beyond: Vec<_> = line.take_while(|&p| !part.cell(cell(side, p))).collect();
         let mut gates = Vec::new();
         for (id, gate) in &self.nav.passages {
             let sides = beside(gate.padded(0.).bounds(), THROUGH);
@@ -653,16 +649,11 @@ impl<'a> Map<'a> {
         for (id, there) in gates {
             for p in there {
                 if self.seek(open(goal), open(p), gait, &[])?.is_ok() {
-                    return Ok(format!("{}{id}", crate::regions::SHUT_BY));
+                    return Ok(Some(format!("{}{id}", crate::regions::SHUT_BY)));
                 }
             }
         }
-        for p in beyond.into_iter().rev() {
-            if let Some(bar) = self.in_the_way(gait, p)? {
-                return Ok(bar);
-            }
-        }
-        Ok("Somebody stands in between".into())
+        Ok(None)
     }
 
     /// What of the land or on it leaves no room at a place, for the player.

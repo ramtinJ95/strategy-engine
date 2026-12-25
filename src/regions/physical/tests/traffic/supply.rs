@@ -5923,15 +5923,21 @@ fn goods_are_brought_to_the_work_wherever_it_stands() {
     run(&mut s, json!({"op":"load_slot","slot":"half"})).unwrap();
     assert_eq!(play(&mut s), end);
 
-    // A bend of the river, with a gate in its neck.
-    run(
-        &mut s,
+    // A bend of the river, shut off by a wall: that no way leads there is all
+    // that is known, and neither the land nor anything else gets the blame.
+    let neck = |openings: Value| {
         json!({"op":"wall","id":"neck","kit":"palisade",
-            "points":[[107,-80],[107,-74],[107,-58]],"openings":[[107,-70]]}),
-    )
-    .unwrap();
+            "points":[[107,-80],[107,-74],[107,-58]],"openings":openings})
+    };
     let hut = json!({"op":"order_work","takes":takes(1),
-        "work":{"kind":"wall","id":"in","kit":"palisade","points":[[98,-74],[98,-68],[98,-62]]}});
+        "work":{"kind":"wall","id":"in","kit":"palisade","points":[[100,-74],[100,-68],[100,-62]]}});
+    run(&mut s, neck(json!([]))).unwrap();
+    let why = run(&mut s, hut.clone()).unwrap_err();
+    assert!(why.starts_with("No way") && !why.contains('·'), "{why}");
+    run(&mut s, json!({"op":"undo_layout"})).unwrap();
+
+    // With a gate in its neck that is shut, it is the gate.
+    run(&mut s, neck(json!([[107, -70]]))).unwrap();
     let gate = |shut: &str| json!({"op":"gate_closure","id":"neck-gate1","action":shut});
     run(&mut s, gate("close")).unwrap();
     let before = whole(&mut s);

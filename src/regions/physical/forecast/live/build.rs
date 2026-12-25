@@ -654,9 +654,10 @@ fn source(
             // Whatever else it is, it is not for want of a way.
             Err(e) if !map.shut => why = Some(e),
             Err(_) if why.is_none() => {
-                let bar = map.shuts_off(to, center)?;
+                let gate = map.shuts_off(to)?;
+                let gate = gate.map_or(String::new(), |gate| format!(" · {gate}"));
                 let name = called(&takes.good).to_lowercase();
-                why = Some(format!("No way to bring {name} there · {bar}"));
+                why = Some(format!("No way to bring {name} there{gate}"));
             }
             Err(_) => {}
         }
