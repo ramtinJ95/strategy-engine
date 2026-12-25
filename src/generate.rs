@@ -181,6 +181,16 @@ pub struct RecipeWall {
     pub openings: Few<[i32; 2], 4>,
 }
 
+// A wall line with one arm a metre nearer its tower; none once that arm
+// is down to `shortest` metres.
+fn pulled(mut points: [IVec2; 3], end: usize, shortest: i32) -> Option<[IVec2; 3]> {
+    let arm = points[end] - points[1];
+    (arm.abs().max_element() > shortest).then(|| {
+        points[end] -= arm.signum();
+        points
+    })
+}
+
 impl RecipeWall {
     // The ground the line's pieces cover and the margin a rigid plot keeps
     // from ungraded ground, in whole metres; none for a line that cannot lay.
@@ -199,13 +209,10 @@ impl RecipeWall {
     // The line, then the line a metre shorter at its far end at a time,
     // then at its near end, down to the shortest arms a wall can lay.
     fn shortened(self) -> impl Iterator<Item = Self> {
-        let tower = IVec2::from(self.points[1]);
-        let pull = move |mut wall: Self, end: usize| {
-            let p = IVec2::from(wall.points[end]);
-            ((p - tower).abs().max_element() > 4).then(|| {
-                wall.points[end] = (p - (p - tower).signum()).to_array();
-                wall
-            })
+        let pull = |mut wall: Self, end: usize| {
+            let points = pulled(wall.points.map(IVec2::from), end, 4)?;
+            wall.points = points.map(|p| p.to_array());
+            Some(wall)
         };
         let far = std::iter::successors(Some(self), move |w| pull(*w, 2));
         let near = std::iter::successors(pull(self, 0), move |w| pull(*w, 0));

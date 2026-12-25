@@ -41,6 +41,9 @@ use std::ops::Range;
 pub(crate) use crate::basis::Paint;
 const STONE: Paint = [154, 147, 132, finish::STONE];
 pub(crate) const TIMBER: Paint = [91, 56, 42, finish::TIMBER];
+const OAK: Paint = [151, 87, 47, finish::TIMBER];
+const IRON: Paint = [54, 46, 45, finish::PLAIN];
+const ASHLAR: Paint = [155, 140, 123, finish::STONE];
 pub(crate) const LANTERN_CAP: Paint = [236, 171, 48, finish::PLAIN];
 pub(crate) const GLASS: Paint = [75, 105, 117, finish::GLOW];
 pub(crate) const PANE_DEPTH: f32 = 0.04;
@@ -762,6 +765,13 @@ impl Model {
             },
             paint,
         ));
+    }
+
+    // All braces lie in a vertical plane; the normal is a parcel axis.
+    fn brace(&mut self, a: Vec3, b: Vec3, n: Vec3, thickness: f32, paint: Paint) {
+        let half = (b - a) * 0.5;
+        let edge = n * (thickness * 0.5);
+        self.oriented_block(a + half, half, edge, half.normalize().cross(edge), paint);
     }
 
     fn basin(&mut self, site: &Site) {

@@ -979,8 +979,7 @@ impl Deck {
                 }
                 continue;
             }
-            let [x, y] = [lo, hi].map(|e| (e - u) / (v - u));
-            span = [span[0].max(x.min(y)), span[1].min(x.max(y))];
+            span = crate::spatial::slab(span, u, v, lo, hi);
         }
         (span[1] - span[0] > 1e-9).then_some(span)
     }

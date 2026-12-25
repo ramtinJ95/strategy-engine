@@ -22,6 +22,29 @@ impl Bounds {
     pub fn overlaps(self, other: Self) -> bool {
         self.min.cmple(other.max).all() && self.max.cmpge(other.min).all()
     }
+    /// The parameters along `a` to `b` strictly inside the box. A segment
+    /// running along an edge stays outside.
+    pub fn clip(self, a: DVec2, b: DVec2) -> Option<[f64; 2]> {
+        let mut span = [0., 1.];
+        for axis in 0..2 {
+            if a[axis] == b[axis] {
+                if a[axis] <= self.min[axis] || a[axis] >= self.max[axis] {
+                    return None;
+                }
+                continue;
+            }
+            span = slab(span, a[axis], b[axis], self.min[axis], self.max[axis]);
+        }
+        (span[0] < span[1]).then_some(span)
+    }
+}
+
+/// Narrows `span`, parameters along a segment whose ends sit at `u` and `v`
+/// on one axis, to where it lies between `lo` and `hi` there. The ends must
+/// differ on that axis.
+pub(crate) fn slab([t0, t1]: [f64; 2], u: f64, v: f64, lo: f64, hi: f64) -> [f64; 2] {
+    let [x, y] = [lo, hi].map(|e| (e - u) / (v - u));
+    [t0.max(x.min(y)), t1.min(x.max(y))]
 }
 
 /// A plan turned about a pivot. Local points keep world units and the

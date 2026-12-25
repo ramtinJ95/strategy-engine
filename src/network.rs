@@ -347,25 +347,9 @@ type Pair<'a> = ([DVec2; 2], [&'a str; 2], bool);
 // The runs of one segment inside the blocked boxes, as ordered,
 // disjoint parameter intervals along it.
 pub(crate) fn inside(blocked: &[Bounds], p: &[DVec2]) -> Vec<(f64, f64)> {
-    let (a, d) = (p[0], p[1] - p[0]);
     let mut runs: Vec<(f64, f64)> = blocked
         .iter()
-        .filter_map(|bounds| {
-            let (mut t0, mut t1) = (0f64, 1f64);
-            for axis in 0..2 {
-                if d[axis] == 0. {
-                    if a[axis] <= bounds.min[axis] || a[axis] >= bounds.max[axis] {
-                        return None;
-                    }
-                    continue;
-                }
-                let lo = (bounds.min[axis] - a[axis]) / d[axis];
-                let hi = (bounds.max[axis] - a[axis]) / d[axis];
-                t0 = t0.max(lo.min(hi));
-                t1 = t1.min(lo.max(hi));
-            }
-            (t1 > t0).then_some((t0, t1))
-        })
+        .filter_map(|bounds| bounds.clip(p[0], p[1]).map(|[t0, t1]| (t0, t1)))
         .collect();
     runs.sort_by(|x, y| x.0.total_cmp(&y.0));
     runs.dedup_by(|next, run| {

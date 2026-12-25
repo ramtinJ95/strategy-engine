@@ -15,6 +15,7 @@ const LAP: f32 = 0.02;
 
 const UP: Vec3 = Vec3::Y;
 
+mod walls;
 mod wing;
 pub(crate) use crate::kit::bays;
 #[cfg(test)]

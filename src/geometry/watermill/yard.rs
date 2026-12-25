@@ -76,7 +76,7 @@ impl Model {
         }
     }
 
-    pub(super) fn ear_of_wheat(&mut self, center: Vec3, n: Vec3) {
+    pub(in crate::geometry) fn ear_of_wheat(&mut self, center: Vec3, n: Vec3) {
         let t = UP.cross(n);
         let teal = [44, 85, 80, finish::TIMBER];
         self.block(center, t.abs() * 0.83 + UP * 1.04 + n.abs() * 0.065, teal);

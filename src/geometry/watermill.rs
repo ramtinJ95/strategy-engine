@@ -1,18 +1,15 @@
 //! Fitted to the doorway before the assembly moves to its parcel.
 mod yard;
 use super::{
-    Model, Paint, STONE, Site, TIMBER, finish,
-    house::{RoofFrame, bays, clear, on_side},
+    ASHLAR, IRON, Model, OAK, Paint, STONE, Site, TIMBER, finish,
+    house::{RoofFrame, on_side},
 };
-use crate::kit::{Fixture, ROOFS};
+use crate::kit::ROOFS;
 use glam::Vec3;
 use std::f32::consts::PI;
 
 const UP: Vec3 = Vec3::Y;
-const OAK: Paint = [151, 87, 47, finish::TIMBER];
 const END: Paint = [194, 128, 69, finish::TIMBER];
-const IRON: Paint = [54, 46, 45, finish::PLAIN];
-const ASHLAR: Paint = [155, 140, 123, finish::STONE];
 
 impl Site {
     /// The farthest any kit rotor reaches out from its wall: the longest
@@ -38,137 +35,6 @@ impl Site {
 }
 
 impl Model {
-    // All braces lie in a vertical plane; the normal is a parcel axis.
-    pub(super) fn brace(&mut self, a: Vec3, b: Vec3, n: Vec3, thickness: f32, paint: Paint) {
-        let half = (b - a) * 0.5;
-        let edge = n * (thickness * 0.5);
-        self.oriented_block(a + half, half, edge, half.normalize().cross(edge), paint);
-    }
-
-    pub(super) fn stone_plinth(&mut self, n: Vec3, length: f32, depth: f32, door: Option<f32>) {
-        let t = UP.cross(n);
-        let size = |w, h, d| t.abs() * w + UP * h + n.abs() * d;
-        let base = n * (depth * 0.5);
-        // Return the plinth at the jambs. Keep both stone courses below
-        // the sills and clear of the paired leaves and the landing.
-        // A wall without a door gets one unbroken run. At the corners each
-        // course wraps round by its own projection to meet the next wall's,
-        // so no course end shares a face with the plaster behind it.
-        let half = length * 0.5;
-        let runs = match door {
-            Some(w) => vec![[-half, -(w + 0.28) * 0.5], [(w + 0.28) * 0.5, half]],
-            None => vec![[-half, half]],
-        };
-        // The wall course starts on the deeper plinth so their ends at
-        // the jambs never share a face either.
-        // The ashlar sill laps the jambs by a centimetre.
-        let courses = [
-            (0.32, 0.92, 0.17, 0., [132, 125, 104, finish::STONE]),
-            (0., 0.32, 0.20, 0., [106, 101, 83, finish::STONE]),
-            (0.855, 0.985, 0.24, 0.01, ASHLAR),
-        ];
-        for [a, b] in runs {
-            for (low, high, thick, lap, paint) in courses {
-                let wrap = |end: f32| if end.abs() == half { thick * 0.5 } else { lap };
-                let [a, b] = [a - wrap(a), b + wrap(b)];
-                self.block(
-                    base + t * ((a + b) * 0.5) + UP * ((low + high) * 0.5),
-                    size(b - a, high - low, thick),
-                    paint,
-                );
-            }
-        }
-        for sign in [-1., 1.] {
-            // Each quoin stands proud of the wrapped course ends beside it.
-            for j in 0..3 {
-                let corner = base + t * (sign * (length * 0.5 - 0.1));
-                self.block(
-                    corner + UP * (0.15 + j as f32 * 0.3),
-                    size(if j == 1 { 0.42 } else { 0.56 }, 0.28, 0.26),
-                    ASHLAR,
-                );
-            }
-        }
-    }
-
-    pub(super) fn loft_bays(
-        &mut self,
-        n: Vec3,
-        length: f32,
-        depth: f32,
-        site: &Site,
-        joins: &[[f32; 2]],
-    ) {
-        let t = UP.cross(n);
-        let size = |w, h, d| t.abs() * w + UP * h + n.abs() * d;
-        let base = n * (depth * 0.5);
-        let wall = site.wall_height.unwrap();
-        let door = n == site.jamb().0;
-        let sill = if door && site.loading_bay() {
-            3.15
-        } else {
-            2.53
-        };
-        let count = bays(length);
-        let bay = length / count as f32;
-        let open = |i| clear(joins, i, count, length);
-        if joins.is_empty() {
-            self.block(base + UP * sill, size(length + 0.22, 0.2, 0.24), TIMBER);
-        } else {
-            // The sill runs along each stretch of clear bays, past the
-            // wall's corners as on an unjoined wall.
-            let mut i = 0;
-            while i < count {
-                let start = i;
-                while i < count && open(i) {
-                    i += 1;
-                }
-                if i > start {
-                    let lo = start as f32 * bay - length * 0.5 - if start == 0 { 0.11 } else { 0. };
-                    let hi = i as f32 * bay - length * 0.5 + if i == count { 0.11 } else { 0. };
-                    let mid = base + t * ((lo + hi) * 0.5) + UP * sill;
-                    self.block(mid, size(hi - lo, 0.2, 0.24), TIMBER);
-                }
-                i += 1;
-            }
-        }
-        for i in (0..count).filter(|&i| open(i)) {
-            let mid = base + t * ((i as f32 + 0.5) * bay - length * 0.5);
-            let edge = t * (bay * 0.5 - 0.05);
-            let lo = mid + UP * sill;
-            let hi = mid + UP * (wall - 0.25);
-            self.block(lo - edge + UP * 0.05, size(0.16, 0.24, 0.34), OAK);
-            if i == count / 2 {
-                if site.wheel_end() == Some(n) {
-                    continue;
-                }
-                let h = wall - sill - 0.32;
-                let port = mid + UP * (sill + 0.1 + h * 0.5) + n * 0.04;
-                self.block(port, size(bay * 0.7, h, 0.1), TIMBER);
-                for k in -2..=2 {
-                    self.block(
-                        port + t * (bay * 0.125 * k as f32) + n * 0.07,
-                        size(bay * 0.116, h - 0.14, 0.06),
-                        OAK,
-                    );
-                }
-                for sign in [-1., 1.] {
-                    self.block(
-                        port + UP * (sign * h * 0.29) + n * 0.12,
-                        size(bay * 0.62, 0.09, 0.05),
-                        IRON,
-                    );
-                }
-                if door && site.carries().iter().any(|p| matches!(p, Fixture::Wheat)) {
-                    self.ear_of_wheat(port + n * 0.124, n);
-                }
-            } else {
-                let dir = if i < count / 2 { 1. } else { -1. };
-                self.brace(lo + edge * dir, hi - edge * dir, n, 0.145, TIMBER);
-            }
-        }
-    }
-
     pub(super) fn waterwheel(
         &mut self,
         out: Vec3,

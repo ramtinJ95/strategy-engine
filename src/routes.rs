@@ -447,21 +447,7 @@ impl Bounds {
     pub(crate) fn cuts(&self, a: DVec2, b: DVec2) -> bool {
         #[cfg(all(test, debug_assertions))]
         CLIPS.set(CLIPS.get() + 1);
-        let (mut enter, mut exit) = (0.0_f64, 1.0_f64);
-        for axis in 0..2 {
-            let delta = b[axis] - a[axis];
-            if delta == 0.0 {
-                if a[axis] <= self.min[axis] || a[axis] >= self.max[axis] {
-                    return false;
-                }
-            } else {
-                let t0 = (self.min[axis] - a[axis]) / delta;
-                let t1 = (self.max[axis] - a[axis]) / delta;
-                enter = enter.max(t0.min(t1));
-                exit = exit.min(t0.max(t1));
-            }
-        }
-        enter < exit
+        self.clip(a, b).is_some()
     }
 
     fn rim(self, clearance: f64) -> impl Iterator<Item = Bounds> {
