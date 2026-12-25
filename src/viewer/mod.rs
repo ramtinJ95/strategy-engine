@@ -347,6 +347,14 @@ impl SceneHost for Survey {
 }
 
 impl Mode {
+    /// The streamed valley, when it is the shown scene.
+    fn survey(&self) -> Option<&Survey> {
+        match self {
+            Self::Survey(s) => Some(s),
+            Self::Edit(_) => None,
+        }
+    }
+
     fn host(&self) -> &dyn SceneHost {
         match self {
             Self::Edit(w) => w.as_ref(),
@@ -1228,7 +1236,10 @@ impl Viewer {
         let Some((target, _)) = &self.surface else {
             return;
         };
-        let drawn = (self.mode.host_mut()).present(&mut self.renderer, target, &mut self.recording);
+        let drawn = self
+            .mode
+            .host_mut()
+            .present(&mut self.renderer, target, &mut self.recording);
         if let Some((stats, last)) = drawn {
             self.stats = if last {
                 stats

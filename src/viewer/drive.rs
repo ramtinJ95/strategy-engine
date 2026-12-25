@@ -3,6 +3,7 @@
 //! Only the viewer can commit.
 #[cfg(test)]
 use super::open;
+use super::survey::Survey;
 use super::{BuiltinScene, Input, Mode, Source, Viewer, WINDOW_SIZE};
 use crate::render::timestamps::Probes;
 use crate::{Camera, DrawStats, Motion, PersonId, TICK_HZ, World, render};
@@ -115,7 +116,7 @@ pub enum Milestone {
 }
 
 impl Milestone {
-    fn reached(&self, survey: &super::survey::Survey) -> Result<bool, String> {
+    fn reached(&self, survey: &Survey) -> Result<bool, String> {
         use crate::traffic::TrafficStatus;
         use glam::Vec3Swizzles;
         let cache = &survey.live.cache;
@@ -957,14 +958,14 @@ impl Driver {
                     // A wheel event at the current virtual timestamp can
                     // have zero delta until egui sees a positive timestep.
                     self.advance(1)?;
-                    if matches!(&self.viewer.mode, Mode::Survey(s) if s.ready()) {
+                    if self.viewer.mode.survey().is_some_and(Survey::ready) {
                         // The sidebar and pointer see newly published pages
                         // on the next paint. A held tool can start a fresh
                         // preview there (e.g. after Shift-click).
                         if self.viewer.scene().is_some() {
                             self.paint(vec![])?;
                         }
-                        if matches!(&self.viewer.mode, Mode::Survey(s) if s.ready()) {
+                        if self.viewer.mode.survey().is_some_and(Survey::ready) {
                             break;
                         }
                     }
@@ -1070,10 +1071,7 @@ impl Driver {
                     self.drag(button, button)?;
                 }
                 let shown = self.control("Overview map", |_| true)?.rect;
-                let find = |mode: &Mode| match mode {
-                    Mode::Survey(s) => s.map_point(at),
-                    Mode::Edit(_) => None,
-                };
+                let find = |mode: &Mode| mode.survey().and_then(|s| s.map_point(at));
                 let mut point = find(&self.viewer.mode);
                 if point.is_none() {
                     // Zoom the map out over the rest of the land first. Many
@@ -1225,6 +1223,7 @@ impl Driver {
         let replay_state = replay_state.then(|| self.replay_state()).transpose()?;
         let (size, scale) = (self.size(), self.ctx.zoom_factor());
         let v = &self.viewer;
+        let survey = v.mode.survey();
         let (edit, camera, regions, traffic, playing, editor_error) = match &v.mode {
             Mode::Edit(w) => (
                 Some(w),
@@ -1253,7 +1252,7 @@ impl Driver {
                 scene: v.scene(),
                 opening: v.opening(),
                 drawer: v.mode.shown().drawer(),
-                interface_hidden: matches!(&v.mode, Mode::Survey(s) if s.interface_hidden()),
+                interface_hidden: survey.is_some_and(Survey::interface_hidden),
                 backend: &v.renderer.backend,
                 size,
                 frame: self.clock.frame,
@@ -1263,15 +1262,9 @@ impl Driver {
                 ],
                 camera,
                 regions,
-                roads: match &v.mode {
-                    Mode::Survey(s) => Some(&s.live.roads),
-                    Mode::Edit(_) => None,
-                },
+                roads: survey.map(|s| &s.live.roads),
                 selected: v.mode.shown().selected(),
-                hovered: match &v.mode {
-                    Mode::Survey(s) => s.hovered().map(String::as_str),
-                    _ => None,
-                },
+                hovered: survey.and_then(|s| s.hovered()).map(String::as_str),
                 cutaway: v.mode.shown().cutaway(),
                 effects_off: v.mode.effects().off().collect(),
                 heatmap: v
@@ -1279,13 +1272,10 @@ impl Driver {
                     .shown()
                     .heatmap()
                     .and_then(|id| v.mode.shown().land().summary(id, camera?.target)),
-                sight: match &v.mode {
-                    Mode::Survey(s) => s.sight_state(),
-                    Mode::Edit(_) => None,
-                },
+                sight: survey.and_then(Survey::sight_state),
                 sees,
                 sightings,
-                reports: matches!(&v.mode, Mode::Survey(s) if s.reports_shown()),
+                reports: survey.is_some_and(Survey::reports_shown),
                 brush: match &v.mode {
                     Mode::Edit(w) => w.brush.as_ref(),
                     Mode::Survey(s) => s.brush.as_ref(),
@@ -1298,54 +1288,24 @@ impl Driver {
                     Mode::Edit(w) => w.playback.rate(),
                     Mode::Survey(s) => s.playback.rate(),
                 },
-                carrier: match &v.mode {
-                    Mode::Survey(s) => s.picked(),
-                    Mode::Edit(_) => None,
-                },
-                chosen: match &v.mode {
-                    Mode::Survey(s) => s.chosen(),
-                    Mode::Edit(_) => &[],
-                },
-                refused: match &v.mode {
-                    Mode::Survey(s) => s.refused_last(),
-                    Mode::Edit(_) => &[],
-                },
-                parted_unread: matches!(&v.mode, Mode::Survey(s) if s.parted_unread()),
-                left_work: match &v.mode {
-                    Mode::Survey(s) => s.left_unread(),
-                    _ => Vec::new(),
-                },
-                groups: match &v.mode {
-                    Mode::Survey(s) => s.live.cache.groups(),
-                    Mode::Edit(_) => Vec::new(),
-                },
-                household: match &v.mode {
-                    Mode::Survey(s) => s.household(),
-                    Mode::Edit(_) => None,
-                },
+                carrier: survey.and_then(Survey::picked),
+                chosen: survey.map_or(&[], Survey::chosen),
+                refused: survey.map_or(&[], Survey::refused_last),
+                parted_unread: survey.is_some_and(Survey::parted_unread),
+                left_work: survey.map_or_else(Vec::new, Survey::left_unread),
+                groups: survey.map_or_else(Vec::new, |s| s.live.cache.groups()),
+                household: survey.and_then(Survey::household),
                 people: match &v.mode {
                     Mode::Survey(s) if inspect => Some(s.live.cache.listing()?),
                     _ => None,
                 },
                 profiler: v.profiler.enabled(),
                 editor_error,
-                refusal: match &v.mode {
-                    Mode::Survey(s) => editor_error.map(|e| s.blocker(e)),
-                    Mode::Edit(_) => None,
-                },
+                refusal: survey.zip(editor_error).map(|(s, e)| s.blocker(e)),
                 saved: edit.and_then(|w| w.editor.saved.as_deref()),
-                slot: match &v.mode {
-                    Mode::Survey(s) => s.slot_outcome(),
-                    Mode::Edit(_) => None,
-                },
-                script: match &v.mode {
-                    Mode::Survey(s) => Some(s.script_state()),
-                    Mode::Edit(_) => None,
-                },
-                unmet: match &v.mode {
-                    Mode::Survey(s) => s.unmet(),
-                    Mode::Edit(_) => None,
-                },
+                slot: survey.and_then(Survey::slot_outcome),
+                script: survey.map(Survey::script_state),
+                unmet: survey.and_then(Survey::unmet),
                 recipe: edit.and_then(|w| w.editor.recipe),
                 valley: match &v.mode {
                     Mode::Edit(w) => w.editor.valley.as_ref().map(|valley| {

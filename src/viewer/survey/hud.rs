@@ -90,26 +90,22 @@ pub(super) const CARD: [egui::Align2; 4] = [
     egui::Align2::RIGHT_TOP,
 ];
 
-/// Spots of the time and air panel, in order of preference.
-/// How each drawer opens: the corners it tries in turn, and its width.
-/// The map sizes itself to the window.
-const DRAWERS: [(Drawer, &[egui::Align2], Option<f32>); 7] = [
-    (Drawer::Clock, &CLOCK_SPOTS, Some(370.)),
-    (Drawer::Map, &[egui::Align2::RIGHT_TOP], None),
-    (Drawer::View, &[egui::Align2::RIGHT_BOTTOM], Some(288.)),
-    (Drawer::Overlays, &[egui::Align2::RIGHT_BOTTOM], Some(288.)),
-    // The longest line of a script that comes with the game.
-    (Drawer::Script, &[egui::Align2::RIGHT_BOTTOM], Some(470.)),
-    (Drawer::Scenario, &[egui::Align2::RIGHT_BOTTOM], Some(288.)),
-    (Drawer::Scenes, &[egui::Align2::RIGHT_BOTTOM], Some(288.)),
-];
-
+/// How a drawer opens: the corners it tries in turn, and its width. The map
+/// sizes itself to the window.
 fn drawer_look(drawer: Drawer) -> (&'static [egui::Align2], Option<f32>) {
-    let row = DRAWERS.iter().find(|row| row.0 == drawer);
-    let &(_, spots, width) = row.expect("every drawer has a row");
-    (spots, width)
+    const RIGHT_BOTTOM: &[egui::Align2] = &[egui::Align2::RIGHT_BOTTOM];
+    match drawer {
+        Drawer::Clock => (&CLOCK_SPOTS, Some(370.)),
+        Drawer::Map => (&[egui::Align2::RIGHT_TOP], None),
+        // The longest line of a script that comes with the game.
+        Drawer::Script => (RIGHT_BOTTOM, Some(470.)),
+        Drawer::View | Drawer::Overlays | Drawer::Scenario | Drawer::Scenes => {
+            (RIGHT_BOTTOM, Some(288.))
+        }
+    }
 }
 
+/// Spots of the time and air panel, in order of preference.
 const CLOCK_SPOTS: [egui::Align2; 3] = [
     egui::Align2::CENTER_TOP,
     egui::Align2::RIGHT_TOP,
