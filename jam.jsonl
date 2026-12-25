@@ -1,0 +1,51 @@
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 0}
+{"op":"key","key":"E","hold":20}
+{"op":"settle"}
+{"op":"scroll","at":[580,360],"delta":-90}
+{"op":"settle"}
+{"op": "control", "control": "put_person", "kind": "stranger", "at": [112, 0]}
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "wait_for", "until": {"state": "working", "id": "plot2"}, "max_frames": 600}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "settle"}
+{"op": "control", "control": "break", "id": "watch2-b1", "part": "stakes"}
+{"op": "settle"}
+{"op": "control", "control": "order_work", "work": {"kind": "repair", "id": "watch2-b1", "part": "stakes"}}
+{"op": "settle"}
+{"op": "control", "control": "break", "id": "watch2-b2", "part": "stakes"}
+{"op": "settle"}
+{"op": "control", "control": "order_work", "work": {"kind": "repair", "id": "watch2-b2", "part": "stakes"}}
+{"op": "settle"}
+{"op": "control", "control": "break", "id": "watch2-b3", "part": "stakes"}
+{"op": "settle"}
+{"op": "control", "control": "order_work", "work": {"kind": "repair", "id": "watch2-b3", "part": "stakes"}}
+{"op": "settle"}
+{"op": "control", "control": "duty", "carrier": "plot5.2", "on": false}
+{"op": "settle"}
+{"op": "control", "control": "send", "carrier": "plot5.2", "to": {"ground": [112, 4]}}
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "wait_for", "until": {"state": "standing", "agent": "plot5.2"}, "max_frames": 90}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "settle"}
+{"op": "control", "control": "strike", "carrier": "stranger#1", "target": {"person": "plot5.2"}}
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "wait_for", "until": {"state": "fallen", "agent": "plot5.2"}, "max_frames": 60}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 1}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "settle"}
+{"op": "control", "control": "employ", "carrier": "plot6.1", "site": "plot3", "makes": "bread"}
+{"op": "settle"}
+{"op":"control","control":"speed","rate":4}
+{"op":"advance","frames":200}
+{"op":"control","control":"speed","rate":0}
+{"op":"pointer","action":"hover","at":[1100,600]}
+{"op":"advance","frames":2}
+{"op":"capture"}
+{"op":"inspect"}
