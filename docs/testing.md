@@ -1309,7 +1309,8 @@ material has to say it, with no goods if it takes only the work. The materials
 trace orders a palisade and a stone wall side by side: each sign names every
 good it still lacks, also while its builder is off the job. Both are called off
 before anything left the Store, and a
-piece of the curtain and one of the palisade are repaired beside each other.
+piece of the curtain and one of the palisade are repaired beside each other. The
+fourth still waits for stone on a carrier's back to be out on the road.
 
 ```sh
 STRATEGY_DRIVE_HZ=8 "$bin" --drive < tests/traces/live-materials.jsonl > target/materials.jsonl

@@ -29,7 +29,8 @@
 {"op":"capture"}
 {"op":"control","control":"speed","rate":4}
 {"op":"wait_for","until":{"state":"carrying","units":1,"good":"stone"},"max_frames":3600}
-{"op":"advance","frames":8}
+{"op":"wait_for","until":{"state":"hauling_on","agent":"plot12.1","road":"road1"},"max_frames":3600}
+{"op":"advance","frames":12}
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":2}
 {"op":"capture"}
