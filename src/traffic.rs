@@ -28,12 +28,12 @@ pub mod strike;
 use stand::Member;
 mod supply;
 pub mod walk;
-pub(crate) use supply::needs;
 pub use supply::{
     Amount, Batch, Crew, Demand, Need, Process, Schedule, Serves, Station, Stock, Supply,
     SupplyPlan, SupplyTotals, Use,
 };
 pub(crate) use supply::{Bound, Dispatcher, Job, MAX_BINS, Reason, Refusal, SupplyMap, Tryout};
+pub(crate) use supply::{join, needs};
 mod work;
 use crate::{
     Kind, Motion, MotionStatus, Route, TICK_HZ, World,
@@ -181,6 +181,10 @@ struct Lane {
     /// An edit left no way from their door. Nobody sets out until one opens.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     barred: bool,
+    /// While it has places that nobody had yet: when it looks again for
+    /// somebody free.
+    #[serde(skip)]
+    hires: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     detour: Option<Box<control::Detour>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -197,7 +201,8 @@ state!(plain Cargo, Flow, State, TrafficStatus);
 state!(Manifest { kept: at_source, carried, delivered; });
 state!(Lane {
     kept: flow, leg, reverse, tails, active, delivery, yield_to, yield_walker, held, detour,
-        manifest, trip, returning, started_at, arrived, ready_at, barred = false;
+        manifest, trip, returning, started_at, arrived, ready_at, barred = false,
+        hires = None;
     made: level_names = Vec::new();
 });
 
@@ -254,6 +259,7 @@ impl Lane {
             tails: Vec::new(),
             held: false,
             barred: false,
+            hires: None,
             detour: None,
             manifest,
             trip: 1,
@@ -1554,6 +1560,7 @@ impl Traffic {
             // Whoever keeps the layout puts it up before the next one.
             if self.struck()
                 || self.due_build().or_else(|| self.due_worker()).is_some()
+                || self.due_hire().is_some()
                 || self.looks_again()
             {
                 break;

@@ -163,9 +163,16 @@ impl Traffic {
     }
 
     /// Whether a place is nobody's, or of somebody who fell.
-    fn free(&self, seat: usize) -> bool {
+    pub(super) fn free(&self, seat: usize) -> bool {
         let a = &self.agents[seat];
         (a.person.is_none() || a.fallen.is_some()) && self.comer(seat).is_none()
+    }
+
+    /// A place in a crew that is free, as the job it is.
+    pub(crate) fn vacancy(&self, crew: usize) -> Option<Job> {
+        let seat = (0..self.agents.len())
+            .find(|&seat| self.agents[seat].lane == Some(crew) && self.free(seat))?;
+        self.job(seat)
     }
 
     /// Why somebody cannot leave their place for another person, if so.
@@ -406,6 +413,12 @@ impl Traffic {
     }
 
     fn places_changed(&mut self) {
+        // A crew that was full once is filled up by nobody but the player.
+        for crew in 0..self.lanes.len() {
+            if self.lanes[crew].hires.is_some() && self.vacancy(crew).is_none() {
+                self.lanes[crew].hires = None;
+            }
+        }
         priority::admit(&mut self.lanes, &self.agents, None);
         self.settle_roads();
         self.supply.as_mut().expect("supply trial").wake = true;

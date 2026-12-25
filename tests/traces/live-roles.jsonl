@@ -18,10 +18,6 @@
 {"op":"settle"}
 {"op":"control","control":"select","id":"site2"}
 {"op":"advance","frames":1}
-{"op":"click","label":"Start again…"}
-{"op":"advance","frames":1}
-{"op":"click","label":"Start work again"}
-{"op":"settle"}
 {"op":"control","control":"speed","rate":4}
 {"op":"wait_for","until":{"state":"working","id":"site2"},"max_frames":1500}
 {"op":"control","control":"select","id":"site2"}

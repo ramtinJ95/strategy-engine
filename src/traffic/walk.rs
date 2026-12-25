@@ -752,7 +752,7 @@ impl Walk {
         let points: Vec<_> = (0..=parts as usize)
             .map(|i| length * i as f64 / parts)
             .map(|d| {
-                let (p, next) = leg.point(from + d);
+                let (p, next) = leg.point((from + d).max(0.));
                 let facing = leg.forecast.heading_at(next);
                 (step + d.abs(), p, if back { -facing } else { facing })
             })

@@ -3,6 +3,7 @@
 pub(super) mod checkpoint;
 #[cfg(test)]
 mod fingerprint_tests;
+pub(crate) mod join;
 pub(crate) mod needs;
 mod production;
 #[cfg(test)]
@@ -367,8 +368,8 @@ pub struct Supply {
     next_due: Option<u64>,
     #[serde(skip)]
     pending_output: u32,
-    /// The requests each crew of carriers can take. The lanes after theirs are
-    /// of people who stay at a process.
+    /// The requests each crew of carriers can take. People who stay at a
+    /// process take none.
     #[serde(skip)]
     pub(super) choices: Vec<Vec<usize>>,
     /// What edits took out, the latest last.
@@ -935,6 +936,12 @@ impl Traffic {
         Ok(true)
     }
 
+    /// Whether the undo of this edit gives back something that it took out.
+    pub(crate) fn gives_back(&self, edit: usize) -> bool {
+        let last = self.supply.as_ref().and_then(|board| board.released.last());
+        last.is_some_and(|was| was.edit == edit)
+    }
+
     /// Give back what this edit took out, if it did. A need goes on with the
     /// wait it had left: nobody was there to use anything up meanwhile.
     pub(crate) fn rejoin(&mut self, edit: usize) -> Result<(), String> {
@@ -948,11 +955,7 @@ impl Traffic {
             let r = &mut board.requests[id];
             (r.demand.units, r.unclaimed, r.closed) = (units, unclaimed, false);
         }
-        for (lane, ids) in self.lanes.iter().zip(&mut board.choices) {
-            let open = (board.requests.iter().enumerate())
-                .filter(|(_, r)| !r.closed && r.demand.from == lane.flow.from);
-            *ids = open.map(|(id, _)| id).collect();
-        }
+        board.choose(&self.lanes);
         board.resume_needs(was.needs, self.tick - was.tick);
         for (bin, units) in was.stock {
             board.total = (board.total.checked_add(units)).ok_or("too many stocked units")?;
@@ -1082,8 +1085,8 @@ impl Traffic {
                     ..j.process.clone()
                 })
                 .collect(),
-            crews: (self.lanes.iter().zip(&board.choices))
-                .map(|(l, _)| Crew {
+            crews: (self.lanes.iter().filter(|l| !l.stays()))
+                .map(|l| Crew {
                     home: l.flow.from.clone(),
                     count: l.flow.count,
                 })
@@ -1535,7 +1538,7 @@ impl Supply {
 
     pub(super) fn totals(&self, lanes: &[Lane]) -> SupplyTotals {
         let mut s = SupplyTotals::default();
-        for l in lanes.iter().take(self.choices.len()) {
+        for l in lanes.iter().filter(|l| !l.stays()) {
             s.idle += usize::from(l.flow.count - l.active);
             s.yielding_crews += usize::from(l.waits());
             if let Some(m) = &l.manifest {

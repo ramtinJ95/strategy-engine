@@ -652,8 +652,13 @@ gate, flour across the bridge, bread back and on to the houses, which
 [eat it](#let-a-building-use-up-goods). More houses order bread than two
 batches bake, so the work ends short.
 
-The plan is taken when work starts. A building placed or given a role later
-joins when it starts again: **Start again…** on its card or under **Scenario**.
+A building that comes to stand later (placed, built as work, or given a role
+or a road) joins the delivery by the same rule, with nothing of what is under
+way changed: it is supplied, supplies others, and its places go to whoever is
+free, the nearest first, or stay open until somebody is. **Undo** takes it back
+out until one of its goods is claimed, a batch begins or somebody has a place
+there. The [join trace](../tests/traces/live-joins.jsonl) shows a house and a
+workshop.
 A building that only receives can be vacated, disconnected or given another
 role during a delivery, once nobody is on the way to it: its orders and needs
 end, and what lies there goes with it. **Undo** gives all of it back, and a need

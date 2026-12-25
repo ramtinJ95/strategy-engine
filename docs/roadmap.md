@@ -9,7 +9,7 @@ The valley can already be read, shaped, lit, rained on, breached, saved and give
 | --- | --- | --- |
 | **Built. The valley so far** | **11 done** | A streamed, editable river town that reads with roofs on, by day, by lamplight and in rain, and breaks by its supports |
 | **A1. People with day jobs** | **1 of 4 done** | Persons with a home and a workplace, whose absence stops work and whose needs use up goods |
-| **A2. Work that changes the valley** | **0 of 2 done** | Roles and goods as data; building and repair that take goods and labour |
+| **A2. Work that changes the valley** | **1 of 2 done** | Roles and goods as data; building and repair that take goods and labour |
 | **A3. Bodies off the road** | **2 of 4 done** | Any kind of actor on open ground, able to harm actors and parts, ordered as a group |
 | **A4. Knowing** | **2 of 2 done** | Sight through the real world, and sightings that carry the tick they were seen and the tick they were reported |
 | **A5. Rules in Luau, and saves that survive them** | **3 of 4 done** | Events, queries and commands for scripts; saves that load after a rule changes |
@@ -48,10 +48,10 @@ A new part may use stand-in looks until the day runs. A second kind of actor can
 ### A2. Work that changes the valley
 
 **To build:**
-- [ ] **Roles and goods as data:** A building's role (what it stores, what it makes and who works there) is an entry in `assets/`. The valley's supply plan follows from the layout. A new workshop is data.
-  - *Partly.* Default valley: `assets/roles.json` holds the goods and roles, **Start work** makes the plan from the layout and splits each order evenly in lots among the suppliers a road reaches that have or are sent the good (the nearest get the remainder), a second mill grinds, and a workshop added in data alone is placed, staffed, supplied and works. A building's shape is an entry in `assets/buildings.json` made of parts, and a kiln added in data alone does the same. Missing: a new building joins a running delivery only when work starts again.
+- [x] **Roles and goods as data:** A building's role (what it stores, what it makes and who works there) is an entry in `assets/`. The valley's supply plan follows from the layout. A new workshop is data.
+  - *Done (#PR).* Default valley: `assets/roles.json` holds the goods and roles, **Start work** makes the plan from the layout and splits each order evenly in lots among the suppliers a road reaches, and a building that comes to stand later joins the delivery that runs by the same rule. The [join trace](../tests/traces/live-joins.jsonl) places a house and builds a workshop from data as work: both are supplied, the workshop is staffed and its planks reach a store. A shape is an entry in `assets/buildings.json`.
 - [ ] **Build and repair as work:** A placed or broken part can become a request for goods and labour, and stands when both have arrived. Instant placement stays as the editor's mode.
-  - *Under way.* With **As work** on, a placed wall, gate or building is an outline that bars nobody until timber from the Store and the nearest free person have come and the work is done; broken parts are repaired the same way. **At once** stays the default. Missing: stone as a good (masonry is paid in timber), and a new building joins the delivery only when work starts again.
+  - *Under way.* With **As work** on, a placed wall, gate or building is an outline that bars nobody until timber from the Store and the nearest free person have come and the work is done; broken parts are repaired the same way. **At once** stays the default. Missing: stone as a good (masonry is paid in timber).
 
 **Exit check:** Add a workshop role in data only and see it work in the default valley. Break a palisade part, order the repair, and watch timber and a worker arrive before the part stands.
 

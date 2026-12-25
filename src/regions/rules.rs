@@ -65,6 +65,11 @@ impl Cache {
             let mut prepared = self.prepared.clone().expect("a delivery");
             prepared.hired = Some(Box::new(self.everyone()));
             What::Stood(edit, self.worker.stand(self.revision, build, prepared)?)
+        } else if t.due_hire().is_some() {
+            let edit = Action::Staff {};
+            let prepared = self.prepared.as_ref();
+            let staffed = (self.worker).follow_up(self.revision, edit.clone(), prepared)?;
+            What::Stood(edit, staffed)
         } else if std::mem::take(&mut self.untold) {
             let told = self.tell()?;
             let Some(hearing) = self.hearing(told)? else {

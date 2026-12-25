@@ -17,6 +17,7 @@ use crate::{
         Bound, SupplyMap,
         build::Job,
         group::{GroupOrder, GroupOutlook, Grouped, Refused, WayThere},
+        join::Joins,
         strike::Wait,
     },
 };
@@ -27,6 +28,7 @@ mod barrier;
 mod bend;
 mod build;
 mod crews;
+mod join;
 mod plots;
 pub(super) mod strike;
 mod town;
@@ -90,6 +92,8 @@ pub(in crate::regions) enum Update {
     TakeLoad(Prepared, crate::traffic::haul::Taking),
     /// The delivery with whoever had to go somewhere for what goes on in it.
     Moved(Prepared),
+    /// The delivery with these at work in places that were nobody's yet.
+    Staffed(Prepared, Vec<(crate::PersonId, crate::people::Job)>),
     /// The delivery with one order given to several people.
     Group(Prepared, crate::traffic::group::Grouped),
     GroupPreview(Box<crate::traffic::group::GroupOutlook>),
@@ -798,6 +802,7 @@ pub(in crate::regions) fn prepare(
             | Action::Follow { .. }
             | Action::StandClear { .. }
             | Action::Disperse {}
+            | Action::Staff {}
     ) {
         if sim.revision != revision {
             return Err("stale physical read".into());
@@ -824,6 +829,7 @@ pub(in crate::regions) fn prepare(
             Given::Strike(order) => Update::Strike(prepared, order),
             Given::TakeLoad(taking) => Update::TakeLoad(prepared, taking),
             Given::Moved => Update::Moved(prepared),
+            Given::Staffed(who) => Update::Staffed(prepared, who),
         });
     }
     stage.mind_orders(prepared.as_ref(), sim, store);
@@ -1117,6 +1123,7 @@ enum Given {
     TakeLoad(crate::traffic::haul::Taking),
     /// Whoever had to, by themselves.
     Moved,
+    Staffed(Vec<(crate::PersonId, crate::people::Job)>),
 }
 
 /// Take an order to one person, whoever gives it.
@@ -1230,6 +1237,7 @@ fn carrier_order(
             map.cost.visits = 0;
             Given::Moved
         }
+        Action::Staff {} => Given::Staffed(map.staff(t)),
         Action::PutPerson { kind, at } => Given::Put(t.put(*kind, *at, map)?),
         _ => unreachable!("an order to one person"),
     };
@@ -1992,6 +2000,15 @@ fn prepare_edit(
         }
     }
     stage.keeps_orders(&mut map)?;
+    if site_change.is_some() && stage.preview.is_none() && join::comes(nav, &navigation, &report.id)
+    {
+        let joins = Joins {
+            id: &report.id,
+            returns: false,
+        };
+        join::follow(&mut map, &mut prepared, nav, joins)
+            .map_err(|e| format!("cannot edit {}: {e}", report.id))?;
+    }
     migrate(&mut map, &mut prepared, &mut report, nav)?;
     if let Some(change) = site_change {
         if let Some(no) = report.stranded.first() {

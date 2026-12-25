@@ -256,8 +256,7 @@ impl Traffic {
     /// carries goods out of here.
     pub(crate) fn spares(&self, site: &str, good: &str) -> Option<u32> {
         let board = self.supply.as_ref()?;
-        let carriers = &self.lanes[..board.choices.len()];
-        carriers.iter().find(|lane| lane.flow.from == site)?;
+        (self.lanes.iter()).find(|lane| !lane.stays() && lane.flow.from == site)?;
         let bin = (board.stock.iter()).find(|s| s.site == site && s.good == good);
         let theirs = |r: &&Request| r.demand.from == site && r.demand.good == good;
         let taken = board.requests.iter().filter(theirs).map(|r| r.unclaimed);
@@ -301,14 +300,8 @@ impl Traffic {
             }
         }
         let first = board.requests.len();
-        for request in requests {
-            let id = board.requests.len();
-            let crews = self.lanes.iter().zip(&mut board.choices);
-            for (_, ids) in crews.filter(|(lane, _)| lane.flow.from == request.demand.from) {
-                ids.push(id);
-            }
-            board.requests.push(request);
-        }
+        board.requests.extend(requests);
+        board.choose(&self.lanes);
         board.works.push(Build {
             id: id.clone(),
             work,
