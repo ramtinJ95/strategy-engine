@@ -551,11 +551,6 @@ impl Walk {
         true
     }
 
-    /// Whether they are at the end of the stretch they were given.
-    fn at_end(&self) -> bool {
-        self.phase == Phase::Walks && self.aside.is_none() && self.elapsed == self.until
-    }
-
     /// Whether they go back to where there is room.
     fn backs(&self) -> bool {
         self.until < self.elapsed
@@ -1488,13 +1483,19 @@ impl Traffic {
             .flat_map(|(_, a)| a.spots())
     }
 
-    /// The parts over open ground of every way a crew takes or may take.
+    /// The parts over open ground of every way a crew takes or may take, and
+    /// the step from a road to where goods for work are set down.
     fn crews_off_road(&self) -> Vec<[DVec2; 2]> {
         let board = self.supply.iter().flat_map(|b| &b.requests);
         let next = board.filter(|r| !r.closed).map(|r| &r.route);
+        // Until the last crew that came there is back.
+        let trips = || self.lanes.iter().filter_map(|l| l.delivery.as_ref());
+        let works = (self.builds().iter())
+            .filter(|b| b.open() || trips().any(|d| b.requests.contains(&d.request)));
         (self.lanes.iter().chain(next))
             .flat_map(|l| l.active_legs().chain([&l.leg]).chain(&l.reverse))
             .flat_map(|leg| leg.off_road())
+            .chain(works.map(|b| [b.drop.road, b.drop.side]))
             .collect()
     }
 
@@ -1533,30 +1534,21 @@ impl Traffic {
         let mut looks: Vec<(u64, usize)> = Vec::new();
         let mut blocked = Vec::new();
         for (id, a) in self.agents.iter_mut().enumerate() {
-            let Some(walk) = &mut a.walk else {
-                // A crew that may go on and does not, every so often.
-                let may = |lane: usize| !self.lanes[lane].waits() && !self.lanes[lane].held;
-                if matches!(a.state, State::Queued | State::Waiting)
-                    && a.wait_ticks > 0
-                    && a.wait_ticks.is_multiple_of(PATIENCE.into())
-                    && a.lane.is_some_and(may)
-                {
-                    blocked.push((0, id));
-                }
-                continue;
-            };
+            let Some(walk) = &mut a.walk else { continue };
             if walk.phase == Phase::Pending && walk.barred {
                 continue;
             }
             if walk.phase == Phase::Pending && a.state == State::Idle {
                 (walk.phase, any) = (Phase::Waits, true);
             }
+            let at_end =
+                walk.phase == Phase::Walks && walk.aside.is_none() && walk.elapsed == walk.until;
             if walk.stuck > PATIENCE {
                 blocked.push((walk.asked, id));
-            } else if walk.at_end() && walk.elapsed == 0 && walk.former.is_some() {
+            } else if at_end && walk.elapsed == 0 && walk.former.is_some() {
                 // Back where they turned off: the room is further on.
                 blocked.push((walk.asked, id));
-            } else if walk.phase == Phase::Waits || walk.at_end() {
+            } else if walk.phase == Phase::Waits || at_end {
                 looks.push((walk.asked, id));
             }
         }
@@ -1589,10 +1581,7 @@ impl Traffic {
         };
         for (_, id) in looks {
             let mut walk = self.agents[id].walk.take().expect("on the way");
-            // Whoever was just sent back to make way goes there first.
-            if walk.phase == Phase::Waits || walk.at_end() {
-                self.go_on(id, &mut walk, &needs, &crews);
-            }
+            self.go_on(id, &mut walk, &needs, &crews);
             self.agents[id].walk = Some(walk);
             needs[id] = self.need(id);
         }
@@ -1648,30 +1637,20 @@ impl Traffic {
     }
 
     /// Someone has stood before another for too long. Either they or the
-    /// other goes back to where there is room. A crew never does: only who
-    /// stands aside where it is to go makes way for it.
+    /// other goes back to where there is room.
     fn make_way(&mut self, id: usize) {
         let stander = (self.before(id)).filter(|&who| self.agents[who].waits_aside().is_some());
-        let Some(walk) = &self.agents[id].walk else {
-            if let Some(who) = stander {
-                // The crew waits until they are gone, so it is not in their way.
-                let lane = self.agents[id].lane;
-                let crew = |&seat: &usize| {
-                    let a = &self.agents[seat];
-                    a.lane == lane && a.walk.is_none()
-                };
-                let mut crew = (0..self.agents.len()).filter(crew).collect();
-                self.retreat(who, &mut crew);
-            }
-            return;
-        };
+        let walk = self.agents[id].walk.as_ref().expect("on the way");
         if walk.aside.as_ref().is_some_and(|aside| aside.back)
             && stander.is_some_and(|who| self.retreat(who, &mut Vec::new()))
         {
             self.agents[id].walk.as_mut().expect("some").stuck = 0;
             return;
         }
-        let shut_in = self.before(id).is_some_and(|who| self.stays(who));
+        // From all the way out there is only the way back.
+        let aside = self.agents[id].walk.as_ref().and_then(|w| w.aside.as_ref());
+        let out = aside.is_some_and(|a| a.stepped == OUT);
+        let shut_in = self.before(id).is_some_and(|who| out || self.stays(who));
         let walk = self.agents[id].walk.as_mut().expect("on the way");
         if let Some(aside) = &mut walk.aside {
             // Not this way out, or not back onto the road yet.
@@ -1682,7 +1661,6 @@ impl Traffic {
                 walk.stuck = LOST;
                 return;
             } else if aside.stepped < OUT {
-                // From all the way out there is only the way back.
                 aside.back = !aside.back;
             }
             walk.stuck = 0;
@@ -2362,6 +2340,37 @@ fn whoever_is_all_the_way_aside_steps_no_further() {
         assert_eq!(walk.position, Some(side));
     }
     assert_eq!(walk.phase, Phase::Waits);
+}
+
+/// Somebody all the way aside whose only way back is shut does not hide that
+/// nobody gets on, and goes on trying once it is open.
+#[test]
+fn whoever_cannot_step_back_onto_the_road_gives_up_until_they_can() {
+    let mut s = crate::Session::default();
+    let plan = serde_json::from_str(include_str!("../../scenes/hillside.json")).unwrap();
+    s.execute(crate::Command::Map { plan }).unwrap();
+    let flow = r#"{"from":"bakery","to":"mill","count":2,"interval_ticks":1}"#;
+    let flows = vec![serde_json::from_str(flow).unwrap()];
+    s.execute(crate::Command::Traffic { flows }).unwrap();
+    let mut t = s.traffic().unwrap().clone();
+    let side = DVec3::new(-SIDESTEP, 0., 0.);
+    let ends = [End::Here(DVec2::ZERO), End::Here(DVec2::ZERO)];
+    t.agents[0].walk = Some(Box::new(Walk {
+        position: Some(side),
+        stuck: PATIENCE + 1,
+        aside: Some(Aside {
+            side,
+            stepped: OUT,
+            back: true,
+        }),
+        ..Walk::new(Phase::Walks, ends, Way::none(DVec3::ZERO), 0)
+    }));
+    t.agents[1].position = Some(side * 0.5);
+    t.make_way(0);
+    assert!(!t.agents[0].hesitates());
+    t.agents[1].position = None;
+    t.make_way(0);
+    assert!(t.agents[0].hesitates());
 }
 
 /// No land at all, for an order that asks nothing of it.
