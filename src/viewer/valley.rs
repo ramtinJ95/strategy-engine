@@ -97,20 +97,30 @@ pub(super) enum Edit {
     CopyMap,
 }
 
+/// Where a valley edit is: idle, solving off the frame thread, or holding
+/// a preview. `T` is what a solve answers, `P` what a preview holds.
 #[derive(Serialize)]
-#[serde(tag = "phase", rename_all = "snake_case")]
-enum State {
+#[serde(
+    tag = "phase",
+    rename_all = "snake_case",
+    bound(serialize = "P: Serialize")
+)]
+pub(super) enum State<T, P> {
     Idle,
     Solving {
         action: Solve,
         #[serde(skip)]
-        result: mpsc::Receiver<Result<Box<Session>, String>>,
+        result: mpsc::Receiver<Result<T, String>>,
     },
-    Preview {
-        #[serde(skip)]
-        candidate: Box<Session>,
-        cover: Follow,
-    },
+    Preview(P),
+}
+
+/// A resident preview: the solved session, and how its cover moved.
+#[derive(Serialize)]
+pub(super) struct Held {
+    #[serde(skip)]
+    candidate: Box<Session>,
+    cover: Follow,
 }
 
 /// How the generated cover of a preview differs from the committed map.
@@ -135,25 +145,110 @@ impl Follow {
     }
 }
 
+/// The valley panel's edit, the same on a resident plan and a streamed
+/// river: the inputs it opened with, the draft, what undo goes back to,
+/// and the solve under way or the preview it left.
 #[derive(Serialize)]
-pub(super) struct Valley {
+#[serde(bound(serialize = "P: Serialize"))]
+pub(super) struct Machine<T, P> {
     #[serde(skip)]
-    original: Inputs,
-    draft: Inputs,
-    undo: Option<Inputs>,
+    pub original: Inputs,
+    pub draft: Inputs,
+    pub undo: Option<Inputs>,
     #[serde(flatten)]
-    state: State,
+    pub state: State<T, P>,
 }
 
-impl Valley {
-    pub fn new(world: &World) -> Option<Self> {
-        let original = Inputs::read(world)?;
-        Some(Self {
+/// The resident plan's valley edit.
+pub(super) type Valley = Machine<Box<Session>, Held>;
+
+/// The valley edit of a resident plan that has a river.
+pub(super) fn resident(world: &World) -> Option<Valley> {
+    Inputs::read(world).map(Machine::new)
+}
+
+impl<T: Send + 'static, P> Machine<T, P> {
+    pub fn new(original: Inputs) -> Self {
+        Self {
             original,
             draft: original,
             undo: None,
             state: State::Idle,
+        }
+    }
+
+    pub fn solving(&self) -> bool {
+        matches!(self.state, State::Solving { .. })
+    }
+
+    /// Solving or holding a preview: no other edit may start.
+    pub fn busy(&self) -> bool {
+        !matches!(self.state, State::Idle)
+    }
+
+    pub fn previewing(&self) -> bool {
+        matches!(self.state, State::Preview(_))
+    }
+
+    /// The inputs an action solves for.
+    pub fn inputs(&self, action: Solve) -> Result<Inputs, String> {
+        Ok(match action {
+            Solve::Preview => self.draft,
+            Solve::Undo => self.undo.ok_or("No valley edit to undo")?,
+            Solve::Reset => self.original,
         })
+    }
+
+    /// Solve off the frame thread.
+    pub fn spawn(
+        &mut self,
+        action: Solve,
+        job: impl FnOnce() -> Result<T, String> + Send + 'static,
+    ) -> Result<(), String> {
+        let (tx, result) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("valley".into())
+            .spawn(move || {
+                // Nobody listens once the edit was cancelled.
+                let _ = tx.send(job());
+            })
+            .map_err(|e| format!("Cannot start valley solve: {e}"))?;
+        self.state = State::Solving { action, result };
+        Ok(())
+    }
+
+    /// What the solve answered within `wait`, which ends it. None while it
+    /// still runs, or when nothing is solving.
+    pub fn answer(&mut self, wait: Duration) -> Option<(Solve, Result<T, String>)> {
+        let State::Solving { action, result } = &self.state else {
+            return None;
+        };
+        let action = *action;
+        let answer = match result.recv_timeout(wait) {
+            Ok(answer) => answer,
+            Err(mpsc::RecvTimeoutError::Timeout) => return None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err("Valley worker stopped".into()),
+        };
+        self.state = State::Idle;
+        Some((action, answer))
+    }
+
+    pub fn take_preview(&mut self) -> Option<P> {
+        match std::mem::replace(&mut self.state, State::Idle) {
+            State::Preview(held) => Some(held),
+            other => {
+                self.state = other;
+                None
+            }
+        }
+    }
+
+    pub fn phase(&self, cover: impl FnOnce(&P) -> Option<Follow>) -> Phase {
+        match &self.state {
+            State::Idle => Phase::Idle,
+            State::Solving { .. } => Phase::Solving,
+            State::Preview(held) => Phase::Preview(cover(held)),
+        }
     }
 }
 
@@ -444,14 +539,12 @@ impl Panel {
 
 impl Editor {
     pub fn valley_busy(&self) -> bool {
-        self.valley
-            .as_ref()
-            .is_some_and(|v| !matches!(v.state, State::Idle))
+        self.valley.as_ref().is_some_and(Machine::busy)
     }
 
     pub fn candidate(&self) -> Option<&World> {
         match &self.valley.as_ref()?.state {
-            State::Preview { candidate, .. } => Some(&candidate.world),
+            State::Preview(held) => Some(&held.candidate.world),
             _ => None,
         }
     }
@@ -495,11 +588,7 @@ impl Workbench {
                 valley.draft = inputs.check()?;
             }
             (State::Idle, Edit::Solve(action)) => {
-                let inputs = match action {
-                    Solve::Preview => valley.draft,
-                    Solve::Undo => valley.undo.ok_or("No valley edit to undo")?,
-                    Solve::Reset => valley.original,
-                };
+                let inputs = valley.inputs(action)?;
                 // Validate both changes together: neither intermediate river
                 // has to fit. Recheck even undo against today's sites and roads.
                 let command = Command::Terrain {
@@ -515,27 +604,17 @@ impl Workbench {
                     trial: editor.session.trial.clone(),
                     ..Session::default()
                 });
-                let (tx, result) = mpsc::channel();
-                std::thread::Builder::new()
-                    .name("valley".into())
-                    .spawn(move || {
-                        let solved = candidate.execute(command).map(|_| ()).map(|()| candidate);
-                        let _ = tx.send(solved);
-                    })
-                    .map_err(|e| format!("Cannot start valley preview: {e}"))?;
+                valley.spawn(action, move || {
+                    candidate.execute(command).map(|_| ()).map(|()| candidate)
+                })?;
                 self.playback.pause();
-                valley.state = State::Solving { action, result };
             }
-            (State::Preview { .. }, Edit::Commit) => {
-                let State::Preview { candidate, .. } =
-                    std::mem::replace(&mut valley.state, State::Idle)
-                else {
-                    unreachable!()
-                };
-                self.publish_valley(*candidate, Solve::Preview);
+            (State::Preview(_), Edit::Commit) => {
+                let held = valley.take_preview().expect("a preview is held");
+                self.publish_valley(*held.candidate, Solve::Preview);
             }
-            (State::Idle | State::Preview { .. }, Edit::Cancel) => {
-                editor.dirty |= matches!(valley.state, State::Preview { .. });
+            (State::Idle | State::Preview(_), Edit::Cancel) => {
+                editor.dirty |= valley.previewing();
                 valley.draft = Inputs::read(world).unwrap();
                 valley.state = State::Idle;
             }
@@ -566,21 +645,16 @@ impl Workbench {
         let Some(valley) = &mut self.editor.valley else {
             return Ok(());
         };
-        let State::Solving { action, result } = &valley.state else {
+        let Some((action, solved)) = valley.answer(wait) else {
+            if valley.solving() && !wait.is_zero() {
+                return Err("Valley solve timed out".into());
+            }
             return Ok(());
         };
-        let action = *action;
-        let solved = match result.recv_timeout(wait) {
-            Ok(solved) => solved,
-            Err(mpsc::RecvTimeoutError::Timeout) if wait.is_zero() => return Ok(()),
-            Err(mpsc::RecvTimeoutError::Timeout) => return Err("Valley solve timed out".into()),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err("Valley worker stopped".into()),
-        };
-        valley.state = State::Idle;
         match solved {
             Ok(candidate) if matches!(action, Solve::Preview) => {
                 let cover = Follow::new(&self.editor.session.world, &candidate.world);
-                valley.state = State::Preview { candidate, cover };
+                valley.state = State::Preview(Held { candidate, cover });
                 self.editor.dirty = true;
             }
             Ok(candidate) => self.publish_valley(*candidate, action),
@@ -622,11 +696,7 @@ impl Workbench {
             current: Inputs::read(&self.editor.session.world).unwrap(),
             original: valley.original,
             undo: valley.undo.is_some(),
-            phase: match &valley.state {
-                State::Idle => Phase::Idle,
-                State::Solving { .. } => Phase::Solving,
-                State::Preview { cover, .. } => Phase::Preview(Some(*cover)),
-            },
+            phase: valley.phase(|held| Some(held.cover)),
             trial: self.editor.session.trial.is_some(),
             locked: self.editor.dragging(),
             centre: self.navigation.camera().target.map(f64::from),

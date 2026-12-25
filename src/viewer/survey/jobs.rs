@@ -53,7 +53,7 @@ impl Survey {
         let mut all: Vec<Vacancy> = Vec::new();
         for o in self.openings() {
             let free = o.free;
-            if !free && !(o.yields && o.holder.is_some()) {
+            if !(free || (o.yields && o.holder.is_some())) {
                 continue;
             }
             let one = Vacancy {
@@ -134,8 +134,9 @@ impl Survey {
         ui.add_enabled_ui(!jobs.is_empty(), |ui| {
             let menu = ui.menu_button("Give work…", |ui| {
                 for job in jobs {
-                    let mut text =
-                        super::carriers::capital(&self.job_words(&job.site, job.makes.as_deref()));
+                    let mut text = crate::viewer::format::capital(
+                        &self.job_words(&job.site, job.makes.as_deref()),
+                    );
                     if let Some(old) = &job.instead_of {
                         text += &format!(" · instead of {}", self.person_name(old));
                     }
@@ -272,7 +273,7 @@ impl Survey {
     /// The work somebody on a trip takes up after it.
     pub(super) fn next_work(&self, seat: usize) -> Option<String> {
         let job = self.live.cache.delivery()?.next_job(seat)?;
-        Some(super::carriers::capital(
+        Some(crate::viewer::format::capital(
             &self.job_words(&job.site, job.makes.as_deref()),
         ))
     }

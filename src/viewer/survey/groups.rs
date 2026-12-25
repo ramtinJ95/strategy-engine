@@ -3,11 +3,11 @@
 //! the list of who left which work.
 use super::{
     Camera, GOLD, INK, MUTED, Rect, Survey, Ui,
-    carriers::capital,
     controls::{Control, Stage},
     egui,
     preview::{BLOCKED, CLEAR},
 };
+use crate::viewer::format::{capital, shortened};
 use crate::{
     Kind, PersonId,
     harm::Target,
@@ -15,11 +15,11 @@ use crate::{
     regions::Doing,
     traffic::{
         BODY, Traffic,
-        group::{CANNOT, GroupOrder, Mustered, NEXT_REASON, Parted, Refused, Waits},
+        group::{CANNOT, GroupOrder, Mustered, Parted, Refused, Waits},
         strike::{Closing, Wait},
         walk::Place,
     },
-    viewer::hud::{self, REPEAT},
+    viewer::hud::REPEAT,
 };
 use egui::{Color32, Painter, Pos2, Stroke};
 use glam::{DVec2, DVec3, Vec3Swizzles};
@@ -34,10 +34,6 @@ const NAMED: usize = 3;
 /// of them with an order.
 #[derive(Default)]
 pub(super) struct Choice {
-    /// Never beside a picked person, site or road.
-    pub chosen: Vec<PersonId>,
-    /// Whether the next click on the map sends them there.
-    pub sending: bool,
     dragged: Option<Dragged>,
     /// Who could not follow the order that was aimed or given last. It stays
     /// while people are taken out of the choice, until the next order.
@@ -69,9 +65,8 @@ impl Choice {
         self.dragged.take().is_some()
     }
 
-    pub fn drop_tool(&mut self) -> bool {
+    pub fn drop_refused(&mut self) {
         self.refused.clear();
-        std::mem::take(&mut self.sending)
     }
 }
 
@@ -94,25 +89,6 @@ fn choice(mut people: Vec<PersonId>) -> Control {
         },
         _ => Control::ChoosePeople { people },
     }
-}
-
-/// Who cannot follow an order, from the engine's text of its refusal.
-fn refusals(text: &str) -> Vec<Refused> {
-    let mut refused: Vec<Refused> = Vec::new();
-    for part in text.split(NEXT_REASON) {
-        match (part.split_once(CANNOT), refused.last_mut()) {
-            (Some((who, why)), _) => {
-                let who = who.split(", ").filter_map(|id| id.parse().ok());
-                refused.extend(who.map(|resident| Refused {
-                    resident,
-                    why: why.into(),
-                }));
-            }
-            (None, Some(last)) => last.why += &format!("{NEXT_REASON}{part}"),
-            (None, None) => {}
-        }
-    }
-    refused
 }
 
 /// How far somebody is with what they were ordered, the furthest first: the
@@ -364,10 +340,6 @@ impl Survey {
         seat.map_or(Follows::Nothing, |(t, seat)| Follows::of(t, seat))
     }
 
-    pub fn chosen(&self) -> &[PersonId] {
-        &self.group.chosen
-    }
-
     /// Who the list says cannot follow the last order, and why.
     pub fn refused_last(&self) -> &[Refused] {
         &self.group.refused
@@ -379,7 +351,7 @@ impl Survey {
         if let Some(aim) = aim.filter(|aim| aim.found) {
             self.group.refused.clone_from(&aim.look.refused);
         } else if let Some(text) = self.live.error.as_ref().filter(|e| e.contains(CANNOT)) {
-            self.group.refused = refusals(text);
+            self.group.refused = super::refusal::refusals(text);
         }
     }
 
@@ -411,10 +383,12 @@ impl Survey {
             }
         }
         // Fewer of the same: the reasons still say whom to take out.
-        let fewer = chosen.iter().all(|id| self.group.chosen.contains(id));
+        let fewer = chosen.iter().all(|id| self.chosen().contains(id));
         let refused = std::mem::take(&mut self.group.refused);
         self.set_selected(None);
-        self.group.chosen = chosen;
+        if !chosen.is_empty() {
+            self.selection = super::Selection::Group(chosen);
+        }
         if fewer {
             self.group.refused = refused;
         }
@@ -423,11 +397,11 @@ impl Survey {
 
     /// Who another one is added to.
     pub(super) fn chosen_so_far(&self) -> Vec<PersonId> {
-        if self.group.chosen.is_empty() {
+        if self.chosen().is_empty() {
             let picked = self.carrier().and_then(|seat| self.person(seat));
             return picked.cloned().into_iter().collect();
         }
-        self.group.chosen.clone()
+        self.chosen().to_vec()
     }
 
     /// What a click on somebody asks for: their card, or with Shift that they
@@ -448,8 +422,13 @@ impl Survey {
     pub(super) fn check_group(&mut self) {
         let t = self.live.cache.delivery();
         let here = |id: &PersonId| t.is_some_and(|t| t.seat(id).is_some());
-        self.group.chosen.retain(here);
-        if self.group.chosen.is_empty() && self.group.sending {
+        if let super::Selection::Group(people) = &mut self.selection {
+            people.retain(here);
+            if people.is_empty() {
+                self.selection = super::Selection::Nothing;
+            }
+        }
+        if self.chosen().is_empty() && self.sending_group() {
             self.stop_sending();
         }
     }
@@ -498,7 +477,7 @@ impl Survey {
             return false;
         }
         let area = Rect::from_two_pos(drag.from, drag.to);
-        let scale = response.rect.size() / egui::vec2(camera.size[0] as f32, camera.size[1] as f32);
+        let projector = crate::viewer::geometry::ViewportProjector::new(camera, response.rect);
         let mut people = if drag.adds {
             self.chosen_so_far()
         } else {
@@ -512,8 +491,7 @@ impl Survey {
             a.is_some_and(|a| a.fallen.is_none() && (out || a.lane.is_some()))
         };
         for (seat, at, out) in self.whereabouts() {
-            let at = camera.project((at + DVec3::Y * (BODY.y * 0.5)).as_vec3());
-            let at = response.rect.min + egui::vec2(at.x, at.y) * scale;
+            let at = projector.at_d(at + DVec3::Y * (BODY.y * 0.5));
             if area.contains(at)
                 && up(seat, out)
                 && let Some(id) = self.person(seat)
@@ -543,10 +521,10 @@ impl Survey {
             return;
         };
         match &to {
-            Place::Site(id) => self.hovered = Some(id.clone()),
+            Place::Site(id) => self.hover = super::Hover::Site(id.clone()),
             Place::Ground(at) => self.live.roads.hovered = self.road_under((*at).into()),
         }
-        let (people, order) = (self.group.chosen.clone(), GroupOrder::Go(to));
+        let (people, order) = (self.chosen().to_vec(), GroupOrder::Go(to));
         if clicked {
             self.control(Control::Group { people, order });
             response.ctx.request_repaint();
@@ -557,7 +535,7 @@ impl Survey {
 
     /// The chosen as a line has them.
     pub(super) fn chosen_called(&self) -> String {
-        match self.group.chosen.as_slice() {
+        match self.chosen() {
             [one] => self.carrier_called(one),
             many => people(many.len()),
         }
@@ -572,7 +550,7 @@ impl Survey {
     }
 
     /// Who cannot follow an order, a line for each reason.
-    fn refused(&self, refused: &[Refused]) -> String {
+    pub(super) fn refused(&self, refused: &[Refused]) -> String {
         let mut why: Vec<&str> = Vec::new();
         for r in refused {
             if !why.contains(&r.why.as_str()) {
@@ -585,11 +563,6 @@ impl Survey {
             format!("{who} cannot · {}", self.blocker(why))
         };
         why.into_iter().map(line).collect::<Vec<_>>().join("\n")
-    }
-
-    /// The same from the engine's text of a refused order.
-    pub(super) fn group_blocker(&self, text: &str) -> String {
-        format!("Nobody was ordered\n{}", self.refused(&refusals(text)))
     }
 
     /// The box, the marks of the chosen and of whoever is in a group, and
@@ -634,7 +607,7 @@ impl Survey {
         for (seat, at, out) in self.whereabouts() {
             let agent = &t.agents[seat];
             let Some(id) = &agent.person else { continue };
-            let chosen = self.group.chosen.contains(id);
+            let chosen = self.chosen().contains(id);
             let mark = Mark::of(t, seat);
             if !chosen && mark.is_none() {
                 continue;
@@ -763,7 +736,9 @@ impl Survey {
         let Some(t) = self.live.cache.delivery() else {
             return;
         };
-        let rows: Vec<(Mustered, Option<u16>, bool, usize)> = (self.group.chosen.iter())
+        let rows: Vec<(Mustered, Option<u16>, bool, usize)> = self
+            .chosen()
+            .iter()
             .filter_map(|id| {
                 let seat = t.seat(id)?;
                 let a = &t.agents[seat];
@@ -859,15 +834,17 @@ impl Survey {
             }
         }
         ui.horizontal(|ui| {
-            let send = egui::Button::new("Send").selected(self.group.sending);
+            let send = egui::Button::new("Send").selected(self.sending_group());
             if ui
                 .add(send)
                 .on_hover_text("Then click a building or the ground · They hold there")
                 .clicked()
             {
-                let sending = self.group.sending;
+                let sending = self.sending_group();
                 self.stop_sending();
-                self.group.sending = !sending;
+                if !sending {
+                    self.tool = super::Tool::SendGroup;
+                }
             }
             if ui
                 .button("Hold")
@@ -880,8 +857,8 @@ impl Survey {
             if button.clicked() {
                 order = Some(back.clone());
             } else if button.hovered() && any_off {
-                if !self.group.sending && !self.ordered && !aims_back(self) {
-                    let people = self.group.chosen.clone();
+                if !self.sending_group() && !self.ordered && !aims_back(self) {
+                    let people = self.chosen().to_vec();
                     let order = back.clone();
                     self.control(Control::AimGroup { people, order });
                 }
@@ -891,7 +868,7 @@ impl Survey {
             button.on_hover_text(hint);
         });
         if let Some(order) = order {
-            let people = self.group.chosen.clone();
+            let people = self.chosen().to_vec();
             self.control(Control::Group { people, order });
         }
     }
@@ -904,7 +881,7 @@ impl Survey {
         }
         let groups = self.live.cache.groups();
         let news = self.parted_unread();
-        let chosen = &self.group.chosen;
+        let chosen = self.chosen();
         // The card of the chosen says it all of them, and nobody orders a
         // group of whom all have fallen.
         let shown = |g: &&crate::traffic::group::Group| {
@@ -921,73 +898,66 @@ impl Survey {
         let mut control = None;
         let id = egui::Id::unique("groups");
         let area = super::hud::notice(ui, id, rect, &self.hud.panels);
-        let shown = area.show(ui.ctx(), |ui| {
-            hud::style(ui);
-            egui::Frame::NONE
-                .fill(INK)
-                .corner_radius(6)
-                .inner_margin(10)
-                .show(ui, |ui| {
-                    ui.set_max_width(360.);
-                    for g in rows {
-                        ui.horizontal(|ui| {
-                            if ui.button(title(g.group)).clicked() {
-                                control = Some(self.all_of(g.group));
-                            }
-                            let who = |p: &Mustered| (p.kind, self.follows(&p.resident));
-                            let all: Vec<_> = g.people.iter().map(who).collect();
-                            for mark in Mark::each(&all) {
-                                mark.show(ui);
-                            }
-                            ui.colored_label(Color32::WHITE, tally(&all));
-                        });
-                        let mut waits: Vec<_> = Vec::new();
-                        for w in g.people.iter().flat_map(|p| &p.waits) {
-                            if !waits.contains(&w) {
-                                waits.push(w);
-                            }
-                        }
-                        let waits = self.wait_lines(waits);
-                        for line in waits.iter().take(NAMED) {
-                            ui.colored_label(GOLD, line);
-                        }
-                        if waits.len() > NAMED {
-                            ui.colored_label(GOLD, format!("{} more wait", waits.len() - NAMED));
-                        }
+        let shown = super::hud::framed(area, ui, |ui| {
+            ui.set_max_width(360.);
+            for g in rows {
+                ui.horizontal(|ui| {
+                    if ui.button(title(g.group)).clicked() {
+                        control = Some(self.all_of(g.group));
                     }
-                    let mut changes: Vec<_> = left.iter().map(|l| self.left_line(l)).collect();
-                    let more = changes.len().saturating_sub(NAMED + 1);
-                    if more > 0 {
-                        changes.truncate(NAMED);
-                        changes.push(format!("{} more left their work", more + 1));
+                    let who = |p: &Mustered| (p.kind, self.follows(&p.resident));
+                    let all: Vec<_> = g.people.iter().map(who).collect();
+                    for mark in Mark::each(&all) {
+                        mark.show(ui);
                     }
-                    for line in coming.into_iter().chain(changes) {
-                        let text = egui::RichText::new(line).color(Color32::WHITE);
-                        ui.add(egui::Label::new(text).wrap());
-                    }
-                    if !news && left.is_empty() {
-                        return;
-                    }
-                    let whys = [
-                        (false, "the delivery ended"),
-                        (true, "another delivery began"),
-                    ];
-                    for (g, (next, why)) in groups.iter().flat_map(|g| whys.map(|w| (g, w))) {
-                        let gone = g.parted.iter().filter(|p| p.next == next);
-                        let who = self.listed(gone.map(|p| &p.resident), 8);
-                        if who.is_empty() {
-                            continue;
-                        }
-                        let text = format!("No longer in {}, as {why} · {who}", title(g.group));
-                        let text = egui::RichText::new(text).color(GOLD);
-                        ui.add(egui::Label::new(text).wrap());
-                    }
-                    if ui.button("Got it").clicked() {
-                        control = Some(Control::ReadParted {});
-                    }
+                    ui.colored_label(Color32::WHITE, tally(&all));
                 });
+                let mut waits: Vec<_> = Vec::new();
+                for w in g.people.iter().flat_map(|p| &p.waits) {
+                    if !waits.contains(&w) {
+                        waits.push(w);
+                    }
+                }
+                let waits = self.wait_lines(waits);
+                for line in waits.iter().take(NAMED) {
+                    ui.colored_label(GOLD, line);
+                }
+                if waits.len() > NAMED {
+                    ui.colored_label(GOLD, format!("{} more wait", waits.len() - NAMED));
+                }
+            }
+            let mut changes: Vec<_> = left.iter().map(|l| self.left_line(l)).collect();
+            let more = changes.len().saturating_sub(NAMED + 1);
+            if more > 0 {
+                changes.truncate(NAMED);
+                changes.push(format!("{} more left their work", more + 1));
+            }
+            for line in coming.into_iter().chain(changes) {
+                let text = egui::RichText::new(line).color(Color32::WHITE);
+                ui.add(egui::Label::new(text).wrap());
+            }
+            if !news && left.is_empty() {
+                return;
+            }
+            let whys = [
+                (false, "the delivery ended"),
+                (true, "another delivery began"),
+            ];
+            for (g, (next, why)) in groups.iter().flat_map(|g| whys.map(|w| (g, w))) {
+                let gone = g.parted.iter().filter(|p| p.next == next);
+                let who = self.listed(gone.map(|p| &p.resident), 8);
+                if who.is_empty() {
+                    continue;
+                }
+                let text = format!("No longer in {}, as {why} · {who}", title(g.group));
+                let text = egui::RichText::new(text).color(GOLD);
+                ui.add(egui::Label::new(text).wrap());
+            }
+            if ui.button("Got it").clicked() {
+                control = Some(Control::ReadParted {});
+            }
         });
-        self.hud.panels.push(shown.response.rect);
+        self.hud.panels.push(shown);
         if let Some(control) = control {
             self.control(control);
         }
@@ -1043,14 +1013,6 @@ fn wait_lines<'a>(
         }
     };
     lines.into_iter().map(say).collect()
-}
-
-/// All of these names, or the first of them and how many more.
-fn shortened(names: Vec<String>, most: usize) -> String {
-    match names.len() {
-        n if n > most + 1 => format!("{} and {} more", names[..most].join(", "), n - most),
-        _ => names.join(", "),
-    }
 }
 
 /// A metre to the right on screen.

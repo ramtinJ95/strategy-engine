@@ -179,10 +179,7 @@ impl Viewer {
 
     /// The save being loaded, as the player knows it.
     fn loading(&self) -> Option<String> {
-        match &self.mode {
-            Mode::Survey(s) => s.loading(),
-            Mode::Edit(_) => None,
-        }
+        self.mode.survey().and_then(Survey::loading)
     }
 
     /// The one gate of a scene about to be left, for another scene or for a

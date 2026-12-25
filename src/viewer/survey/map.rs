@@ -96,20 +96,6 @@ pub(super) fn apart(points: &[egui::Pos2], most: f32) -> Vec<f32> {
         .collect()
 }
 
-/// The point halfway along a line.
-fn halfway(line: &[DVec2]) -> Option<DVec2> {
-    let length = |e: &[DVec2]| e[0].distance(e[1]);
-    let mut left = 0.5 * line.windows(2).map(length).sum::<f64>();
-    for edge in line.windows(2) {
-        let long = length(edge);
-        if left <= long && long > 0. {
-            return Some(edge[0].lerp(edge[1], left / long));
-        }
-        left -= long;
-    }
-    line.last().copied()
-}
-
 impl Place {
     /// One of several buildings of its kind, as House 3. These give way
     /// where there is no room for all. A crossing never does.
@@ -279,11 +265,11 @@ impl Survey {
             1 => Some(Sign::Waits("1 carrier short".into())),
             n => Some(Sign::Waits(format!("{n} carriers short"))),
         };
-        let Some(job) = super::super::playback::station_at(id, t) else {
+        let Some(job) = crate::viewer::format::station_at(id, t) else {
             return short();
         };
         if let Some(missing) =
-            super::super::playback::missing_hands(job, t, |id| self.person_name(id))
+            crate::viewer::format::missing_hands(job, t, |id| self.person_name(id))
         {
             return Some(Sign::Waits(missing));
         }
@@ -298,7 +284,8 @@ impl Survey {
         let roads = &self.live.roads;
         let mut spots = Vec::new();
         let road = |id: &String, sign| {
-            let at = halfway(roads.lines.get(id)?)?;
+            let line = roads.lines.get(id)?.iter().map(|&p| (p, None));
+            let (at, _) = crate::viewer::geometry::along(&line.collect::<Vec<_>>(), 0.5)?;
             Some(Place {
                 name: self.road_name(id),
                 at: at.as_vec2(),
@@ -319,7 +306,7 @@ impl Survey {
             let id = id.filter(|id| !told(id));
             spots.extend(id.and_then(|id| road(id, sign)));
         }
-        if let Some(id) = &self.selected
+        if let Some(id) = self.selected_site()
             && !(places.iter()).any(|p| matches!(&p.thing, Thing::Site(s) if s == id))
             && let Some(site) = self.live.cache.loaded_site(id)
         {

@@ -109,7 +109,7 @@ impl Survey {
             site.tower().then(|| Viewer::Tower(id.clone()))
         };
         let person = || Some(Viewer::Person(self.person(self.carrier()?)?.clone()));
-        let picked = self.selected.as_ref().and_then(tower).or_else(person);
+        let picked = self.selected_site().and_then(tower).or_else(person);
         let Some(viewer) = picked.or_else(|| self.sighted().cloned()) else {
             let row = egui::Button::selectable(false, "Sight");
             ui.add_enabled(false, row)
@@ -250,9 +250,11 @@ impl Survey {
             return;
         };
         // The camera is orthographic: one frame of axes places every corner.
-        let size = Vec2::from(<[f32; 2]>::from(rect.size()));
-        let size = size / Vec2::from(camera.size.map(|n| n as f32));
-        let place = |at| Vec2::from(<[f32; 2]>::from(rect.min)) + camera.project(at) * size;
+        let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
+        let place = |at| {
+            let p = projector.at(at);
+            Vec2::new(p.x, p.y)
+        };
         let start = place(Vec3::ZERO);
         let [x, y, z] = Vec3::AXES.map(|axis| place(axis) - start);
         let on = |at: Vec3| {

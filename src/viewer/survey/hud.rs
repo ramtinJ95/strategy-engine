@@ -90,6 +90,21 @@ pub(super) const CARD: [egui::Align2; 4] = [
     egui::Align2::RIGHT_TOP,
 ];
 
+/// How a drawer opens: the corners it tries in turn, and its width. The map
+/// sizes itself to the window.
+fn drawer_look(drawer: Drawer) -> (&'static [egui::Align2], Option<f32>) {
+    const RIGHT_BOTTOM: &[egui::Align2] = &[egui::Align2::RIGHT_BOTTOM];
+    match drawer {
+        Drawer::Clock => (&CLOCK_SPOTS, Some(370.)),
+        Drawer::Map => (&[egui::Align2::RIGHT_TOP], None),
+        // The longest line of a script that comes with the game.
+        Drawer::Script => (RIGHT_BOTTOM, Some(470.)),
+        Drawer::View | Drawer::Overlays | Drawer::Scenario | Drawer::Scenes => {
+            (RIGHT_BOTTOM, Some(288.))
+        }
+    }
+}
+
 /// Spots of the time and air panel, in order of preference.
 const CLOCK_SPOTS: [egui::Align2; 3] = [
     egui::Align2::CENTER_TOP,
@@ -137,6 +152,41 @@ pub(super) fn clear_spot(
 
 /// A notice in the scene's top edge, clear of the open panels so it never
 /// hides or swallows clicks meant for their controls.
+/// The dark frame every notice stands in, shown in `area`. Its rect, for
+/// the panels after it to keep clear of.
+pub(super) fn framed(area: egui::Area, ui: &Ui, body: impl FnOnce(&mut Ui)) -> Rect {
+    let shown = area.show(ui.ctx(), |ui| {
+        hud::style(ui);
+        let frame = egui::Frame::NONE.fill(INK).corner_radius(6);
+        frame.inner_margin(10).show(ui, body);
+    });
+    shown.response.rect
+}
+
+/// What is left of a notice shown for a while of display time, not ticks,
+/// so a pause never pins it. It fades over its last third of a second.
+pub(super) struct Fade(f64);
+
+impl Fade {
+    /// A notice of `seconds` shown since `start`, which its first frame
+    /// sets. None once it is over.
+    pub fn of(ui: &Ui, start: &mut Option<f64>, seconds: f64) -> Option<Self> {
+        let now = ui.input(|i| i.time);
+        let left = seconds - (now - *start.get_or_insert(now));
+        (left > 0.).then_some(Self(left))
+    }
+
+    pub fn opacity(&self) -> f32 {
+        (self.0 * 3.).min(1.) as f32
+    }
+
+    /// Wake again as it starts to fade.
+    pub fn repaint(&self, ui: &Ui) {
+        let wake = std::time::Duration::from_secs_f64((self.0 - 0.35).max(0.));
+        ui.ctx().request_repaint_after(wake);
+    }
+}
+
 pub(super) fn notice(ui: &Ui, id: egui::Id, rect: Rect, panels: &[Rect]) -> egui::Area {
     let rect = rect.shrink(MARGIN);
     let size = ui
@@ -174,9 +224,10 @@ impl Survey {
     /// Whoever has a breach selected has looked at it.
     pub(super) fn look_at_breaches(&mut self) {
         let breached = &self.live.roads.breached;
+        let looks = (self.selected_site()).filter(|id| breached.contains_key(*id));
+        let looks = looks.cloned();
         self.hud.looked.retain(|id| breached.contains_key(id));
-        let looks = self.selected.iter().filter(|id| breached.contains_key(*id));
-        self.hud.looked.extend(looks.cloned());
+        self.hud.looked.extend(looks);
     }
 
     /// What brings a piece of a wall into view, with its card if its land is
@@ -200,27 +251,23 @@ impl Survey {
         rest: impl FnOnce(&mut Self, &mut Ui),
     ) {
         let area = notice(ui, egui::Id::unique(id), rect, &self.hud.panels);
-        let shown = area.show(ui.ctx(), |ui| {
-            hud::style(ui);
-            let frame = egui::Frame::NONE.fill(INK).corner_radius(6);
-            frame.inner_margin(10).show(ui, |ui| {
-                let mut go = Vec::new();
-                for line in lines.iter().take(PRESSING) {
-                    if line.show(ui) {
-                        go.clone_from(&line.go);
-                    }
+        let shown = framed(area, ui, |ui| {
+            let mut go = Vec::new();
+            for line in lines.iter().take(PRESSING) {
+                if line.show(ui) {
+                    go.clone_from(&line.go);
                 }
-                if lines.len() > PRESSING {
-                    let more = format!("{} more", lines.len() - PRESSING);
-                    ui.colored_label(super::preview::BLOCKED, more);
-                }
-                rest(self, ui);
-                for control in go {
-                    self.control(control);
-                }
-            });
+            }
+            if lines.len() > PRESSING {
+                let more = format!("{} more", lines.len() - PRESSING);
+                ui.colored_label(super::preview::BLOCKED, more);
+            }
+            rest(self, ui);
+            for control in go {
+                self.control(control);
+            }
         });
-        self.hud.panels.push(shown.response.rect);
+        self.hud.panels.push(shown);
     }
 
     /// Running deliveries need no extra HUD. One that is done, short or
@@ -295,7 +342,7 @@ impl Survey {
                 .map(|b| format!("{} · {}", self.job_name(&b.work), self.work_sign(b).says()))
                 .or_else(|| {
                     let row = t.stopped(t.supply.as_deref()?.waits(t)?);
-                    let why = super::needs::cause(&row, true, |id| self.site_name(id));
+                    let why = crate::viewer::format::cause(&row, true, |id| self.site_name(id));
                     let site = self.site_name(row.site?);
                     Some(format!("{site} waits for {} · {why}", row.good))
                 })
@@ -357,30 +404,20 @@ impl Survey {
 
     /// With the interface hidden, say for a moment how to bring it back.
     pub(super) fn way_back(&mut self, ui: &Ui, rect: Rect) {
-        let now = ui.input(|i| i.time);
-        let left = 4. - (now - *self.hud.hint_start.get_or_insert(now));
-        if left <= 0. {
+        let Some(fade) = Fade::of(ui, &mut self.hud.hint_start, 4.) else {
             return;
-        }
-        egui::Area::new(egui::Id::unique("way back"))
+        };
+        let area = egui::Area::new(egui::Id::unique("way back"))
             .fixed_pos(rect.shrink(2. * MARGIN).center_bottom())
             .pivot(egui::Align2::CENTER_BOTTOM)
             .interactable(false)
-            .fade_in(false)
-            .show(ui.ctx(), |ui| {
-                hud::style(ui);
-                ui.set_opacity((left * 3.).min(1.) as f32);
-                egui::Frame::NONE
-                    .fill(INK)
-                    .corner_radius(6)
-                    .inner_margin(10)
-                    .show(ui, |ui| {
-                        let keys = [INTERFACE, CANCEL].map(hud::Binding::name).join(" or ");
-                        ui.label(format!("{keys} brings the interface back"));
-                    });
-            });
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f64((left - 0.35).max(0.)));
+            .fade_in(false);
+        framed(area, ui, |ui| {
+            ui.set_opacity(fade.opacity());
+            let keys = [INTERFACE, CANCEL].map(hud::Binding::name).join(" or ");
+            ui.label(format!("{keys} brings the interface back"));
+        });
+        fade.repaint(ui);
     }
 
     fn toggle(&mut self, drawer: Drawer) {
@@ -638,8 +675,11 @@ impl Survey {
                         if self.hud.drawer != Some(Drawer::Scenario) {
                             let enabled = !self.busy() && self.live.idle();
                             let names = self.names();
-                            self.playback
-                                .supply_controls(ui, &mut self.live, enabled, &names);
+                            if let Some(control) =
+                                (self.playback).supply_controls(ui, &self.live, enabled, &names)
+                            {
+                                self.control(control);
+                            }
                         }
                     }
                 },
@@ -648,24 +688,13 @@ impl Survey {
         }
         let mut switch = None;
         if let Some(drawer) = self.hud.drawer {
-            use egui::Align2;
-            let spots: &[Align2] = match drawer {
-                Drawer::Clock => &CLOCK_SPOTS,
-                Drawer::Map => &[Align2::RIGHT_TOP],
-                _ => &[Align2::RIGHT_BOTTOM],
-            };
+            let (spots, width) = drawer_look(drawer);
             let mut avoid = self.hud.panels.clone();
             avoid.extend(self.hud.selection);
             let place = |size| spots[clear_spot(rect, size, spots, 0, &avoid)];
             let last = ui.ctx().memory(|m| m.area_rect(popup_id(drawer)));
             let pivot = place(last.map_or(egui::Vec2::ZERO, |r| r.size()));
-            let width = match drawer {
-                Drawer::Map => super::map::width(rect.width()),
-                Drawer::Clock => 370.,
-                // The longest line of a script that comes with the game.
-                Drawer::Script => 470.,
-                _ => 288.,
-            };
+            let width = width.unwrap_or_else(|| super::map::width(rect.width()));
             let panel = popup(
                 ui,
                 drawer,

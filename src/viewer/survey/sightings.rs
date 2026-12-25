@@ -14,7 +14,7 @@ use crate::{
     script::News,
     sightings::{Moment, Sighting, rules},
 };
-use glam::{DVec2, Vec2, Vec3};
+use glam::DVec2;
 use std::collections::BTreeMap;
 
 /// Marks no further apart than this many metres are one.
@@ -255,13 +255,9 @@ impl Survey {
         if !self.reports.shown {
             return;
         }
-        let size = Vec2::from(<[f32; 2]>::from(rect.size()));
-        let size = size / Vec2::from(camera.size.map(|n| n as f32));
-        let on = |at: DVec2| {
-            let y = self.live.cache.rest(at).unwrap_or(camera.target_y);
-            let at = camera.project(Vec3::new(at.x as f32, y, at.y as f32)) * size;
-            rect.min + egui::vec2(at.x, at.y)
-        };
+        let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
+        let on =
+            |at: DVec2| projector.ground(at, self.live.cache.rest(at).unwrap_or(camera.target_y));
         shade(p, rect, &self.live.cache.territory(), on, 2.);
     }
 }

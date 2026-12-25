@@ -5,6 +5,8 @@ use controls::Stage;
 pub use controls::{Control, Drawer};
 pub mod drive;
 mod editor;
+mod format;
+mod geometry;
 mod heatmap;
 mod hud;
 mod navigation;
@@ -247,41 +249,140 @@ enum Mode {
     Survey(Box<Survey>),
 }
 
-impl Mode {
+/// What the viewer asks of the scene it shows, resident or streamed.
+trait SceneHost {
     /// The shown scene, as the shared view controls see it.
+    fn stage(&mut self) -> &mut dyn Stage;
+    fn shown(&self) -> &dyn Stage;
+    /// Run a shared control, moving the scene's own camera when it asks.
+    fn control(&mut self, control: Control);
+    fn effects(&self) -> crate::render::Effects;
+    /// A picture laid out and not drawn, and whether by the last frame.
+    fn owed(&self) -> Option<bool>;
+    /// Draw the owed picture as it was laid out, and whether the last frame
+    /// laid it out.
+    fn present(
+        &mut self,
+        renderer: &mut Renderer,
+        target: &Target,
+        recording: &mut recording::Recorder,
+    ) -> Option<(crate::DrawStats, bool)>;
+    fn last_frame(&self) -> &crate::render::Frame;
+    /// Mean surface speed in m/s, as uploaded.
+    fn surface_current(&self) -> f32;
+    /// Rotor pieces that the uploaded water turns.
+    fn turning_pieces(&self) -> u32;
+}
+
+impl SceneHost for Workbench {
     fn stage(&mut self) -> &mut dyn Stage {
+        &mut self.editor
+    }
+    fn shown(&self) -> &dyn Stage {
+        &self.editor
+    }
+    fn control(&mut self, control: Control) {
+        if let Some(look) = controls::run(&mut self.editor, control) {
+            self.navigation.focus(look.target, look.elevation);
+        }
+    }
+    fn effects(&self) -> crate::render::Effects {
+        self.editor.effects
+    }
+    fn owed(&self) -> Option<bool> {
+        self.owed
+    }
+    fn present(
+        &mut self,
+        renderer: &mut Renderer,
+        target: &Target,
+        recording: &mut recording::Recorder,
+    ) -> Option<(crate::DrawStats, bool)> {
+        Workbench::present(self, renderer, target, recording)
+    }
+    fn last_frame(&self) -> &crate::render::Frame {
+        &self.last_frame
+    }
+    fn surface_current(&self) -> f32 {
+        self.geometry.as_ref().map_or(0., Scene::surface_current)
+    }
+    fn turning_pieces(&self) -> u32 {
+        self.geometry.as_ref().map_or(0, Scene::turning_pieces)
+    }
+}
+
+impl SceneHost for Survey {
+    fn stage(&mut self) -> &mut dyn Stage {
+        self
+    }
+    fn shown(&self) -> &dyn Stage {
+        self
+    }
+    fn control(&mut self, control: Control) {
+        Survey::control(self, control);
+    }
+    fn effects(&self) -> crate::render::Effects {
+        self.effects
+    }
+    fn owed(&self) -> Option<bool> {
+        self.owed
+    }
+    fn present(
+        &mut self,
+        renderer: &mut Renderer,
+        target: &Target,
+        recording: &mut recording::Recorder,
+    ) -> Option<(crate::DrawStats, bool)> {
+        Survey::present(self, renderer, target, recording)
+    }
+    fn last_frame(&self) -> &crate::render::Frame {
+        Survey::last_frame(self)
+    }
+    fn surface_current(&self) -> f32 {
+        self.live.cache.scene().surface_current()
+    }
+    fn turning_pieces(&self) -> u32 {
+        self.live.cache.scene().turning_pieces()
+    }
+}
+
+impl Mode {
+    /// The streamed valley, when it is the shown scene.
+    fn survey(&self) -> Option<&Survey> {
         match self {
-            Self::Edit(w) => &mut w.editor,
+            Self::Survey(s) => Some(s),
+            Self::Edit(_) => None,
+        }
+    }
+
+    fn host(&self) -> &dyn SceneHost {
+        match self {
+            Self::Edit(w) => w.as_ref(),
+            Self::Survey(s) => s.as_ref(),
+        }
+    }
+
+    fn host_mut(&mut self) -> &mut dyn SceneHost {
+        match self {
+            Self::Edit(w) => w.as_mut(),
             Self::Survey(s) => s.as_mut(),
         }
     }
 
-    /// Run a shared control on the shown scene, moving its own camera when
-    /// the control asks.
-    fn control(&mut self, control: Control) {
-        match self {
-            Self::Edit(w) => {
-                if let Some(look) = controls::run(&mut w.editor, control) {
-                    w.navigation.focus(look.target, look.elevation);
-                }
-            }
-            Self::Survey(s) => s.control(control),
-        }
+    fn stage(&mut self) -> &mut dyn Stage {
+        self.host_mut().stage()
     }
 
-    /// Effects the shown scene draws.
+    fn control(&mut self, control: Control) {
+        self.host_mut().control(control);
+    }
+
     fn effects(&self) -> crate::render::Effects {
-        match self {
-            Self::Edit(w) => w.editor.effects,
-            Self::Survey(s) => s.effects,
-        }
+        self.host().effects()
     }
 
     fn shown(&self) -> &dyn Stage {
-        match self {
-            Self::Edit(w) => &w.editor,
-            Self::Survey(s) => s.as_ref(),
-        }
+        self.host().shown()
     }
 }
 
@@ -966,20 +1067,14 @@ fn overlay(
     playback: &Playback,
 ) {
     let painter = ui.painter_at(rect);
-    if let Some(id) = &editor.heatmap {
+    if let Some(id) = &editor.heatmap.field {
         editor.land().paint(&painter, rect, camera, id);
     }
     if let Some(brush) = brush {
         editor.land().footprint(&painter, rect, camera, brush);
     }
-    let project = |point| {
-        let p = camera.project(point);
-        rect.min
-            + egui::vec2(
-                p.x * rect.width() / camera.size[0] as f32,
-                p.y * rect.height() / camera.size[1] as f32,
-            )
-    };
+    let projector = geometry::ViewportProjector::new(camera, rect);
+    let project = |point| projector.at(point);
     if let Some(points) = &editor.wall {
         let cursor = ui
             .ctx()
@@ -1133,11 +1228,7 @@ impl Viewer {
 
     /// Whether the last frame kept a picture that is not drawn yet.
     fn keeps_owed(&self) -> bool {
-        let owed = match &self.mode {
-            Mode::Edit(w) => w.owed,
-            Mode::Survey(s) => s.owed,
-        };
-        owed == Some(false)
+        self.mode.host().owed() == Some(false)
     }
 
     /// Draw the scene as it was last laid out, if that is still owed.
@@ -1145,10 +1236,10 @@ impl Viewer {
         let Some((target, _)) = &self.surface else {
             return;
         };
-        let drawn = match &mut self.mode {
-            Mode::Edit(w) => w.present(&mut self.renderer, target, &mut self.recording),
-            Mode::Survey(s) => s.present(&mut self.renderer, target, &mut self.recording),
-        };
+        let drawn = self
+            .mode
+            .host_mut()
+            .present(&mut self.renderer, target, &mut self.recording);
         if let Some((stats, last)) = drawn {
             self.stats = if last {
                 stats
@@ -1165,25 +1256,16 @@ impl Viewer {
 
     /// Mean resident surface speed in m/s, as uploaded.
     fn surface_current(&self) -> f32 {
-        match &self.mode {
-            Mode::Edit(w) => w.geometry.as_ref().map_or(0., Scene::surface_current),
-            Mode::Survey(s) => s.live.cache.scene().surface_current(),
-        }
+        self.mode.host().surface_current()
     }
 
     /// Resident rotor pieces that the uploaded water turns.
     fn turning_pieces(&self) -> u32 {
-        match &self.mode {
-            Mode::Edit(w) => w.geometry.as_ref().map_or(0, Scene::turning_pieces),
-            Mode::Survey(s) => s.live.cache.scene().turning_pieces(),
-        }
+        self.mode.host().turning_pieces()
     }
 
     fn last_frame(&self) -> &crate::render::Frame {
-        match &self.mode {
-            Mode::Edit(w) => &w.last_frame,
-            Mode::Survey(s) => s.last_frame(),
-        }
+        self.mode.host().last_frame()
     }
 
     /// Whether the last drawn view runs the surface clock.

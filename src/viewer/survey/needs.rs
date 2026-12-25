@@ -1,6 +1,7 @@
 //! What the buildings use up: the marks over their roofs, the rows on their
 //! card and the words for a lack. Goods and sites are the delivery's data.
 use super::{GOLD, INK, MUTED, Survey, Ui, controls::Control, controls::Stage, egui};
+use crate::viewer::format::cause;
 use crate::{
     TICK_HZ,
     traffic::{
@@ -30,35 +31,6 @@ pub(super) fn time(ticks: u64) -> String {
         (0, s) => format!("{s} s"),
         (m, 0) => format!("{m} min"),
         (m, s) => format!("{m} min {s} s"),
-    }
-}
-
-/// What a missing good waits for now, or waited for when it was missed, with
-/// each site by its name.
-pub(in crate::viewer) fn cause(
-    miss: &MissRow<'_>,
-    now: bool,
-    name: impl Fn(&str) -> String,
-) -> String {
-    let (good, site) = (
-        miss.cause_good,
-        miss.cause_site.map_or(String::new(), &name),
-    );
-    let (is, waits) = match now {
-        true => ("is", "waits"),
-        false => ("was", "waited"),
-    };
-    match miss.cause {
-        Cause::NothingComing => format!("no {good} {is} coming to {site}"),
-        Cause::NoCarrier => format!("{good} at {site} {waits} for a carrier"),
-        Cause::OnTheWay => format!("{good} {is} on the way to {site}"),
-        Cause::Making => format!("{site} {is} making {good}"),
-        Cause::NoWay => match miss.shut_by.filter(|_| now) {
-            Some(gate) => format!("no way for {good} from {site} · {} is shut", name(gate)),
-            None => format!("there {is} no way for {good} from {site}"),
-        },
-        Cause::NoHome => format!("nobody brings {good} to whoever has no house"),
-        Cause::NoWorker => format!("{site} {waits} for someone to make {good}"),
     }
 }
 
@@ -291,9 +263,9 @@ impl Survey {
             );
             if let Some(t) = self.live.cache.delivery()
                 && let Some(board) = &t.supply
-                && let Some(job) = super::super::playback::station_at(id, t)
+                && let Some(job) = crate::viewer::format::station_at(id, t)
             {
-                ui.label(super::super::playback::station_state(job, board, t, |id| {
+                ui.label(crate::viewer::format::station_state(job, board, t, |id| {
                     self.person_name(id)
                 }));
             }
