@@ -420,7 +420,7 @@ fn a_script_has_a_wall_and_a_workshop_built() {
         .unwrap()
         .iter()
         .find(|p| p["site"] == "shop");
-    assert!(shop.unwrap()["due"].is_u64());
+    assert!(shop.unwrap()["finished"].as_u64() > Some(0));
     let tries: Vec<_> = (vain.iter().filter(|f| !f["png_base64"].is_null())).collect();
     assert_eq!(tries.len(), 2);
     for (f, op) in tries.into_iter().zip(["employ", "order_work"]) {

@@ -1587,10 +1587,20 @@ fn a_busy_valley_plays_on_from_one_save() {
     let since = s.cache.traffic().unwrap().tick;
     let [struck, carrier, scout, one, two, miller] =
         [0, 1, 3, 4, 5, 6].map(|seat| who(&mut s, seat));
-    // It gives an order, and fails at the next look.
+    let baker = who(&mut s, 7);
+    let builder = s.cache.traffic().unwrap().builds()[0].worker.clone();
+    let next = (s.cache.listing().unwrap().into_iter())
+        .find(|p| p.work.is_none() && p.home.is_some() && Some(&p.id) != builder.as_ref())
+        .unwrap()
+        .id;
+    // It gives orders, with one too many for a tick, and fails at the next look.
     s.cache.apply_rule(rule(&format!(
         "if event.tick > {since} + 60 then order.nobody() end
-        order.set_need('plot4', 'bread', 1, 400)"
+        order.set_need('plot4', 'bread', 1, 400)
+        order.duty('{baker}', false)
+        order.employ('{next}', 'plot3', 'bread', '{baker}')
+        order.wall('w2', 'palisade', {{116, 8, 116, 14, 116, 20}})
+        order.building('shop', 'workshop', 124, 6, 5)"
     )));
     play(
         &mut s,
@@ -1620,10 +1630,16 @@ fn a_busy_valley_plays_on_from_one_save() {
     let t = s.cache.traffic().unwrap();
     let works: Vec<_> = t.builds().iter().map(|b| b.phase.clone()).collect();
     assert!(t.agents[1].moves.is_some(), "a change of work under way");
+    let refused = &t.supply.as_ref().unwrap().rule_refusals;
     assert!(
-        matches!(works[..], [Phase::Runs { .. }, Phase::Gathers]),
-        "{works:?}"
+        matches!(
+            works[..],
+            [Phase::Runs { .. }, Phase::Gathers, Phase::Gathers]
+        ),
+        "{works:?} {refused:?}"
     );
+    assert!(refused.iter().any(|r| r.tried[0].order.is_some()));
+    assert_eq!(who(&mut s, 7), next, "the script gave work");
     assert!(s.cache.slot.failed().is_some() && !s.cache.groups().is_empty());
     assert!(
         held[0].contains("[\"hut\",\"wall_front\"]"),
