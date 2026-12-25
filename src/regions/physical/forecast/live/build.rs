@@ -517,7 +517,8 @@ pub(super) fn source(
     })
 }
 
-/// Says so if a good lies in a place that keeps it and has no carriers.
+/// Says so if a good lies in a place that keeps it and has no carriers, and
+/// where the rest of it lies that others are to get.
 pub(super) fn out_of_reach(
     nav: &Navigation,
     t: &Traffic,
@@ -528,16 +529,23 @@ pub(super) fn out_of_reach(
         let role = nav.paths.get(id).map(|door| door.role);
         role.is_some_and(|role| role.entry().keeps.iter().any(|g| g == good))
     };
-    let mut lies = (t.supply.iter())
-        .flat_map(|board| &board.stock)
-        .filter(|bin| bin.good == good && bin.units != 0 && bin.site != order && keeps(&bin.site));
-    match lies.find(|bin| t.spares(&bin.site, good).is_none()) {
-        Some(bin) => Err(format!(
-            "{} {good} lies at {}, and nobody carries from there",
-            bin.units, bin.site
-        )),
-        None => Ok(()),
+    let lies = || {
+        let bins = t.supply.iter().flat_map(|board| &board.stock);
+        bins.filter(|bin| {
+            bin.good == good && bin.units != 0 && bin.site != order && keeps(&bin.site)
+        })
+    };
+    let Some(bin) = lies().find(|bin| t.spares(&bin.site, good).is_none()) else {
+        return Ok(());
+    };
+    let mut why = format!(
+        "{} {good} lies at {}, and nobody carries from there",
+        bin.units, bin.site
+    );
+    for bin in lies().filter(|bin| t.spares(&bin.site, good) == Some(0)) {
+        why += &format!(". {} at {}: promised to others", bin.units, bin.site);
     }
+    Err(why)
 }
 
 /// Everyone who can work and is free, the nearest first.

@@ -4388,6 +4388,12 @@ fn one_more_is_carried_to_a_house_from_where_the_good_lies() {
     let why = s.execute(action(more("plot4"))).map(drop).unwrap_err();
     assert!(why.to_string().contains("plot8"), "{why}");
     assert_eq!(told(&mut s), before);
+    // Nor for the little at the other store that is promised: both are named.
+    let little = json!({"site":"plot1","good":"bread","units":3});
+    run(&mut s, json!({"op":"restock","stock":little}));
+    let why = s.execute(action(more("plot4"))).map(drop).unwrap_err();
+    let named = |id| why.to_string().contains(id);
+    assert!(named("plot8") && named("plot1"), "{why}");
     // With two stores from the start, it is asked of the one that has any.
     run(&mut s, json!({"op":"start_work"}));
     let two = orders(s.cache.traffic().unwrap(), "plot4");
