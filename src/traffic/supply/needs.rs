@@ -282,7 +282,7 @@ impl Supply {
             schedule,
             keeps,
         } = need;
-        if schedule.is_none() && !self.feeds {
+        if schedule.is_none() && self.unfed.is_none() {
             return Err(format!("the need of {good} at {site} has no schedule"));
         }
         if schedule.is_some() {
@@ -330,8 +330,14 @@ impl Supply {
         (self.eating()).filter_map(move |(e, from)| (from == Some(bin)).then_some(e))
     }
 
-    /// These are the houses. What was set at one is for its people.
-    pub(in crate::traffic) fn house(&mut self, houses: impl Fn(&str) -> bool) {
+    /// These are the houses. What was set at one is for its people. A plan by
+    /// hand and an older save say of nobody that they eat by their kind:
+    /// whoever lives somewhere is given nothing there.
+    pub(in crate::traffic) fn house(&mut self, houses: impl Fn(&str) -> bool, people: &[Agent]) {
+        self.unfed.get_or_insert_with(|| {
+            let lives = |a: &Agent| Some((a.person.clone()?, a.home.clone()?));
+            people.iter().filter_map(lives).collect()
+        });
         for row in self.needs.iter_mut().filter(|row| !row.homes) {
             if houses(&row.site) {
                 (row.homes, row.set) = (true, row.schedule.is_some());
@@ -340,9 +346,8 @@ impl Supply {
     }
 
     /// Follow the people: everybody on their feet takes what their kind needs
-    /// from where they live, or what was set there. By their kind only if the
-    /// plan says so. Without crews nothing is brought to anyone, and nobody is
-    /// counted.
+    /// from where they live, or what was set there. Without crews nothing is
+    /// brought to anyone, and nobody is counted.
     pub(in crate::traffic) fn follow(&mut self, tick: u64, people: &[Agent]) {
         let was = (self.eaters.clone(), self.needs.clone());
         let older = self.shared_out(people);
@@ -360,7 +365,9 @@ impl Supply {
         let up: BTreeMap<_, _> = up.filter_map(|a| Some((a.person.as_ref()?, a))).collect();
         let brings = !self.choices.is_empty();
         for (person, a) in up.into_iter().filter(|_| brings) {
-            let by_kind = a.kind.needs().iter().filter(|_| self.feeds);
+            let unfed = self.unfed.as_ref().and_then(|all| all.get(person));
+            let unfed = unfed.is_some_and(|there| a.home.as_ref() == Some(there));
+            let by_kind = a.kind.needs().iter().filter(|_| !unfed);
             let mut needs: BTreeMap<&str, (Option<Schedule>, u32)> = by_kind
                 .map(|need| (&*need.good, (Some(need.schedule()), need.ahead.get())))
                 .collect();
@@ -387,6 +394,20 @@ impl Supply {
             }
         }
         self.seat_eaters(tick, takes);
+        // An order does not outlast the people it is for. It stays open for
+        // whoever lives there next.
+        let ate = (was.0.iter()).filter(|e| e.person.is_some() && e.schedule.is_some());
+        let lives = |a: &Agent, row: &Use| a.fallen.is_none() && a.home.as_ref() == Some(&row.site);
+        let left = ate.filter_map(|e| Some(&self.needs[e.at?]));
+        let left = left.filter(|row| !people.iter().any(|a| lives(a, row)));
+        let left: Vec<_> = left.map(|row| row.bin).collect();
+        for bin in left {
+            for id in 0..self.requests.len() {
+                if self.requests[id].target == bin && self.takes_more(id) {
+                    self.requests[id].drop_unclaimed();
+                }
+            }
+        }
         for (at, due, ticks) in older {
             let theirs = (self.eaters.iter_mut()).filter(|e| e.at == Some(at));
             for (turn, eater) in (0..).zip(theirs) {
@@ -859,6 +880,12 @@ impl Supply {
         let units = (self.at_once(need)).saturating_sub(self.stock[need.bin].units);
         let now = self.trace(t.tick, need.bin, units, &t.agents);
         (self.cited(&now), self.coming_to(need.bin))
+    }
+
+    /// Whoever has no house and went without the last time.
+    pub(crate) fn unhoused(&self) -> impl Iterator<Item = &Eater> {
+        let short = |(e, from): &(&Eater, Option<usize>)| from.is_none() && e.short.is_some();
+        self.eating().filter(short).map(|(e, _)| e)
     }
 
     /// The needs that no open order brings anything for.

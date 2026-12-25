@@ -138,7 +138,7 @@ impl Undo {
         let result = (|| {
             // A direct change of role answers to the same rule.
             let changes = now.is_some() && now != role(sim, store, &target)?;
-            let taken = changes && let_go(&mut prepared, &id, before)?;
+            let taken = changes && let_go(&mut prepared, &id, before, false)?;
             if let Some(Prepared {
                 trial: Trial::Traffic(t),
                 ..

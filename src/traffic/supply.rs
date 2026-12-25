@@ -13,6 +13,7 @@ use super::{
     custody::Reassignment,
 };
 use crate::{
+    PersonId,
     script::{Arrival, News},
     state::state,
 };
@@ -71,8 +72,8 @@ pub struct SupplyPlan {
     /// What sites use up, whether or not anything brings it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<Need>,
-    /// Whether everybody takes what their kind needs. If not, only what is set
-    /// where they live.
+    /// Whether those who live somewhere take what their kind needs. If not,
+    /// each is given only what is set there, for as long as they live there.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub feeds: bool,
     /// Goods that lie where somebody carries them out, before anybody has
@@ -385,9 +386,10 @@ pub struct Supply {
     pub production: Vec<Station>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<Use>,
-    /// Whether people take what their kind needs, as the plan says.
+    /// Who is not given what their kind needs, as long as they live in this
+    /// house. None until the people of a plan by hand have settled in.
     #[serde(skip)]
-    pub(super) feeds: bool,
+    pub(super) unfed: Option<BTreeMap<PersonId, String>>,
     /// Whoever uses any of it up, each by their own clock.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub eaters: Vec<Eater>,
@@ -449,7 +451,7 @@ state!(Supply {
     kept: right_of_way, fair, initial_stock, stock, requests, production, needs, next_need,
         misses, misses_dropped, next_due, pending_output, choices, released, wake, total,
         scripted, rule_failures, rule_refusals, arrived, lost, restocked = BTreeMap::new(),
-        works = Vec::new(), eaters = Vec::new(), feeds = false, discarded = BTreeMap::new();
+        works = Vec::new(), eaters = Vec::new(), unfed = None, discarded = BTreeMap::new();
     made: #[cfg(test)] refuse_crew = None;
 });
 
@@ -488,6 +490,11 @@ impl Lane {
 }
 
 impl Request {
+    /// No more is asked for than came or is on its way.
+    pub(super) fn drop_unclaimed(&mut self) {
+        self.demand.units -= std::mem::take(&mut self.unclaimed);
+    }
+
     /// An order with its way there and back.
     pub(super) fn compile(
         demand: Demand,
@@ -548,7 +555,7 @@ impl Supply {
             production,
             needs,
             eaters,
-            feeds,
+            unfed,
             works,
             next_need,
             misses,
@@ -676,7 +683,10 @@ impl Supply {
         // A delivery without needs is what it was before there were any.
         if !needs.is_empty() || !eaters.is_empty() {
             "needs.v2".feed(stations);
-            feeds.feed(stations);
+            for (person, house) in unfed.iter().flatten() {
+                person.feed(stations);
+                house.feed(stations);
+            }
             eaters.feed(stations);
             needs.feed(stations);
             next_need.feed(stations);
@@ -837,7 +847,7 @@ impl Traffic {
             production,
             needs: Vec::new(),
             eaters: Vec::new(),
-            feeds,
+            unfed: feeds.then(BTreeMap::new),
             works: Vec::new(),
             next_need: None,
             misses: ArrayVec::new(),
@@ -926,14 +936,18 @@ impl Traffic {
     }
 
     /// Take a building out of the delivery: its orders close, it uses nothing
-    /// up any more, and what lies there goes with it. `edit` says how many
-    /// edits came before the one that takes it. Returns whether the delivery
-    /// had to do with it.
-    pub(crate) fn release(&mut self, id: &str, edit: usize) -> Result<bool, Bound> {
+    /// up any more, and what lies there goes with it. If its people stay, so
+    /// does what they eat. `edit` says how many edits came before the one that
+    /// takes it. Returns whether the delivery had to do with it.
+    pub(crate) fn release(&mut self, id: &str, edit: usize, stay: bool) -> Result<bool, Bound> {
         self.keeps(id)?;
         let Some(board) = self.supply.as_mut().filter(|board| board.holds(id)) else {
             return Ok(false);
         };
+        let theirs = (board.needs.iter())
+            .filter(|n| stay && n.site == id && n.homes && board.eats(n).next().is_some());
+        let theirs: Vec<_> = theirs.map(|n| n.bin).collect();
+        let goes = |at: usize, bin: &Stock| bin.site == id && !theirs.contains(&at);
         board.released.push(Released {
             edit,
             tick: self.tick,
@@ -946,7 +960,7 @@ impl Traffic {
                 .map(|(i, n)| (i, n.clone()))
                 .collect(),
             stock: (board.stock.iter().enumerate())
-                .filter(|(_, bin)| bin.site == id && bin.units != 0)
+                .filter(|&(i, bin)| goes(i, bin) && bin.units != 0)
                 .map(|(i, bin)| (i, bin.units))
                 .collect(),
         });
@@ -957,13 +971,14 @@ impl Traffic {
             lane.detour = None;
         }
         for r in (board.requests.iter_mut()).filter(|r| r.demand.to == id) {
-            (r.demand.units, r.unclaimed, r.closed) = (r.delivered, 0, true);
+            r.drop_unclaimed();
+            r.closed = true;
         }
         for ids in &mut board.choices {
             ids.retain(|&order| !board.requests[order].closed);
         }
         board.end_needs(id, self.tick, &self.agents);
-        for bin in board.stock.iter_mut().filter(|bin| bin.site == id) {
+        for (_, bin) in (board.stock.iter_mut().enumerate()).filter(|(i, bin)| goes(*i, bin)) {
             board.total -= std::mem::take(&mut bin.units);
         }
         board.wake = true;
@@ -1114,7 +1129,7 @@ impl Traffic {
         Ok(SupplyPlan {
             right_of_way: board.right_of_way,
             fair: board.fair,
-            feeds: board.feeds,
+            feeds: board.unfed.as_ref().is_some_and(BTreeMap::is_empty),
             production: board.production.iter().map(|j| j.process.clone()).collect(),
             crews: (self.lanes.iter().zip(&board.choices))
                 .map(|(l, _)| Crew {

@@ -338,8 +338,8 @@ pub(crate) fn deal<K: Copy + Ord>(
     shares
 }
 
-/// The units that those who live in a building have asked for ahead, by its id
-/// and the good.
+/// The units that are ordered when work starts for those who live in a
+/// building, whatever lies there, by its id and the good.
 pub(crate) type Asked<'a> = BTreeMap<(&'a str, &'a str), u32>;
 
 /// The work these buildings have for each other, in the order given. Goods go

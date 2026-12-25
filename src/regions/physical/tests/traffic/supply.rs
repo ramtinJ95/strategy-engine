@@ -710,9 +710,9 @@ fn supply_sections_and_custody_match_at_one_and_four_workers() {
             }
             // Nobody but the crews, who live nowhere.
             let mut t = t.clone();
-            let status = t.status;
+            let (status, board) = (t.status, t.supply.clone());
             t.settle_in(Default::default(), None, None, |_| None, |_| false);
-            t.status = status;
+            (t.status, t.supply) = (status, board);
             let mut bare = t.clone();
             bare.agents.iter_mut().for_each(|a| a.person = None);
             let fp = bare.fingerprint(&plan);
@@ -2201,6 +2201,35 @@ fn a_save_kept_from_the_first_engine_that_saved_state_still_loads() {
         .unwrap();
     assert_eq!(s.cache.traffic().unwrap().spares("plot1", "stone"), Some(3));
     s.cache.sound().unwrap();
+
+    // Whoever loses their house has a need of their own, fed there or given
+    // nothing. Undo puts back what was.
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let eat = |s: &mut Stream| {
+        let all = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+        let now = all.eaters.iter().filter(|e| e.schedule.is_some());
+        Vec::from_iter(now.map(|e| (e.person.clone(), e.at, e.schedule)))
+    };
+    let before = eat(&mut s);
+    let fed = |p: &crate::Listed| before.iter().any(|(id, ..)| id.as_ref() == Some(&p.id));
+    let spent = |p: &crate::Listed| p.condition.is_some_and(|c| c.spent());
+    let list = s.cache.listing().unwrap();
+    let unfed = list
+        .iter()
+        .find(|p| p.home.is_some() && !spent(p) && !fed(p));
+    let house = unfed.unwrap().home.clone().unwrap();
+    for site in [house, "plot8".into()] {
+        run(&mut s, json!({"op":"vacate_site","id":site}));
+        run(&mut s, json!({"op":"save_slot","slot":"lost"}));
+        run(&mut s, json!({"op":"load_slot","slot":"lost"}));
+        let lost = eat(&mut s).into_iter().filter(|(_, at, _)| at.is_none());
+        let lived = list
+            .iter()
+            .filter(|p| p.home.as_ref() == Some(&site) && !spent(p));
+        assert!(lost.count() >= lived.count());
+        run(&mut s, json!({"op":"undo_layout"}));
+        assert_eq!(eat(&mut s), before);
+    }
 }
 
 #[test]
@@ -4338,8 +4367,17 @@ fn an_undo_gives_a_house_back_its_goods_order_and_need() {
         run(&mut s, json!({"op":"step","ticks":100}));
         let was = part(&mut s);
         assert!(was.0.as_ref().unwrap().units > 0 && !was.1.unwrap().2);
+        let stay = edit["op"] == "connect_site";
         run(&mut s, edit);
         assert!(part(&mut s).1.unwrap().2);
+        // Whoever lives there still keeps what they eat.
+        let left = if stay {
+            was.0.as_ref().unwrap().units
+        } else {
+            0
+        };
+        assert_eq!(part(&mut s).0.unwrap().units, left);
+        s.cache.sound().unwrap();
         run(&mut s, json!({"op":"save_slot","slot":"home"}));
         run(&mut s, json!({"op":"load_slot","slot":"home"}));
         run(&mut s, json!({"op":"step","ticks":50}));
@@ -4355,7 +4393,7 @@ fn an_undo_gives_a_house_back_its_goods_order_and_need() {
         &mut s,
         json!({"op":"set_need","site":"plot8","good":"bread","schedule":{"units":1,"ticks":60}}),
     );
-    run(&mut s, json!({"op":"step","ticks":61}));
+    run(&mut s, json!({"op":"step","ticks":600}));
     let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
     let misses = board.miss_rows(usize::MAX).1;
     let miss = misses.iter().rfind(|m| m.site == Some("plot8")).unwrap();
@@ -4430,19 +4468,33 @@ fn a_need_goes_with_the_person_and_a_house_asks_for_who_lives_there() {
         json!({"op":"set_need","site":home,"good":"bread","schedule":{"units":1,"ticks":900}}),
     );
     let all = at(s.cache.traffic().unwrap(), Some(&home)).len();
+    let mut both = vec![carrier.clone()];
+    let there = at(s.cache.traffic().unwrap(), Some(&home));
+    both.extend(there.into_iter().map(|e| e.0).filter(|id| *id != carrier));
+    assert_eq!((both.len(), all), (2, 2));
     let foe = striker(&mut s, [106., 20.]);
     let meadow = json!({"go":{"ground":[100,20]}});
-    s.execute(group_order(std::slice::from_ref(&carrier), meadow))
-        .unwrap();
+    s.execute(group_order(&both, meadow)).unwrap();
     step_until(&mut s, |t| t.groups()[0].people.iter().all(|p| p.holds));
-    strike(&mut s, &foe, crate::harm::Target::Person(carrier.clone())).unwrap();
-    step_until(&mut s, |t| {
-        t.agents[t.seat(&carrier).unwrap()].fallen.is_some()
-    });
-    s.cache.sound().unwrap();
+    let fell = |s: &mut Stream, id: &crate::PersonId| {
+        strike(s, &foe, crate::harm::Target::Person(id.clone())).unwrap();
+        step_until(s, |t| t.agents[t.seat(id).unwrap()].fallen.is_some());
+        s.cache.sound().unwrap();
+    };
+    fell(&mut s, &both[0]);
     let left = at(s.cache.traffic().unwrap(), Some(&home));
-    assert_eq!(left.len(), all - 1);
-    assert!(left.iter().all(|(id, _)| *id != carrier));
+    assert_eq!(Vec::from_iter(left.iter().map(|e| &e.0)), [&both[1]]);
+
+    // Once the last of them has fallen, no more is brought than is on its way.
+    let order = |s: &mut Stream| {
+        let requests = &s.cache.traffic().unwrap().supply.as_ref().unwrap().requests;
+        let id = requests.iter().position(|r| r.demand.to == home).unwrap();
+        (id, requests[id].unclaimed, requests[id].closed)
+    };
+    let (id, ..) = order(&mut s);
+    run(&mut s, json!({"op":"reorder","request":id,"units":50}));
+    fell(&mut s, &both[1]);
+    assert_eq!(order(&mut s), (id, 0, false));
 }
 
 #[test]

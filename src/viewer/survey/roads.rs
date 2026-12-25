@@ -454,7 +454,7 @@ impl Survey {
             let board = (self.live.cache.delivery()).and_then(|t| t.supply.as_deref());
             let mut orders = board.iter().flat_map(|b| &b.requests);
             if orders.any(|r| r.closed && r.demand.to == at.id) {
-                "Building vacated · Its goods, needs and orders went with it".into()
+                "Building vacated · Its goods and orders went with it".into()
             } else {
                 "Building vacated · Plot kept".into()
             }
@@ -1081,7 +1081,7 @@ impl Survey {
                         self.site_name(id),
                         match preview.reaches {
                             _ if !connected => {
-                                format!("Path goes · Carriers cannot come{}", self.loses(id))
+                                format!("Path goes · Carriers cannot come{}", self.loses(id, true))
                             }
                             n => format!("Path to the road · Reaches {n} building{}", plural(n)),
                         }
@@ -1090,7 +1090,7 @@ impl Survey {
                         let was = self.live.role(&fit.id);
                         was.filter(|was| *was != site.role()).map(|was| {
                             let was = &was.entry().name;
-                            let loses = self.loses(&fit.id);
+                            let loses = self.loses(&fit.id, false);
                             format!("{was} becomes {}\n{}{loses}", role.name, role.purpose)
                         })
                     }

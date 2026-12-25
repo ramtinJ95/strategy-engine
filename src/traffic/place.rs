@@ -117,7 +117,7 @@ impl Traffic {
             self.recount();
         }
         if let Some(board) = &mut self.supply {
-            board.house(houses);
+            board.house(houses, &self.agents);
         }
         self.follow_needs();
     }

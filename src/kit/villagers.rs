@@ -119,7 +119,8 @@ pub(crate) struct Needs {
     /// So many units at once, and how often.
     pub units: NonZeroU32,
     pub ticks: NonZeroU32,
-    /// How many times that is kept there for them, or is on its way.
+    /// How many times that is ordered for them when work starts, whatever lies
+    /// there. From then on more is ordered once less is there or on its way.
     pub ahead: NonZeroU32,
 }
 

@@ -649,15 +649,17 @@ does. Several share the work evenly, however far they are, and only what does
 not divide goes to the nearest. A building off the road gives
 and takes nothing, and its card says so. Press **P**. Grain goes through the
 gate, flour across the bridge, bread back and on to the houses, which
-[eat it](#let-a-building-use-up-goods). More houses order bread than the
+[eat it](#let-people-use-up-goods). More houses order bread than the
 grain and the fuel there make, so the work ends short.
 
 The plan is taken when work starts. A building placed or given a role later
 joins when it starts again: **Start again…** on its card or under **Scenario**.
 A building that only receives can be vacated, disconnected or given another
-role during a delivery, once nobody is on the way to it: its orders and needs
-end, and what lies there goes with it. **Undo** gives all of it back, and a need
-goes on with the wait it had left. A new role in `assets/roles.json` needs no Rust: name
+role during a delivery, once nobody is on the way to it: its orders end, and
+what lies there goes with it. So does what it uses up by itself; people keep
+their needs. Those of a disconnected house live there still and keep what they
+eat. **Undo** gives all of it back, and a need of the building goes on with the
+wait it had left. A new role in `assets/roles.json` needs no Rust: name
 its shape, goods and process, and it is in the build bar and the **Role** menu.
 A shape is an entry of `shapes` in `assets/buildings.json`: the size of its
 plot, ranges for its walls and roof, its bays and finishes, the props of its
@@ -1858,16 +1860,23 @@ served by nothing, and that is on record too. Whoever falls needs nothing more.
 A building that houses nobody can still use up a good by itself (`uses` in
 `assets/roles.json`, or a control), as nobody in particular.
 
-Work follows what is asked. A house asks for what its people keep ahead, so
-many meals each (`ahead`), there or on the way, and never for less than one of
-them takes at once. With nobody living there it asks for nothing. Below that
-the order that brings the good grows by what lacks. So does the order of
-whoever then lacks an input, up to a place that has it or has nobody to ask. A
-process works while its good is asked for, with inputs for at most
+Work follows what is asked. **Start work** orders so many meals for each person
+(`ahead`), whatever lies in the house already. From then on a house asks to have
+that much there or on the way, and never less than one of them takes at once.
+Below that the order that brings the good grows by what lacks. So does the order
+of whoever then lacks an input, up to a place that has it or has nobody to ask.
+With nobody to eat there it asks for nothing: once the last of them has fallen
+or moved away, only what is on its way still comes. After **Stop** what was
+ordered still does. A process works while its good is asked for, with inputs for at most
 `makes.batches` batches on hand and on order. With nothing asked it rests, and
-its card says so. The same holds for a plan given to `supply`. In one that does
-not say `"feeds":true`, as **Start work** does, only those eat for whose house
-it sets a rate.
+its card says so. The same holds for a plan given to `supply`.
+
+Everybody eats, by their kind or by the rate set at their house. A plan made by
+hand (`supply`, **Deliver 2 …**) that does not say `"feeds":true` gives nothing to
+those who live somewhere when it starts, beyond a rate that it or the player
+sets there. That holds only while they live in that house: whoever loses it, and
+whoever moves in later, eats by their kind. The next **Start work** feeds
+everybody.
 
 A rate set at a house, by its card, a control or a script, is what **each person
 who lives there** takes instead of what their kind says. It holds for whoever
@@ -1880,7 +1889,8 @@ before work followed demand, a process that had made all its batches goes back
 to work if its good is asked for. In one from before a need was a person's, a
 house ate as one: those who live there now share that out, each as much less
 often as there are of them, and the first of them is due when the house was.
-Until the next **Start work** nobody else there eats.
+In a house that used up nothing they still take nothing. Whoever loses their
+house, or has none, eats by their kind and goes short for want of one.
 
 ```sh
 STRATEGY_DRIVE_HZ=10 target/release/strategy-engine --drive < tests/traces/live-needs.jsonl > target/live-needs.jsonl

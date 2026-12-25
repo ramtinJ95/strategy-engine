@@ -423,7 +423,7 @@ impl Survey {
             let enabled = self.can_move(id);
             let connected = !site.disconnected;
             let whole = self.whole(id);
-            let loses = self.loses(id);
+            let loses = self.loses(id, false);
             if let Some(state) = super::barriers::state(site) {
                 ui.colored_label(GOLD, state);
             }

@@ -229,19 +229,34 @@ impl Survey {
     /// one good are counted.
     pub(super) fn shortfall(&self) -> Option<String> {
         let short = self.short();
-        let need = short.first()?;
-        let lack = self.lack(need)?;
-        Some(match short.iter().filter(|n| n.good == need.good).count() {
-            1 => format!("{} is {lack}", self.site_name(&need.site)),
-            n => format!("{n} buildings are {lack}"),
-        })
+        let unhoused: Vec<_> = self.board()?.unhoused().collect();
+        let need = short.first();
+        let good = need.map_or_else(|| unhoused.first().map(|e| &e.good), |n| Some(&n.good))?;
+        let sites = short.iter().filter(|n| n.good == *good).count();
+        let people = unhoused.iter().filter(|e| e.good == *good).count();
+        let site = need.map(|need| match sites {
+            1 => self.site_name(&need.site).to_string(),
+            n => format!("{n} buildings"),
+        });
+        let person = (people != 0).then(|| match people {
+            1 => "1 person without a house".into(),
+            n => format!("{n} people without a house"),
+        });
+        let who = Vec::from_iter(site.into_iter().chain(person)).join(" and ");
+        let are = if sites + people == 1 { "is" } else { "are" };
+        let lack = need.map_or_else(|| Some(format!("short of {good}")), |n| self.lack(n))?;
+        Some(format!("{who} {are} {lack}"))
     }
 
     /// What a building loses with its road, its role or itself, as a line of
-    /// its own, if the delivery has to do with it.
-    pub(super) fn loses(&self, id: &str) -> &'static str {
+    /// its own, if the delivery has to do with it. Its people may stay.
+    pub(super) fn loses(&self, id: &str, stay: bool) -> &'static str {
+        let eat = |b: &crate::traffic::Supply| b.uses(id).any(|u| u.people.is_some());
         match (self.live.cache.delivery()).is_some_and(|t| t.references_site(id)) {
-            true => "\nIts goods, needs and orders go with it",
+            true if stay && self.board().is_some_and(eat) => {
+                "\nIts orders go with it · Its people keep what they eat"
+            }
+            true => "\nIts goods and orders go with it",
             false => "",
         }
     }
@@ -471,7 +486,11 @@ impl Survey {
             ui.menu_button("Use up…", |ui| {
                 for good in goods {
                     if ui.button(good).clicked() {
-                        set(good, Some(FIRST));
+                        // What those who live there need of it by their kind.
+                        let lives = t.agents.iter().filter(|a| a.home.as_deref() == Some(id));
+                        let mut needs = lives.flat_map(|a| a.kind.needs());
+                        let theirs = needs.find(|need| need.good == good);
+                        set(good, Some(theirs.map_or(FIRST, |need| need.schedule())));
                         ui.close();
                     }
                 }

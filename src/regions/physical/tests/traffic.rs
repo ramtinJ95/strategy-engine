@@ -28,6 +28,18 @@ fn anonymous(mut reply: String) -> String {
             reply.replace_range(from..to, "");
         }
     }
+    // What a building uses up by itself is in both.
+    let key = ",\"eaters\":[{";
+    if let Some(from) = reply.find(key) {
+        let to = from + reply[from..].find("}]").expect("a closed list");
+        let all = reply[from + key.len()..to].split("},{");
+        let own: Vec<_> = all.filter(|e| e.starts_with("\"person\":null")).collect();
+        let own = match own.is_empty() {
+            true => String::new(),
+            false => format!("{key}{}}}]", own.join("},{")),
+        };
+        reply.replace_range(from..to + 2, &own);
+    }
     // Whoever is on no crew comes after the crews.
     while let Some(from) = reply.find(",{\"release\":") {
         let mut deep = 0;
@@ -43,7 +55,7 @@ fn anonymous(mut reply: String) -> String {
 // Compare borrowed replies in wire order, including hidden transitions on
 // return legs via resident queries. Refusals must also agree byte for byte.
 // Only a streamed valley has people and keeps the orders it took: who they are
-// is left out, and so are the orders and whoever has no work.
+// is left out, and so are the orders, whoever has no work and what they eat.
 fn same(s: &mut Stream, r: &mut Session, cmd: Value) -> std::result::Result<(), String> {
     // A streamed valley answers these about its people, by who they are.
     if cmd["op"] == "resident" || cmd["op"] == "census" {
@@ -59,6 +71,7 @@ fn same(s: &mut Stream, r: &mut Session, cmd: Value) -> std::result::Result<(), 
         assert_eq!(got, of(r.traffic()));
         return got.map(drop);
     }
+    let begins = cmd["op"] == "supply";
     let want = r
         .execute(serde_json::from_value(cmd.clone()).unwrap())
         .map(|v| serde_json::to_string(&v).unwrap());
@@ -69,6 +82,9 @@ fn same(s: &mut Stream, r: &mut Session, cmd: Value) -> std::result::Result<(), 
         anonymous(serde_json::to_string(&v).unwrap())
     });
     assert_eq!(got, want);
+    if begins && let Some(board) = s.cache.traffic().ok().and_then(|t| t.supply.as_mut()) {
+        board.eaters.retain(|e| e.person.is_none());
+    }
     got.map(drop)
 }
 

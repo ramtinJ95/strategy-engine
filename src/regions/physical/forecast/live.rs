@@ -1784,14 +1784,19 @@ fn kept(id: &str, why: Bound) -> String {
 }
 
 /// Let a building go from the delivery before its routes are made anew, for
-/// the edit that comes after so many. Returns whether the delivery had to do
-/// with it.
-fn let_go(prepared: &mut Option<Prepared>, id: &str, edit: usize) -> Result<bool, String> {
+/// the edit that comes after so many. `stay` if its people live there still.
+/// Returns whether the delivery had to do with it.
+fn let_go(
+    prepared: &mut Option<Prepared>,
+    id: &str,
+    edit: usize,
+    stay: bool,
+) -> Result<bool, String> {
     match prepared {
         Some(Prepared {
             trial: Trial::Traffic(t),
             ..
-        }) => t.release(id, edit).map_err(|why| kept(id, why)),
+        }) => t.release(id, edit, stay).map_err(|why| kept(id, why)),
         _ => Ok(false),
     }
 }
@@ -1872,7 +1877,8 @@ fn prepare_edit(
         | Action::ConnectSite { id, .. }
         | Action::RefitSite(RefitSite { id, .. }) = &action
     {
-        let_go(&mut prepared, id, store.edits)?;
+        let stay = matches!(action, Action::ConnectSite { .. });
+        let_go(&mut prepared, id, store.edits, stay)?;
     }
     let trial = prepared.as_ref().map(|p| &p.trial);
     // Past-fork tails still use their old profiles and save guards.
