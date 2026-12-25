@@ -172,7 +172,8 @@ pub(crate) struct Job<'a> {
 pub(super) struct Released {
     /// How many edits of the layout came before that one.
     edit: usize,
-    tick: u64,
+    /// When its needs ended, the last time.
+    pub(super) tick: u64,
     /// The units ordered and those nobody had claimed.
     pub(super) orders: Vec<(usize, u32, u32)>,
     pub(super) needs: Vec<(usize, Use)>,
@@ -923,7 +924,7 @@ impl Traffic {
         for ids in &mut board.choices {
             ids.retain(|&order| !board.requests[order].closed);
         }
-        board.end_needs(id);
+        board.end_needs(id, self.tick);
         for bin in (board.stock.iter_mut()).filter(|bin| !stands && bin.site == id) {
             board.total -= std::mem::take(&mut bin.units);
         }
@@ -959,7 +960,7 @@ impl Traffic {
             (r.demand.units, r.closed) = (r.delivered + r.unclaimed, false);
         }
         board.choose(&self.lanes);
-        board.resume_needs(was.needs, self.tick - was.tick);
+        board.resume_needs(was.needs, was.tick, self.tick);
         for (bin, units) in was.stock {
             board.total = (board.total.checked_add(units)).ok_or("too many stocked units")?;
             board.stock[bin].units += units;

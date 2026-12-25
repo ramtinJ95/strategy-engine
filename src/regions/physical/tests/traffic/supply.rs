@@ -4332,7 +4332,15 @@ fn no_goods_come_with_a_building_that_joins() {
             .iter();
         needs.find(|n| n.site == "plot8").unwrap().due
     };
+    // The player lets them eat more than they have, and half as often as a
+    // house does by itself.
+    let seldom = json!({"units":6,"ticks":7200});
+    run(
+        &mut s,
+        &json!({"op":"set_need","site":"plot8","good":"bread","schedule":seldom}),
+    );
     let due = meal(&mut s);
+    assert_eq!(due, 7200);
     for line in [
         place("new1", "house", [156., -34.]),
         place("new2", "bakery", [124., 6.]),
@@ -4351,18 +4359,22 @@ fn no_goods_come_with_a_building_that_joins() {
     let larder = |site: &str| (board.stock.iter()).find(|b| b.site == site && b.good == "bread");
     assert_eq!(larder("plot8").unwrap().units, 5);
     assert_eq!(meal(&mut s), due, "no road puts a meal off");
-    // A meal between two edits of its road stays eaten when both are undone.
-    step_by(&mut s, |t| {
+    // A meal between two edits of its road stays eaten when both are undone,
+    // and the next one is due when it was.
+    step_until(&mut s, |t| {
         let mut needs = t.supply.as_ref().unwrap().needs.iter();
-        needs.any(|n| n.site == "plot8" && n.used == 1)
+        needs.any(|n| n.site == "plot8" && n.used == 5)
     });
     let was = goods(&mut s);
+    let next = meal(&mut s);
     run(&mut s, &undo);
     run(&mut s, &undo);
     assert_eq!(goods(&mut s), was);
     let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
     let mut needs = board.needs.iter();
-    assert!(needs.any(|n| n.site == "plot8" && n.schedule.is_some() && n.used == 1));
+    let need = needs.find(|n| n.site == "plot8").unwrap();
+    assert!(need.schedule.is_some_and(|s| s.ticks == 7200) && need.lacked);
+    assert_eq!((need.used, need.due), (5, next));
     run(&mut s, &json!({"op":"save_slot","slot":"fed"}));
 }
 

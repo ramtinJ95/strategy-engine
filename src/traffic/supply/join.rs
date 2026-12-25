@@ -236,7 +236,7 @@ impl Supply {
 
     /// A building does what it did no more. Nobody has claimed anything to it
     /// or from it. What lies there goes if it does.
-    fn drop_site(&mut self, id: &str, stands: bool) {
+    fn drop_site(&mut self, id: &str, stands: bool, tick: u64) {
         for r in (self.requests.iter_mut()).filter(|r| r.demand.to == id) {
             r.demand.units -= std::mem::take(&mut r.unclaimed);
             r.closed = true;
@@ -245,7 +245,7 @@ impl Supply {
             self.pending_output -= job.remaining_output().expect("counted at its start");
         }
         self.production.retain(|p| p.process.site != id);
-        self.end_needs(id);
+        self.end_needs(id, tick);
         let all = self.stock.iter_mut().enumerate();
         for (i, bin) in all.filter(|(_, bin)| !stands && bin.site == id) {
             let units = std::mem::take(&mut bin.units);
@@ -274,7 +274,7 @@ impl Traffic {
         let gone: BTreeSet<&str> = gone.map(|(id, _)| id.as_str()).collect();
         let board = self.supply.as_mut().expect("a delivery");
         for id in &gone {
-            board.drop_site(id, after.roles.contains_key(*id));
+            board.drop_site(id, after.roles.contains_key(*id), tick);
         }
         if let Some(edit) = joins.returns {
             self.rejoin(edit).map_err(|_| FULL)?;
