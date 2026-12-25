@@ -5980,6 +5980,25 @@ fn work_that_stands_is_in_the_way_of_neither_its_builder_nor_its_goods() {
     step_until(&mut s, |t| {
         (t.builds().iter()).all(|b| matches!(b.phase, Phase::Stands { .. }))
     });
+
+    // With a tower and the panel beside it down, the tower's builder waits for
+    // timber off the panel's ground, and the panel is done first.
+    let late = json!({"goods":[{"good":"timber","units":9}],"ticks":60});
+    for line in [
+        json!({"op":"break","id":"wall1","part":"frame"}),
+        json!({"op":"break","id":"wall1-b1","part":"stakes"}),
+        json!({"op":"order_work","takes":{"goods":[],"ticks":60},"work":{
+            "kind":"repair","id":"wall1-b1","part":"stakes"}}),
+        json!({"op":"order_work","takes":late,"work":{
+            "kind":"repair","id":"wall1","part":"frame"}}),
+    ] {
+        s.execute(action(line)).unwrap();
+    }
+    step_until(&mut s, |t| {
+        let [panel, tower] = [3, 4].map(|i| &t.builds()[i].phase);
+        assert!(!matches!(panel, Phase::Held { .. }), "{panel:?}");
+        matches!(panel, Phase::Stands { .. }) && *tower == Phase::Gathers
+    });
 }
 
 /// The work of a builder who is struck down goes to somebody else, and a save

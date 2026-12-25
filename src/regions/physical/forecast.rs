@@ -93,6 +93,8 @@ struct Map<'a> {
     file: Vec<DVec2>,
     /// The ground of work that is planned, which is shut as if it stood.
     works: Vec<Rect>,
+    /// The ground of other open work, where nobody waits and nothing lies.
+    keep_off: Vec<Rect>,
     /// There was no way at all for the last crew.
     shut: bool,
     /// What the edit is made to that crews now go by.
@@ -431,6 +433,7 @@ impl<'a> Map<'a> {
             stand: Vec::new(),
             file: Vec::new(),
             works: Vec::new(),
+            keep_off: Vec::new(),
             shut: false,
             edit: String::new(),
             within: None,

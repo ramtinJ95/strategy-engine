@@ -42,7 +42,7 @@ pub(super) const APART: f64 = 2. * PAST + CELL;
 
 impl Navigation {
     /// The road someone who points here means, and the point on it.
-    fn road_at(&self, p: DVec2, reach: f64) -> Option<(&Road, DVec2)> {
+    pub(super) fn road_at(&self, p: DVec2, reach: f64) -> Option<(&Road, DVec2)> {
         (self.roads())
             .map(|(_, road)| (road, routes::closest(p, road)))
             .filter(|(road, at)| at.distance(p) <= road.width() * 0.5 + reach)
@@ -147,9 +147,14 @@ impl Map<'_> {
         (others.leave(side, APART)).then_some(End::Beside { road, side })
     }
 
+    pub(super) fn off_works(&self, at: DVec2) -> bool {
+        !self.keep_off.iter().any(|area| area.contains(at))
+    }
+
     /// Whether a body of this gait has room here, off every road.
     pub(super) fn fits(&mut self, gait: &Gait, at: DVec2) -> bool {
-        self.nav.keeps_free(at, BY_GATE, 0.)
+        self.off_works(at)
+            && self.nav.keeps_free(at, BY_GATE, 0.)
             && (self.ask(gait, |land, sim| land.round(sim, at))).is_ok_and(|r| r.is_some())
     }
 
