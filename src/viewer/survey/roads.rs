@@ -466,18 +466,14 @@ impl Survey {
         } else {
             return self.delivery_notice(ui, rect);
         };
-        // One actionable notice, always for the top of the undo stack. Use
-        // display time, not simulation ticks: Pause must not pin it forever.
-        let now = ui.input(|i| i.time);
-        let start = *self.live.roads.toast_start.get_or_insert(now);
-        let left = 6. - (now - start);
-        if left <= 0. {
+        // One actionable notice, always for the top of the undo stack.
+        let Some(fade) = super::hud::Fade::of(ui, &mut self.live.roads.toast_start, 6.) else {
             return self.delivery_notice(ui, rect);
-        }
+        };
         let mut undo = false;
         let pressing = self.pressing();
         self.notice_panel(ui, "layout outcome", rect, pressing, |s, ui| {
-            ui.set_opacity((left * 3.).min(1.) as f32);
+            ui.set_opacity(fade.opacity());
             ui.horizontal(|ui| {
                 ui.set_max_width(if offer_undo { 254. } else { 360. });
                 ui.add(
@@ -503,8 +499,7 @@ impl Survey {
         if undo {
             self.undo_action();
         }
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f64((left - 0.35).max(0.)));
+        fade.repaint(ui);
     }
 
     /// Returns what the player is working on, on screen: the building being

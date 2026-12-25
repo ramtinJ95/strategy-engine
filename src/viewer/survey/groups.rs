@@ -19,7 +19,7 @@ use crate::{
         strike::{Closing, Wait},
         walk::Place,
     },
-    viewer::hud::{self, REPEAT},
+    viewer::hud::REPEAT,
 };
 use egui::{Color32, Painter, Pos2, Stroke};
 use glam::{DVec2, DVec3, Vec3Swizzles};
@@ -898,73 +898,66 @@ impl Survey {
         let mut control = None;
         let id = egui::Id::unique("groups");
         let area = super::hud::notice(ui, id, rect, &self.hud.panels);
-        let shown = area.show(ui.ctx(), |ui| {
-            hud::style(ui);
-            egui::Frame::NONE
-                .fill(INK)
-                .corner_radius(6)
-                .inner_margin(10)
-                .show(ui, |ui| {
-                    ui.set_max_width(360.);
-                    for g in rows {
-                        ui.horizontal(|ui| {
-                            if ui.button(title(g.group)).clicked() {
-                                control = Some(self.all_of(g.group));
-                            }
-                            let who = |p: &Mustered| (p.kind, self.follows(&p.resident));
-                            let all: Vec<_> = g.people.iter().map(who).collect();
-                            for mark in Mark::each(&all) {
-                                mark.show(ui);
-                            }
-                            ui.colored_label(Color32::WHITE, tally(&all));
-                        });
-                        let mut waits: Vec<_> = Vec::new();
-                        for w in g.people.iter().flat_map(|p| &p.waits) {
-                            if !waits.contains(&w) {
-                                waits.push(w);
-                            }
-                        }
-                        let waits = self.wait_lines(waits);
-                        for line in waits.iter().take(NAMED) {
-                            ui.colored_label(GOLD, line);
-                        }
-                        if waits.len() > NAMED {
-                            ui.colored_label(GOLD, format!("{} more wait", waits.len() - NAMED));
-                        }
+        let shown = super::hud::framed(area, ui, |ui| {
+            ui.set_max_width(360.);
+            for g in rows {
+                ui.horizontal(|ui| {
+                    if ui.button(title(g.group)).clicked() {
+                        control = Some(self.all_of(g.group));
                     }
-                    let mut changes: Vec<_> = left.iter().map(|l| self.left_line(l)).collect();
-                    let more = changes.len().saturating_sub(NAMED + 1);
-                    if more > 0 {
-                        changes.truncate(NAMED);
-                        changes.push(format!("{} more left their work", more + 1));
+                    let who = |p: &Mustered| (p.kind, self.follows(&p.resident));
+                    let all: Vec<_> = g.people.iter().map(who).collect();
+                    for mark in Mark::each(&all) {
+                        mark.show(ui);
                     }
-                    for line in coming.into_iter().chain(changes) {
-                        let text = egui::RichText::new(line).color(Color32::WHITE);
-                        ui.add(egui::Label::new(text).wrap());
-                    }
-                    if !news && left.is_empty() {
-                        return;
-                    }
-                    let whys = [
-                        (false, "the delivery ended"),
-                        (true, "another delivery began"),
-                    ];
-                    for (g, (next, why)) in groups.iter().flat_map(|g| whys.map(|w| (g, w))) {
-                        let gone = g.parted.iter().filter(|p| p.next == next);
-                        let who = self.listed(gone.map(|p| &p.resident), 8);
-                        if who.is_empty() {
-                            continue;
-                        }
-                        let text = format!("No longer in {}, as {why} · {who}", title(g.group));
-                        let text = egui::RichText::new(text).color(GOLD);
-                        ui.add(egui::Label::new(text).wrap());
-                    }
-                    if ui.button("Got it").clicked() {
-                        control = Some(Control::ReadParted {});
-                    }
+                    ui.colored_label(Color32::WHITE, tally(&all));
                 });
+                let mut waits: Vec<_> = Vec::new();
+                for w in g.people.iter().flat_map(|p| &p.waits) {
+                    if !waits.contains(&w) {
+                        waits.push(w);
+                    }
+                }
+                let waits = self.wait_lines(waits);
+                for line in waits.iter().take(NAMED) {
+                    ui.colored_label(GOLD, line);
+                }
+                if waits.len() > NAMED {
+                    ui.colored_label(GOLD, format!("{} more wait", waits.len() - NAMED));
+                }
+            }
+            let mut changes: Vec<_> = left.iter().map(|l| self.left_line(l)).collect();
+            let more = changes.len().saturating_sub(NAMED + 1);
+            if more > 0 {
+                changes.truncate(NAMED);
+                changes.push(format!("{} more left their work", more + 1));
+            }
+            for line in coming.into_iter().chain(changes) {
+                let text = egui::RichText::new(line).color(Color32::WHITE);
+                ui.add(egui::Label::new(text).wrap());
+            }
+            if !news && left.is_empty() {
+                return;
+            }
+            let whys = [
+                (false, "the delivery ended"),
+                (true, "another delivery began"),
+            ];
+            for (g, (next, why)) in groups.iter().flat_map(|g| whys.map(|w| (g, w))) {
+                let gone = g.parted.iter().filter(|p| p.next == next);
+                let who = self.listed(gone.map(|p| &p.resident), 8);
+                if who.is_empty() {
+                    continue;
+                }
+                let text = format!("No longer in {}, as {why} · {who}", title(g.group));
+                let text = egui::RichText::new(text).color(GOLD);
+                ui.add(egui::Label::new(text).wrap());
+            }
+            if ui.button("Got it").clicked() {
+                control = Some(Control::ReadParted {});
+            }
         });
-        self.hud.panels.push(shown.response.rect);
+        self.hud.panels.push(shown);
         if let Some(control) = control {
             self.control(control);
         }

@@ -137,6 +137,41 @@ pub(super) fn clear_spot(
 
 /// A notice in the scene's top edge, clear of the open panels so it never
 /// hides or swallows clicks meant for their controls.
+/// The dark frame every notice stands in, shown in `area`. Its rect, for
+/// the panels after it to keep clear of.
+pub(super) fn framed(area: egui::Area, ui: &Ui, body: impl FnOnce(&mut Ui)) -> Rect {
+    let shown = area.show(ui.ctx(), |ui| {
+        hud::style(ui);
+        let frame = egui::Frame::NONE.fill(INK).corner_radius(6);
+        frame.inner_margin(10).show(ui, body);
+    });
+    shown.response.rect
+}
+
+/// What is left of a notice shown for a while of display time, not ticks,
+/// so a pause never pins it. It fades over its last third of a second.
+pub(super) struct Fade(f64);
+
+impl Fade {
+    /// A notice of `seconds` shown since `start`, which its first frame
+    /// sets. None once it is over.
+    pub fn of(ui: &Ui, start: &mut Option<f64>, seconds: f64) -> Option<Self> {
+        let now = ui.input(|i| i.time);
+        let left = seconds - (now - *start.get_or_insert(now));
+        (left > 0.).then_some(Self(left))
+    }
+
+    pub fn opacity(&self) -> f32 {
+        (self.0 * 3.).min(1.) as f32
+    }
+
+    /// Wake again as it starts to fade.
+    pub fn repaint(&self, ui: &Ui) {
+        let wake = std::time::Duration::from_secs_f64((self.0 - 0.35).max(0.));
+        ui.ctx().request_repaint_after(wake);
+    }
+}
+
 pub(super) fn notice(ui: &Ui, id: egui::Id, rect: Rect, panels: &[Rect]) -> egui::Area {
     let rect = rect.shrink(MARGIN);
     let size = ui
@@ -201,27 +236,23 @@ impl Survey {
         rest: impl FnOnce(&mut Self, &mut Ui),
     ) {
         let area = notice(ui, egui::Id::unique(id), rect, &self.hud.panels);
-        let shown = area.show(ui.ctx(), |ui| {
-            hud::style(ui);
-            let frame = egui::Frame::NONE.fill(INK).corner_radius(6);
-            frame.inner_margin(10).show(ui, |ui| {
-                let mut go = Vec::new();
-                for line in lines.iter().take(PRESSING) {
-                    if line.show(ui) {
-                        go.clone_from(&line.go);
-                    }
+        let shown = framed(area, ui, |ui| {
+            let mut go = Vec::new();
+            for line in lines.iter().take(PRESSING) {
+                if line.show(ui) {
+                    go.clone_from(&line.go);
                 }
-                if lines.len() > PRESSING {
-                    let more = format!("{} more", lines.len() - PRESSING);
-                    ui.colored_label(super::preview::BLOCKED, more);
-                }
-                rest(self, ui);
-                for control in go {
-                    self.control(control);
-                }
-            });
+            }
+            if lines.len() > PRESSING {
+                let more = format!("{} more", lines.len() - PRESSING);
+                ui.colored_label(super::preview::BLOCKED, more);
+            }
+            rest(self, ui);
+            for control in go {
+                self.control(control);
+            }
         });
-        self.hud.panels.push(shown.response.rect);
+        self.hud.panels.push(shown);
     }
 
     /// Running deliveries need no extra HUD. One that is done, short or
@@ -358,30 +389,20 @@ impl Survey {
 
     /// With the interface hidden, say for a moment how to bring it back.
     pub(super) fn way_back(&mut self, ui: &Ui, rect: Rect) {
-        let now = ui.input(|i| i.time);
-        let left = 4. - (now - *self.hud.hint_start.get_or_insert(now));
-        if left <= 0. {
+        let Some(fade) = Fade::of(ui, &mut self.hud.hint_start, 4.) else {
             return;
-        }
-        egui::Area::new(egui::Id::unique("way back"))
+        };
+        let area = egui::Area::new(egui::Id::unique("way back"))
             .fixed_pos(rect.shrink(2. * MARGIN).center_bottom())
             .pivot(egui::Align2::CENTER_BOTTOM)
             .interactable(false)
-            .fade_in(false)
-            .show(ui.ctx(), |ui| {
-                hud::style(ui);
-                ui.set_opacity((left * 3.).min(1.) as f32);
-                egui::Frame::NONE
-                    .fill(INK)
-                    .corner_radius(6)
-                    .inner_margin(10)
-                    .show(ui, |ui| {
-                        let keys = [INTERFACE, CANCEL].map(hud::Binding::name).join(" or ");
-                        ui.label(format!("{keys} brings the interface back"));
-                    });
-            });
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs_f64((left - 0.35).max(0.)));
+            .fade_in(false);
+        framed(area, ui, |ui| {
+            ui.set_opacity(fade.opacity());
+            let keys = [INTERFACE, CANCEL].map(hud::Binding::name).join(" or ");
+            ui.label(format!("{keys} brings the interface back"));
+        });
+        fade.repaint(ui);
     }
 
     fn toggle(&mut self, drawer: Drawer) {
