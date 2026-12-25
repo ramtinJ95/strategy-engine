@@ -53,7 +53,7 @@ impl Survey {
         let mut all: Vec<Vacancy> = Vec::new();
         for o in self.openings() {
             let free = o.free;
-            if !free && !(o.yields && o.holder.is_some()) {
+            if !(free || (o.yields && o.holder.is_some())) {
                 continue;
             }
             let one = Vacancy {

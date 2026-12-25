@@ -360,7 +360,7 @@ impl Playback {
         ui.add_space(6.);
         ui.separator();
         if let Some((id, origin)) = building
-            && !editor.session.traffic().is_some_and(|t| t.supply.is_some())
+            && editor.session.traffic().is_none_or(|t| t.supply.is_none())
         {
             let mut route = None;
             ui.horizontal_wrapped(|ui| {
