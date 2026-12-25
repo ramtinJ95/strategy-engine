@@ -1303,6 +1303,18 @@ STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-build.jsonl > target/bui
 jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | length == 8)' target/build.jsonl
 ```
 
+What a part costs is `costs` of the material it falls as, in the kit's own
+file: the goods by their id in `assets/roles.json`, and the ticks of work. Every
+material has to say it, with no goods if it takes only the work. The materials
+trace orders a palisade and a stone wall side by side: each sign names every
+good it still lacks. Both are called off before anything left the Store, and a
+piece of the curtain and one of the palisade are repaired beside each other.
+
+```sh
+STRATEGY_DRIVE_HZ=8 "$bin" --drive < tests/traces/live-materials.jsonl > target/materials.jsonl
+jq -se 'all(.[]; .editor_error == null) and ([.[] | select(.png_base64)] | length == 4)' target/materials.jsonl
+```
+
 The ruin trace lifts the roof of a house, then breaks its back wall from the
 card and the front wall of the mill during a delivery. Lifting a roof breaks
 nothing; a broken house cannot be moved. Carriers go on through the mill's

@@ -1602,7 +1602,7 @@ fn a_busy_valley_plays_on_from_one_save() {
             strike("stranger#2", part("watch2-b4", "stakes")),
             strike("stranger#3", json!({"person":struck})),
             strike("stranger#5", part("hut", "wall_front")),
-            json!({"op":"order_work","takes":{"goods":[{"good":"grain","units":1}],"ticks":60},
+            json!({"op":"order_work","takes":{"goods":[{"good":"grain","units":1},{"good":"stone","units":2}],"ticks":60},
                 "work":{"kind":"building","id":"yard1","role":"house","center":[112,-42]}}),
             step(191),
             // A house goes under the blows of whoever strikes it, and one of
@@ -5735,6 +5735,62 @@ fn the_last_of_a_good_goes_to_the_older_of_two_repairs() {
     });
     let t = s.cache.traffic().unwrap();
     assert_eq!(t.builds()[1].phase, Phase::Gathers);
+}
+
+/// Every part costs what its own kit says it is made of, and what an order
+/// has not taken when it is called off is still in the store. Work that takes
+/// two goods waits for both.
+#[test]
+fn work_is_paid_in_each_good_its_parts_are_made_of() {
+    use crate::traffic::build::Phase;
+    let pkg = Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {});
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let spare = |s: &mut Stream| {
+        let t = s.cache.traffic().unwrap();
+        ["stone", "timber"].map(|good| t.spares("plot1", good))
+    };
+    run(&mut s, json!({"op":"start_work"}));
+    let before = spare(&mut s);
+    // Wood throughout, masonry, and masonry with a roof on posts over its tower.
+    for (id, part) in [("watch-a1", "wall"), ("watch2-b3", "stakes")] {
+        run(&mut s, json!({"op":"break","id":id,"part":part}));
+    }
+    let wall = |kit: &str, z: i32| {
+        json!({"kind":"wall","id":kit,"kit":kit,
+            "points":[[124, z], [124, z + 6], [124, z + 12]]})
+    };
+    let stakes = json!({"kind":"repair","id":"watch2-b3","part":"stakes"});
+    for (work, made_of) in [
+        (wall("palisade", 2), &["timber"][..]),
+        (stakes.clone(), &["timber"]),
+        (
+            json!({"kind":"repair","id":"watch-a1","part":"wall"}),
+            &["stone"],
+        ),
+        (wall("stone", -14), &["stone", "timber"]),
+    ] {
+        run(&mut s, json!({"op":"order_work","work":work}));
+        let b = s.cache.traffic().unwrap().builds().last().unwrap().clone();
+        let mut goods: Vec<_> = b.takes.goods.iter().map(|a| &*a.good).collect();
+        goods.sort();
+        assert_eq!(goods, made_of);
+        assert_ne!(spare(&mut s), before);
+        run(&mut s, json!({"op":"cancel_work","order":b.id}));
+        assert_eq!(spare(&mut s), before);
+    }
+    let both = json!({"goods":[{"good":"stone","units":1},{"good":"timber","units":1}],"ticks":60});
+    run(
+        &mut s,
+        json!({"op":"order_work","work":stakes,"takes":both}),
+    );
+    step_until(&mut s, |t| {
+        let b = t.builds().last().unwrap();
+        let board = t.supply.as_ref().unwrap();
+        let mut goods = b.requests.iter().map(|&r| &board.requests[r]);
+        assert!(b.phase == Phase::Gathers || goods.all(|r| r.delivered == r.demand.units));
+        matches!(b.phase, Phase::Stands { .. })
+    });
 }
 
 /// The work of a builder who is struck down goes to somebody else, and a save

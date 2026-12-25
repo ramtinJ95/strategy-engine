@@ -165,10 +165,9 @@ pub(crate) struct Rubble {
     /// to its neighbours. Zero breaks clean.
     #[serde(default)]
     pub ragged: f32,
-    /// What it takes to put up a part that falls as this. Without it such a
-    /// part cannot be ordered.
-    #[serde(default)]
-    pub costs: Option<Takes>,
+    /// What it takes to put up a part that falls as this, each good that it
+    /// is made of. With no goods it takes only the work.
+    pub costs: Takes,
 }
 
 /// The goods and the ticks of one person's work that something takes to stand.
@@ -552,9 +551,7 @@ pub(crate) fn check_rubble(parts: &Parts, rubble: &BTreeMap<String, Rubble>) -> 
         if !sizes || !room || r.most > 160 {
             return Err(format!("rubble {name} is out of range"));
         }
-        if let Some(costs) = &r.costs {
-            costs.check().map_err(|e| format!("rubble {name}: {e}"))?;
-        }
+        (r.costs.check()).map_err(|e| format!("rubble {name}: {e}"))?;
     }
     Ok(())
 }

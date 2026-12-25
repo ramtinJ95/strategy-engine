@@ -18,19 +18,53 @@ use crate::{
 use egui::{Color32, Stroke, Vec2};
 use glam::Vec3Swizzles;
 
-/// What lies ready of a good, and the part that will stand.
-const LOG: Color32 = Color32::from_rgb(196, 146, 88);
+/// The part that will stand.
 const PLAN: Color32 = Color32::from_rgb(226, 238, 240);
 /// How near to where an order is worked on somebody is there.
 const BY: f64 = 5.;
 const LOST: &str = "What came for it is lost";
-/// Units drawn at a site before the rest is only counted.
-const LOGS: u32 = 8;
+/// Units drawn at a site before each stands for several.
+const PILE: u32 = 8;
 
-/// What an order has too little of: the line on its card, and its pin's.
-struct Lack {
+/// A good that an order has too little of, and its line on the card.
+struct Lack<'a> {
+    good: &'a str,
     line: String,
-    sign: Sign,
+    cause: Cause,
+    /// It comes only once the player does something.
+    stuck: bool,
+}
+
+/// One sign for every good that lacks. What the player has to see to comes
+/// first, and says what kind of sign it is.
+fn lack_sign(mut lacks: Vec<Lack>) -> Option<Sign> {
+    lacks.sort_by_key(|l| (l.cause != Cause::NothingComing, !l.stuck));
+    let (first, stuck) = lacks.first().map(|l| (l.cause, l.stuck))?;
+    let mut says = Vec::new();
+    while let Some(cause) = lacks.first().map(|l| l.cause) {
+        let same: Vec<_> = lacks.extract_if(.., |l| l.cause == cause).collect();
+        let goods = same
+            .iter()
+            .map(|l| l.good)
+            .collect::<Vec<_>>()
+            .join(" and ");
+        let wait = if same.len() == 1 { "waits" } else { "wait" };
+        says.push(match cause {
+            Cause::NothingComing => goods,
+            Cause::NoWay => format!("no way for {goods}"),
+            Cause::NoCarrier => format!("{goods} {wait} for a carrier"),
+            Cause::OnTheWay => format!("{goods} on the way"),
+            Cause::Making => format!("{goods} being made"),
+            Cause::NoWorker => format!("waits for someone to make {goods}"),
+        });
+    }
+    let says = says.join(" · ");
+    Some(match first {
+        Cause::NothingComing => Sign::Short(says),
+        Cause::NoWay => Sign::Blocked(says),
+        _ if stuck => Sign::Waits(says),
+        _ => Sign::Goes(says),
+    })
 }
 
 /// Every broken part of a site that can stand again, with what comes up with
@@ -123,28 +157,33 @@ impl Survey {
         }
     }
 
-    /// The first good that is not all there, and what the rest waits for.
-    fn lacks(&self, b: &Build) -> Option<Lack> {
-        let t = self.live.cache.delivery()?;
-        let board = t.supply.as_deref()?;
-        (b.phase == Phase::Gathers).then_some(())?;
-        (b.takes.goods.iter().zip(&b.requests)).find_map(|(a, &r)| {
+    /// Every good that is not all there, and what the rest of it waits for.
+    fn lacks<'a>(&self, b: &'a Build) -> Vec<Lack<'a>> {
+        let t = self.live.cache.delivery();
+        let board = t.and_then(|t| Some((t, t.supply.as_deref()?)));
+        let Some((t, board)) = board.filter(|_| b.phase == Phase::Gathers) else {
+            return Vec::new();
+        };
+        let goods = b.takes.goods.iter().zip(&b.requests);
+        let lack = |(a, &r): (&'a crate::traffic::Amount, &usize)| {
             let row = board.waits_for(t.tick, r)?;
             let why = super::needs::cause(&row, true, |id| self.site_name(id));
             let come = board.requests[r].delivered;
             let good = &a.good;
             let line = format!("{come} of {} {good} there · {why}", a.units);
-            let sign = match row.cause {
-                Cause::NothingComing => Sign::Short(good.clone()),
-                Cause::NoCarrier if t.nobody_takes(r) => Sign::Waits("waits for a carrier".into()),
-                Cause::NoWay => Sign::Blocked("no way for the goods".into()),
-                Cause::NoCarrier => Sign::Goes(format!("{good} waits for a carrier")),
-                Cause::OnTheWay => Sign::Goes(format!("{good} on the way")),
-                Cause::Making => Sign::Goes(format!("{good} being made")),
-                Cause::NoWorker => Sign::Waits(format!("waits for someone to make {good}")),
+            let stuck = match row.cause {
+                Cause::NothingComing | Cause::NoWay | Cause::NoWorker => true,
+                Cause::NoCarrier => t.nobody_takes(r),
+                Cause::OnTheWay | Cause::Making => false,
             };
-            Some(Lack { line, sign })
-        })
+            Some(Lack {
+                good,
+                line,
+                cause: row.cause,
+                stuck,
+            })
+        };
+        goods.filter_map(lack).collect()
     }
 
     /// What an order waits for or who works on it, and whether it goes on
@@ -153,9 +192,9 @@ impl Survey {
         let t = self.live.cache.delivery();
         let who = b.worker.as_ref().map(|id| self.person_name(id));
         let (mut lines, mut stuck) = (Vec::new(), false);
-        if let Some(lack) = self.lacks(b) {
+        for lack in self.lacks(b) {
             lines.push(lack.line);
-            stuck |= !matches!(lack.sign, Sign::Goes(_));
+            stuck |= lack.stuck;
         }
         let tick = t.map_or(0, |t| t.tick);
         match (&b.phase, who) {
@@ -274,8 +313,8 @@ impl Survey {
                 (_, Some(who)) if b.resting || self.barred(b) => {
                     Sign::Waits(format!("waits for {who}"))
                 }
-                (_, Some(who)) => match self.lacks(b) {
-                    Some(lack) => lack.sign,
+                (_, Some(who)) => match lack_sign(self.lacks(b)) {
+                    Some(sign) => sign,
                     None if matches!(b.phase, Phase::Runs { .. }) => {
                         Sign::Goes(format!("{who} at work"))
                     }
@@ -309,8 +348,8 @@ impl Survey {
     }
 
     /// Draw every open order: the outline of what will stand, filled from the
-    /// ground up as the work goes on, and by the road one log for each unit
-    /// that came and an empty mark for each that has not. Gold means that it
+    /// ground up as the work goes on, and by the road a mark for each unit in
+    /// the colour of its load, filled once it came. Gold means that it
     /// waits for the player.
     pub(super) fn paint_works(&mut self, p: &egui::Painter, rect: Rect, camera: Camera) {
         self.live.keep_drafts();
@@ -332,24 +371,27 @@ impl Survey {
             let Some(at) = pixel(b.drop.side) else {
                 continue;
             };
-            let there: u32 = (b.takes.goods.iter().zip(&b.requests))
-                .filter_map(|(_, &r)| self.live.cache.delivery()?.supply.as_ref()?.requests.get(r))
-                .map(|r| r.delivered)
-                .sum();
-            let units: u32 = b.takes.goods.iter().map(|a| a.units).sum();
-            logs(p, at, there, units, stuck.then_some(GOLD));
+            let board = self.live.cache.delivery().and_then(|t| t.supply.as_ref());
+            let all: u32 = b.takes.goods.iter().map(|a| a.units).sum();
+            let marks = (b.takes.goods.iter().zip(&b.requests)).flat_map(|(a, &r)| {
+                let there = board.map_or(0, |board| board.requests[r].delivered);
+                let n = match all {
+                    0..=PILE => a.units,
+                    _ => (a.units * PILE / all).max(1),
+                };
+                let [r, g, b] = crate::render::Load::dye(&a.good);
+                // Lighter than on the back, to read on the dark plate.
+                let color = Color32::from_rgb(r, g, b).lerp_to_gamma(Color32::WHITE, 0.3);
+                (0..n).map(move |i| (color, i < there * n / a.units))
+            });
+            pile(p, at, &marks.collect::<Vec<_>>(), stuck.then_some(GOLD));
         }
     }
 }
 
-/// One log for each unit there, an empty one for each still to come.
-fn logs(p: &egui::Painter, at: egui::Pos2, there: u32, units: u32, edge: Option<Color32>) {
-    let n = units.min(LOGS);
-    let filled = if units <= LOGS {
-        there
-    } else {
-        there * LOGS / units
-    };
+/// A mark for each unit in its colour, filled if it is there.
+fn pile(p: &egui::Painter, at: egui::Pos2, marks: &[(Color32, bool)], edge: Option<Color32>) {
+    let n = marks.len();
     let one = Vec2::new(14., 5.);
     let rows = n.div_ceil(4);
     let gap = Vec2::new(3., 3.);
@@ -363,15 +405,15 @@ fn logs(p: &egui::Painter, at: egui::Pos2, there: u32, units: u32, edge: Option<
     if let Some(edge) = edge {
         p.rect_stroke(plate, 3., Stroke::new(2., edge), egui::StrokeKind::Outside);
     }
-    for i in 0..n {
+    for (i, &(color, there)) in marks.iter().enumerate() {
         let (column, row) = ((i % 4) as f32, (i / 4) as f32);
         let from = plate.min + gap + Vec2::new(column, row) * (one + gap);
-        let log = Rect::from_min_size(from, one);
-        if i < filled {
-            p.rect_filled(log, 2., LOG);
+        let mark = Rect::from_min_size(from, one);
+        if there {
+            p.rect_filled(mark, 2., color);
         } else {
-            let line = Stroke::new(1., LOG);
-            p.rect_stroke(log, 2., line, egui::StrokeKind::Inside);
+            let line = Stroke::new(1., color);
+            p.rect_stroke(mark, 2., line, egui::StrokeKind::Inside);
         }
     }
 }
