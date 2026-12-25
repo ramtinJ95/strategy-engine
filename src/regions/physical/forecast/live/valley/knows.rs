@@ -12,7 +12,7 @@ use crate::{
     regions::{Action, Viewer},
     script::{News, Struck},
     sightings::{Account, Around, Sighted, Sighting},
-    traffic::{Agent, Denied, Traffic, build::Build, walk::Place},
+    traffic::{Agent, Denied, Traffic, build::Build, employ::Opening, walk::Place},
 };
 use glam::DVec2;
 use std::borrow::Cow;
@@ -219,6 +219,19 @@ impl<'v, 'a> Asker<'v, 'a> {
         (self.valley.works()).map(move |(b, by)| (b, b.worker.as_ref().filter(own), by))
     }
 
+    /// Every place at a job. Who works where is the valley's to know, and of
+    /// others than its own people it hears no name here either.
+    pub fn places(&self) -> Result<Vec<Opening>, String> {
+        self.of_the_valley("who has which work")?;
+        let own = |who: &PersonId| self.own(who);
+        let places = self.valley.places().into_iter().map(|place| Opening {
+            holder: place.holder.filter(own),
+            comer: place.comer.filter(own),
+            ..place
+        });
+        Ok(places.collect())
+    }
+
     /// The delivery with nobody out in it but its own people.
     fn own_traffic(&self) -> Cow<'_, Traffic> {
         let traffic = &self.valley.traffic;
@@ -250,13 +263,12 @@ impl<'v, 'a> Asker<'v, 'a> {
         if let Action::Group { people, order } = order {
             return self.take_group(copy, people, order, not_own);
         }
-        match order.told() {
-            [] => self.of_the_valley("what is its to order")?,
-            people => {
-                if let Some(why) = people.iter().find_map(not_own) {
-                    return Err(why.into());
-                }
-            }
+        let people = order.told();
+        if people.is_empty() {
+            self.of_the_valley("what is its to order")?;
+        }
+        if let Some(why) = people.into_iter().find_map(not_own) {
+            return Err(why.into());
         }
         if let Action::Strike {
             target: Some(Target::Person(who)),

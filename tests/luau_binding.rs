@@ -555,8 +555,8 @@ fn a_script_orders_a_repair_and_keeps_a_gate() {
     let vain = &frames[refused + 1..without];
     for about in ["watch2-b3", "wall1-gate1"] {
         let refused = |f: &Value| {
-            let why = f["script"]["order_refused"]["reason"].as_str();
-            why.is_some_and(|why| why.contains(about))
+            let tried = &f["script"]["order_refused"]["tried"][0]["order"];
+            tried.to_string().contains(about)
         };
         assert!(vain.iter().any(refused), "{about}");
     }
@@ -565,6 +565,94 @@ fn a_script_orders_a_repair_and_keeps_a_gate() {
         assert!(!frames.iter().any(shut));
     }
     assert!(!frames[without + 1..].iter().any(no));
+}
+
+/// The orders of the rule in force on a frame, by what they are.
+#[cfg(feature = "viewer")]
+fn ordered<'a>(f: &'a Value, op: &str) -> Vec<&'a Value> {
+    let orders = f["script"]["orders"].as_array();
+    let given = orders.into_iter().flatten();
+    given
+        .filter(|o| o["order"]["op"] == op && o["by"].is_object())
+        .collect()
+}
+
+/// A stranger fells the baker. The script gives the bakery to somebody else,
+/// who bakes on with the last fuel. Without it nobody gets it.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_script_gives_the_place_of_the_fallen_to_somebody_else() {
+    let trace = include_str!("traces/live-stand-in.jsonl");
+    let frames = play(trace);
+    for f in &frames {
+        let script = &f["script"];
+        let wrong = [
+            &f["editor_error"],
+            &script["order_refused"],
+            &script["failed"],
+        ];
+        assert!(wrong.iter().all(|w| w.is_null()), "{wrong:?}");
+    }
+    let load = trace
+        .lines()
+        .position(|line| line.contains("\"load\""))
+        .unwrap();
+    let baked = |f: &Value| f["traffic"]["supply"]["production"][1]["finished"].as_u64();
+    let kept = &frames[load - 1];
+    let given = ordered(kept, "employ");
+    assert!(!given.is_empty());
+    let without = frames.last().unwrap();
+    assert!(ordered(without, "employ").is_empty());
+    assert!(baked(kept) > baked(without));
+}
+
+/// A script has a workshop and a piece of wall built as work. When work starts
+/// again the workshop is staffed, and a gate is fitted into the palisade. A place that is taken and a building in
+/// the river are refused, with what was ordered beside them.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_script_has_a_wall_and_a_workshop_built() {
+    let trace = include_str!("traces/live-script-build.jsonl");
+    let frames = play(trace);
+    for f in &frames {
+        assert!(f["editor_error"].is_null() && f["script"]["failed"].is_null());
+    }
+    let refused = |f: &Value| !f["script"]["order_refused"].is_null();
+    let vain = trace
+        .lines()
+        .position(|line| line.contains("order.reorder"));
+    let (built, vain) = frames.split_at(vain.unwrap());
+    assert!(!built.iter().any(refused));
+    let phases = |f: &Value| -> Vec<Value> {
+        let works = f["traffic"]["supply"]["works"].as_array();
+        let phase = works.into_iter().flatten().map(|w| w["phase"].clone());
+        phase.collect()
+    };
+    let first = built.iter().find(|f| !phases(f).is_empty()).unwrap();
+    assert_eq!(phases(first), ["gathers", "gathers"]);
+    assert_eq!(ordered(first, "order_work").len(), 2);
+    assert!(built.iter().any(|f| phases(f) == ["stands", "stands"]));
+    let last = built.last().unwrap();
+    assert_eq!(phases(last), ["stands"], "the gate");
+    let shop = &last["traffic"]["supply"]["production"];
+    let shop = shop
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["site"] == "shop");
+    assert!(shop.unwrap()["finished"].as_u64() > Some(0));
+    let tries: Vec<_> = (vain.iter().filter(|f| !f["png_base64"].is_null())).collect();
+    assert_eq!(tries.len(), 2);
+    for (f, op) in tries.into_iter().zip(["employ", "order_work"]) {
+        let tried = &f["script"]["order_refused"]["tried"];
+        assert_eq!(tried[0]["order"]["op"], op, "{tried}");
+    }
+    for op in ["reorder", "employ", "order_work"] {
+        let more = |f: &Value| ordered(f, op).len() > ordered(last, op).len();
+        assert!(!vain.iter().any(more), "{op}");
+    }
 }
 
 /// At a window's pace a slow script holds the clock and nothing else. What

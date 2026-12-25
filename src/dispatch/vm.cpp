@@ -159,8 +159,8 @@ const Value* push_all(lua_State* state, const Value* at) {
     return at;
 }
 
-// What a host function takes: four values, and as many items as this in lists.
-constexpr int ARGS = 4;
+// What a host function takes: five values, and as many items as this in lists.
+constexpr int ARGS = 5;
 constexpr int ITEMS = 64;
 
 // Whether a table holds this many items and nothing else.

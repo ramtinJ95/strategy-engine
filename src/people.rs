@@ -11,7 +11,13 @@ use crate::{
     kit::villagers::Heals,
     motion::End,
     state::state,
-    traffic::{group::Called, strike::Fallen, walk::Place},
+    traffic::{
+        Traffic,
+        employ::{Hire, Known},
+        group::Called,
+        strike::Fallen,
+        walk::Place,
+    },
 };
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
@@ -370,6 +376,40 @@ impl People {
         self.0.get_mut(id).expect("someone here").lies = fallen.cloned().map(Box::new);
     }
 
+    /// What an order about somebody's work has to know of them.
+    fn known(&self, id: &PersonId) -> Result<Known, String> {
+        let person = (self.get(id)).ok_or_else(|| format!("nobody here is {id}"))?;
+        Ok(Known {
+            id: id.clone(),
+            kind: person.kind,
+            home: person.home.clone(),
+        })
+    }
+
+    /// The order to give somebody a job, with what is known of everyone in it.
+    pub(crate) fn job_order(
+        &self,
+        who: &PersonId,
+        job: Job,
+        instead_of: Option<&PersonId>,
+    ) -> Result<Hire, String> {
+        Ok(Hire {
+            who: self.known(who)?,
+            job,
+            instead_of: instead_of.map(|id| self.known(id)).transpose()?,
+        })
+    }
+
+    /// The delivery took that order. Whoever fell keeps the name of the work
+    /// they had.
+    pub(crate) fn job_given(&mut self, order: &Hire, t: &Traffic) {
+        let loses = order.instead_of.as_ref().map(|known| &known.id);
+        if let Some(id) = loses.filter(|id| self.get(id).is_some_and(|p| !p.fallen())) {
+            self.let_go(id, t.out(id));
+        }
+        self.employ(&order.who.id, order.job.clone());
+    }
+
     /// They have this job from now on, wherever they were before.
     pub(crate) fn employ(&mut self, id: &PersonId, job: Job) {
         let person = self.0.get_mut(id).expect("someone here");
@@ -378,7 +418,7 @@ impl People {
 
     /// Somebody else has their job. They are on their way home, or by the
     /// door of the place, unless they are at home already.
-    pub(crate) fn let_go(&mut self, id: &PersonId, out: Option<Out>) {
+    fn let_go(&mut self, id: &PersonId, out: Option<Out>) {
         let person = self.0.get_mut(id).expect("someone here");
         (person.work, person.out) = (None, out);
     }

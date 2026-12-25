@@ -14,6 +14,9 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{NonNull, null, null_mut};
 
+/// How many values a host function takes, as in vm.cpp.
+const ARGS: usize = 5;
+
 /// What passes between a script and the engine. Same layout as in vm.cpp.
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -199,7 +202,7 @@ struct Context<'a, 'b> {
 
 /// # Safety
 /// vm.cpp calls it during `dispatch_call`, with the context of that call and
-/// `count` values from the script's stack: up to four, and what the lists
+/// `count` values from the script's stack: up to five, and what the lists
 /// among them hold after each. A panic must not leave it, as that aborts.
 unsafe extern "C" fn answer(
     context: *mut c_void,
@@ -221,7 +224,7 @@ unsafe extern "C" fn answer(
     };
     // SAFETY: the text is on the script's stack until this returns.
     let values: Vec<_> = raw.iter().map(|raw| unsafe { raw.value() }).collect();
-    let mut args: ArrayVec<Value<'_>, 4> = ArrayVec::new();
+    let mut args: ArrayVec<Value<'_>, ARGS> = ArrayVec::new();
     let mut at = 0;
     while at < count && !args.is_full() {
         let items = if raw[at].kind == 7 {

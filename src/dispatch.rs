@@ -12,7 +12,7 @@ use crate::{
     Session,
     regions::{Asker, Valley, Voice},
     scenario::read_regular,
-    script::{Answered, LIBRARY, MAX_SOURCE, News, Orders},
+    script::{Answered, LIBRARY, MAX_SOURCE, News, Orders, Untaken},
     traffic::{Denied, Dispatcher, Job, Reason, group},
 };
 use std::ffi::CStr;
@@ -427,8 +427,10 @@ impl Draft {
                 let order = &api::ORDERS[order];
                 let steps = (order.steps)(args);
                 if api::work_later(order, steps, *left) {
-                    if given.is_ok() && !refusals.iter().any(|why| why == api::WORK_LATER) {
-                        refusals.push(api::WORK_LATER.into());
+                    let said = |no: &Untaken| no.reason == api::WORK_LATER;
+                    if given.is_ok() && !refusals.iter().any(said) {
+                        let (order, reason) = ((order.run)(args).ok(), api::WORK_LATER.into());
+                        refusals.push(Untaken { order, reason });
                     }
                     return Ok(vm::Answer::Nil);
                 }
@@ -438,25 +440,28 @@ impl Draft {
                     let copy = copy.get_or_insert_with(|| {
                         (all.after.clone()).unwrap_or_else(|| valley.copy())
                     });
-                    let taken = (order.run)(args)
-                        .map_err(Denied::from)
-                        .and_then(|mut order| asker.take(copy, &mut order).map(|no| (order, no)));
-                    match taken {
-                        Ok((order, no)) if no.is_empty() => orders.push(order),
-                        Ok((_, no)) => {
-                            let each = |say: &dyn Fn(Denied) -> String| -> Vec<_> {
-                                let no = no.iter().cloned();
-                                no.map(|(resident, why)| group::Refused {
-                                    resident,
-                                    why: say(why),
-                                })
-                                .collect()
-                            };
-                            refusals.push(group::refusal(&each(&Denied::in_full)));
-                            refused = each(&|why| asker.told(why));
-                        }
-                        // No script hears why, only the player.
-                        Err(why) => given = Err(why.in_full()),
+                    let no = |order, reason| Untaken { order, reason };
+                    match (order.run)(args) {
+                        Ok(mut order) => match asker.take(copy, &mut order) {
+                            Ok(cannot) if cannot.is_empty() => orders.push(order),
+                            Ok(cannot) => {
+                                let each = |say: &dyn Fn(Denied) -> String| -> Vec<_> {
+                                    let cannot = cannot.iter().cloned();
+                                    cannot
+                                        .map(|(resident, why)| group::Refused {
+                                            resident,
+                                            why: say(why),
+                                        })
+                                        .collect()
+                                };
+                                let reason = group::refusal(&each(&Denied::in_full));
+                                refusals.push(no(Some(order), reason));
+                                refused = each(&|why| asker.told(why));
+                            }
+                            // No script hears why, only the player.
+                            Err(why) => given = Err(no(Some(order), why.in_full())),
+                        },
+                        Err(why) => given = Err(no(None, why)),
                     }
                 }
                 Ok(if order.name == api::GROUP {
@@ -481,8 +486,8 @@ impl Draft {
                     all.after = copy.or(all.after);
                     orders
                 }
-                Err(why) => {
-                    refusals.push(why);
+                Err(no) => {
+                    refusals.push(no);
                     Vec::new()
                 }
             };
