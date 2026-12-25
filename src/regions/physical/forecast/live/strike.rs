@@ -9,7 +9,7 @@ use crate::{
     motion::End,
     spatial::Rect,
     traffic::{
-        Traffic,
+        Denied, Traffic,
         strike::{Hit, Order, Wait},
         walk::{Claims, Outcome, PAST, Phase, Place, STATION, Ways},
     },
@@ -105,7 +105,7 @@ impl Map<'_> {
         t: &mut Traffic,
         seat: usize,
         target: Option<Target>,
-    ) -> Result<Order, String> {
+    ) -> Result<Order, Denied> {
         let Some(target) = target else {
             if !t.hold(seat) {
                 return Err("They strike nothing".into());
@@ -119,7 +119,7 @@ impl Map<'_> {
         };
         t.may_strike(seat, &target)?;
         let hit = match &target {
-            Target::Person(_) => None,
+            Target::Person(_) | Target::Kinds(_) => None,
             Target::Part { site, part } => {
                 let plan = self.target(site)?;
                 let takes = (plan.takes(part))
@@ -131,11 +131,24 @@ impl Map<'_> {
             }
         };
         let old = t.agents[seat].strike.clone();
+        // Told the same again they keep whom they see. And whoever strikes at
+        // sight goes on as they were until they see one.
+        if let Target::Kinds(kinds) = &target {
+            if t.agents[seat].seeks() != kinds {
+                t.strike(seat, target.clone(), hit);
+            }
+            return Ok(Order {
+                tick: t.tick,
+                target: Some(target),
+                sets_out: None,
+                waits: None,
+            });
+        }
         t.strike(seat, target.clone(), hit);
         self.tried.first = true;
         match self.reach_for(t, seat) {
             Ok((sets_out, waits)) => {
-                t.sought(seat, waits);
+                t.sought(seat, sets_out.is_some(), waits);
                 Ok(Order {
                     tick: t.tick,
                     target: Some(target),
@@ -162,16 +175,29 @@ impl Map<'_> {
         &mut self,
         t: &mut Traffic,
         seat: usize,
-    ) -> Result<(Option<Outcome>, Option<Wait>), String> {
+    ) -> Result<(Option<Outcome>, Option<Wait>), Denied> {
         let a = &t.agents[seat];
         let kind = a.kind;
         let strike = a.strike.as_deref().ok_or("They strike nothing")?;
         let from = a.at().ok_or("They are indoors")?;
-        let target = strike.target.clone();
+        let last = strike.prey.last;
+        // Who is not seen any more was last seen there.
+        let target = (strike.now().or(last.map(|_| &strike.target)))
+            .ok_or("They see nobody to strike")?
+            .clone();
         let reach = kind.strike().expect("whoever can").reach;
         // What they walk to, and whether it is not there for long.
         let (to, passes);
         let (bulk, off) = match &target {
+            Target::Kinds(_) => {
+                to = last.expect("a place").into();
+                let at = self.ground(to)?;
+                if t.in_reach(seat, at) {
+                    return Ok((None, None));
+                }
+                passes = true;
+                (Bulk::points(vec![at]), None)
+            }
             Target::Person(who) => {
                 let at = (t.seat(who)).and_then(|id| t.agents[id].at());
                 let at = at.ok_or("They are indoors")?;
@@ -275,8 +301,8 @@ impl Map<'_> {
         seat: usize,
         to: DVec2,
         zone: Option<Rect>,
-        lost: Option<String>,
-    ) -> Result<(Option<Outcome>, Option<Wait>), String> {
+        lost: Option<Denied>,
+    ) -> Result<(Option<Outcome>, Option<Wait>), Denied> {
         // A way may lead only to where others are: alone, one of those would
         // have been the place. Nobody is refused for a target on the move, and
         // they look again soon.

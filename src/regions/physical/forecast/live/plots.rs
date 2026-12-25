@@ -3,9 +3,9 @@
 //! once and publishes all or none, with a single inverse.
 use super::{
     Arc, DoorPath, Map, Navigation, Owners, Plot, Prepared, RoadClosure, Simulation, Stage, Store,
-    Trial, Undo, Update, migrate, owner,
+    Trial, Undo, Update, cannot_edit, migrate, owner,
 };
-use crate::regions::Key;
+use crate::{regions::Key, traffic::Denied};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Each plot an edit replaces, with what it becomes: a plot, or None to
@@ -126,13 +126,14 @@ pub(super) fn keeps_clear(
     let falls = was.is_some_and(|was| site.broken.len() > was.broken.len());
     for area in blocked {
         if falls {
-            t.check_ways(area)?;
+            t.check_ways(area).map_err(Denied::in_full)?;
         } else {
-            t.check_retained_paths(area)?;
+            t.check_retained_paths(area).map_err(Denied::in_full)?;
         }
     }
     if damaged {
-        t.check_fall(site.parcel(0.).bounds())?;
+        t.check_fall(site.parcel(0.).bounds())
+            .map_err(Denied::in_full)?;
     }
     Ok(())
 }
@@ -191,9 +192,9 @@ fn check(
         stage.keeps_orders(&mut map)?;
     }
     migrate(&mut map, prepared, &mut report, nav, Some(&next))
-        .map_err(|e| format!("cannot edit {}: {e}", planned.id))?;
+        .map_err(|e| format!("cannot edit {}: {}", planned.id, e.in_full()))?;
     if let Some(no) = report.stranded.first() {
-        return Err(format!("cannot edit {}: {}", planned.id, no.error));
+        return Err(cannot_edit(&planned.id, no).in_full());
     }
     for ((_, plot), (_, was)) in planned.plots.iter().zip(previous) {
         if let Some(site) = plot.as_ref().and_then(Plot::site) {

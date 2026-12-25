@@ -430,7 +430,10 @@ impl Survey {
             let name = self.road_name(&reply.id);
             if let Some(no) = reply.stranded.first() {
                 offer_undo = false;
-                format!("{name} unchanged · {}", self.blocker(&no.error))
+                format!(
+                    "{name} unchanged · {}",
+                    self.blocker(&no.error.clone().in_full())
+                )
             } else {
                 let moved: usize = reply.rerouted.iter().map(|g| g.ids.len()).sum();
                 let carried = roads.lines.get(&reply.id).and_then(crossing_label);

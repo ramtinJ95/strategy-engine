@@ -525,7 +525,7 @@ impl<'a> Map<'a> {
     /// Refuse a layout that sets a prop, or what fell of one, on ground a
     /// carrier still needs from the old one. The same sweep once found that
     /// ground free, so only what the edit put there can be in it.
-    fn check_yards(&mut self, t: &Traffic) -> Result<(), String> {
+    fn check_yards(&mut self, t: &Traffic) -> Result<(), crate::traffic::Denied> {
         for (id, kept) in t.kept_ways() {
             let free = match kept {
                 Kept::Aside { road, side } => self.roadside(road, side.xz()).is_some(),

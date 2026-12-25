@@ -35,8 +35,8 @@ use crate::{
 };
 use glam::DVec2;
 pub use navigation::Navigation;
+pub(crate) use physical::{Asker, Doing, Known, Tried, Valley, Voice, Whereabouts};
 pub use physical::{CrossingStream, Forecast, Impact, Probe, Reading, import_crossing};
-pub(crate) use physical::{Doing, Tried, Valley};
 #[cfg(feature = "viewer")]
 pub(crate) use saves::Retake;
 pub use saves::SlotReport;
@@ -2596,6 +2596,7 @@ impl Cache {
         Some(traffic::Tryout {
             traffic: Box::new(self.walked()?.clone()),
             people: self.people.clone(),
+            book: self.sightings.book.clone(),
             navigation: self.worker.navigation.clone()?,
             side: self.side,
         })

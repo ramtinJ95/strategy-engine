@@ -301,6 +301,18 @@ impl People {
         id
     }
 
+    /// One of a kind to try a script on, whose id is nobody's here.
+    #[cfg(feature = "luau-dispatch")]
+    pub(crate) fn imagine(&mut self, kind: Kind) -> PersonId {
+        let origin = Origin::Kind(kind);
+        let id = PersonId {
+            origin,
+            n: u16::MAX,
+        };
+        self.register(&id, 0).out = Some(Out::at(End::At(DVec2::ZERO)));
+        id
+    }
+
     /// Everyone who is not indoors at home, by id.
     pub(crate) fn out(&self) -> impl Iterator<Item = (&PersonId, Kind, &Out)> {
         (self.0.iter()).filter_map(|(id, p)| Some((id, p.kind, p.out.as_ref()?)))

@@ -1,5 +1,9 @@
 //! A closure changes admission, not pavement, access paths or saved geometry.
-use crate::{Session, Snapshot, Trial, traffic::custody::Ticket, validate_id};
+use crate::{
+    Session, Snapshot, Trial,
+    traffic::{Denied, custody::Ticket},
+    validate_id,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -24,7 +28,9 @@ pub struct Stranded {
     pub lane: Option<usize>,
     pub request: Option<usize>,
     pub returning: bool,
-    pub error: String,
+    #[serde(serialize_with = "Denied::reply")]
+    #[schemars(with = "String")]
+    pub(crate) error: Denied,
     pub tickets: Vec<Ticket>,
 }
 

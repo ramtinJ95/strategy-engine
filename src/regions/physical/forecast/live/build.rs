@@ -22,7 +22,7 @@ use crate::{
     routes,
     spatial::{Bounds, Rect},
     traffic::{
-        Amount, LOADED_WIDTH, Leg, SupplyMap, Traffic,
+        Amount, Denied, LOADED_WIDTH, Leg, SupplyMap, Traffic,
         build::{Build, Drop, Job, Ordered, Taken},
         recall::SIDESTEP,
         walk::{Claims, Phase, Place, Ways},
@@ -356,7 +356,7 @@ fn building(
         settled: stage.settled,
         ..Stage::new(stage.nav, stage.header, stage.revision)
     };
-    prepare_layout(&mut look, edit.into(), None, sim, store)?;
+    prepare_layout(&mut look, edit.into(), None, sim, store).map_err(Denied::in_full)?;
     let look = look.preview.expect("looked at");
     let site = look.plan.expect("a building that fits");
     let line = site.entrance().expect("building");
@@ -787,7 +787,7 @@ fn hire(
             return Err(format!("{} has something to build already", person.name));
         }
         map.cost.visits = 0;
-        t.give_work(build, &id, spot.clone(), map)?;
+        (t.give_work(build, &id, spot.clone(), map)).map_err(Denied::in_full)?;
         return Ok(Some(id));
     }
     let at = spot.spot().expect("somewhere to stand");
@@ -809,7 +809,7 @@ fn move_goods(
     prepared: &mut Prepared,
     sim: &mut Simulation,
     store: &mut Store,
-) -> Result<(), String> {
+) -> Result<(), Denied> {
     let t = traffic(prepared)?;
     let b = t.builds()[build].clone();
     let gait = &crate::kit::villagers::VILLAGERS.gaits.laden;

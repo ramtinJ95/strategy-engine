@@ -75,7 +75,7 @@
 {"op":"key","key":"F4"}
 {"op":"control","control":"load","slot":"slot1"}
 {"op":"settle"}
-{"op":"control","control":"apply_script","script":{"source":"--!strict\nreturn {\n\tversion = 1,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\torder.strike(\"plot4.3\", \"watch2-b3\", \"beam\")\n\tend,\n}\n"}}
+{"op":"control","control":"apply_script","script":{"source":"--!strict\nreturn {\n\tversion = 2,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\torder.strike(\"plot4.3\", \"watch2-b3\", \"beam\")\n\tend,\n}\n"}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
 {"op":"advance","frames":30}

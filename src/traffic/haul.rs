@@ -4,7 +4,7 @@
 //! of it is settled as it is taken up: it goes where its order still wants
 //! one, else back to where it came from.
 use super::{
-    Agent, Traffic, TrafficStatus,
+    Agent, Denied, Traffic, TrafficStatus,
     custody::Ticket,
     strike::Fallen,
     supply::Supply,
@@ -226,6 +226,15 @@ impl Supply {
     }
 }
 
+/// Why nobody else takes a load up.
+fn has_it(who: &PersonId, what: &str) -> Denied {
+    Denied::by(
+        who.clone(),
+        format!("{who} {what}"),
+        format!("somebody {what}"),
+    )
+}
+
 impl Traffic {
     /// What somebody has in hand.
     pub(crate) fn in_hand(&self, a: &Agent) -> Option<InHand<'_>> {
@@ -317,11 +326,11 @@ impl Traffic {
         seat: usize,
         load: &PersonId,
         ways: &mut impl Ways,
-    ) -> Result<Taking, String> {
+    ) -> Result<Taking, Denied> {
         let a = &self.agents[seat];
         let who = a.who(seat);
         if !a.kind.carries() {
-            return Err(format!("{who} cannot carry"));
+            return Err(format!("{who} cannot carry").into());
         }
         if !a.off || self.builds_now(a) {
             return Err("Take them off the job first".into());
@@ -333,9 +342,11 @@ impl Traffic {
             .ok_or_else(|| format!("no load of {load} lies here"))?;
         let loss = &board.lost[row];
         match &loss.now {
-            Now::Carried { taker, .. } => return Err(format!("{taker} has it in hand")),
+            Now::Carried { taker, .. } => {
+                return Err(has_it(taker, "has it in hand"));
+            }
             Now::Awaits { taker: other } if *other != taker => {
-                return Err(format!("{other} is on the way to it"));
+                return Err(has_it(other, "is on the way to it"));
             }
             _ => {}
         }
