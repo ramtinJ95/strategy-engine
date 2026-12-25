@@ -673,7 +673,7 @@ pub(crate) struct WingSize {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Carried {
     pub part: String,
-    pub paints: [crate::barrier::Pigment; 2],
+    pub paints: [crate::basis::Pigment; 2],
 }
 
 /// Shared part library in assets/buildings.json. Lengths in metres unless noted.
@@ -788,7 +788,7 @@ impl BuildingKit {
             (
                 "door",
                 &door.part,
-                opening(door.width, crate::geometry::FLOOR, door.head),
+                opening(door.width, crate::basis::FLOOR, door.head),
             ),
             ("chimney", &kit.chimney, None),
         ] {
@@ -807,7 +807,9 @@ impl BuildingKit {
             if parts::parts().find(&carried.part).is_none() {
                 return Err(format!("{} is not in assets/parts.json", carried.part));
             }
-            carried.paints.iter().try_for_each(|p| p.check())?;
+            for p in &carried.paints {
+                p.paint(crate::finish_code)?;
+            }
         }
         for mount in &kit.hearth {
             mount.check().map_err(|e| format!("a hearth {e}"))?;
@@ -939,7 +941,7 @@ impl BuildingKit {
         &self,
         archetype: Archetype,
         door: Side,
-    ) -> Result<Vec<(crate::showcase::Variant, Site)>, String> {
+    ) -> Result<Vec<(crate::basis::Variant, Site)>, String> {
         let b = self.building(archetype);
         let kind = archetype.id().replace('_', " ");
         let kind = kind[..1].to_uppercase() + &kind[1..];
@@ -953,7 +955,7 @@ impl BuildingKit {
                 roofs.push(roof);
             }
         }
-        let mut out: Vec<(crate::showcase::Variant, Site)> = Vec::new();
+        let mut out: Vec<(crate::basis::Variant, Site)> = Vec::new();
         for &roof in &roofs {
             let body = match roofs.len() {
                 1 => kind.clone(),
@@ -998,7 +1000,7 @@ impl BuildingKit {
                     ("Wall height", metres(b.wall_cm)),
                     ("Roof rise", metres(b.rise_cm)),
                 ];
-                out.push((crate::showcase::Variant { name, facts }, site));
+                out.push((crate::basis::Variant { name, facts }, site));
             }
         }
         Ok(out)

@@ -1195,3 +1195,11 @@ fn round_wings_close_the_back_in_a_half_circle_under_the_body() {
     };
     assert!(kit().unwrap().validate(&site, Side::North, c).is_err());
 }
+
+#[test]
+fn vehicle_measures_match_the_drawn_body() {
+    for (name, v) in &vehicles::VEHICLES.0 {
+        let drawn = crate::render::measure_vehicle(name, v).unwrap();
+        assert_eq!((v.reach, v.radius, v.half_width), drawn, "{name}");
+    }
+}

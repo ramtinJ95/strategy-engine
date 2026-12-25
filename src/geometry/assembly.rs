@@ -956,7 +956,7 @@ fn unsealed_strips(site: &Site, pieces: &[Piece]) -> Vec<(V, f64, f64)> {
         let wall = origin.dot(n) + size.dot(n).abs() * 0.5;
         let half = size.dot(t).abs() * 0.5;
         let mut spans = Vec::new();
-        let bottom = pieces[0].lo.y + f64::from(super::house::FLOOR);
+        let bottom = pieces[0].lo.y + f64::from(crate::basis::FLOOR);
         let top = pieces[0].lo.y + f64::from(site.wall_height.unwrap()) - 0.005;
         let mut cuts = vec![bottom, top];
         for p in pieces

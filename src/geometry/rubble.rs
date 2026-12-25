@@ -5,6 +5,7 @@ use super::{BODY_CLEARANCE, FLOOR, Model, Paint, Placement, Rotor, Section, Shap
 use crate::{
     Part, Site,
     barrier::{Kit, Piece, Rubble, seat::Seat},
+    basis::Stream,
     spatial::{Bounds, Frame, Rect},
     support::Parts,
 };
@@ -67,33 +68,6 @@ pub(crate) fn drawn_parts(kit: &Kit) -> [(Piece, Vec<&str>); 3] {
             names(&|m| m.gatehouse(&gate, kit, false, &level)),
         ),
     ]
-}
-
-/// A repeatable stream of fractions in 0..1.
-struct Dice(u64);
-
-impl Dice {
-    fn new(name: &str, at: DVec2) -> Self {
-        let seed = at.to_array().map(f64::to_bits);
-        let bytes = name
-            .bytes()
-            .chain(seed.into_iter().flat_map(u64::to_le_bytes));
-        Self(bytes.fold(0xcbf2_9ce4_8422_2325, |h, b| {
-            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
-        }))
-    }
-
-    fn roll(&mut self) -> f32 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
-    }
-
-    fn within(&mut self, reach: f32) -> f32 {
-        (self.roll() * 2. - 1.) * reach
-    }
 }
 
 /// The heaped rubble of one piece: how high it lies over the ground, on a
@@ -190,7 +164,7 @@ impl Fallen {
     }
 
     /// Big pieces leave most of the chunks.
-    fn paint(&self, dice: &mut Dice) -> Paint {
+    fn paint(&self, dice: &mut Stream) -> Paint {
         let mut pick = dice.roll() * self.volume;
         let found = self.paints.iter().find(|(volume, _)| {
             pick -= volume;
@@ -470,13 +444,13 @@ impl Model {
         };
         for (part, name, pieces, rubble) in &fallen {
             if rubble.ragged > 0. && lot.parts.founded(name) {
-                let mut dice = Dice::new(name, site.center);
+                let mut dice = Stream::at(name, site.center);
                 self.section(*part, |m| m.stumps(lot, rubble, pieces, &mut dice));
             }
         }
         let mut heap = Heap::new(lot.reach());
         for (_, name, pieces, rubble) in fallen {
-            let mut dice = Dice::new(name, site.center);
+            let mut dice = Stream::at(name, site.center);
             self.section(Part::Rubble, |m| {
                 m.drop_part(lot, rubble, &pieces, &still, &mut heap, &mut dice);
             });
@@ -485,7 +459,7 @@ impl Model {
 
     /// The torn ends of a founded part, still bonded to whatever stands
     /// beside the plot: courses that reach less far in the higher they are.
-    fn stumps(&mut self, lot: &Lot, rubble: &Rubble, fallen: &[Drawn], dice: &mut Dice) {
+    fn stumps(&mut self, lot: &Lot, rubble: &Rubble, fallen: &[Drawn], dice: &mut Stream) {
         const COURSE: f32 = 0.36;
         const STONE: f32 = 0.58;
         let blocks: Vec<([Vec3; 2], Paint)> = (fallen.iter())
@@ -571,7 +545,7 @@ impl Model {
         pieces: &[Drawn],
         still: &[Standing],
         heap: &mut Heap,
-        dice: &mut Dice,
+        dice: &mut Stream,
     ) {
         let fallen = Fallen::of(pieces);
         if fallen.volume == 0. {
@@ -611,7 +585,7 @@ impl Model {
         // Under the loose pieces the heap is solid.
         let step = 3. * CELL;
         let core = (heap.reach * 2. / step).ceil().as_ivec2();
-        let mut settle = Dice::new("core", from.as_dvec2());
+        let mut settle = Stream::at("core", from.as_dvec2());
         for i in 0..core.x * core.y {
             let at =
                 (Vec2::new((i % core.x) as f32, (i / core.x) as f32) + 0.5) * step - heap.reach;
@@ -753,7 +727,7 @@ impl Model {
 
     /// The same, each with the heights it reaches between.
     fn standing_blocks(&self, ground: impl Fn(DVec2) -> f32) -> Vec<Standing> {
-        let head = BODY_CLEARANCE + crate::traffic::BODY.y;
+        let head = BODY_CLEARANCE + crate::basis::BODY.y;
         (self.pieces.iter())
             .map(|&(shape, _)| Self::extent(std::iter::once(shape)))
             .filter(|[lo, hi]| {

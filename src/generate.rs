@@ -11,6 +11,8 @@ mod cover;
 mod defences;
 mod parcels;
 pub(crate) const RAMP: &str = "ramp";
+pub use crate::basis::Few;
+pub(crate) use crate::basis::Stream;
 pub use cover::Cover;
 /// The through road every Highlands recipe generates.
 pub(crate) const PASS: &str = "pass";
@@ -223,90 +225,6 @@ impl RecipeWall {
     }
 }
 
-/// A short list that keeps a recipe `Copy`. Reads and writes a JSON array.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Few<T, const N: usize> {
-    len: u8,
-    items: [T; N],
-}
-
-impl<T: Copy + Default, const N: usize> Default for Few<T, N> {
-    fn default() -> Self {
-        Self {
-            len: 0,
-            items: [T::default(); N],
-        }
-    }
-}
-
-impl<T, const N: usize> Few<T, N> {
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-}
-
-impl<T, const N: usize> std::ops::Deref for Few<T, N> {
-    type Target = [T];
-    fn deref(&self) -> &[T] {
-        &self.items[..usize::from(self.len)]
-    }
-}
-
-impl<T: Copy + Default, const N: usize> TryFrom<&[T]> for Few<T, N> {
-    type Error = String;
-    fn try_from(items: &[T]) -> Result<Self, String> {
-        let mut few = Self::default();
-        if items.len() > N {
-            return Err(format!("at most {N} entries"));
-        }
-        few.items[..items.len()].copy_from_slice(items);
-        few.len = items.len() as u8;
-        Ok(few)
-    }
-}
-
-impl<T: Serialize, const N: usize> Serialize for Few<T, N> {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        (**self).serialize(s)
-    }
-}
-
-impl<T: Copy + Default, const N: usize> Few<T, N> {
-    // Stop at the first entry past N and say what the list holds.
-    pub(crate) fn read<'de, D: serde::Deserializer<'de>>(
-        d: D,
-        limit: &'static str,
-    ) -> Result<Self, D::Error>
-    where
-        T: Deserialize<'de>,
-    {
-        struct Visit<T, const N: usize>(&'static str, std::marker::PhantomData<T>);
-        impl<'de, T: Copy + Default + Deserialize<'de>, const N: usize> serde::de::Visitor<'de>
-            for Visit<T, N>
-        {
-            type Value = Few<T, N>;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                write!(f, "a list of at most {N} entries")
-            }
-            fn visit_seq<A: serde::de::SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut few = Few::default();
-                while let Some(item) = seq.next_element()? {
-                    if usize::from(few.len) == N {
-                        return Err(serde::de::Error::custom(self.0));
-                    }
-                    few.items[usize::from(few.len)] = item;
-                    few.len += 1;
-                }
-                Ok(few)
-            }
-        }
-        d.deserialize_seq(Visit::<T, N>(limit, std::marker::PhantomData))
-    }
-}
-
 fn walls<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Few<RecipeWall, 4>, D::Error> {
     Few::read(d, "a recipe lays at most 4 walls")
 }
@@ -340,35 +258,7 @@ impl Default for Recipe {
     }
 }
 
-// SplitMix64. Freeze the integer stream rather than depending on a library's
-// default RNG or on iteration order. Each plot and prop owns a stream.
-pub(crate) struct Stream(u64);
-
 impl Stream {
-    pub(crate) fn new(seed: u32, slot: u32) -> Self {
-        Self((u64::from(seed) << 32) | u64::from(slot))
-    }
-
-    /// The stream of whatever has this id.
-    pub(crate) fn named(seed: u32, id: &str) -> Self {
-        let slot = (id.bytes()).fold(0x811c_9dc5_u32, |h, b| {
-            (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
-        });
-        Self::new(seed, slot)
-    }
-
-    fn next(&mut self) -> u32 {
-        self.0 = self.0.wrapping_add(0x9e3779b97f4a7c15);
-        let mut x = self.0;
-        x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-        x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
-        (x ^ (x >> 31)) as u32
-    }
-
-    pub(crate) fn pick(&mut self, count: u32) -> u32 {
-        ((u64::from(self.next()) * u64::from(count)) >> 32) as u32
-    }
-
     pub(crate) fn scenery(&mut self, rock: bool, high_crown: bool) -> Site {
         let (prop, width) = if rock {
             (Prop::Boulder, 1.75 + self.offset(3))
@@ -1154,7 +1044,7 @@ impl Recipe {
                     let clearance = if roadside {
                         3.5
                     } else {
-                        crate::routes::ROAD_RADIUS
+                        crate::basis::ROAD_RADIUS
                     };
                     if lanes.iter().any(|lane| site.obstructs(lane, clearance)) {
                         return false;

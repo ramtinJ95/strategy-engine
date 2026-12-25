@@ -1,6 +1,7 @@
 //! The same command surface is available in-process and over JSON Lines.
 mod admission;
 mod barrier;
+pub(crate) mod basis;
 mod candidate;
 mod closure;
 #[cfg(feature = "luau-dispatch")]

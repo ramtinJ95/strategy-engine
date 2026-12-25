@@ -4,6 +4,7 @@
 //! `assets/crossings.json` holds every number the design and its refusals
 //! use; the code knows no kit by name.
 use super::Field;
+pub(super) use crate::basis::Pigment;
 use crate::{
     Road,
     geometry::{Paint, Shape},
@@ -65,7 +66,7 @@ impl DeckPlan {
 
     /// Every kit's name and what the kit states.
     #[cfg(feature = "viewer")]
-    pub(crate) fn variants() -> impl Iterator<Item = (&'static str, crate::showcase::Variant)> {
+    pub(crate) fn variants() -> impl Iterator<Item = (&'static str, crate::basis::Variant)> {
         kits().iter().map(|(name, kit)| {
             let loads: Vec<_> = kit.loads.iter().map(|l| l.label()).collect();
             let steepest = |grade: f64| ("Steepest deck", format!("{:.0}%", grade * 100.));
@@ -88,7 +89,7 @@ impl DeckPlan {
                     ));
                 }
             }
-            let name_of = crate::showcase::Variant {
+            let name_of = crate::basis::Variant {
                 name: kit.label.clone(),
                 facts,
             };
@@ -132,19 +133,8 @@ impl Load {
     }
 }
 
-#[derive(Debug, Deserialize)]
-pub(super) struct Pigment(u8, u8, u8, String);
-
-impl Pigment {
-    pub(super) fn check(&self) -> Result<(), String> {
-        crate::finish_code(&self.3).map(drop)
-    }
-
-    pub(super) fn paint(&self) -> Paint {
-        let Pigment(r, g, b, finish) = self;
-        let code = crate::finish_code(finish).expect("checked when the kits load");
-        [*r, *g, *b, code]
-    }
+pub(super) fn paint(pigment: &Pigment) -> Paint {
+    (pigment.paint(crate::finish_code)).expect("checked when the kits load")
 }
 
 /// A crossing kit.
@@ -371,15 +361,15 @@ pub(crate) struct Span {
 
 impl Span {
     pub(crate) fn deck_paint(&self) -> Paint {
-        self.palette.deck.paint()
+        paint(&self.palette.deck)
     }
 
     pub(crate) fn beam_paint(&self) -> Paint {
-        self.palette.beam.paint()
+        paint(&self.palette.beam)
     }
 
     pub(crate) fn seat_paint(&self) -> Paint {
-        self.palette.seat.paint()
+        paint(&self.palette.seat)
     }
 
     fn check(&self, kerb: f64) -> Result<(), String> {
@@ -441,19 +431,19 @@ pub(crate) struct Steps {
 
 impl Steps {
     pub(crate) fn tread_paint(&self) -> Paint {
-        self.palette.tread.paint()
+        paint(&self.palette.tread)
     }
 
     pub(crate) fn riser_paint(&self) -> Paint {
-        self.palette.riser.paint()
+        paint(&self.palette.riser)
     }
 
     pub(crate) fn cheek_paint(&self) -> Paint {
-        self.palette.cheek.paint()
+        paint(&self.palette.cheek)
     }
 
     pub(crate) fn paving_paint(&self) -> Paint {
-        self.palette.paving.paint()
+        paint(&self.palette.paving)
     }
 
     /// The plan length of a flight that climbs `rise` on a bank steeper
@@ -505,7 +495,9 @@ impl Kit {
                 vec![&p.tread, &p.riser, &p.cheek, &p.paving]
             }
         };
-        paints.into_iter().try_for_each(Pigment::check)
+        paints
+            .into_iter()
+            .try_for_each(|p| p.paint(crate::finish_code).map(drop))
     }
 }
 

@@ -1,4 +1,5 @@
-use super::{DVec2, Side, Site, World, terrain::GROUND};
+use super::{DVec2, Side, Site, World};
+use crate::basis::{EPS, GROUND, segment_project};
 use crate::spatial::{Bounds, Frame, Index, Rect};
 use glam::{DVec3, Vec3Swizzles};
 use std::{
@@ -7,12 +8,9 @@ use std::{
     collections::{BTreeMap, BinaryHeap},
 };
 
-pub(crate) const ROAD_RADIUS: f64 = 1.0;
-pub(crate) const CART_WIDTH: f64 = 1.2;
-pub(crate) const MAX_CART_POINTS: usize = 32;
-pub(crate) const PATH_RADIUS: f64 = 0.5;
-pub(crate) const DOOR_LANDING: f64 = 1.5;
-pub(crate) const SETBACK: f64 = PATH_RADIUS + 0.25;
+pub(crate) use crate::basis::{
+    CART_WIDTH, DOOR_LANDING, MAX_CART_POINTS, PATH_RADIUS, ROAD_RADIUS, SETBACK,
+};
 #[cfg(test)]
 thread_local! {
     /// An engine that wants this much more room around everything.
@@ -149,7 +147,7 @@ impl Road {
         let on = self.windows(2).any(|segment| {
             [a, b]
                 .into_iter()
-                .all(|p| project(p, segment).distance <= crate::network::EPS)
+                .all(|p| project(p, segment).distance <= EPS)
         });
         match (on, cart) {
             (false, _) => Ribbon::Graded,
@@ -159,23 +157,9 @@ impl Road {
     }
 }
 
-/// What a route leg rides on. A native ribbon follows the relief, and a
-/// cart road is a native ribbon that also takes a cart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Ribbon {
-    Graded,
-    Native,
-    Cart,
-    /// None: open ground.
-    Open,
-}
+pub(crate) use crate::basis::Ribbon;
 
 impl Ribbon {
-    pub(crate) fn follows_relief(self) -> bool {
-        self != Self::Graded
-    }
-
     /// The leg's ribbon on any of these roads; a cart road wins over a
     /// foot ribbon that shares the segment.
     pub(crate) fn under<'r>(roads: impl IntoIterator<Item = &'r Road>, a: DVec2, b: DVec2) -> Self {
@@ -250,10 +234,7 @@ impl World {
             let pair = self.spans.links(id).north.unwrap();
             // Network joins near-coincident points. Count them as contact,
             // but still require the road to end at the exact landing.
-            let tangent = |p: DVec2| {
-                pair.iter()
-                    .any(|q| (p.y - q.y).abs() <= crate::network::EPS)
-            };
+            let tangent = |p: DVec2| pair.iter().any(|q| (p.y - q.y).abs() <= EPS);
             let cap = points.iter().enumerate().any(|(i, &p)| {
                 tangent(p)
                     && (face.min.x..=face.max.x).contains(&p.x)
@@ -268,7 +249,7 @@ impl World {
                 pair.iter().any(|&q| {
                     let Some(i) = p.iter().position(|&v| v == q) else {
                         // A skew road can join mid-segment even with both ends outside.
-                        return project(q, p).distance <= crate::network::EPS;
+                        return project(q, p).distance <= EPS;
                     };
                     let other = p[1 - i];
                     if other.x == q.x {
@@ -278,7 +259,7 @@ impl World {
                     // maximum inside the face, not at a distant endpoint.
                     let edge = other.x.clamp(face.min.x, face.max.x);
                     let fraction = (edge - q.x) / (other.x - q.x);
-                    (other.y - q.y).abs() * fraction <= crate::network::EPS
+                    (other.y - q.y).abs() * fraction <= EPS
                 })
             });
             (cap || side).then_some(id.as_str())
@@ -582,12 +563,12 @@ impl Site {
         let half = 0.5 * self.size[axis];
         let mut free = self.center[axis] - half;
         for [from, to] in bars {
-            if from - free >= crate::traffic::WIDTH {
+            if from - free >= crate::basis::WIDTH {
                 return true;
             }
             free = free.max(to);
         }
-        self.center[axis] + half - free >= crate::traffic::WIDTH
+        self.center[axis] + half - free >= crate::basis::WIDTH
     }
 
     // A damaged piece stands in the way only where something of it does.
@@ -963,7 +944,7 @@ fn along(road: &[DVec2], point: DVec2) -> impl Iterator<Item = (Link, f64)> {
 }
 
 fn contact(road: &[DVec2], point: DVec2) -> Option<f64> {
-    along(road, point).find_map(|(p, at)| (p.distance <= crate::network::EPS).then_some(at))
+    along(road, point).find_map(|(p, at)| (p.distance <= EPS).then_some(at))
 }
 
 // Classify each earlier stroke once per landing, after any shortening.
@@ -1020,7 +1001,6 @@ fn paved(mut from: DVec2, to: DVec2, earlier: &[&[DVec2]]) -> bool {
 // the interior again unless it runs back along the missing stretch.
 // Check *segments*, not roads: even the chosen feeder can return.
 fn risks_junction(a: DVec2, b: DVec2, p: &[DVec2]) -> bool {
-    use crate::network::EPS;
     if !Bounds::segment(a, b)
         .expanded(EPS)
         .overlaps(Bounds::segment(p[0], p[1]))
@@ -1599,13 +1579,11 @@ pub(crate) fn closest(from: DVec2, road: &[DVec2]) -> DVec2 {
 fn project(from: DVec2, pair: &[DVec2]) -> Link {
     #[cfg(test)]
     PROJECTIONS.set(PROJECTIONS.get() + 1);
-    let delta = pair[1] - pair[0];
-    let t = if delta == DVec2::ZERO {
-        0.
+    let next = if pair[0] == pair[1] {
+        pair[0]
     } else {
-        (from - pair[0]).dot(delta) / delta.length_squared()
+        segment_project(from, pair[0], pair[1])
     };
-    let next = pair[0] + delta * t.clamp(0., 1.);
     Link {
         distance: from.distance(next),
         next,

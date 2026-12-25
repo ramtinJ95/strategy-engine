@@ -246,8 +246,8 @@ mod tests {
             assert_eq!(grid.dry_crest(), Err("no qualifying dry crest"));
         }
         // The exact limit need not itself be representable by f32 samples.
-        let limit = crate::geometry::BODY_CLEARANCE / 0.3;
-        assert_eq!(0.3 * limit, crate::geometry::BODY_CLEARANCE);
+        let limit = crate::basis::BODY_CLEARANCE / 0.3;
+        assert_eq!(0.3 * limit, crate::basis::BODY_CLEARANCE);
         assert!(too_steep(0., limit, limit, 0.3));
         assert!(!too_steep(0., limit.next_down(), limit.next_down(), 0.3));
     }

@@ -39,7 +39,7 @@ const TILE: usize = 8;
 // along a radius: r * max(|dh/dx| + |dh/dz|) must clear the body's feet.
 fn too_steep(nw: f64, corner: f64, se: f64, radius: f64) -> bool {
     let rise = (corner - nw).abs() + (se - corner).abs();
-    rise * radius >= crate::geometry::BODY_CLEARANCE
+    rise * radius >= crate::basis::BODY_CLEARANCE
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -200,7 +200,7 @@ impl Incline {
 
     fn height(self, p: DVec2) -> f32 {
         let [a, b] = self.ends.map(|p| DVec2::from(p.map(f64::from)));
-        let t = ((p - a).dot(b - a) / a.distance_squared(b)).clamp(0., 1.) as f32;
+        let t = crate::basis::segment_fraction(p, a, b) as f32;
         self.heights[0] * (1. - t) + self.heights[1] * t
     }
 }
@@ -1059,7 +1059,7 @@ impl Field {
         if !cart && !decked && points.len() != 2 {
             return Err("use a native cart road for more than two points".into());
         }
-        if cart && width != crate::routes::CART_WIDTH {
+        if cart && width != crate::basis::CART_WIDTH {
             return Err("native cart roads require a 1.2 m ribbon".into());
         }
         self.native_ribbon(points, width, |_| {})?;
@@ -1273,7 +1273,7 @@ impl Lattice {
 }
 
 fn check_ribbon(points: &[DVec2], width: f64) -> Result<(), &'static str> {
-    if !(2..=crate::routes::MAX_CART_POINTS).contains(&points.len()) {
+    if !(2..=crate::basis::MAX_CART_POINTS).contains(&points.len()) {
         return Err("native road requires 2..32 points");
     }
     if !(0.1..=2.).contains(&width) {

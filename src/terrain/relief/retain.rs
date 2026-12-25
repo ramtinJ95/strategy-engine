@@ -2,7 +2,10 @@
 //! masonry holds the higher one up. The walls follow from the plan alone;
 //! the kits in `assets/terraces.json` say how high a step earns them and
 //! how they are built.
-use super::{Bench, deck::Pigment};
+use super::{
+    Bench,
+    deck::{Pigment, paint},
+};
 use crate::{
     geometry::Paint,
     spatial::{Bounds, Rect},
@@ -42,19 +45,19 @@ pub(crate) struct Kit {
 
 impl Kit {
     pub(crate) fn face_paint(&self) -> Paint {
-        self.palette.face.paint()
+        paint(&self.palette.face)
     }
 
     pub(crate) fn cope_paint(&self) -> Paint {
-        self.palette.cope.paint()
+        paint(&self.palette.cope)
     }
 
     pub(crate) fn pier_paint(&self) -> Paint {
-        self.palette.pier.paint()
+        paint(&self.palette.pier)
     }
 
     pub(crate) fn paving_paint(&self) -> Paint {
-        self.palette.paving.paint()
+        paint(&self.palette.paving)
     }
 
     fn check(&self) -> Result<(), String> {
@@ -72,7 +75,7 @@ impl Kit {
         let p = &self.palette;
         [&p.face, &p.cope, &p.pier, &p.paving]
             .into_iter()
-            .try_for_each(Pigment::check)
+            .try_for_each(|p| p.paint(crate::finish_code).map(drop))
     }
 }
 

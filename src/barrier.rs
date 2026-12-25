@@ -1,7 +1,10 @@
 //! Defensive lines as data. A kit in `assets/barriers.json` names its
 //! palette, the plot of each piece and the courses of a straight section;
 //! a site carries one barrier piece of one kit.
-use crate::{geometry::Paint, support::Parts};
+use crate::{
+    basis::{Paint, Pigment},
+    support::Parts,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, ops::Range, sync::LazyLock};
@@ -291,7 +294,7 @@ pub enum Top {
 
 #[cfg(feature = "viewer")]
 impl Top {
-    const ALL: [Self; 2] = [Self::Roofed, Self::Crenellated];
+    pub(crate) const ALL: [Self; 2] = [Self::Roofed, Self::Crenellated];
 }
 
 /// The shortest line that shows every piece of a kit: a longest panel, the
@@ -319,61 +322,6 @@ impl KitName {
             across: kit.tower.size.max(kit.opening.depth),
         }
     }
-}
-
-/// Every kit under every top its tower takes, and what the kit states.
-#[cfg(feature = "viewer")]
-pub(crate) fn variants() -> Vec<(KitName, Top, crate::showcase::Variant)> {
-    let named = kit_names().map(|name| KitName::named(name).expect("a listed kit"));
-    let each = named.flat_map(|kit| Top::ALL.map(|top| (kit, top)));
-    each.map(|(name, top)| {
-        let kit = name.kit();
-        let word = format!("{top:?}").to_lowercase();
-        let [shortest, longest] = kit.panel.length;
-        let slopes = match kit.seating {
-            None => "level ground only".to_owned(),
-            Some(Seating::Steps { fall }) => format!("in steps · {fall} m under a piece"),
-            Some(Seating::Follows { slope, fall, .. }) => {
-                format!("up to {:.0}% · {fall} m under a tower", slope * 100.)
-            }
-        };
-        let mut facts = vec![("Slopes", slopes)];
-        if let Some(Seating::Follows { bow, .. }) = kit.seating {
-            facts.push(("Bumps", format!("{bow} m off an even slope")));
-        }
-        let gate = match kit.seating {
-            None => String::new(),
-            Some(_) => format!(" · {} m of fall", kit.opening.rise),
-        };
-        facts.extend([
-            (
-                "Panels",
-                format!(
-                    "{shortest}–{longest} m long · {:.1} m thick",
-                    kit.panel.thickness
-                ),
-            ),
-            (
-                "Tower",
-                format!("{0:.1} × {0:.1} m · {word}", kit.tower.size),
-            ),
-            (
-                "Gate",
-                format!(
-                    "{:.1} m wide · {:.1} m deep{gate}",
-                    kit.opening.width, kit.opening.depth
-                ),
-            ),
-        ]);
-        let mut label = name.name().to_owned();
-        label[..1].make_ascii_uppercase();
-        let variant = crate::showcase::Variant {
-            name: format!("{label}, {word} tower"),
-            facts,
-        };
-        (name, top, variant)
-    })
-    .collect()
 }
 
 impl Barrier {
@@ -470,22 +418,6 @@ struct Palette {
     leaf_shade: Pigment,
 }
 
-/// A colour and the finish it is painted on, by name.
-#[derive(Debug, Deserialize, JsonSchema)]
-pub(crate) struct Pigment(u8, u8, u8, String);
-
-impl Pigment {
-    pub(crate) fn check(&self) -> Result<(), String> {
-        crate::finish_code(&self.3).map(|_| ())
-    }
-
-    /// Only once checked.
-    pub(crate) fn paint(&self) -> Paint {
-        let finish = crate::finish_code(&self.3).expect("finish checked when the kit loads");
-        [self.0, self.1, self.2, finish]
-    }
-}
-
 /// Section layers in local metres, drawn in order along the panel.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -578,7 +510,7 @@ impl Kit {
             Role::Leaf => &p.leaf,
             Role::LeafShade => &p.leaf_shade,
         };
-        pigment.paint()
+        (pigment.paint(crate::finish_code)).expect("finish checked when the kit loads")
     }
 
     fn check(&self) -> Result<(), String> {
@@ -593,7 +525,7 @@ impl Kit {
             &p.leaf,
             &p.leaf_shade,
         ] {
-            pigment.check()?;
+            pigment.paint(crate::finish_code)?;
         }
         let [short, long] = self.panel.length;
         // Every span from the shortest panel up must split into panels in
@@ -623,7 +555,7 @@ impl Kit {
             ));
         }
         // Joints along a line stay on the grid when halves of these are added.
-        let grid = 2. * crate::wall::JOINT;
+        let grid = 2. * crate::basis::JOINT;
         if [self.tower.size, width]
             .into_iter()
             .any(|metres| (metres / grid).fract() != 0.)
@@ -682,9 +614,9 @@ impl Kit {
         if let Some(part) = crate::geometry::blocked_passage(self) {
             return Err(format!(
                 "the open opening's {part:?} stands within {} m of the {} m wide, {:.2} m high passage a road needs",
-                crate::geometry::PASSAGE_MARGIN,
-                2. * crate::routes::ROAD_RADIUS,
-                crate::geometry::BODY_CLEARANCE + crate::traffic::BODY.y
+                crate::basis::PASSAGE_MARGIN,
+                2. * crate::basis::ROAD_RADIUS,
+                crate::basis::BODY_CLEARANCE + crate::basis::BODY.y
             ));
         }
         // The reserved depth holds the leaves the geometry swings open.

@@ -6,7 +6,7 @@ use crate::{
 };
 use glam::DVec2;
 
-pub(crate) const FLOOR: f32 = 0.18;
+pub(crate) use crate::basis::FLOOR;
 const THICKNESS: f32 = 0.16;
 const DOOR_FRAME: f32 = 0.25;
 // A 2 cm lap tolerates accumulated world-space rounding at 10 km.

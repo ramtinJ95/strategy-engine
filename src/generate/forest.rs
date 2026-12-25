@@ -411,7 +411,7 @@ fn check_crown_clearance(world: &World) {
             for x in lo.x..=hi.x {
                 let y = world.surface(DVec2::new(x.into(), z.into())).0;
                 assert!(
-                    tree.crown[0].y > y + 3. + crate::geometry::BODY_CLEARANCE,
+                    tree.crown[0].y > y + 3. + crate::basis::BODY_CLEARANCE,
                     "{id}"
                 );
             }

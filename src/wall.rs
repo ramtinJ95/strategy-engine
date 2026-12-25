@@ -4,17 +4,12 @@
 use crate::{
     Site, World,
     barrier::{Barrier, Kit, KitName, Piece, Top},
-    terrain::GROUND,
+    basis::GROUND,
 };
 use glam::DVec2;
 use std::collections::BTreeMap;
 
-/// Every joint along a line lies on this grid, so neighbouring pieces
-/// share one exact number for the edge between them: every sum and half
-/// of a grid value is exact, in memory and in a saved plan. A kit keeps
-/// its tower size and opening width on twice the grid, so their halves
-/// land on it.
-pub(crate) const JOINT: f64 = 1. / 64.;
+pub(crate) use crate::basis::JOINT;
 
 pub(crate) fn arm(end: [i32; 2], tower: [i32; 2]) -> Result<DVec2, String> {
     let delta = glam::IVec2::from(end).as_dvec2() - glam::IVec2::from(tower).as_dvec2();
@@ -28,7 +23,7 @@ impl crate::Road {
     /// Whether the passage of a gate takes this road, which it does by the
     /// paved width and not by what fitted the road to the land.
     pub(crate) fn supports_gate(&self) -> bool {
-        self.level() == GROUND && self.width() <= 2. * crate::routes::ROAD_RADIUS
+        self.level() == GROUND && self.width() <= 2. * crate::basis::ROAD_RADIUS
     }
 }
 

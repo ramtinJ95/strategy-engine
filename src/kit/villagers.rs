@@ -346,7 +346,7 @@ impl Gait {
         // On anything steeper the ground meets a corner of the body, however
         // the slope lies.
         let rise = self.slope * self.wide * std::f64::consts::FRAC_1_SQRT_2;
-        if !(0. ..crate::geometry::BODY_CLEARANCE).contains(&rise) {
+        if !(0. ..crate::basis::BODY_CLEARANCE).contains(&rise) {
             return Err("nobody can stand on ground that steep".into());
         }
         (self.steps >= 1. && self.open.is_none_or(|price| price > 0.))
@@ -473,7 +473,7 @@ impl VillagerKit {
         let Gaits { crew, laden } = &kit.gaits;
         crew.check().and(laden.check())?;
         // Every leg is swept with one of these two bodies.
-        if [crew.wide, laden.wide] != [crate::traffic::WIDTH, crate::traffic::LOADED_WIDTH] {
+        if [crew.wide, laden.wide] != [crate::basis::WIDTH, crate::basis::LOADED_WIDTH] {
             return Err("a crew is as wide on open ground as on a road".into());
         }
         let holds = kit.holds.iter().map(|(name, parts)| (name.as_str(), parts));

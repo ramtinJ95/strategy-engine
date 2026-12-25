@@ -4,7 +4,7 @@
 #[cfg(test)]
 mod assembly;
 mod curtain;
-pub(crate) mod finish;
+pub(crate) use crate::basis::finish;
 mod foundation;
 mod gatehouse;
 mod house;
@@ -22,7 +22,7 @@ use crate::{
 };
 pub(crate) use finish::Veil;
 pub(crate) use foundation::Foundation;
-pub(crate) use gatehouse::{PASSAGE_MARGIN, blocked_passage, leaf_sweep};
+pub(crate) use gatehouse::{blocked_passage, leaf_sweep};
 use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
 pub(crate) use house::wall_facing;
 pub(crate) use house::{FLOOR, RoomWall, bays, building_parts, wing_clears, wing_room};
@@ -33,7 +33,7 @@ pub(crate) use rubble::drawn_parts;
 use std::ops::Range;
 
 // sRGB pigments; fourth byte selects the surface pattern in settlement.wgsl.
-pub(crate) type Paint = [u8; 4];
+pub(crate) use crate::basis::Paint;
 const STONE: Paint = [154, 147, 132, finish::STONE];
 pub(crate) const TIMBER: Paint = [91, 56, 42, finish::TIMBER];
 pub(crate) const LANTERN_CAP: Paint = [236, 171, 48, finish::PLAIN];
@@ -128,8 +128,7 @@ fn turned(frame: Frame, v: Vec3) -> Vec3 {
     ground(frame.turn(v.as_dvec3().xz()), v.y)
 }
 
-pub(crate) const BODY_CLEARANCE: f64 = house::FLOOR as f64 + 0.04;
-pub(crate) const MAX_BODY_HEIGHT: f64 = 3.;
+pub(crate) use crate::basis::{BODY_CLEARANCE, MAX_BODY_HEIGHT};
 
 /// Clearance relative to the local terrain. Allow 4 cm above the raised
 /// floor for the rug. Both the probe and the moving body use this height.
@@ -665,7 +664,14 @@ impl Model {
     ) -> bool {
         if let Some(c) = carried {
             let part = crate::kit::parts::parts().id(&c.part);
-            self.place(kit, part, frame, c.paints.each_ref().map(|p| p.paint()));
+            self.place(
+                kit,
+                part,
+                frame,
+                c.paints.each_ref().map(|p| {
+                    (p.paint(crate::finish_code)).expect("finish checked when the kit loads")
+                }),
+            );
         }
         carried.is_some()
     }

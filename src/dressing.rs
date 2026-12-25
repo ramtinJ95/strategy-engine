@@ -18,11 +18,11 @@
 //! Commons (a well) stand on open ground at street junctions, one per
 //! junction, by a second rule that reads only the streets, the sites
 //! and the water of the region holding the junction. See [`commons`].
+use crate::basis::{PATH_RADIUS, ROAD_RADIUS, SETBACK, segment_project};
 use crate::geometry::Model;
 use crate::kit::dressing::{DRESSING, KitProp};
 use crate::kit::vehicles::VEHICLES;
 use crate::routes::Ribbon;
-use crate::routes::{PATH_RADIUS, ROAD_RADIUS, SETBACK};
 use crate::spatial::{Bounds, Rect};
 use crate::support::WALL;
 use crate::{Archetype, PlacedSite, Road, Side, Site, generate::Stream};
@@ -358,11 +358,7 @@ impl<'a> Clearance<'a> {
     pub(crate) fn carries(&self, [a, b]: [DVec2; 2], half: f64) -> bool {
         self.ribbons.iter().any(|(line, radius)| {
             line.windows(2).any(|p| {
-                let along = p[1] - p[0];
-                let off = |at: DVec2| {
-                    let t = (at - p[0]).dot(along) / along.length_squared();
-                    at.distance(p[0] + along * t.clamp(0., 1.))
-                };
+                let off = |at: DVec2| at.distance(segment_project(at, p[0], p[1]));
                 off(a).max(off(b)) + half <= radius + MARGIN
             })
         })
@@ -640,7 +636,7 @@ pub(crate) fn yard(
 
 /// The square region of streamed terrain holding a point.
 pub(crate) fn region(at: DVec2) -> Bounds {
-    let side = f64::from(crate::regions::SIDE);
+    let side = f64::from(crate::basis::REGION_SIDE);
     let min = (at / side).floor() * side;
     Bounds {
         min,
@@ -801,7 +797,7 @@ pub(crate) fn resident(scene: &crate::Snapshot) -> Vec<Placed> {
 
 /// The ground a building's yard stands on; none for one on a span deck.
 fn floor(world: &crate::World, site: &PlacedSite) -> Option<f32> {
-    (site.owner() == crate::terrain::GROUND).then(|| {
+    (site.owner() == crate::basis::GROUND).then(|| {
         let floor = site
             .support
             .as_ref()
@@ -845,10 +841,7 @@ mod tests {
             return 0.;
         }
         let to_rect = |p: DVec2| (p.clamp(rect.min, rect.max) - p).length();
-        let to_segment = |p: DVec2| {
-            let t = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0., 1.);
-            (a + (b - a) * t - p).length()
-        };
+        let to_segment = |p: DVec2| segment_project(p, a, b).distance(p);
         let corners = [
             rect.min,
             rect.max,

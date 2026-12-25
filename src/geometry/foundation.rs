@@ -70,7 +70,7 @@ crate::state::state!(Foundation { kept: elevation, bottom, steps, drop, sill, pa
 impl Foundation {
     const RUN: f64 = 0.26;
     const SILL: f64 = 0.5;
-    const HALF_WIDTH: f64 = crate::routes::PATH_RADIUS;
+    const HALF_WIDTH: f64 = crate::basis::PATH_RADIUS;
 
     fn edge(&self, i: u32) -> f64 {
         self.sill.max(Self::SILL) + Self::RUN * f64::from(i + 1)
@@ -79,7 +79,7 @@ impl Foundation {
     pub fn landing(&self, steps: u32) -> f64 {
         // Keep a loaded body's back clear of each previous tread,
         // including the kit's protruding threshold.
-        self.edge(steps - 1) + (crate::traffic::LOADED_WIDTH * 0.5 - Self::RUN) + 0.01
+        self.edge(steps - 1) + (crate::basis::LOADED_WIDTH * 0.5 - Self::RUN) + 0.01
     }
 
     pub fn footprints(&self, line: (DVec2, DVec2)) -> impl Iterator<Item = Rect> + '_ {
