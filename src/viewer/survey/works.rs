@@ -106,6 +106,12 @@ impl Survey {
         }
     }
 
+    /// Whether somebody has goods for an order in hand.
+    pub(super) fn goods_come(&self, order: &str) -> bool {
+        let t = self.live.cache.delivery().zip(self.build(order));
+        t.is_some_and(|(t, b)| t.goods_come(b))
+    }
+
     /// What an order for work is called, by its site in the delivery.
     pub(super) fn work_name(&self, order: &str) -> Option<String> {
         Some(self.job_name(&self.build(order)?.work))
@@ -132,7 +138,7 @@ impl Survey {
         let board = t.supply.as_deref()?;
         (b.phase == Phase::Gathers).then_some(())?;
         (b.takes.goods.iter().zip(&b.requests)).find_map(|(a, &r)| {
-            let row = board.waits_for(t.tick, r)?;
+            let row = t.stopped(board.waits_for(t.tick, r)?);
             let why = match b.crowded {
                 true => NO_ROOM.into(),
                 false => super::needs::cause(&row, true, |id| self.site_name(id)),
@@ -144,6 +150,9 @@ impl Survey {
                 _ if b.crowded => Sign::Blocked(NO_ROOM.into()),
                 Cause::NothingComing => Sign::Short(good.clone()),
                 Cause::NoCarrier if t.nobody_takes(r) => Sign::Waits("waits for a carrier".into()),
+                Cause::NoWay if let Some(gate) = row.shut_by => {
+                    Sign::Blocked(format!("{} is shut", self.site_name(gate)))
+                }
                 Cause::NoWay => Sign::Blocked("no way for the goods".into()),
                 Cause::NoCarrier => Sign::Goes(format!("{good} waits for a carrier")),
                 Cause::OnTheWay => Sign::Goes(format!("{good} on the way")),

@@ -159,7 +159,7 @@ impl Undo {
             let owners = (prepared.as_ref()).map_or(Owners([0; 64]), |p| (*p.owners).clone());
             let mut map = Map::new(sim, store, &target, revision, owners);
             stage.keeps_orders(&mut map)?;
-            migrate(&mut map, &mut prepared, &mut report, current)
+            migrate(&mut map, &mut prepared, &mut report, current, Some(&target))
                 .map_err(|e| format!("cannot undo: {e}"))?;
             if let Some(no) = report.stranded.first() {
                 return Err(format!("cannot undo: {}", no.error));

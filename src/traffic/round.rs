@@ -14,6 +14,10 @@ pub(crate) trait Relay {
     fn shut(&self) -> bool {
         false
     }
+    /// The shut gate that keeps whoever goes this leg from its end.
+    fn gate(&mut self, _: &Leg) -> Option<String> {
+        None
+    }
     /// Whom the ways asked for from here on go past.
     fn past(&mut self, _: Vec<DVec2>) {}
     /// How far along a leg something now stops whoever has come so far.
@@ -21,8 +25,9 @@ pub(crate) trait Relay {
         Ok(None)
     }
     /// This leg as far as `at`, and from there the best way to its end,
-    /// beside the file that comes after from `rear` on.
-    fn round(&mut self, _: &Leg, _at: f64, _rear: f64) -> Result<Arc<Leg>, String> {
+    /// beside the file that comes after from `rear` on. None if only that
+    /// file leaves no room for it.
+    fn round(&mut self, _: &Leg, _at: f64, _rear: f64) -> Result<Option<Arc<Leg>>, String> {
         Err("a crew keeps to its way here".into())
     }
 }
@@ -183,7 +188,8 @@ impl Lane {
 
     /// See to everyone who keeps an old leg that the edit has cut. `fresh` is
     /// the cohort it made: whoever set out behind it, or is to, had the same
-    /// leg until now. With no way round for them they stop if they `must`.
+    /// leg until now. With no way round for them they stop if they `must`, or
+    /// did already.
     pub(super) fn go_round(
         &mut self,
         (first_seat, people): (usize, &mut [Agent]),
@@ -205,7 +211,7 @@ impl Lane {
                 .map(|(k, a)| (far(a), k))
                 .collect();
             file.sort_by(|a, b| a.0.total_cmp(&b.0));
-            self.tails[i].barred = false;
+            let must = std::mem::take(&mut self.tails[i].barred) || must;
             let mut first = true;
             while let Some(&(rear, _)) = file.iter().find(|f| f.0 >= 0.) {
                 let Some(cut) = relay.cut(&leg, rear)? else {
@@ -219,11 +225,13 @@ impl Lane {
                 let (front, leader) = *now.last().expect("the rear one");
                 let who = people[leader].who(first_seat + leader);
                 let next = relay.round(&leg, front, rear).and_then(|next| {
-                    let line = next.between_places((rear - 1.).max(0.), front + LOOK);
-                    let line: Vec<_> = line.iter().map(|p| p.xz()).collect();
-                    let length = line.windows(2).map(|p| p[0].distance(p[1])).sum();
-                    (now.len() == 1 || passes_crew(&line, [0., length]))
-                        .then_some(next)
+                    let turns = |next: &Arc<Leg>| {
+                        let line = next.between_places((rear - 1.).max(0.), front + LOOK);
+                        let line: Vec<_> = line.iter().map(|p| p.xz()).collect();
+                        let length = line.windows(2).map(|p| p[0].distance(p[1])).sum();
+                        now.len() == 1 || passes_crew(&line, [0., length])
+                    };
+                    next.filter(turns)
                         .ok_or_else(|| format!("wait for {who} to pass"))
                 });
                 let (next, barred) = match next {

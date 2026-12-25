@@ -304,7 +304,7 @@ impl Survey {
                 })
                 .or_else(|| self.shortfall())
                 .or_else(|| {
-                    let row = t.supply.as_deref()?.waits(t.tick)?;
+                    let row = t.stopped(t.supply.as_deref()?.waits(t.tick)?);
                     let why = super::needs::cause(&row, true, |id| self.site_name(id));
                     let site = self.site_name(row.site);
                     Some(format!("{site} waits for {} · {why}", row.good))

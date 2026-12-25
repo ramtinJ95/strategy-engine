@@ -529,7 +529,7 @@ impl Survey {
             _ if self.live.roads.lines.contains_key(id) => self.road_name(id),
             _ => self.site_name(id),
         };
-        if let Some(words) = super::barriers::refusal(reason, &name) {
+        if let Some(words) = super::barriers::refusal(reason, &name, &|id| self.goods_come(id)) {
             return words;
         }
         if let Some(id) = reason.strip_prefix("road would cross site ") {

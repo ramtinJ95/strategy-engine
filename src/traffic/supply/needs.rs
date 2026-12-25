@@ -423,6 +423,31 @@ pub struct MissRow<'a> {
     /// What stood still or lacked there, and where.
     pub cause_good: &'a str,
     pub cause_site: &'a str,
+    /// The shut gate that leaves that order no way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shut_by: Option<&'a str>,
+}
+
+#[cfg(feature = "viewer")]
+impl Traffic {
+    /// A lack as it is once whoever brings the goods has no way on with them.
+    pub(crate) fn stopped<'a>(&'a self, mut row: MissRow<'a>) -> MissRow<'a> {
+        let Some((order, board)) = row.stopped.zip(self.supply.as_deref()) else {
+            return row;
+        };
+        let stops = |a: &super::super::Agent| {
+            let lane = a.lane.map(|lane| &self.lanes[lane]);
+            lane.is_some_and(|l| {
+                let brings = l.delivery.as_ref().is_some_and(|d| d.request == order);
+                brings && !l.returning && l.stops(a)
+            })
+        };
+        if row.cause == Cause::OnTheWay && self.agents.iter().any(stops) {
+            row.cause = Cause::NoWay;
+            row.cause_site = &board.requests[order].demand.from;
+        }
+        row
+    }
 }
 
 impl Supply {
@@ -444,6 +469,7 @@ impl Supply {
             cause: m.cause,
             cause_good: &self.stock[m.at].good,
             cause_site: &self.stock[m.at].site,
+            shut_by: (m.stopped).and_then(|i| self.requests[i].shut_by.as_deref()),
         }
     }
 

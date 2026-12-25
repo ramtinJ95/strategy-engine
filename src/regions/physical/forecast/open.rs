@@ -626,7 +626,7 @@ impl<'a> Map<'a> {
 
     /// The shut gate that would open the way to a place that the last search
     /// did not find, for the player. None if no gate alone would.
-    pub(super) fn shuts_off(&mut self, goal: DVec2) -> Result<Option<String>, String> {
+    pub(super) fn shuts_off(&mut self, goal: Spot) -> Result<Option<String>, String> {
         let side = self.sim.side;
         let part = self.sim.closed.as_ref().and_then(|c| c.parts.last());
         let Some(part) = part else {
@@ -648,8 +648,8 @@ impl<'a> Map<'a> {
         };
         for (id, there) in gates {
             for p in there {
-                if self.seek(open(goal), open(p), gait, &[])?.is_ok() {
-                    return Ok(Some(format!("{}{id}", crate::regions::SHUT_BY)));
+                if self.seek(goal, open(p), gait, &[])?.is_ok() {
+                    return Ok(Some(id.clone()));
                 }
             }
         }

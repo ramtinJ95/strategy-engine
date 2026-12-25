@@ -241,6 +241,7 @@ fn fingerprint_tracks_each_supply_field() {
             source ["supply"] => *v = 2,
             target ["supply"] => *v = 3,
             route ["supply"] => Arc::make_mut(&mut v.leg).forecast.points[1].z += 0.01,
+            shut_by ["supply"] => *v = Some("wall-gate1".into()),
         }),
     );
     p.check(

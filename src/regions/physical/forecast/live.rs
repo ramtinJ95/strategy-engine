@@ -1802,11 +1802,14 @@ fn check_width(width: Option<f64>) -> Result<f64, String> {
     }
 }
 
+/// Take a delivery over to the layout of the map from the one before it. `next`
+/// is that layout, unless it is the same.
 fn migrate(
     map: &mut Map<'_>,
     prepared: &mut Option<Prepared>,
     report: &mut RoadClosure,
     nav: &Navigation,
+    next: Option<&Arc<Navigation>>,
 ) -> Result<(), String> {
     let navigation = map.nav;
     if let Some(Prepared {
@@ -1816,7 +1819,15 @@ fn migrate(
         ..
     }) = prepared
     {
-        let must = std::mem::take(must);
+        // A gate shuts whoever needs the way through it: they wait.
+        let gate = (navigation.passages.get(&report.id)).filter(|_| report.closed);
+        let must = std::mem::take(must) || gate.is_some();
+        // What is known of the land before an edit outlives one that fails.
+        let before = next.and_then(|next| {
+            let before = map.sim.closed.take();
+            super::Closed::keep(&mut map.sim.closed, next, map.revision);
+            before
+        });
         let crews = t.crew_legs();
         map.drops = t.drops();
         map.stand = t.standing().collect();
@@ -1824,9 +1835,7 @@ fn migrate(
         map.sim.hold(super::super::WAY);
         let relay = Profiles::new(map);
         t.migrate(navigation.closed.as_deref(), report, must, relay);
-        if report.closed
-            && let Some(gate) = navigation.passages.get(&report.id)
-        {
+        if let Some(gate) = gate {
             t.check_gate(gate, report);
         }
         if report.stranded.is_empty()
@@ -1845,6 +1854,9 @@ fn migrate(
             false => Ok(()),
         };
         map.sim.hold(super::super::ENTRIES);
+        if before.is_some() {
+            map.sim.closed = before;
+        }
         yards?;
     }
     Ok(())
@@ -1987,6 +1999,7 @@ fn prepare_edit(
         }
         _ => return Err("not a layout edit".into()),
     };
+    let navigation = Arc::new(navigation);
     map.nav = &navigation;
     if matches!(
         site_change,
@@ -2014,7 +2027,7 @@ fn prepare_edit(
         }
     }
     stage.keeps_orders(&mut map)?;
-    migrate(&mut map, &mut prepared, &mut report, nav)?;
+    migrate(&mut map, &mut prepared, &mut report, nav, Some(&navigation))?;
     if let Some(change) = site_change {
         if let Some(no) = report.stranded.first() {
             return Err(format!("cannot edit {}: {}", report.id, no.error));
@@ -2038,7 +2051,7 @@ fn prepare_edit(
         };
         return Ok(Update::Site {
             plot_reach,
-            navigation: Arc::new(navigation),
+            navigation,
             prepared,
             id: report.id,
             change,
@@ -2060,7 +2073,7 @@ fn prepare_edit(
         }
     }
     Ok(Update::Edit {
-        navigation: Arc::new(navigation),
+        navigation,
         prepared,
         report,
         change,

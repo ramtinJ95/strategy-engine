@@ -694,6 +694,15 @@ impl Traffic {
         self.close_build(build, ways);
     }
 
+    /// Whether somebody has goods for it in hand.
+    pub(crate) fn goods_come(&self, b: &Build) -> bool {
+        let on_it = |l: &super::Lane| {
+            let request = l.delivery.as_ref().map(|d| d.request);
+            !l.returning && request.is_some_and(|r| b.requests.contains(&r))
+        };
+        self.lanes.iter().any(on_it) || self.hauled_to(&b.id)
+    }
+
     /// End an order that is not through. What came for it is lost with it.
     pub(crate) fn cancel_build(&mut self, order: &str, ways: &mut impl Ways) -> Result<(), String> {
         let build = (self.builds().iter())
@@ -703,11 +712,7 @@ impl Traffic {
         if !b.open() {
             return Err(format!("{order} is over already"));
         }
-        let on_it = |r: usize| b.requests.contains(&r);
-        if (self.lanes.iter())
-            .any(|l| !l.returning && l.delivery.as_ref().is_some_and(|d| on_it(d.request)))
-            || self.hauled_to(order)
-        {
+        if self.goods_come(b) {
             return Err("Goods are on the way there · Cancel once they have come".into());
         }
         let tick = self.tick;

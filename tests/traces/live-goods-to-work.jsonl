@@ -66,10 +66,16 @@
 {"op":"settle"}
 {"op":"control","control":"group","people":["plot4.1","plot4.2","plot5.1"],"order":{"go":{"ground":[134,-27]}}}
 {"op":"settle"}
-{"op":"control","control":"apply_script","script":{"named":"breach"}}
+{"op":"control","control":"strike","carrier":"stranger#1","target":{"part":{"site":"watch2-b3","part":"stakes"}}}
+{"op":"settle"}
+{"op":"control","control":"strike","carrier":"stranger#2","target":{"part":{"site":"watch2-b3","part":"stakes"}}}
+{"op":"settle"}
+{"op":"control","control":"strike","carrier":"stranger#3","target":{"part":{"site":"watch2-b3","part":"stakes"}}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
 {"op":"wait_for","until":{"state":"broken","id":"watch2-b3","part":"stakes"},"max_frames":1500}
+{"op":"control","control":"group","people":["stranger#1","stranger#2","stranger#3"],"order":{"go":{"ground":[123,0]}}}
+{"op":"settle"}
 {"op":"advance","frames":20}
 {"op":"wait_for","until":{"state":"standing","agent":"stranger#1"},"max_frames":1500}
 {"op":"wait_for","until":{"state":"standing","agent":"stranger#2"},"max_frames":1500}

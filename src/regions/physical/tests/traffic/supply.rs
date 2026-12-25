@@ -5946,6 +5946,30 @@ fn goods_are_brought_to_the_work_wherever_it_stands() {
     assert!(whole(&mut s) == before, "a refused order changed something");
     run(&mut s, gate("open")).unwrap();
     run(&mut s, hut).unwrap();
+
+    // It shuts all the same on goods that are on their way. They wait before
+    // it, whatever else is built meanwhile, and go on once it opens.
+    let last = |t: &crate::traffic::Traffic| t.builds().last().unwrap().clone();
+    step_until(&mut s, |t| {
+        let out = |a: &crate::traffic::Agent| a.at().is_some_and(|p| p.x > 115. && p.z < -30.);
+        t.goods_come(&last(t)) && t.agents.iter().any(out)
+    });
+    run(&mut s, gate("close")).unwrap();
+    let shut_by = |s: &mut Stream| {
+        let t = s.cache.traffic().unwrap();
+        t.supply.as_ref().unwrap().requests[last(t).requests[0]]
+            .shut_by
+            .clone()
+    };
+    run(&mut s, json!({"op":"step","ticks":3600})).unwrap();
+    let shed = json!({"op":"wall","id":"shed","kit":"palisade",
+        "points":[[-156,164],[-156,170],[-156,176]]});
+    run(&mut s, shed).unwrap();
+    assert_eq!(shut_by(&mut s).as_deref(), Some("neck-gate1"));
+    assert_eq!(last(s.cache.traffic().unwrap()).phase, Phase::Gathers);
+    run(&mut s, gate("open")).unwrap();
+    assert_eq!(shut_by(&mut s), None);
+    step_until(&mut s, |t| stands(t, t.builds().len() - 1));
 }
 
 /// The yard of a building may be set out where its builder stood, a breach has

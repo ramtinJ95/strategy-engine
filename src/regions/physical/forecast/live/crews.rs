@@ -41,6 +41,16 @@ impl Relay for Profiles<'_, Map<'_>> {
         self.map.shut
     }
 
+    fn gate(&mut self, leg: &Leg) -> Option<String> {
+        let map = &mut *self.map;
+        map.cost.visits = 0;
+        let (from, to, width) = leg.endpoints();
+        let [start, goal] = [map.lead(from).ok()?.1, map.lead(to).ok()?.1];
+        // Something in a doorway is no gate.
+        let none = map.crew_way(start, goal, width).ok()?.is_none();
+        none.then(|| map.shuts_off(goal).ok()?).flatten()
+    }
+
     fn past(&mut self, stand: Vec<DVec2>) {
         self.map.stand = stand;
     }
@@ -66,7 +76,7 @@ impl Relay for Profiles<'_, Map<'_>> {
         Ok(None)
     }
 
-    fn round(&mut self, leg: &Leg, at: f64, rear: f64) -> Result<Arc<Leg>, String> {
+    fn round(&mut self, leg: &Leg, at: f64, rear: f64) -> Result<Option<Arc<Leg>>, String> {
         let map = &mut *self.map;
         (map.shut, map.cost.visits) = (false, 0);
         let (from, to, width) = leg.endpoints();
@@ -93,7 +103,10 @@ impl Relay for Profiles<'_, Map<'_>> {
         let file = std::mem::take(&mut map.file);
         let Some(way) = way? else {
             // Only their own people may be in the way.
-            map.shut = file.is_empty() || map.crew_way(start, goal, width)?.is_none();
+            if !file.is_empty() && map.crew_way(start, goal, width)?.is_some() {
+                return Ok(None);
+            }
+            map.shut = true;
             return Err(no_way());
         };
         let path = map.lay(&[], &way, &into);
@@ -108,6 +121,8 @@ impl Relay for Profiles<'_, Map<'_>> {
             map.shut = true;
             return Err(format!("the way round is blocked by {}", hit.site));
         }
-        Ok(leg.turned_off(at, &next).caused(Some(map.edit.clone())))
+        Ok(Some(
+            leg.turned_off(at, &next).caused(Some(map.edit.clone())),
+        ))
     }
 }

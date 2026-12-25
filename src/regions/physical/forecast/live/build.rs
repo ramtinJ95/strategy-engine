@@ -12,8 +12,11 @@ use crate::{
     motion::End,
     people::{People, PersonId},
     regions::{
-        SiteEdit, SitePreview,
-        physical::{forecast::open::beside, ground::CELL},
+        SHUT_BY, SiteEdit, SitePreview,
+        physical::{
+            forecast::open::{Spot, beside},
+            ground::CELL,
+        },
         storage::Plot,
     },
     routes,
@@ -699,8 +702,11 @@ fn source(
             // Whatever else it is, it is not for want of a way.
             Err(e) if !map.shut => why = Some(e),
             Err(_) if why.is_none() => {
-                let gate = map.shuts_off(to)?;
-                let gate = gate.map_or(String::new(), |gate| format!(" · {gate}"));
+                let gate = map.shuts_off(Spot {
+                    road: None,
+                    open: Some(to),
+                })?;
+                let gate = gate.map_or(String::new(), |id| format!(" · {}{id}", SHUT_BY));
                 let name = called(&takes.good).to_lowercase();
                 why = Some(format!("No way to bring {name} there{gate}"));
             }
@@ -840,7 +846,7 @@ fn move_goods(
     next.must = true;
     let mut report = crate::closure::RoadClosure::new(b.id, false);
     let mut next = Some(next);
-    super::migrate(&mut map, &mut next, &mut report, stage.nav)?;
+    super::migrate(&mut map, &mut next, &mut report, stage.nav, None)?;
     if let Some(no) = report.stranded.into_iter().next() {
         return Err(no.error);
     }

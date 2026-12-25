@@ -704,10 +704,10 @@ pub(super) fn person_refusal(reason: &str) -> Option<String> {
     let rest = rest.strip_prefix("wait for ").unwrap_or(rest);
     // A name can hold a space.
     [
-        (" to pass", "is under it · Try again soon"),
+        (" to pass", "has to pass first · Try again soon"),
         (" to turn back", "is about to turn back · Try again soon"),
         (" to clear the crossing", "is in the way · Try again soon"),
-        (" to clear the gate", "is in the way · Try again soon"),
+        (" to clear the gate", "is under it · Try again soon"),
         (
             " stands in the way",
             "stands in the way · Send them on first",
@@ -728,18 +728,24 @@ pub(super) fn person_refusal(reason: &str) -> Option<String> {
 }
 
 /// Refusals of the wall rules in the player's words, or None for a rule
-/// that is not about walls.
-pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<String> {
+/// that is not about walls. `comes` tells of ordered work whether somebody
+/// has goods for it in hand, and so cannot be called off yet.
+pub(super) fn refusal(
+    reason: &str,
+    name: &dyn Fn(&str) -> String,
+    comes: &dyn Fn(&str) -> bool,
+) -> Option<String> {
     let has = |text: &str| reason.contains(text);
     if let Some((id, why)) =
         (reason.strip_prefix("cannot edit ")).and_then(|rest| rest.split_once(": "))
     {
         let edited = name(id);
         // All it can say more is what work it bars.
-        let why = refusal(why, &|id| match id.starts_with(ORDER) {
+        let named = |id: &str| match id.starts_with(ORDER) {
             true => name(id),
             false => edited.clone(),
-        })?;
+        };
+        let why = refusal(why, &named, comes)?;
         return Some(format!("{edited} unchanged · {why}"));
     }
     if has(" is ordered · ") {
@@ -790,8 +796,12 @@ pub(super) fn refusal(reason: &str, name: &dyn Fn(&str) -> String) -> Option<Str
     if (has("no road connection from ") || has("no open way from "))
         && let Some(order) = reason.split(' ').find(|word| word.starts_with(ORDER))
     {
+        let when = match comes(order) {
+            true => "once its goods have come",
+            false => "first",
+        };
         return Some(format!(
-            "Goods come this way for {} · Call it off first",
+            "Goods come this way for {} · Call it off {when}",
             name(order)
         ));
     }

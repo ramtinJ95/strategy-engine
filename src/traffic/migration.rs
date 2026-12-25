@@ -497,6 +497,8 @@ impl Traffic {
             .map(|_| self.surface_distance().expect("tracked"));
         let mut first = 0;
         for (index, lane) in self.lanes.iter_mut().enumerate() {
+            // What had no way before does not keep an edit from being made.
+            let must = must || lane.barred;
             let end = first + usize::from(lane.flow.count);
             let (earlier, rest) = self.agents.split_at_mut(first);
             let (people, later) = rest.split_at_mut(end - first);
@@ -572,7 +574,9 @@ impl Traffic {
             let open = (board.requests.iter_mut().enumerate()).filter(|(_, r)| !r.closed);
             for (id, request) in open {
                 let found = request.route.replan(&mut relay);
+                let must = must || request.route.barred;
                 let barred = found.is_err() && must && relay.shut();
+                request.shut_by = (barred.then(|| relay.gate(&request.route.leg))).flatten();
                 // It may be the first with a way that a crew can go again.
                 let opens = std::mem::replace(&mut request.route.barred, barred) && !barred;
                 board.wake |= opens;
