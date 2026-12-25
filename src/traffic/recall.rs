@@ -651,11 +651,12 @@ impl Traffic {
     }
 }
 
-#[test]
-fn whoever_lets_others_by_leaves_them_room_where_the_way_turns_back() {
+/// A crew at its first trip, the first of three out of the door.
+#[cfg(test)]
+fn crew_of_three() -> Traffic {
     use crate::{Session, Trial};
     let mut s = Session::default();
-    // Grain only, which takes all three of the crew.
+    // Grain only, which takes all of them.
     let scene = include_str!("../../scenes/supply.jsonl")
         .replace(r#"{"site":"mill","good":"timber","units":1},"#, "")
         .replace(
@@ -668,25 +669,38 @@ fn whoever_lets_others_by_leaves_them_room_where_the_way_turns_back() {
     let Some(Trial::Traffic(mut t)) = s.trial.take() else {
         unreachable!()
     };
-    let done = |t: &Traffic| t.agents.iter().all(|a| a.position.is_none());
-    let gone = |t: &mut Traffic| {
-        (0..3000).any(|_| {
-            t.advance(1).unwrap();
-            done(t)
-        })
-    };
-    while done(&t) {
+    while t.agents.iter().all(|a| a.position.is_none()) {
         t.advance(1).unwrap();
     }
+    t
+}
+
+/// Whether everyone out gets to the end of the way.
+#[cfg(test)]
+fn gone(t: &mut Traffic) -> bool {
+    (0..3000).any(|_| {
+        t.advance(1).unwrap();
+        t.agents.iter().all(|a| a.position.is_none())
+    })
+}
+
+#[cfg(test)]
+fn along(at: &[[f64; 2]], size: DVec3) -> std::sync::Arc<Leg> {
+    let at: Vec<_> = at.iter().map(|&[x, z]| DVec3::new(x, 0., z)).collect();
+    let part = |i: usize| Motion::straight([at[i], at[i + 1]], SPEED, size);
+    (1..at.len() - 1).fold(Leg::compiled(part(0)), |leg, i| {
+        leg.turned_off(leg.forecast.distance, &part(i))
+    })
+}
+
+#[test]
+fn whoever_lets_others_by_leaves_them_room_where_the_way_turns_back() {
+    let mut t = crew_of_three();
     // Up a road, round the corner, and there a shut gate had them turn: back
     // past the corner and round over the grass.
     let size = t.lanes[0].leg.forecast.size;
     let at = [[0., -12.], [0., 0.], [-0.66, 0.], [3., 0.1], [3., 12.]];
-    let at = at.map(|[x, z]| DVec3::new(x, 0., z));
-    let part = |i: usize| Motion::straight([at[i], at[i + 1]], SPEED, size);
-    t.lanes[0].leg = (1..4).fold(Leg::compiled(part(0)), |leg, i| {
-        leg.turned_off(leg.forecast.distance, &part(i))
-    });
+    t.lanes[0].leg = along(&at, size);
     assert!(gone(&mut t.clone()), "the way itself lets a crew by");
     // Wherever the first one is taken off the job, on the way or while the
     // crew stands before a shut one, all of them get on.
@@ -704,4 +718,31 @@ fn whoever_lets_others_by_leaves_them_room_where_the_way_turns_back() {
         t.advance(5).unwrap();
     }
     assert!(let_by > 20, "{let_by}");
+}
+
+#[test]
+fn a_crew_gets_on_where_a_way_round_comes_back_to_the_road() {
+    let start = crew_of_three();
+    let size = start.lanes[0].leg.forecast.size;
+    // The gate opened again just as the first one had turned off. The others
+    // go by the road, and come to where the ways meet before or after them.
+    for on in [[-6., 0.], [0., 6.]] {
+        for tenths in 3..40 {
+            let mut t = start.clone();
+            let wide = f64::from(tenths) * 0.1;
+            let turn = [[0., -9.], [wide, -9.], [wide, 0.], [0., 0.], on];
+            let round = along(&[&[[0., -12.]], &turn[..]].concat(), size);
+            t.lanes[0].leg = along(&[[0., -12.], [0., 0.], on], size);
+            t.lanes[0].tails.push(super::migration::Tail {
+                distance_um: round.prefix_um(round.forecast.tick),
+                leg: Some(round),
+                remaining: 1,
+                count: 1,
+                traversal: None,
+                barred: false,
+            });
+            t.agents[0].tail = Some(0);
+            assert!(gone(&mut t), "{on:?} {wide}");
+        }
+    }
 }

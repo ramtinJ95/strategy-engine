@@ -142,7 +142,7 @@ impl Lane {
                 let turning = i > 0 && {
                     let (ahead, _) = out[i - 1];
                     (ahead.path(old, &self.tails).turn_space(ahead))
-                        .is_some_and(|(lo, hi)| next.cmpgt(lo).all() && next.cmplt(hi).all())
+                        .is_some_and(|space| space.keeps_off(a, leg, next))
                 };
                 turning
                     || (out.iter().enumerate())
