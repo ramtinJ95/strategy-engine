@@ -36,6 +36,10 @@
 {"op":"settle"}
 {"op":"control","control":"duty","carrier":"plot12.2","on":true}
 {"op":"settle"}
+{"op":"control","control":"duty","carrier":"plot4.1","on":false}
+{"op":"settle"}
+{"op":"control","control":"duty","carrier":"plot4.1","on":true}
+{"op":"settle"}
 {"op":"control","control":"speed","rate":4}
 {"op":"wait_for","until":{"state":"working","id":"plot2"},"max_frames":1500}
 {"op":"control","control":"duty","carrier":"plot5.1","on":false}

@@ -6,11 +6,12 @@
 -- At dawn they go back, and the levy goes back to its work.
 -- A script remembers nothing from one call to the next: it goes by the hour,
 -- by where people are and by who told them last. Whoever had their last order
--- from the player is left alone, the levy until the first dawn that finds them
--- at work.
+-- from the player is left alone, the levy until they are found at work by day.
 
 -- Civil minutes: when each part of the day begins.
 local DAWN, DUSK, NIGHT = 360, 1080, 1320
+-- The ticks of a civil minute, in a day of 24 minutes at normal speed.
+local MINUTE = 60
 -- What the houses eat by day: so many units each, every so many ticks. With 0 a
 -- house eats nothing. House 1 lives on what the mill and the bakery make that
 -- day, the others on what they have. A change here holds from the next dawn on.
@@ -200,10 +201,21 @@ local function raid(ask: Ask, order: Order, broke: boolean)
 	end
 end
 
+-- Stakes that were ordered up again since the night began were broken in it:
+-- the raiders had their raid, and come again the next night.
+local function raided(ask: Ask, minute: number, tick: number): boolean
+	local began = tick - (minute - NIGHT) % 1440 * MINUTE
+	for _, work in ask.works() do
+		if work.site == SITE and work.part == PART and work.ordered >= began then
+			return true
+		end
+	end
+	return false
+end
+
 return {
 	version = 1,
-	-- A civil minute, in a day of 24 minutes at normal speed.
-	every = 60,
+	every = MINUTE,
 	unmet_need = function(event, ask, order)
 		local request = event.request
 		if request and event.coming < event.units then
@@ -236,9 +248,6 @@ return {
 			for _, house in EATS do
 				feed(order, house, if event.minute == DAWN then house.units else 0)
 			end
-		elseif event.minute == DAWN + 1 then
-			-- Whom the player told something and who is at work again.
-			stand_down(order, levy(ask, false, true))
 		elseif event.minute == DAWN + 2 then
 			for _, one in ask.broken() do
 				if one.site == SITE and one.part == PART and one.order == nil then
@@ -252,10 +261,16 @@ return {
 		if event.tick % AGAIN == 0 then
 			if by_day(event.minute) then
 				stand_down(order, levy(ask, true))
+				-- Whom the player told something and who is at work again.
+				stand_down(order, levy(ask, false, true))
 			elseif told(ask) then
 				go(order, levy(ask, false), GATE)
 			end
-		elseif by_night(event.minute) and ask.part(SITE, PART) then
+		elseif
+			by_night(event.minute)
+			and ask.part(SITE, PART)
+			and not raided(ask, event.minute, event.tick)
+		then
 			local given = 0
 			for _, one in raiders(ask) do
 				if given < STRIKERS and near(one, HOLLOW) and not one.walks then

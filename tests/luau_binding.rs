@@ -358,6 +358,8 @@ fn one_script_runs_a_siege_day_from_the_report_to_the_repair() {
     };
     let called = levy(dusk);
     assert!(called.len() > 1 && !levy(morning).contains(&called[0]));
+    // Also whom the player took off the job by day and put back.
+    assert!(called.contains(&json!("plot4.1")));
     assert!(
         list(&dusk["groups"][0]["people"])
             .iter()
