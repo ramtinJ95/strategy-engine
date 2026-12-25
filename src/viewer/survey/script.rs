@@ -89,11 +89,15 @@ pub(super) struct Scripts {
     told_orders: Option<Giver>,
 }
 
+/// The script the editor opens on.
+const FIRST: &str = "full_loads";
+
 impl Default for Scripts {
     fn default() -> Self {
+        let (_, first) = (script::LIBRARY.iter().find(|s| s.0 == FIRST)).expect("it is shipped");
         Self {
-            text: script::LIBRARY[0].1.into(),
-            placed: Some(script::LIBRARY[0].1.into()),
+            text: (*first).into(),
+            placed: Some((*first).into()),
             checking: None,
             refused: None,
             told: None,
@@ -145,23 +149,16 @@ impl Scripts {
     }
 }
 
-/// A script's name as the panel shows it.
-pub(super) fn label(name: &str) -> &str {
+/// A script's name as the panel shows it: `stand_to` is "Stand to".
+pub(super) fn label(name: &str) -> String {
     match name {
-        "built_in" => "Built-in rule",
-        "full_loads" => "Full loads",
-        "one_carrier" => "One carrier",
-        "keep_stocked" => "Keep stocked",
-        "feed_the_short" => "Feed the short",
-        "lookout" => "Lookout",
-        "stand_to" => "Stand to",
-        "gatekeeper" => "Gatekeeper",
-        "stand_in" => "Stand in",
-        "muster" => "Muster",
-        "breach" => "Breach",
-        "siege_day" => "Siege day",
-        "edited" => "Edited script",
-        other => other,
+        "built_in" => "Built-in rule".into(),
+        "edited" => "Edited script".into(),
+        _ => {
+            let mut letters = name.chars();
+            let first = letters.next().into_iter().flat_map(char::to_uppercase);
+            first.chain(letters).collect::<String>().replace('_', " ")
+        }
     }
 }
 
@@ -631,7 +628,7 @@ impl Survey {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            for (name, text) in script::LIBRARY {
+            for &(name, text) in script::LIBRARY {
                 let shown = self.scripts.text == text;
                 if ui.selectable_label(shown, label(name)).clicked() {
                     self.scripts.text = text.into();

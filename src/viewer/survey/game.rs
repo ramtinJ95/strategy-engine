@@ -149,7 +149,7 @@ impl Survey {
                 identity: Some(own),
                 ..
             }) if name == "edited" && identity == Some(own) => format!("{revision}'s rule"),
-            _ => script::label(name).into(),
+            _ => script::label(name),
         }
     }
 
