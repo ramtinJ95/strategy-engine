@@ -111,7 +111,8 @@ fn tree_shader_uses_the_assembly_constants() {
 
 fn check_constants(entry: &str) {
     use gpu::naga::{self, Expression, Literal};
-    let mut shader = naga::front::wgsl::parse_str(include_str!("../../settlement.wgsl")).unwrap();
+    let source = crate::render::shaders::settlement();
+    let mut shader = naga::front::wgsl::parse_str(&source).unwrap();
     // Have Naga trace calls (including void calls in nested control flow)
     // from this entry point only, removing unrelated helpers.
     shader.entry_points.retain(|e| e.name == entry);

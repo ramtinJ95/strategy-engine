@@ -2,12 +2,11 @@
 //! soft puffs drawn last in the water pass. A puff is only its age and its
 //! flue, so the clock and the one wind place it and nothing is kept.
 
-use super::{Batch, Input, pipeline};
 use crate::environment::Lamps;
 use glam::{DVec2, Mat4, Vec2, Vec3};
 use wgpu as gpu;
 
-/// Puffs in the air over each flue. Mirrored by PUFFS in smoke.wgsl.
+/// Puffs in the air over each flue.
 pub(super) const PUFFS: u32 = 20;
 /// Flues that smoke at once: the nearest to the middle of the view.
 const MOST: usize = 128;
@@ -93,41 +92,23 @@ struct Record {
     pad: [f32; 2],
 }
 
-pub(super) struct Smoke {
-    batch: Batch,
-    pub flues: gpu::Buffer,
+/// The flues that smoke in view, as the smoke pipeline reads them.
+pub(super) struct Flues {
+    pub buffer: gpu::Buffer,
     /// What that holds.
     held: (Room, Vec<Record>),
 }
 
-pub(super) fn shader() -> String {
-    [include_str!("settlement.wgsl"), include_str!("smoke.wgsl")].concat()
-}
-
-impl Smoke {
-    pub fn new(device: &gpu::Device, scene: &gpu::Buffer, samples: u32) -> Self {
-        let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
-            label: Some("smoke"),
-            source: gpu::ShaderSource::Wgsl(shader().into()),
-        });
-        let pipeline = pipeline(device, &module, false, Input::Smoke, samples);
-        let flues = device.create_buffer(&gpu::BufferDescriptor {
+impl Flues {
+    pub fn new(device: &gpu::Device) -> Self {
+        let buffer = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("flues"),
             size: (size_of::<Room>() + MOST * size_of::<Record>()) as u64,
             usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let group = device.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("smoke view"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[(0, scene), (12, &flues)].map(|(binding, buffer)| gpu::BindGroupEntry {
-                binding,
-                resource: buffer.as_entire_binding(),
-            }),
-        });
         Self {
-            batch: Batch { pipeline, group },
-            flues,
+            buffer,
             held: Default::default(),
         }
     }
@@ -187,13 +168,9 @@ impl Smoke {
             bytemuck::cast_slice(&self.held.1),
         ]
         .concat();
-        queue.write_buffer(&self.flues, 0, &bytes);
+        queue.write_buffer(&self.buffer, 0, &bytes);
         #[cfg(test)]
         super::submitted_bytes(bytes.len());
         (puffs, bytes.len() as u64)
-    }
-
-    pub fn bind(&self, pass: &mut gpu::RenderPass<'_>, stats: &mut super::DrawStats) {
-        self.batch.bind(pass, stats);
     }
 }

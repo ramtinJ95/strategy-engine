@@ -446,7 +446,7 @@ impl Camera {
     }
 }
 
-pub(super) const SUN: Vec3 = super::Light::NOON.direction;
+pub(super) const SUN: Vec3 = crate::environment::Light::NOON.direction;
 
 #[cfg(test)]
 mod tests {

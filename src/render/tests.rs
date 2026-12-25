@@ -6,7 +6,14 @@ mod vegetation;
 mod walkers;
 mod water;
 use super::*;
-use crate::{Landscape, Recipe};
+use super::{
+    frame::SceneUniform,
+    mesh::{BodyVertex, Vertex},
+    passes::Content,
+};
+use crate::{Landscape, Recipe, World, environment::Light};
+use std::sync::mpsc;
+use wgpu::util::DeviceExt;
 
 pub(super) fn load(name: &str) -> World {
     let source = std::fs::read_to_string(format!("scenes/{name}.jsonl")).unwrap();
@@ -497,7 +504,7 @@ fn partial_door_pixels_never_use_world_mapping() {
     let mut renderer = Renderer::new().unwrap();
     // At grazing angles even a wrong coordinate can sample the same 1x1
     // mip. Compare shade() against a probe that marks just the world path.
-    let source = include_str!("settlement.wgsl").replace(
+    let source = crate::render::shaders::settlement().replace(
         "m = mapping(p, n, material);",
         "return vec4f(1., 0., 1., 1.);",
     );

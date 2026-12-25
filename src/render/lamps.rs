@@ -2,8 +2,9 @@
 //! picked for one view and sorted into a grid over it.
 //!
 //! A light reaches a few metres, so each cell of the grid lists only those
-//! that can light it and a pixel reads one cell. settlement.wgsl adds them
-//! to the sun and the sky in `shade`, shadowed by the sky pass's heights.
+//! that can light it and a pixel reads one cell. surface.wgsl adds them to
+//! the sun and the sky in `lit_surface`, shadowed by the sky pass's heights.
+//! The sizes here reach the shaders through render::shaders::prelude.
 use super::{gpu, mesh::Lit};
 use crate::environment::Lamps;
 use glam::{Mat4, Vec2, Vec3, Vec3Swizzles, Vec4Swizzles};
@@ -11,24 +12,21 @@ use serde::Serialize;
 
 /// Cells along a side of the grid, which covers the sky pass's square and a
 /// cell more.
-/// Mirrored by LAMP_GRID in settlement.wgsl.
 pub(super) const GRID: usize = 40;
-/// Lights one cell can hold: the strongest there. Mirrored by LAMP_CELL in
-/// settlement.wgsl.
+/// Lights one cell can hold: the strongest there.
 pub(super) const CELL: usize = 32;
 /// Lights drawn at once: the nearest to the middle of the view. An index
 /// fits a byte, and the last value marks an empty place.
-const MOST: usize = 255;
-const NONE: u8 = 255;
+pub(super) const MOST: usize = 255;
+pub(super) const NONE: u8 = 255;
 /// How far behind its wall a light with a side still shows, as a share of
-/// the distance to it. Mirrored in settlement.wgsl.
-const BEHIND: f32 = 0.15;
+/// the distance to it.
+pub(super) const BEHIND: f32 = 0.15;
 /// Walls round the rooms of the lights drawn, enough for a plain house for
 /// each of them. A light whose walls find no place is left out.
-const WALLS: usize = 1024;
+pub(super) const WALLS: usize = 1024;
 
-/// One light, relative to the frame's origin. Mirrors Lamp in
-/// settlement.wgsl.
+/// One light, relative to the frame's origin. Mirrors Lamp in common.wgsl.
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 struct Record {
@@ -46,7 +44,7 @@ struct Record {
     pad: [u32; 3],
 }
 
-/// Mirrors Wall in settlement.wgsl.
+/// Mirrors Wall in common.wgsl.
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 struct Wall {
@@ -56,7 +54,7 @@ struct Wall {
     pad: [u32; 2],
 }
 
-/// Mirrors Lamps in settlement.wgsl.
+/// Mirrors Lamps in common.wgsl.
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 struct Buffer {
@@ -72,7 +70,7 @@ struct Buffer {
 
 /// Where the cells lie on the ground, relative to the frame's origin: the
 /// low corner, and the side of a cell. Mirrored by `low` and `side` of Lamps
-/// in settlement.wgsl.
+/// in common.wgsl.
 ///
 /// They lie on whole cells of the world. The sky pass's square moves with
 /// every small step of a panning view; the cells, and with them the list,
@@ -193,49 +191,14 @@ impl Lamplight {
         origin: [f32; 2],
         mapped: bool,
     ) -> (LampStats, u64) {
-        let mut stats = LampStats {
-            burning: found.len() as u32,
-            drawn: found.len().min(MOST) as u32,
-            budget: MOST as u32,
-            crowd: 0,
-        };
         if found.is_empty() {
+            let stats = LampStats {
+                budget: MOST as u32,
+                ..Default::default()
+            };
             return (stats, 0);
         }
-        let mut data: Buffer = bytemuck::Zeroable::zeroed();
-        data.count = stats.drawn;
-        data.mapped = u32::from(mapped);
-        data.grid = grid;
-        let origin = Vec3::new(origin[0], 0., origin[1]);
-        let mut next = 0;
-        for (record, (lit, level)) in data.lights.iter_mut().zip(found) {
-            let light = lit.light;
-            let first = next;
-            let Some(places) = data.walls.get_mut(first..first + lit.walls.len()) else {
-                continue;
-            };
-            next += places.len();
-            for (place, wall) in places.iter_mut().zip(&*lit.walls) {
-                *place = Wall {
-                    ends: wall.ends.map(|p| (p - origin.xz()).to_array()),
-                    top: wall.top,
-                    up: wall.up.into(),
-                    pad: [0; 2],
-                };
-            }
-            *record = Record {
-                at: (lit.at - origin).to_array(),
-                reach: light.reach,
-                light: (light.color() * light.strength * *level).to_array(),
-                own: *level,
-                out: lit.out.to_array(),
-                first: first as u32,
-                walls: lit.walls.len() as u32,
-                pad: [0; 3],
-            };
-        }
-        let Buffer { lights, cells, .. } = &mut data;
-        stats.crowd = fill(&lights[..stats.drawn as usize], grid, cells) as u32;
+        let (data, stats) = pack(found, grid, origin, mapped);
         let same = |held: &Buffer| bytemuck::bytes_of(held) == bytemuck::bytes_of(&data);
         if self.held.as_deref().is_some_and(same) {
             return (stats, 0);
@@ -246,6 +209,53 @@ impl Lamplight {
         super::submitted_bytes(size_of::<Buffer>());
         (stats, size_of::<Buffer>() as u64)
     }
+}
+
+/// The lights within the budget whose walls fit, packed for the shaders.
+fn pack(found: &[(&Lit, f32)], grid: Grid, origin: [f32; 2], mapped: bool) -> (Buffer, LampStats) {
+    let mut data: Buffer = bytemuck::Zeroable::zeroed();
+    data.mapped = u32::from(mapped);
+    data.grid = grid;
+    let origin = Vec3::new(origin[0], 0., origin[1]);
+    let mut next = 0;
+    let mut drawn = 0;
+    for (lit, level) in found.iter().take(MOST) {
+        let light = lit.light;
+        let first = next;
+        let Some(places) = data.walls.get_mut(first..first + lit.walls.len()) else {
+            continue;
+        };
+        next += places.len();
+        for (place, wall) in places.iter_mut().zip(&*lit.walls) {
+            *place = Wall {
+                ends: wall.ends.map(|p| (p - origin.xz()).to_array()),
+                top: wall.top,
+                up: wall.up.into(),
+                pad: [0; 2],
+            };
+        }
+        data.lights[drawn] = Record {
+            at: (lit.at - origin).to_array(),
+            reach: light.reach,
+            light: (light.color() * light.strength * *level).to_array(),
+            own: *level,
+            out: lit.out.to_array(),
+            first: first as u32,
+            walls: lit.walls.len() as u32,
+            pad: [0; 3],
+        };
+        drawn += 1;
+    }
+    data.count = drawn as u32;
+    let Buffer { lights, cells, .. } = &mut data;
+    let crowd = fill(&lights[..drawn], grid, cells) as u32;
+    let stats = LampStats {
+        burning: found.len() as u32,
+        drawn: drawn as u32,
+        budget: MOST as u32,
+        crowd,
+    };
+    (data, stats)
 }
 
 /// List in each cell the lights that reach it, the strongest there first.
@@ -373,4 +383,29 @@ fn a_view_draws_its_nearest_burning_lamps_within_the_budget() {
     }
     lists.dedup();
     assert!(lists.len() <= 2, "{} lists", lists.len());
+}
+
+#[test]
+fn a_light_whose_walls_find_no_place_is_left_out_of_the_count() {
+    let parts = crate::kit::parts::parts();
+    let light = &parts.lights(parts.id("lamp post"))[0];
+    let wall = crate::geometry::RoomWall {
+        ends: [Vec2::ZERO, Vec2::X],
+        top: 3.,
+        up: true,
+    };
+    let lit = |x: f32, walls: usize| Lit {
+        at: Vec3::new(x, 3., 0.),
+        out: Vec3::ZERO,
+        lead: 0.,
+        walls: vec![wall; walls].into(),
+        light,
+    };
+    // The second's walls no longer fit beside the first's; the third's do.
+    let lights = [lit(0., WALLS - 1), lit(2., 2), lit(4., 1)];
+    let found: Vec<_> = lights.iter().map(|l| (l, 1.)).collect();
+    let sky = super::Camera::default().sky([0., 10.], [0.; 2], super::SKY_SIDE);
+    let (data, stats) = pack(&found, Grid::new(sky, [0.; 2]), [0.; 2], true);
+    assert_eq!((stats.burning, stats.drawn, data.count), (3, 2, 2));
+    assert_eq!(data.lights[1].at, [4., 3., 0.]);
 }

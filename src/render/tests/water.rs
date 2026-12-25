@@ -50,7 +50,7 @@ fn surface(@builtin(global_invocation_id) id: vec3u) {{
         shaded[id.x] = Shaded(w.rgb, w.normal);
     }}
 }}",
-        include_str!("../settlement.wgsl")
+        crate::render::shaders::settlement()
     );
     let module = r.device.create_shader_module(gpu::ShaderModuleDescriptor {
         label: Some("water probes"),

@@ -703,10 +703,7 @@ impl Renderer {
                     base.sections.is_empty() && base.chunks.is_empty() && base.wet.is_empty()
                 );
                 let mut blocks = super::mesh::Blocks::default();
-                blocks.placed = base.blocks.placed;
-                blocks.placed_bounds = base.blocks.placed_bounds;
-                blocks.lights = base.blocks.lights;
-                blocks.flues = base.blocks.flues;
+                blocks.copy_placements(&base.blocks);
                 return Ok(Surface::Packed {
                     base: Mesh {
                         vertices: base.vertices,
@@ -845,10 +842,7 @@ impl Renderer {
                                 ..flowing
                             };
                             // The yard props are the background's instances.
-                            mesh.blocks.placed = base.blocks.placed.clone();
-                            mesh.blocks.placed_bounds = base.blocks.placed_bounds.clone();
-                            mesh.blocks.lights = base.blocks.lights.clone();
-                            mesh.blocks.flues = base.blocks.flues.clone();
+                            mesh.blocks.copy_placements(&base.blocks);
                             self.page(carry(
                                 mesh.with_sites::<REFERENCE>(&mut group),
                                 before,
