@@ -4,6 +4,7 @@ pub(super) mod checkpoint;
 mod demand;
 #[cfg(test)]
 mod fingerprint_tests;
+pub(crate) mod join;
 pub(crate) mod needs;
 mod production;
 #[cfg(test)]
@@ -173,7 +174,8 @@ pub(crate) struct Job<'a> {
 pub(super) struct Released {
     /// How many edits of the layout came before that one.
     edit: usize,
-    tick: u64,
+    /// When its needs ended, the last time.
+    pub(super) tick: u64,
     /// The units ordered and those nobody had claimed.
     pub(super) orders: Vec<(usize, u32, u32)>,
     pub(super) needs: Vec<(usize, Use)>,
@@ -401,8 +403,8 @@ pub struct Supply {
     next_due: Option<u64>,
     #[serde(skip)]
     pending_output: u32,
-    /// The requests each crew of carriers can take. The lanes after theirs are
-    /// of people who stay at a process.
+    /// The requests each crew of carriers can take. People who stay at a
+    /// process take none.
     #[serde(skip)]
     pub(super) choices: Vec<Vec<usize>>,
     /// What edits took out, the latest last.
@@ -958,7 +960,7 @@ impl Traffic {
         for ids in &mut board.choices {
             ids.retain(|&order| !board.requests[order].closed);
         }
-        board.end_needs(id);
+        board.end_needs(id, self.tick);
         for bin in (board.stock.iter_mut()).filter(|bin| !stands && bin.site == id) {
             board.total -= std::mem::take(&mut bin.units);
         }
@@ -985,8 +987,15 @@ impl Traffic {
         })
     }
 
+    /// Whether the undo of this edit gives back something that it took out.
+    pub(crate) fn gives_back(&self, edit: usize) -> bool {
+        let last = self.supply.as_ref().and_then(|board| board.released.last());
+        last.is_some_and(|was| was.edit == edit)
+    }
+
     /// Give back what this edit took out, if it did, on top of what is there
-    /// now. A need goes on with the wait it had left.
+    /// now, and less what was brought since. A need goes on with the wait it
+    /// had left.
     pub(crate) fn rejoin(&mut self, edit: usize) -> Result<(), String> {
         let Some(board) = &mut self.supply else {
             return Ok(());
@@ -995,15 +1004,19 @@ impl Traffic {
             return Ok(());
         };
         // On top of what each came to: it may have opened again meanwhile.
-        for (id, _, unclaimed) in was.orders {
+        for (id, units, unclaimed) in was.orders {
             let r = &mut board.requests[id];
-            let units = r.demand.units.checked_add(unclaimed);
+            // Less what was brought since: nobody was on the way when it was
+            // taken out, nor is now.
+            let since = r.delivered - (units - unclaimed);
+            let more = unclaimed.saturating_sub(since);
+            let units = r.demand.units.checked_add(more);
             r.demand.units = units.ok_or("too many units requested")?;
-            r.unclaimed += unclaimed;
+            r.unclaimed += more;
             r.closed = false;
         }
         board.choose(&self.lanes);
-        board.resume_needs(was.needs, self.tick - was.tick);
+        board.resume_needs(was.needs, was.tick, self.tick);
         for (bin, units) in was.stock {
             board.total = (board.total.checked_add(units)).ok_or("too many stocked units")?;
             board.stock[bin].units += units;
@@ -1125,8 +1138,8 @@ impl Traffic {
             right_of_way: board.right_of_way,
             fair: board.fair,
             production: board.production.iter().map(|j| j.process.clone()).collect(),
-            crews: (self.lanes.iter().zip(&board.choices))
-                .map(|(l, _)| Crew {
+            crews: (self.lanes.iter().filter(|l| !l.stays()))
+                .map(|l| Crew {
                     home: l.flow.from.clone(),
                     count: l.flow.count,
                 })
@@ -1437,13 +1450,16 @@ impl Supply {
     }
 
     /// Tell each crew of the open orders from where it fetches, in the order
-    /// they were given. One that opens again is not known to any before this.
+    /// they were given. One that opens again is not known to any before this,
+    /// nor is any to a new crew. Whoever stays at a process fetches nothing.
     fn choose(&mut self, lanes: &[Lane]) {
-        for (lane, ids) in lanes.iter().zip(&mut self.choices) {
-            let open = (self.requests.iter().enumerate())
-                .filter(|(_, r)| !r.closed && r.demand.from == lane.flow.from);
-            *ids = open.map(|(id, _)| id).collect();
-        }
+        let open = |lane: &Lane| {
+            (self.requests.iter().enumerate())
+                .filter(|(_, r)| !lane.stays() && !r.closed && r.demand.from == lane.flow.from)
+                .map(|(id, _)| id)
+                .collect()
+        };
+        self.choices = lanes.iter().map(open).collect();
     }
 
     /// Hand units that nobody has claimed from one order on to another for the
@@ -1596,7 +1612,7 @@ impl Supply {
 
     pub(super) fn totals(&self, lanes: &[Lane]) -> SupplyTotals {
         let mut s = SupplyTotals::default();
-        for l in lanes.iter().take(self.choices.len()) {
+        for l in lanes.iter().filter(|l| !l.stays()) {
             s.idle += usize::from(l.flow.count - l.active);
             s.yielding_crews += usize::from(l.waits());
             if let Some(m) = &l.manifest {

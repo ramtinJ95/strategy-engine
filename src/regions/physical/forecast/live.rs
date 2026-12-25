@@ -17,6 +17,7 @@ use crate::{
         Bound, Denied, SupplyMap,
         build::Job,
         group::{GroupOrder, GroupOutlook, Grouped, Refused, WayThere},
+        join::Joins,
         strike::Wait,
     },
 };
@@ -27,6 +28,7 @@ mod barrier;
 mod bend;
 mod build;
 mod crews;
+mod join;
 mod plots;
 pub(super) mod strike;
 mod town;
@@ -90,6 +92,8 @@ pub(in crate::regions) enum Update {
     OrderedGood(Prepared),
     /// The delivery with whoever had to go somewhere for what goes on in it.
     Moved(Prepared),
+    /// The delivery with these at work in places that were nobody's yet.
+    Staffed(Prepared, Vec<(crate::PersonId, crate::people::Job)>),
     /// The delivery with one order given to several people.
     Group(Prepared, crate::traffic::group::Grouped),
     GroupPreview(Box<crate::traffic::group::GroupOutlook>),
@@ -799,6 +803,7 @@ pub(in crate::regions) fn prepare(
             | Action::Follow { .. }
             | Action::StandClear { .. }
             | Action::Disperse {}
+            | Action::Staff {}
     ) {
         if sim.revision != revision {
             return Err("stale physical read".into());
@@ -826,6 +831,7 @@ pub(in crate::regions) fn prepare(
             Given::TakeLoad(taking) => Update::TakeLoad(prepared, taking),
             Given::OrderedGood => Update::OrderedGood(prepared),
             Given::Moved => Update::Moved(prepared),
+            Given::Staffed(who) => Update::Staffed(prepared, who),
         });
     }
     stage.mind_orders(prepared.as_ref(), sim, store);
@@ -1134,6 +1140,7 @@ enum Given {
     OrderedGood,
     /// Whoever had to, by themselves.
     Moved,
+    Staffed(Vec<(crate::PersonId, crate::people::Job)>),
 }
 
 /// Take an order to one person, whoever gives it.
@@ -1288,6 +1295,7 @@ fn carrier_order(
             map.cost.visits = 0;
             Given::Moved
         }
+        Action::Staff {} => Given::Staffed(map.staff(t)),
         Action::PutPerson { kind, at } => Given::Put(t.put(*kind, *at, map)?),
         _ => unreachable!("an order to one person"),
     };
@@ -1816,8 +1824,8 @@ fn kept(id: &str, why: Bound) -> String {
 }
 
 /// Let a building go from the delivery before its routes are made anew, for
-/// the edit that comes after so many. Returns whether the delivery had to do
-/// with it.
+/// the edit that comes after so many, and whether it still `stands` then.
+/// Returns whether the delivery had to do with it.
 fn let_go(
     prepared: &mut Option<Prepared>,
     id: &str,
@@ -1848,6 +1856,7 @@ fn migrate(
     prepared: &mut Option<Prepared>,
     report: &mut RoadClosure,
     nav: &Navigation,
+    joins: Option<Joins<'_>>,
 ) -> Result<(), Denied> {
     let navigation = map.nav;
     if let Some(Prepared {
@@ -1858,12 +1867,17 @@ fn migrate(
     }) = prepared
     {
         let must = std::mem::take(must);
-        let crews = t.crew_legs();
         map.drops = t.drops();
         map.stand = t.standing().collect();
         map.edit.clone_from(&report.id);
         map.sim.hold(super::super::WAY);
-        let relay = Profiles::new(map);
+        let mut relay = Profiles::new(map);
+        let joined = joins.map_or(Ok(()), |joins| join::follow(&mut relay, t, nav, joins));
+        if let Err(why) = joined {
+            map.sim.hold(super::super::ENTRIES);
+            return Err(why.into());
+        }
+        let crews = t.crew_legs();
         t.migrate(navigation.closed.as_deref(), report, must, relay);
         if report.closed
             && let Some(gate) = navigation.passages.get(&report.id)
@@ -1909,7 +1923,8 @@ fn prepare_edit(
         | Action::ConnectSite { id, .. }
         | Action::RefitSite(RefitSite { id, .. }) = &action
     {
-        let_go(&mut prepared, id, store.edits, false)?;
+        let stands = !matches!(action, Action::VacateSite { .. });
+        let_go(&mut prepared, id, store.edits, stands)?;
     }
     let trial = prepared.as_ref().map(|p| &p.trial);
     // Past-fork tails still use their old profiles and save guards.
@@ -2055,7 +2070,13 @@ fn prepare_edit(
         }
     }
     stage.keeps_orders(&mut map)?;
-    migrate(&mut map, &mut prepared, &mut report, nav)?;
+    let id = report.id.clone();
+    let comes = site_change.is_some() && stage.preview.is_none();
+    let joins = (comes && join::comes(nav, &navigation, &id)).then_some(Joins {
+        id: &id,
+        returns: None,
+    });
+    migrate(&mut map, &mut prepared, &mut report, nav, joins)?;
     if let Some(change) = site_change {
         if let Some(no) = report.stranded.first() {
             return Err(cannot_edit(&report.id, no));

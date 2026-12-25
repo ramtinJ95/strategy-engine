@@ -206,6 +206,7 @@ impl Supply {
             .max(tick + 1);
         if let Some(place) = place {
             let need = &mut self.needs[place];
+            need.lacked &= need.schedule.is_some();
             (need.schedule, need.since, need.due) = (Some(schedule), since, due);
         } else {
             if self.needs.len() == MAX_FLOWS {
@@ -233,18 +234,41 @@ impl Supply {
         Ok(())
     }
 
-    pub(super) fn end_needs(&mut self, site: &str) {
-        for need in self.needs.iter_mut().filter(|n| n.site == site) {
-            (need.schedule, need.lacked) = (None, false);
+    /// End what a site uses up. An undo that gives it back later gives it back
+    /// as it is now, whatever was so when the edit took it out.
+    pub(super) fn end_needs(&mut self, site: &str, tick: u64) {
+        let ends = |n: &&mut Use| n.site == site && n.schedule.is_some();
+        for need in self.needs.iter_mut().filter(ends) {
+            for gone in &mut self.released {
+                let mut kept = gone.needs.iter_mut().map(|(_, kept)| kept);
+                if let Some(kept) = kept.find(|n| n.site == site && n.good == need.good) {
+                    (*kept, gone.tick) = (need.clone(), tick);
+                }
+            }
+            need.schedule = None;
         }
         self.plan_needs();
     }
 
-    /// Take up needs again as they were, `away` ticks later. What was used up
-    /// meanwhile stays counted.
-    pub(super) fn resume_needs(&mut self, needs: Vec<(usize, Use)>, away: u64) {
+    /// Go on with an ended need where it stood: by the schedule it had, if an
+    /// edit ended it, and due when it was, or at once if that is past.
+    pub(super) fn resume_need(&mut self, place: usize, role: Schedule, tick: u64) {
+        let mut kept = self.released.iter().rev().flat_map(|gone| &gone.needs);
+        let had = kept.find(|(id, _)| *id == place);
+        let had = had.and_then(|(_, need)| need.schedule);
+        let need = &mut self.needs[place];
+        need.schedule = had.or(Some(role));
+        need.due = need.due.max(tick + 1);
+        self.plan_needs();
+    }
+
+    /// Take up needs again at this tick as they were `since` then: each goes
+    /// on with the wait it had left, and what was used up meanwhile stays
+    /// counted.
+    pub(super) fn resume_needs(&mut self, needs: Vec<(usize, Use)>, since: u64, tick: u64) {
+        let away = tick - since;
         for (id, mut need) in needs {
-            need.due += away;
+            need.due = (need.due + away).max(tick + 1);
             need.since += away;
             let now = &self.needs[id];
             (need.met, need.missed, need.used) = (now.met, now.missed, now.used);

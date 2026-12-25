@@ -251,9 +251,9 @@ impl Traffic {
 
 impl Supply {
     /// Order units of a good from one place for another: more of the order
-    /// between them, opened again if it closed, or else a new one. What is
-    /// ordered for work stays as it is.
-    fn order(
+    /// between them, opened again if it closed, or else a new one. With no
+    /// units it is only open. What is ordered for work stays as it is.
+    pub(super) fn order(
         &mut self,
         lanes: &[Lane],
         demand: Demand,
@@ -278,7 +278,9 @@ impl Supply {
             self.choose(lanes);
         }
         let id = at.expect("found above");
-        self.reorder(id, units)?;
+        if units != 0 {
+            self.reorder(id, units)?;
+        }
         Ok(id)
     }
 
@@ -286,7 +288,8 @@ impl Supply {
     pub(in crate::traffic) fn add_request(&mut self, lanes: &[Lane], request: Request) -> usize {
         let id = self.requests.len();
         let crews = lanes.iter().zip(&mut self.choices);
-        for (_, ids) in crews.filter(|(lane, _)| lane.flow.from == request.demand.from) {
+        let theirs = |lane: &Lane| !lane.stays() && lane.flow.from == request.demand.from;
+        for (_, ids) in crews.filter(|(lane, _)| theirs(lane)) {
             ids.push(id);
         }
         self.requests.push(request);
