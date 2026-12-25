@@ -26,6 +26,7 @@ impl Load {
     }
 
     /// The colour a good is told by: that of the first part of its load.
+    #[cfg(feature = "viewer")]
     pub(crate) fn dye(good: &str) -> [u8; 3] {
         let recipe = VILLAGERS.loads.get(good).unwrap_or(&VILLAGERS.unknown);
         let paint = match &recipe.parts[0] {
