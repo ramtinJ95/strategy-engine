@@ -322,9 +322,8 @@ impl Cache {
         }
     }
 
-    /// A new delivery, or the end of one. Everyone is put indoors, which is
-    /// not coming home: what they had not told is told by nobody. Whoever
-    /// stays out on the ground still has it to tell.
+    /// A new delivery, or the end of one. Whoever is out by then still has it
+    /// to tell what they saw. What the others had not told is told by nobody.
     pub(super) fn gather(&mut self, delivery: bool) {
         let now = self.now();
         (self.sightings.look, self.sightings.unlooked) = (None, false);

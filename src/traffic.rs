@@ -18,6 +18,7 @@ pub mod haul;
 pub mod impact;
 mod loose;
 mod migration;
+mod place;
 mod priority;
 pub(crate) mod recall;
 pub(crate) mod round;
@@ -324,6 +325,8 @@ impl Lane {
             ready: 0,
             fallen: None,
             moves: None,
+            home: None,
+            free: false,
         }
     }
 
@@ -383,6 +386,7 @@ impl Lane {
             next.walk = a.walk.take();
             next.called = a.called.take();
             next.person = a.person.take();
+            next.home = a.home.take();
             next.strike = a.strike.take();
             next.ready = a.ready;
             next.fallen = a.fallen.take();
@@ -950,11 +954,19 @@ pub struct Agent {
     /// The seat of the work they take up once they are home from their trip.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) moves: Option<usize>,
+    /// Where they live, as the register says.
+    #[serde(skip)]
+    pub(crate) home: Option<String>,
+    /// On no crew, and nothing else holds them: they are at their place or on
+    /// their way to it, see [`Traffic::set_free`].
+    #[serde(skip)]
+    pub(crate) free: bool,
 }
 
 state!(Agent {
     kept: kind, lane, release, state, position, level, wait_ticks, arrived_at, task, elapsed,
-        next, tail, off, recall, walk, called, person, strike, ready, fallen, moves = None;
+        next, tail, off, recall, walk, called, person, strike, ready, fallen, moves = None,
+        home = None, free = false;
 });
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Eq, Serialize)]
@@ -1028,11 +1040,14 @@ pub struct Traffic {
     strikes: strike::Strikes,
     #[serde(skip)]
     handed: employ::Handovers,
+    /// The building by whose door those without a home stay.
+    #[serde(skip)]
+    gathers: Option<String>,
 }
 
 state!(Traffic {
     kept: tick, supply, custody, distance, status, arrived, agents, work, lanes, strikes,
-        handed = Default::default();
+        handed = Default::default(), gathers = None;
     made: districts = Districts::again(&lanes, agents.len())?,
         pool = space::pool(agents.len(), work.is_some() || supply.is_some())?,
         workers_last_tick = 0,
@@ -1060,6 +1075,7 @@ impl Clone for Traffic {
             task_workers_last_tick: self.task_workers_last_tick,
             strikes: self.strikes.clone(),
             handed: self.handed.clone(),
+            gathers: self.gathers.clone(),
         };
         copy.reserve_names();
         copy
@@ -1172,6 +1188,7 @@ impl Traffic {
             agents,
             strikes: Default::default(),
             handed: Default::default(),
+            gathers: None,
         };
         traffic.reserve_names();
         Ok(traffic)
@@ -1365,7 +1382,7 @@ impl Traffic {
             held_lanes: 0,
             status: self.status,
             work: self.work,
-            total: self.agents.len(),
+            total: (self.agents.iter().filter(|a| !a.rests_indoors())).count(),
             on_road: 0,
             queued: 0,
             waiting: 0,
@@ -1403,7 +1420,7 @@ impl Traffic {
         self.status == TrafficStatus::Running
             || (self.supply.is_some() && self.lanes.iter().any(|l| l.delivery.is_some()))
             || self.unstaffed().is_some()
-            || self.agents.iter().any(|a| a.lane.is_none())
+            || (self.agents.iter()).any(|a| a.lane.is_none() && !a.rests_indoors())
             || self.builds().iter().any(build::Build::open)
             // Its inputs are used up, also while it waits for its people.
             || (self.supply.iter().flat_map(|b| &b.production)).any(|job| job.batch.is_some())
@@ -1501,8 +1518,10 @@ impl Traffic {
             task_workers_last_tick: _,
             strikes: _,
             handed,
+            gathers,
         } = self;
         assert_eq!(handed, &other.handed);
+        assert_eq!(gathers, &other.gathers);
         assert_eq!(*tick, other.tick);
         assert_eq!(*status, other.status);
         assert_eq!(*arrived, other.arrived);
@@ -1535,7 +1554,10 @@ impl Traffic {
                 break;
             }
             // Whoever keeps the layout puts it up before the next one.
-            if self.struck() || self.due_build().or_else(|| self.due_worker()).is_some() {
+            if self.struck()
+                || self.due_build().or_else(|| self.due_worker()).is_some()
+                || self.looks_again()
+            {
                 break;
             }
         }
@@ -1573,7 +1595,6 @@ impl Traffic {
         if self.supply.is_some() {
             self.take_back();
             self.walked();
-            self.come_home();
             // By their seats, so after the last one leaves.
             self.swing();
         }

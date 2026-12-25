@@ -303,6 +303,13 @@ impl Survey {
                     })
                 })
                 .or_else(|| self.shortfall())
+                // Before an order that only fills up a store.
+                .or_else(|| {
+                    let mut works = self.live.works();
+                    let b = works.find(|b| b.phase == crate::traffic::build::Phase::Gathers)?;
+                    let says = self.work_sign(b).says();
+                    Some(format!("{} · {says}", self.job_name(&b.work)))
+                })
                 .or_else(|| {
                     let row = t.supply.as_deref()?.waits(t.tick)?;
                     let why = super::needs::cause(&row, true, |id| self.site_name(id));
@@ -442,12 +449,18 @@ impl Survey {
                 let mut at = roles.iter().filter(|(site, _)| *site == id);
                 at.any(|(_, role)| role.entry().keeps.contains(&good.id))
             };
-            // A good that nobody has a use for is not counted, which is not
-            // the same as none.
-            let kept = (board.stock.iter()).filter(|b| b.good == good.id && keeps(&b.site));
-            let Some(units) = kept.map(|b| b.units).reduce(|a, b| a + b) else {
-                continue;
+            let mut kept = (board.stock.iter())
+                .filter(|b| b.good == good.id && keeps(&b.site))
+                .peekable();
+            // A good that nobody has a use for or starts with is not counted,
+            // which is not the same as none.
+            let starts = |(id, role): &(&str, crate::Role)| {
+                keeps(id) && role.entry().stock.iter().any(|a| a.good == good.id)
             };
+            if kept.peek().is_none() && !roles.iter().any(starts) {
+                continue;
+            }
+            let units: u32 = kept.map(|b| b.units).sum();
             ui.label(egui::RichText::new(&good.name).color(MUTED));
             ui.label(egui::RichText::new(units.to_string()).strong().monospace())
                 .on_hover_text(format!("{units} {} in storage", good.id));

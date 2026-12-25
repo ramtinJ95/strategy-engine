@@ -52,13 +52,16 @@ pub(crate) struct Entry {
     /// Whoever comes here tells what they have seen.
     #[serde(default)]
     pub reports: bool,
+    /// Whoever has no home stays by the door of the first of these.
+    #[serde(default)]
+    pub gathers: bool,
     /// Goods it takes in from whoever makes them and hands on to whoever
     /// needs them.
     #[serde(default)]
     pub keeps: Vec<String>,
     /// What lies there when work starts.
     #[serde(default)]
-    stock: Vec<Amount>,
+    pub stock: Vec<Amount>,
     #[serde(default)]
     pub makes: Option<Makes>,
     #[serde(default)]

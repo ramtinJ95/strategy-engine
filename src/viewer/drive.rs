@@ -33,8 +33,11 @@ pub enum Pointer {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Milestone {
+    /// So much is on the way, of this good or of any.
     Carrying {
         units: u32,
+        #[serde(default)]
+        good: Option<String>,
     },
     AtDoor {
         agent: PersonId,
@@ -71,7 +74,8 @@ pub enum Milestone {
         agents: Vec<PersonId>,
         road: String,
     },
-    /// A site went without what it uses up, and still lacks it.
+    /// A site went without what it uses up, and still lacks it. Or an order
+    /// for work lacks a good that nothing brings.
     Short {
         id: String,
     },
@@ -133,7 +137,7 @@ impl Milestone {
             Ok(agent(i)?.is_some_and(|p| crate::routes::closest(p, line).distance(p) < 0.25))
         };
         Ok(match self {
-            Self::Carrying { units } => t.census().supply.is_some_and(|s| s.carried >= *units),
+            Self::Carrying { units, good } => t.carried(good.as_deref()) >= *units,
             Self::AtDoor { agent: i, id } => {
                 let (door, outside) = cache
                     .loaded_site(id)
@@ -172,7 +176,19 @@ impl Milestone {
             Self::Standing { agent: i } => (t.agents[seat(i)?].walk.as_ref())
                 .is_some_and(|w| w.phase == crate::traffic::walk::Phase::Stands),
             Self::Short { id } => {
-                (t.supply.as_ref()).is_some_and(|b| b.uses(id).any(|(.., short)| short))
+                let ended = |b: &crate::traffic::Supply, r| {
+                    let row = b.waits_for(t.tick, r);
+                    row.is_some_and(|row| row.cause == crate::traffic::needs::Cause::NothingComing)
+                };
+                let gathers = crate::traffic::build::Phase::Gathers;
+                let work = t
+                    .builds()
+                    .iter()
+                    .find(|b| b.id == *id && b.phase == gathers);
+                let mut orders = work.iter().flat_map(|b| &b.requests);
+                (t.supply.as_ref()).is_some_and(|b| {
+                    b.uses(id).any(|(.., short)| short) || orders.any(|&r| ended(b, r))
+                })
             }
             Self::Fed { id } => t.supply.as_ref().is_some_and(|b| {
                 let mut uses = b.uses(id).peekable();

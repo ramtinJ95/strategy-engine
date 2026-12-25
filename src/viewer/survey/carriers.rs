@@ -79,7 +79,7 @@ impl Survey {
         let job = t.works_on(seat);
         let what = match job {
             Some(job) => super::barriers::title(&job.process.output.good) + " maker",
-            None if t.hired_for(id).is_some() => "Builder".into(),
+            None if t.builds_on(id).is_some() => "Builder".into(),
             None => "Carrier".into(),
         };
         let name = self.live.cache.name(id);
@@ -187,7 +187,7 @@ impl Survey {
         })
     }
 
-    /// The people of the selected building. Whoever carries can be picked.
+    /// The people of the selected building, each of whom can be picked.
     pub(super) fn household_lines(&self, ui: &mut Ui) -> Option<Control> {
         let Household {
             lives,
@@ -217,7 +217,7 @@ impl Survey {
                     .and_then(|w| w.to.as_ref());
                 let at = match &person.at {
                     _ if let Some(to) = waits => format!("Waits by {}", self.place_name(to)),
-                    At::Site(id) if person.home.as_ref() == Some(id) => "At home".into(),
+                    at if at.is_home(person.home.as_deref()) => "At home".into(),
                     At::Site(id) => format!("At {}", self.site_name(id)),
                     At::Ground(p) if self.road_under((*p).into()).is_some() => {
                         "Out on the road".into()
@@ -226,23 +226,24 @@ impl Survey {
                 };
                 let mut line = format!("{} · {tie} · {at}", person.name);
                 let seat = delivery.and_then(|t| Some(&t.agents[t.seat(&person.id)?]));
-                if let Some(agent) = seat {
-                    if agent.fallen.is_some() {
-                        line += " · Fallen";
-                    } else if agent.off {
-                        line += " · Off the job";
-                    }
+                if person.fallen() {
+                    line += " · Fallen";
+                } else if seat.is_some_and(|a| a.off && a.lane.is_some()) {
+                    line += " · Off the job";
+                }
+                let idle = seat.is_some_and(|a| a.free) && person.work.is_none();
+                let row = |ui: &mut Ui| {
                     if ui.link(line).on_hover_text(super::groups::PICK).clicked() {
-                        control = Some(self.pick_or_add(ui.ctx(), person.id));
+                        control = Some(self.pick_or_add(ui.ctx(), person.id.clone()));
+                    } else if idle && let Some(work) = self.work_menu(ui, &person) {
+                        control = Some(work);
                     }
+                };
+                // A row with a button in it is as high as the button.
+                if idle {
+                    ui.horizontal_wrapped(row);
                 } else {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(line);
-                        let idle = person.work.is_none() && delivery.is_some();
-                        if idle && let Some(work) = self.work_menu(ui, &person) {
-                            control = Some(work);
-                        }
-                    });
+                    row(ui);
                 }
             }
         }
@@ -331,6 +332,7 @@ impl Survey {
     }
 
     pub(super) fn pick_carrier(&mut self, id: PersonId) -> Result<usize, String> {
+        self.live.cache.seat_all()?;
         let t = self.live.cache.delivery().ok_or("no delivery is running")?;
         let seat = (t.seat(&id)).ok_or_else(|| format!("{id} has no work in this delivery"))?;
         if self.carrier.as_ref() != Some(&id) {
@@ -609,8 +611,9 @@ impl Survey {
             Some(("Nothing".into(), why))
         });
         let site = |id: &str| self.site_name(id);
-        // Whoever is on no crew comes from nowhere in particular.
-        let end = |id: Option<&str>| id.map_or("nowhere".into(), site);
+        // Whoever is on no crew comes from nowhere in particular, and to go
+        // anywhere they have to get to the road.
+        let end = |id: Option<&str>| id.map_or("the road".into(), site);
         let place = |to: &Place| self.place_name(to);
         let state = r.agent.state;
         let order = r.request.and_then(|i| t.supply.as_ref()?.requests.get(i));
@@ -634,6 +637,18 @@ impl Survey {
                 (None, Some(home)) => home.clone(),
                 (None, None) => end(r.from),
             };
+            if still && walk.position.is_none() {
+                let now = match self.person(id) {
+                    Some(who) if t.at_home(who) => "At home".into(),
+                    _ => format!("In {}", site(t.inside(id).ok()?)),
+                };
+                let then = match () {
+                    () if walk.barred => "Goes on once a way opens",
+                    () if r.agent.free => "Stays there until there is something to do",
+                    () => "Stays there until sent",
+                };
+                return Some(vec![("Now", now), ("Then", then.into())]);
+            }
             let now = match walk.waits_for {
                 _ if walk.barred && still => format!("Stopped · No way to {to}"),
                 _ if walk.barred => format!("Steps aside · No way to {to}"),
@@ -655,6 +670,7 @@ impl Survey {
                 _ if walk.barred => "Goes on once a way opens".into(),
                 (_, Some(_)) => format!("Walks to {to}"),
                 _ if home.is_some() => "Stays at home, without work".into(),
+                _ if r.agent.free => "Stays there, without a house or work".into(),
                 _ if r.from.is_none() => "Waits there to be sent".into(),
                 (true, _) => "Off the job".into(),
                 (false, _) => "To work".into(),
@@ -794,10 +810,8 @@ impl Survey {
         }
         self.group_button(ui, id);
         let following = self.navigation.leading();
-        let builds = (self.live.cache.delivery())
-            .and_then(|t| Some(&t.builds()[t.hired_for(&person)?]))
-            .filter(|b| b.open() || b.resting);
-        let over = builds.is_some_and(|b| !b.open());
+        let builds =
+            (self.live.cache.delivery()).and_then(|t| Some(&t.builds()[t.builds_on(&person)?]));
         let (off, crew) = (self.live.cache.delivery())
             .and_then(|t| t.agents.get(id))
             .map_or((false, false), |a| (a.off, a.lane.is_some()));
@@ -809,6 +823,8 @@ impl Survey {
         let full = (self.live.cache.delivery()).is_some_and(|t| t.hands_full(id).is_some());
         let free = !fallen && !full;
         let strikes = agent.is_some_and(|a| a.strike.is_some());
+        let sent = (self.live.cache.delivery()).is_some_and(|t| t.may_free(id) == Ok(true));
+        let housed = agent.is_some_and(|a| a.home.is_some());
         let can_strike = agent.is_some_and(|a| a.kind.strike().is_some());
         ui.horizontal(|ui| {
             let button = egui::Button::new("Follow").selected(following);
@@ -821,8 +837,10 @@ impl Survey {
                     carrier: (!following).then(|| person.clone()),
                 });
             }
-            let (label, hint) = if over {
-                ("Send home", "What they were to build is over")
+            let (label, hint) = if !crew && !housed {
+                ("Release", "They go where people without a house stay")
+            } else if !crew {
+                ("Send home", "They go back to their house")
             } else if off {
                 ("Back to work", "They go back to their work")
             } else {
@@ -831,7 +849,7 @@ impl Survey {
                     "They bring back what they carry, and their work waits",
                 )
             };
-            if crew && free && ui.button(label).on_hover_text(hint).clicked() {
+            if (crew || sent) && free && ui.button(label).on_hover_text(hint).clicked() {
                 self.control(Control::Duty {
                     carrier: person.clone(),
                     on: off,
@@ -898,10 +916,9 @@ impl Survey {
                 self.stop_sending();
                 self.control(work);
             }
-            let lives = |p: Listed| p.home.is_some() || p.work.is_some();
             if !crew
                 && !full
-                && !listed.is_ok_and(lives)
+                && self.live.cache.can_leave(&person)
                 && (ui.button("Remove"))
                     .on_hover_text("Take them off the ground again")
                     .clicked()

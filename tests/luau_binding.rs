@@ -689,7 +689,7 @@ fn a_script_that_thinks_holds_the_clock_and_not_the_view() {
     assert_eq!(orders[0]["tick"], held[0]["traffic"]["tick"]);
     let off = |f: &Value| {
         let agents = f["traffic"]["agents"].as_array().unwrap();
-        agents.iter().any(|a| a["off"] == true)
+        (agents.iter()).any(|a| a["person"] == "plot12.1" && a["off"] == true)
     };
     assert!(!off(&frames[last]) && off(end));
 }

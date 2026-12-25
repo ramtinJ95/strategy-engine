@@ -894,8 +894,14 @@ impl Motion {
     /// The walk of someone who came from nowhere and stands: over, and just
     /// long enough to have a heading.
     pub(crate) fn standing(at: DVec3, speed: f64, size: DVec3) -> Self {
-        let points = vec![at - DVec3::Z * 0.01, at];
-        let distance = points[0].distance(at);
+        Self::straight([at - DVec3::Z * 0.01, at], speed, size)
+    }
+
+    /// The walk of someone who goes straight from here to there, whatever
+    /// stands between: over, as a forecast is.
+    pub(crate) fn straight([from, at]: [DVec3; 2], speed: f64, size: DVec3) -> Self {
+        let points = vec![from, at];
+        let distance = from.distance(at);
         Self {
             tick: (distance * f64::from(TICK_HZ) / speed).ceil() as u64,
             speed,
