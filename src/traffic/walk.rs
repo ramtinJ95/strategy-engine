@@ -513,7 +513,7 @@ impl Walk {
             let next = if aside.back {
                 aside.stepped - 1
             } else {
-                aside.stepped + 1
+                (aside.stepped + 1).min(OUT)
             };
             let road = self.way.leg.sample(self.elapsed).0;
             let at = road + (aside.side - road) * (f64::from(next) / f64::from(OUT));
@@ -647,7 +647,7 @@ impl Walk {
             let next = if aside.back {
                 aside.stepped.saturating_sub(1)
             } else {
-                aside.stepped + 1
+                (aside.stepped + 1).min(OUT)
             };
             let at = here + out * (f64::from(next) / f64::from(OUT));
             return Some((at, out.normalize_or_zero()));
@@ -2310,6 +2310,28 @@ fn a_crew_that_turned_back_comes_at_whoever_walks_behind_it() {
     };
     assert!(!meets(&then(20.)));
     assert!(meets(&then(0.)));
+}
+
+/// Somebody all the way aside who is sent elsewhere while they cannot step
+/// back stays at that place: no step leads past it.
+#[test]
+fn whoever_is_all_the_way_aside_steps_no_further() {
+    let side = DVec3::new(-SIDESTEP, 0., 0.);
+    let ends = [End::Here(DVec2::ZERO), End::Here(DVec2::ZERO)];
+    let mut walk = Walk {
+        position: Some(side),
+        aside: Some(Aside {
+            side,
+            stepped: OUT,
+            back: false,
+        }),
+        ..Walk::new(Phase::Walks, ends, Way::none(DVec3::ZERO), 0)
+    };
+    for _ in 0..3 * OUT {
+        walk.step(|_| false);
+        assert_eq!(walk.position, Some(side));
+    }
+    assert_eq!(walk.phase, Phase::Waits);
 }
 
 /// No land at all, for an order that asks nothing of it.
