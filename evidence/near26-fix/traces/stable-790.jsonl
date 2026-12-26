@@ -1,0 +1,18 @@
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "control", "control": "set_time", "minute": 720}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 8}
+{"op": "inspect"}
+{"op": "pointer", "at": [397.44394, 371.93787], "action": "hover"}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "control", "control": "speed", "rate": 1}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "pointer", "at": [397.44394, 371.93787], "action": "click"}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "control", "control": "speed", "rate": 0}

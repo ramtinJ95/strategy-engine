@@ -1,0 +1,166 @@
+{
+  "selected": "plot3",
+  "roads": {
+    "preview": null,
+    "lines": {
+      "bridge": {
+        "native_width": 1.2,
+        "cart": true,
+        "points": [
+          [
+            136.0,
+            -45.0
+          ],
+          [
+            127.0,
+            -45.0
+          ],
+          [
+            127.0,
+            -79.0
+          ]
+        ],
+        "deck": {
+          "kit": "arch"
+        }
+      },
+      "pass": [
+        [
+          136.0,
+          19.0
+        ],
+        [
+          136.0,
+          -27.0
+        ]
+      ],
+      "ramp": {
+        "native_width": 1.2,
+        "cart": true,
+        "points": [
+          [
+            136.0,
+            -45.0
+          ],
+          [
+            136.0,
+            -37.0
+          ],
+          [
+            142.0,
+            -37.0
+          ],
+          [
+            142.0,
+            -36.0
+          ],
+          [
+            142.0,
+            -28.0
+          ],
+          [
+            142.0,
+            -27.0
+          ],
+          [
+            136.0,
+            -27.0
+          ]
+        ]
+      },
+      "stairs": {
+        "native_width": 1.2,
+        "points": [
+          [
+            136.0,
+            -45.0
+          ],
+          [
+            136.0,
+            -37.0
+          ],
+          [
+            136.0,
+            -27.0
+          ]
+        ],
+        "deck": {
+          "kit": "steps"
+        }
+      }
+    },
+    "draft": null,
+    "width": 2.0,
+    "width_preview": null,
+    "send_preview": null,
+    "put_preview": null,
+    "group_preview": null,
+    "pinned": [
+      "bridge",
+      "pass",
+      "ramp",
+      "stairs"
+    ],
+    "reaches": {
+      "plot1": 11,
+      "plot10": 11,
+      "plot11": 11,
+      "plot12": 11,
+      "plot2": 11,
+      "plot3": 11,
+      "plot4": 11,
+      "plot5": 11,
+      "plot6": 11,
+      "plot7": 11,
+      "plot8": 11,
+      "plot9": 11
+    },
+    "last_link": null,
+    "crossing": {},
+    "closed_road": null,
+    "selected": null,
+    "hovered": null,
+    "gates": {
+      "watch-gate1": false
+    },
+    "tool": null,
+    "checking": false,
+    "confirming": false,
+    "vacancy": null,
+    "last_place": null,
+    "last_move": {
+      "id": "plot3",
+      "center": [
+        134.0,
+        -77.0
+      ]
+    },
+    "last_refit": null,
+    "last_edit": null,
+    "added": false,
+    "road_preview": null,
+    "last_wall": null,
+    "as_work": false,
+    "wall_preview": null,
+    "undo_depth": 1,
+    "undone": null,
+    "undone_edit": null
+  },
+  "camera": {
+    "target": [
+      132.0,
+      -77.0
+    ],
+    "target_y": 0.0,
+    "yaw": 247.5,
+    "span": 72.0,
+    "tilt": 60.0,
+    "size": [
+      1160,
+      602
+    ]
+  },
+  "minute": 720,
+  "frame": 47,
+  "editor_error": null
+}

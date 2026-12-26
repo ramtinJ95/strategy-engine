@@ -1,0 +1,37 @@
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "wait_for", "until": {"state": "shortage"}, "max_frames": 1800}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "control", "control": "set_time", "minute": 720}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 8}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "pointer", "at": [698.2969, 269.11703], "action": "click"}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "pointer", "at": [698.2969, 387.62244], "action": "hover"}
+{"op": "advance", "frames": 8}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "pointer", "at": [630.31915, 428.62244], "action": "click"}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "pointer", "at": [630.31915, 428.62244], "action": "hover"}
+{"op": "advance", "frames": 8}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "pointer", "at": [598.13153, 310.11703], "action": "click"}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "pointer", "at": [598.13153, 310.11703], "action": "hover"}
+{"op": "advance", "frames": 8}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "pointer", "at": [649.73944, 268.03604], "action": "click"}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "pointer", "at": [649.73944, 268.03604], "action": "hover"}
+{"op": "advance", "frames": 8}
+{"op": "inspect"}
+{"op": "capture"}

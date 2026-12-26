@@ -1,0 +1,59 @@
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "wait_for", "until": {"state": "shortage"}, "max_frames": 1800}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "control", "control": "set_time", "minute": 720}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 8}
+{"op": "inspect"}
+{"op": "pointer", "at": [698.2969, 269.11703], "action": "click"}
+{"op": "control", "control": "duty", "carrier": "plot12.1", "on": false}
+{"op": "settle"}
+{"op": "control", "control": "send", "carrier": "plot12.1", "to": {"ground": [136, -10]}}
+{"op": "settle"}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "pointer", "at": [698.2969, 387.62244], "action": "hover"}
+{"op": "control", "control": "speed", "rate": 1}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "advance", "frames": 2}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "pointer", "at": [698.2969, 387.62244], "action": "click"}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "key", "key": "Escape"}
+{"op": "world_pointer", "at": [136, -10], "action": "click"}
+{"op": "inspect"}
+{"op": "pointer", "at": [596.3388949141766, 211.20163888824243], "action": "click"}
+{"op": "inspect"}
+{"op": "capture"}

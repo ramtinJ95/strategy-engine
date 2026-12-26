@@ -1,0 +1,13 @@
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "control", "control": "set_time", "minute": 720}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 25}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "profile_start"}
+{"op": "advance", "frames": 100}
+{"op": "profile_stop"}
+{"op": "profile_read"}
+{"op": "key", "key": "H"}
+{"op": "capture"}

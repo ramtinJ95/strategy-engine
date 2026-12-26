@@ -1,0 +1,81 @@
+{
+  "caveat": "Envelope gap is a lower bound and not proof of correct association; use actual roof-interior leaders and captures. Inspector open, selected House 7, 790x590.",
+  "measurements": [
+    {
+      "build": "head",
+      "name": "House 5",
+      "ink": [
+        [
+          553,
+          272
+        ],
+        [
+          712,
+          306
+        ]
+      ],
+      "title_center": [
+        639.4442,
+        281.49222
+      ],
+      "conservative_envelope_gap_px": 62.0
+    },
+    {
+      "build": "head",
+      "name": "House 7",
+      "ink": [
+        [
+          507,
+          419
+        ],
+        [
+          666,
+          453
+        ]
+      ],
+      "title_center": [
+        593.5635,
+        427.86652
+      ],
+      "conservative_envelope_gap_px": 239.9
+    },
+    {
+      "build": "fix",
+      "name": "House 5",
+      "ink": [
+        [
+          511,
+          301
+        ],
+        [
+          671,
+          335
+        ]
+      ],
+      "title_center": [
+        598.13153,
+        310.11703
+      ],
+      "conservative_envelope_gap_px": 90.4
+    },
+    {
+      "build": "fix",
+      "name": "House 7",
+      "ink": [
+        [
+          612,
+          379
+        ],
+        [
+          771,
+          413
+        ]
+      ],
+      "title_center": [
+        698.2969,
+        387.62244
+      ],
+      "conservative_envelope_gap_px": 199.9
+    }
+  ]
+}
