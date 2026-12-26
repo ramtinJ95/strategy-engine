@@ -1861,9 +1861,11 @@ jq -c 'select(.people) | [.minute, .script.running.name, (.people | map(select(.
 
 **Scenario → What was lost** lists who fell, what broke and which work stands
 still, over the last 6, 12 or 24 hours or since the valley began. A name leads
-to the person or the site. The list stays in a strip that no other panel is in,
+to the person or the site. Whoever has neither house nor work in the valley, as
+a raider, is listed apart. The list stays in a strip that no other panel is in,
 and is one line where there is little room. The 256 latest falls and breaks are
-kept, and an answer that reaches back past them says so.
+kept. An answer that reaches back past them says so, and so does one that
+reaches into a save from before they were kept.
 
 `{"op":"show_losses","since":720}` asks an engine the same, and `control`
 `show_losses` opens it in the viewer. `since` is in minutes of the valley's
@@ -2202,10 +2204,12 @@ return {
   before some news is one that could not be shut on it, and one with a later
   `since` was opened: leave that alone.
 - **`losses`** is what was lost since a time of the valley, as `event.time` has
-  it: `fallen`, who of the valley's own fell, with the work and the home they
+  it: `fallen`, each who fell, with their `kind` and the work and the home they
   left; `broken`, each part that broke, whether it is `down`, `up` again or
   `gone` with its site, and the `order` that repairs it; `still`, the work that
-  is asked for and stands still now, and why. That time goes on across
+  is asked for and stands still now, and why. As with blows, `who` names only
+  the valley's own, and of others it lists only those whom its own people struck
+  down. That time goes on across
   deliveries. `order.show_losses` opens the answer for the player, by the
   command that their buttons give. It is no order to anybody and is not logged.
 - **`sight`** is how one point looks now to a person or from a tower, as
