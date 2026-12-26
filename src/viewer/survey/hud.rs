@@ -397,74 +397,75 @@ fn clock(minute: u16) -> String {
 }
 
 impl Survey {
-    fn stock(&self, ui: &mut Ui) -> f32 {
+    fn stock(&self, ui: &mut Ui) -> Option<f32> {
         let board = self.live.cache.hauling().and_then(|t| t.supply.as_ref());
         let Some(board) = board else {
-            return ui
-                .add(egui::Label::new(&self.title).truncate())
-                .rect
-                .height();
+            ui.add(egui::Label::new(&self.title).truncate());
+            return None;
         };
         let roles = self.live.cache.roles();
         let height = ui.text_style_height(&egui::TextStyle::Body);
         ui.spacing_mut().interact_size.y = height;
-        ui.horizontal_wrapped(|ui| {
-            for good in crate::roles::goods() {
-                let keeps = |id: &str| {
-                    let mut at = roles.iter().filter(|(site, _)| *site == id);
-                    at.any(|(_, role)| role.entry().keeps.contains(&good.id))
-                };
-                let mut kept = (board.stock.iter())
-                    .filter(|b| b.good == good.id && keeps(&b.site))
-                    .peekable();
-                let starts = |(id, role): &(&str, crate::Role)| {
-                    keeps(id) && role.entry().stock.iter().any(|a| a.good == good.id)
-                };
-                if kept.peek().is_none() && !roles.iter().any(starts) {
-                    continue;
-                }
-                let units: u32 = kept.map(|b| b.units).sum();
-                // Keep each good with its count when the stock strip wraps.
-                let width = ui.fonts_mut(|fonts| {
-                    fonts
-                        .layout_no_wrap(
-                            good.name.clone(),
-                            egui::FontId::proportional(hud::BODY),
-                            MUTED,
-                        )
-                        .size()
-                        .x
-                        + fonts
+        let measured = ui
+            .horizontal_wrapped(|ui| {
+                for good in crate::roles::goods() {
+                    let keeps = |id: &str| {
+                        let mut at = roles.iter().filter(|(site, _)| *site == id);
+                        at.any(|(_, role)| role.entry().keeps.contains(&good.id))
+                    };
+                    let mut kept = (board.stock.iter())
+                        .filter(|b| b.good == good.id && keeps(&b.site))
+                        .peekable();
+                    let starts = |(id, role): &(&str, crate::Role)| {
+                        keeps(id) && role.entry().stock.iter().any(|a| a.good == good.id)
+                    };
+                    if kept.peek().is_none() && !roles.iter().any(starts) {
+                        continue;
+                    }
+                    let units: u32 = kept.map(|b| b.units).sum();
+                    // Keep each good with its count when the stock strip wraps.
+                    let width = ui.fonts_mut(|fonts| {
+                        fonts
                             .layout_no_wrap(
-                                units.to_string(),
-                                egui::FontId::monospace(hud::BODY),
+                                good.name.clone(),
+                                egui::FontId::proportional(hud::BODY),
                                 MUTED,
                             )
                             .size()
                             .x
-                }) + ui.spacing().item_spacing.x;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(width, height),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&good.name).color(MUTED)).extend(),
-                        );
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(units.to_string()).strong().monospace(),
+                            + fonts
+                                .layout_no_wrap(
+                                    units.to_string(),
+                                    egui::FontId::monospace(hud::BODY),
+                                    MUTED,
+                                )
+                                .size()
+                                .x
+                    }) + ui.spacing().item_spacing.x;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, height),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&good.name).color(MUTED))
+                                    .extend(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(units.to_string()).strong().monospace(),
+                                )
+                                .extend(),
                             )
-                            .extend(),
-                        )
-                        .on_hover_text(format!("{units} {} in storage", good.id));
-                    },
-                );
-                ui.add_space(6.);
-            }
-        })
-        .response
-        .rect
-        .height()
+                            .on_hover_text(format!("{units} {} in storage", good.id));
+                        },
+                    );
+                    ui.add_space(6.);
+                }
+            })
+            .response
+            .rect
+            .height();
+        (measured > 0.).then_some(measured)
     }
 
     fn compass(&mut self, ui: &mut Ui) {
@@ -542,10 +543,15 @@ impl Survey {
                 self.toggle(Drawer::View);
             }
         }
+        let body_height = ui.text_style_height(&egui::TextStyle::Body);
+        // A package title is not a stock block: its truncated label can have
+        // different metrics, and must never drive stock reflow or discards.
         let stock_height = self
-            .hud
-            .stock_height
-            .max(ui.text_style_height(&egui::TextStyle::Body));
+            .live
+            .cache
+            .hauling()
+            .and_then(|t| t.supply.as_ref())
+            .map_or(body_height, |_| self.hud.stock_height.max(body_height));
         strip(
             egui::Panel::top("status"),
             ui,
@@ -564,8 +570,10 @@ impl Survey {
                 );
                 // Centre the whole wrapped block, not just its first row. If data
                 // needs more height, reserve it before projecting the world below.
-                if shown.inner != stock_height {
-                    self.hud.stock_height = shown.inner;
+                if let Some(height) = shown.inner
+                    && height != stock_height
+                {
+                    self.hud.stock_height = height;
                     ui.ctx()
                         .request_discard("fit the complete stock block in the status strip");
                 }
