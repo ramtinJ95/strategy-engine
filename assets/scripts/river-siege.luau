@@ -7,14 +7,17 @@
 -- there by any way, through an open gate, a gap or a breach, they go and
 -- strike whom they see, also when some of them are at a wall. Only if they
 -- have no way in at all do they break the wall that hides it from one of them,
--- and go through once it falls. They stop when half of them lie fallen, or at
+-- and go through once it falls. In the street, whoever sees nobody to strike
+-- breaks the building that they see nearest, the part most of it rests on first,
+-- and comes back to look again once it falls. With none in sight they go home.
+-- They stop when half of them lie fallen, or at
 -- dawn: then all who stand go back to the hollow, a few at a time. Whenever
 -- one of them is struck they all strike back. By day they fight only while
 -- they are struck. By day whoever strikes for the rule stands down and
 -- goes back to their work, also one who chases: nobody follows the raiders
 -- home.
 -- Nobody repairs at night: what is not done by dusk is called off, and what is
--- broken is ordered at dawn. A repair that the player orders after dusk goes on
+-- broken is ordered from dawn on, two at a look. A repair that the player orders after dusk goes on
 -- until a villager falls.
 -- A script remembers nothing from one call to the next: it goes by the hour,
 -- by where people are and by who told them last.
@@ -206,6 +209,27 @@ local function leave(ask: Ask, order: Order)
 	end
 end
 
+-- What is broken is ordered from dawn on, two at a look, for two orders for
+-- work fit in a tick, and one part of a building at a time, for the goods of
+-- one take the room beside it. After dawn only on a look after one was ordered
+-- or finished: one that was refused is tried again once something changed.
+local function mend(ask: Ask, order: Order, dawn: boolean, tick: number)
+	local open: { [string]: boolean } = {}
+	for _, one in ask.broken() do
+		open[one.site] = open[one.site] or one.order ~= nil
+	end
+	for _, work in ask.works() do
+		dawn = dawn or work.kind == "repair" and (tick - work.ordered < AGAIN or tick - (work.over or 0) < AGAIN)
+	end
+	local left = if dawn then 2 else 0
+	for _, one in ask.broken() do
+		if left > 0 and not open[one.site] then
+			order.repair(one.site, one.part)
+			open[one.site], left = true, left - 1
+		end
+	end
+end
+
 -- What the raiders do is up to a voice of their own. It knows nobody but them:
 -- no defenders, no news and no place where a villager is. It knows where they
 -- stand, which way they can go and what they see.
@@ -293,9 +317,16 @@ local function ours(ask: Ask, id: string?): boolean
 	return false
 end
 
--- To the aim, and at whomever they see for as long as they stand.
-local function through(order: Order, names: { string })
-	go(order, names, AIM)
+-- To the aim, whoever is not there yet, and at whomever they see for as long
+-- as they stand.
+local function through(ask: Ask, order: Order, names: { string })
+	local away = {}
+	for _, id in names do
+		if not near(ask.person(id), AIM) then
+			away[#away + 1] = id
+		end
+	end
+	go(order, away, AIM)
 	for _, id in names do
 		order.strike(id, PREY)
 	end
@@ -324,23 +355,116 @@ local function open(ask: Ask, id: string): boolean
 	return near(ask.person(id), AIM) or ask.way(id, AIM.x, AIM.z).metres ~= nil
 end
 
--- The first of them who waits, or else who strikes a wall, looks for a way to
+-- Who is in the street and sees nobody to strike.
+local function there(now: Whereabouts): boolean
+	return now.strikes == true and now.striking == nil and now.doing ~= "walking" and near(now, AIM)
+end
+
+-- Of a building, the part that most of its other parts rest on, while one does.
+local function keystone(ask: Ask, site: string): string?
+	local pieces = ask.parts(site)
+	local best, most = nil, 0
+	for _, piece in pieces do
+		local held = 0
+		for _, other in pieces do
+			for _, on in other.on do
+				held += if on == piece.part then 1 else 0
+			end
+		end
+		if held > most then
+			best, most = piece.part, held
+		end
+	end
+	return best
+end
+
+-- What one of them sees nearest: the building that most of eight looks round,
+-- ROUND metres out, meet, and its part to break. Nil with none in sight. Not
+-- `but`, where none of them finds room.
+local ROUND = 15
+local AROUND = { { 1, 0 }, { 0.7, 0.7 }, { 0, 1 }, { -0.7, 0.7 }, { -1, 0 }, { -0.7, -0.7 }, { 0, -1 }, { 0.7, -0.7 } }
+local function nearest(ask: Ask, id: string, but: string?): (string?, string?)
+	local now = ask.person(id)
+	local met: { [string]: number } = {}
+	local stones: { [string]: string | false } = {}
+	local site, part, most = nil, nil, 0
+	for _, way in AROUND do
+		local one = ask.sight(id, now.x + ROUND * way[1], now.z + ROUND * way[2]).behind
+		if one and one ~= but then
+			if stones[one] == nil then
+				stones[one] = (if ask.building(one) then keystone(ask, one) else nil) or false
+			end
+			local stone = stones[one]
+			if stone then
+				met[one] = (met[one] or 0) + 1
+				if met[one] > most then
+					site, part, most = one, stone, met[one]
+				end
+			end
+		end
+	end
+	return site, part
+end
+
+-- In the street, whoever sees nobody joins whoever of them breaks a building
+-- and finds room in reach of it, and so does whoever waits at another. With
+-- none who finds room, the first of them looks round and breaks what they see
+-- nearest, not where they wait, and the others join at the next look. With
+-- nothing in sight they go home.
+-- Else the first of them who waits, or else who strikes a wall, looks for a way to
 -- the aim: with one they go there, those at a wall too. With none, whoever
 -- waits joins whoever of them strikes a wall, at the same part, or the first
 -- of them who sees a wall strikes it.
 local function night(ask: Ask, order: Order)
+	local function wrecks(now: Whereabouts): boolean
+		local aim = now.striking
+		return aim ~= nil and aim.site ~= nil and aim.part ~= nil and ask.building(aim.site)
+	end
+	local idle, busy = band(ask, there, STRIKERS), band(ask, wrecks, STRIKERS)
+	local site, part, full = nil, nil, nil
+	local waiting: { [string]: string } = {}
+	for _, id in busy do
+		local aim = ask.person(id).striking
+		if aim and aim.waits and aim.site then
+			full, waiting[id] = full or aim.site, aim.site
+		elseif aim and not site then
+			site, part = aim.site, aim.part
+		end
+	end
+	for _, id in busy do
+		if waiting[id] and waiting[id] ~= site and #idle < STRIKERS then
+			idle[#idle + 1] = id
+		end
+	end
+	if idle[1] and site and part then
+		for _, id in idle do
+			order.strike(id, site, part)
+		end
+		return
+	elseif idle[1] then
+		local seen, stone = nearest(ask, idle[1], full)
+		if seen and stone then
+			order.strike(idle[1], seen, stone)
+		else
+			go(order, idle, HOLLOW)
+		end
+		return
+	end
+	local function breaks_in(now: Whereabouts): boolean
+		return breaks(now) and not wrecks(now)
+	end
 	local waiting = band(ask, waits, WAVE)
-	local eye = band(ask, breaks, 1)[1]
+	local eye = band(ask, breaks_in, 1)[1]
 	local first = waiting[1] or eye
 	if first == nil then
 		return
 	elseif open(ask, first) then
 		if #waiting < WAVE then
-			for _, id in band(ask, breaks, WAVE - #waiting) do
+			for _, id in band(ask, breaks_in, WAVE - #waiting) do
 				waiting[#waiting + 1] = id
 			end
 		end
-		through(order, waiting)
+		through(ask, order, waiting)
 		return
 	elseif #band(ask, going, 1) > 0 then
 		-- Some of them are in or on the way: what is short is room at the aim,
@@ -438,12 +562,8 @@ return {
 			end
 		elseif event.minute == DUSK then
 			leave(ask, order)
-		elseif event.minute == DAWN + 2 then
-			for _, one in ask.broken() do
-				if one.order == nil then
-					order.repair(one.site, one.part)
-				end
-			end
+		elseif event.minute == DAWN + 2 or by_day(event.minute) and event.tick % AGAIN == 180 then
+			mend(ask, order, event.minute == DAWN + 2, event.tick)
 		elseif event.tick % AGAIN == 120 then
 			watch(ask, order, event.minute, event.time)
 		end
