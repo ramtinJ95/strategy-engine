@@ -857,7 +857,7 @@ fn raiders_come_in_where_they_see_a_way_and_stop_at_dawn_or_beaten() {
         .filter(|(_, line)| line.contains("\"load\""))
         .map(|(n, _)| n)
         .collect();
-    let [as_is, shut, beaten, called] = loads[..] else {
+    let [as_is, shut, beaten, called, all] = loads[..] else {
         panic!("{loads:?}");
     };
     let seen = |from: usize, to: usize| -> Vec<&Value> {
@@ -937,19 +937,52 @@ fn raiders_come_in_where_they_see_a_way_and_stop_at_dawn_or_beaten() {
     assert!(later.into_iter().all(|o| o["order"]["op"] == "group"));
     assert!(minute(night) >= 1320 && home(night) && unharmed(night));
 
-    let [broken, later] = seen(called, frames.len())[..] else {
-        panic!("with two called");
+    let [broken, later] = seen(called, all)[..] else {
+        panic!("with some called");
     };
-    // Whether each of the two is to be at the gate.
-    let posts = |f: &Value| {
+    let agent = |f: &Value, id: &str| {
         let agents = f["traffic"]["agents"].as_array().unwrap();
-        ["plot9.1", "plot9.2"].map(|id| {
-            let one = agents.iter().find(|a| a["person"] == id).unwrap();
-            one["strike"]["post"] == json!({"ground": [134.0, -31.0]})
-        })
+        agents.iter().find(|a| a["person"] == id).unwrap().clone()
+    };
+    // Whether each of the two outside is to be at the gate.
+    let posts = |f: &Value| {
+        ["plot9.1", "plot9.2"]
+            .map(|id| agent(f, id)["strike"]["post"] == json!({"ground": [134.0, -31.0]}))
     };
     assert_eq!(posts(broken), [true, false]);
     assert_eq!(posts(later), [true, true]);
+    // The two whom the gate shut in were called as well: they go to the street
+    // by the same order, and not out through the breach.
+    let group = |id: &str| agent(broken, id)["called"]["group"].clone();
+    assert!(
+        ["plot6.1", "plot6.2"]
+            .iter()
+            .all(|id| group(id) == group("plot9.2"))
+    );
+
+    // Everybody called and alive at dawn stands down, more than one order has
+    // steps for.
+    let [night, morning] = seen(all, frames.len())[..] else {
+        panic!("with all called");
+    };
+    let strike = |f: &Value| {
+        let agents = f["traffic"]["agents"].as_array().unwrap().iter();
+        let ours = |a: &&Value| {
+            a["person"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("plot"))
+        };
+        agents
+            .filter(ours)
+            .filter(|a| a["strike"].is_object())
+            .count()
+    };
+    assert!(
+        minute(night) < 360 && strike(night) == 24,
+        "{}",
+        strike(night)
+    );
+    assert!(minute(morning) <= 380 && strike(morning) == 0);
 }
 
 /// A script orders a broken panel up again, and shuts a gate on a scout's news

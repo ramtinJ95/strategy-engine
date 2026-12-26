@@ -1873,10 +1873,12 @@ of bread from half past seven, and the panel stands again before seven. The
 second lets the batch finish: it has one fewer at the gate, more of the village
 fall, and the repair takes an hour longer. A minute or a few metres change who
 falls in either. Whoever is called before the break leaves a post outside the
-street for this. Whoever carries the mark `stay` does not, and what the player
-orders after the break stands. Both look and take their pictures at the same ticks from the same
-camera. They put nobody on the ground, and set no stock, hour, weather or
-script:
+street for this, also who is still on the way or was shut in by the gate.
+Whoever carries the mark `stay` does not, and what the player orders after the
+break stands. A break counts from 22:00 on: the news does not say who broke a
+part, so one that the player breaks in the evening moves nobody. Both look and
+take their pictures at the same ticks from the same camera. They put nobody on
+the ground, and set no stock, hour, weather or script:
 
 ```sh
 for run in live-siege live-siege-batch; do
