@@ -1,5 +1,7 @@
 # Settlement hierarchy — quiet26
 
+**Latest:** the combined review/fix round and fresh evidence are in [fix/README.md](fix/README.md). The material below preserves the first-head verification history.
+
 Base: exact clean `5a142fc6285aba5ed7f7b252ad1deed04546047a`, built locked in this worktree before source edits. Base binaries and SHA-256: `base/strategy-engine`, `base/dispatch-check`, `base/hashes.txt`.
 
 Candidate binaries and SHA-256: `after/strategy-engine`, `after/dispatch-check`, `after/hashes.txt`. Both builds use this worktree's `target/` only, through `LANE=quiet26 bash ~/strategy-orch/lock.sh heavy cargo build --locked --release --bins`.

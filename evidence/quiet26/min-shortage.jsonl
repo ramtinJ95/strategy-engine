@@ -1,0 +1,15 @@
+{"op":"settle"}
+{"op":"control","control":"speed","rate":4}
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":1800}
+{"op":"control","control":"speed","rate":0}
+{"op":"control","control":"set_time","minute":720}
+{"op":"pointer","at":[20,300],"action":"hover"}
+{"op":"advance","frames":8}
+{"op":"inspect"}
+{"op":"capture"}
+{"op":"world_pointer","id":"plot10","action":"hover"}
+{"op":"advance","frames":8}
+{"op":"capture"}
+{"op":"world_pointer","id":"plot10","action":"click"}
+{"op":"advance","frames":8}
+{"op":"capture"}

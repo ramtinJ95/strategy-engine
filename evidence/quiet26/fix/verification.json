@@ -1,0 +1,114 @@
+{
+  "base": "5a142fc6285aba5ed7f7b252ad1deed04546047a",
+  "head": "965afd4cbe48e6a12e0debb5a4bd9137c7eaf127",
+  "traces": {
+    "opening": {
+      "hz": 10,
+      "matched": true,
+      "versions": {
+        "base": {
+          "replies": 13,
+          "simulation_and_result_sha256": "df142c49885b5675dcbaebea89a577eefcde8fb6f40491c91a52f87ab51dd634",
+          "errors": 0
+        },
+        "fix": {
+          "replies": 13,
+          "simulation_and_result_sha256": "df142c49885b5675dcbaebea89a577eefcde8fb6f40491c91a52f87ab51dd634",
+          "errors": 0
+        }
+      }
+    },
+    "interact": {
+      "hz": 10,
+      "matched": true,
+      "versions": {
+        "base": {
+          "replies": 26,
+          "simulation_and_result_sha256": "950f3be18d270904d09cbc792f1c177ae87b2f4c7c2cc181ab0122e385a0ba82",
+          "errors": 0
+        },
+        "fix": {
+          "replies": 26,
+          "simulation_and_result_sha256": "950f3be18d270904d09cbc792f1c177ae87b2f4c7c2cc181ab0122e385a0ba82",
+          "errors": 0
+        }
+      }
+    },
+    "narrow": {
+      "hz": 10,
+      "matched": true,
+      "versions": {
+        "base": {
+          "replies": 17,
+          "simulation_and_result_sha256": "99b6d8310b44238fe1476689856486ff190d8708bed4930eb6bb23c98890a29c",
+          "errors": 0
+        },
+        "fix": {
+          "replies": 17,
+          "simulation_and_result_sha256": "99b6d8310b44238fe1476689856486ff190d8708bed4930eb6bb23c98890a29c",
+          "errors": 0
+        }
+      }
+    },
+    "min-shortage": {
+      "hz": 10,
+      "matched": true,
+      "versions": {
+        "base": {
+          "replies": 15,
+          "simulation_and_result_sha256": "caa44d326e72365293f046e0a1b7f0e84042e929c2a603289c991306e26b8f9f",
+          "errors": 0
+        },
+        "fix": {
+          "replies": 15,
+          "simulation_and_result_sha256": "caa44d326e72365293f046e0a1b7f0e84042e929c2a603289c991306e26b8f9f",
+          "errors": 0
+        }
+      },
+      "visible_named_shortages": [
+        "House 5 \u00b7 needs bread",
+        "House 6 \u00b7 needs bread",
+        "House 7 \u00b7 needs bread",
+        "House 8 \u00b7 needs bread"
+      ]
+    },
+    "crowded": {
+      "hz": 10,
+      "matched": true,
+      "versions": {
+        "base": {
+          "replies": 11,
+          "simulation_and_result_sha256": "b93ab0077f63fb50ac19fe71427a0a687ce18fd2f84ada2541e5bf36ffd5ddee",
+          "errors": 0
+        },
+        "fix": {
+          "replies": 11,
+          "simulation_and_result_sha256": "b93ab0077f63fb50ac19fe71427a0a687ce18fd2f84ada2541e5bf36ffd5ddee",
+          "errors": 0
+        }
+      },
+      "visible_named_shortages": [
+        "House 5 \u00b7 needs bread",
+        "House 6 \u00b7 needs bread",
+        "House 7 \u00b7 needs bread",
+        "House 8 \u00b7 needs bread"
+      ]
+    },
+    "day": {
+      "hz": 4,
+      "matched": true,
+      "versions": {
+        "base": {
+          "replies": 112,
+          "simulation_and_result_sha256": "9e8dbfa68dc41b248ce63fdbd4b910ac908e6d3ad66789a93ca095a3ba3963cd",
+          "errors": 0
+        },
+        "fix": {
+          "replies": 112,
+          "simulation_and_result_sha256": "9e8dbfa68dc41b248ce63fdbd4b910ac908e6d3ad66789a93ca095a3ba3963cd",
+          "errors": 0
+        }
+      }
+    }
+  }
+}

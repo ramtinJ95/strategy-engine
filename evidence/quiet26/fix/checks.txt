@@ -1,0 +1,8 @@
+Code head: 965afd4cbe48e6a12e0debb5a4bd9137c7eaf127
+Fix round: fmt --check PASS; clippy --locked --all-targets -- -D warnings PASS; headless check PASS; exact locked release --bins PASS.
+Four named GPU tests PASS: live_shortages_keep_named_clickable_pins_beside_notifications; live_roof_marker_selects_by_name_and_status_row; narrow_live_dock_keeps_store_clear_of_overlays; live_places_reach_the_whole_valley_a_named_bridge_and_home.
+No full-suite rerun in the fix round, as requested. First-head full suite: 873 pass; initial ten named GPU tests pass.
+Latest exact-release A/B receipts: opening 13, interact 26, narrow 17, min-shortage 15, crowded 11, siege day 112 identical replies. Siege day uses 4 Hz, others 10.
+Opaque ink: default base17579 / first31223 / fixed16308; minimum base17741 / first31049 / fixed16309.
+H-hidden upper1160x650 scene pixels unchanged. No simulation/content/rules/renderer/asset changes.
+Timeline: first PR/evidence08:58; fix implementation08:59-09:02; four named tests09:03-09:04; final exact locked release09:06:55-09:08:34 after29s sharedlockwait; single codefix push09:08.

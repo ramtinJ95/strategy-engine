@@ -1,0 +1,20 @@
+{
+  "opening-01": {
+    "opaque_ink_pixels": {
+      "base": 17579,
+      "after": 31223,
+      "fix": 16308
+    },
+    "fixed_vs_base_percent": -7.230217873599177,
+    "fixed_vs_first_head_percent": -47.76927265157096
+  },
+  "narrow-01": {
+    "opaque_ink_pixels": {
+      "base": 17741,
+      "after": 31049,
+      "fix": 16309
+    },
+    "fixed_vs_base_percent": -8.071698325911726,
+    "fixed_vs_first_head_percent": -47.47334857805404
+  }
+}
