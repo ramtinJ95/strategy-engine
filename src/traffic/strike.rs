@@ -439,7 +439,8 @@ impl Traffic {
                             .min(Some((strike.look, id)))
                             .or(Some((strike.look, id)));
                     }
-                } else if due {
+                } else if due && (strike.post.is_none() || !a.under_way()) {
+                    // Whoever keeps a post looks where they saw them last first.
                     stops = stops.or(Some(id));
                 }
                 continue;
@@ -524,9 +525,11 @@ impl Traffic {
     pub(crate) fn sought(&mut self, id: usize, goes: bool, waits: Option<Wait>) {
         let tick = self.tick;
         if let Some(strike) = &mut self.agents[id].strike {
-            // Who goes to where they saw them last has done with them.
+            // Who goes to where they saw them last has done with them, but
+            // for going back to their post once there.
             if strike.prey.lost() {
-                (strike.prey.last, strike.prey.chase, strike.look) = (None, !goes, tick);
+                let back = !goes || strike.post.is_some();
+                (strike.prey.last, strike.prey.chase, strike.look) = (None, back, tick);
                 return;
             }
             strike.prey.chase |= goes && matches!(strike.target, Target::Kinds(_));

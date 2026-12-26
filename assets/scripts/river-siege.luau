@@ -4,8 +4,9 @@
 -- somewhere, and who holds there, strikes the raiders they see from dusk to
 -- dawn, and goes back to that place once they are down or gone.
 -- At night the raiders leave the hollow, break one part of the palisade, pass
--- the breach and strike whom they see for as long as they stand. At dawn they
--- go back, and whoever held for the rule goes back to their work.
+-- the breach and strike whom they see for as long as they stand. Whenever one
+-- of them is struck they all strike back. At dawn they go back, and whoever
+-- held for the rule goes back to their work.
 -- A script remembers nothing from one call to the next: it goes by the hour,
 -- by where people are and by who told them last.
 
@@ -170,6 +171,16 @@ local function raiders(ask: Ask, at: Spot?, there: boolean?): { string }
 	return names
 end
 
+-- Whether somebody is one of them, standing or not.
+local function ours(ask: Ask, id: string?): boolean
+	for _, one in ask.people() do
+		if one.id == id and one.kind == RAIDERS then
+			return true
+		end
+	end
+	return false
+end
+
 -- Through the breach to the far side of the gate, and at whomever they see for
 -- as long as they stand.
 local function through(order: Order, names: { string })
@@ -183,13 +194,23 @@ local raid: Voice = {
 	kinds = { RAIDERS },
 	strike = function(event, ask, order)
 		if event.site == SITE and event.part == PART and event.outcome == "breaks" then
-			through(order, raiders(ask))
+			-- Only their own breach lets them through.
+			if ours(ask, event.by) then
+				through(order, raiders(ask))
+			end
+		elseif ours(ask, event.person) then
+			-- One of them is struck: at any hour they all strike whom they see.
+			for _, id in raiders(ask) do
+				order.strike(id, PREY)
+			end
 		end
 	end,
 	tick = function(event, ask, order)
 		local turn = event.tick % AGAIN == 60
 		if not by_night(event.minute) then
-			if turn then
+			-- At dawn they go back. By day they stay where they are, and
+			-- whoever fights by day is not called off.
+			if event.minute == DAWN then
 				go(order, raiders(ask, HOLLOW, false), HOLLOW)
 			end
 		elseif ask.part(SITE, PART) then
