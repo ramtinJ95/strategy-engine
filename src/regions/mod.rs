@@ -43,7 +43,7 @@ pub use protocol::{
     RefittedSite, Repaired, Reply, SiteEdit, SitePreview, WallEdit, WallPreview,
 };
 pub(crate) use protocol::{
-    GAVE_WAY, SHUT_BY, STALE_READ, WORKER_STOPPED, built_anew, is_system_error,
+    GAVE_WAY, NOTHING_TO_UNDO, SHUT_BY, STALE_READ, WORKER_STOPPED, built_anew, is_system_error,
 };
 #[cfg(feature = "viewer")]
 pub(crate) use saves::Retake;

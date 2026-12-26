@@ -218,6 +218,7 @@ pub(crate) const STALE_READ: &str = "stale physical read";
 pub(crate) const STALE_EDIT: &str = "stale layout edit";
 pub(crate) const FORECAST_BUDGET: &str = "forecast exceeds page budget";
 pub(crate) const GAVE_WAY: &str = "the aim gave way";
+pub(crate) const NOTHING_TO_UNDO: &str = "Nothing to undo";
 
 /// Whether `why` is a transient worker, revision, budget, or aim-yield failure
 /// that must propagate rather than be treated as a domain refusal.

@@ -1,9 +1,9 @@
 #[cfg(feature = "viewer")]
 use super::start;
 use super::{
-    Action, Area, Baked, Broken, Change, GAVE_WAY, Key, Land, Navigation, NavigationReply,
-    RefittedSite, Repaired, Reply, Resident, SIDE, Window, Worker, check_point, clearance, harm,
-    owner, physical, rules, saves, sightings, storage, worker,
+    Action, Area, Baked, Broken, Change, GAVE_WAY, Key, Land, NOTHING_TO_UNDO, Navigation,
+    NavigationReply, RefittedSite, Repaired, Reply, Resident, SIDE, Window, Worker, check_point,
+    clearance, harm, owner, physical, rules, saves, sightings, storage, worker,
 };
 use crate::{
     Camera, Recipe, Trial,
@@ -678,11 +678,6 @@ impl Cache {
         if !action.aims() {
             self.await_look()?;
         }
-        if let (Action::UndoLayout {}, 0, Some(ended)) =
-            (&action, self.worker.undos, &self.undo_ended)
-        {
-            return Err(format!("Nothing to undo since {ended}"));
-        }
         self.begin_for(&action)?;
         let pending = match &action {
             Action::OrderWork { .. } => {
@@ -708,7 +703,10 @@ impl Cache {
         answer: worker::LiveResult,
     ) -> Result<Option<Reply<'static>>, String> {
         self.requested = false;
-        self.apply(answer)
+        self.apply(answer.map_err(|why| match &self.undo_ended {
+            Some(ended) if why == NOTHING_TO_UNDO => format!("{why} since {ended}"),
+            _ => why,
+        }))
     }
 
     pub(super) fn apply(

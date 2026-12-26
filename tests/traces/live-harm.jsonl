@@ -88,7 +88,17 @@
 {"op":"control","control":"select","id":null}
 {"op":"control","control":"speed","rate":1}
 {"op":"wait_for","until":{"state":"broken","id":"wall1-b1","part":"stakes"},"max_frames":600}
+{"op":"control","control":"speed","rate":0}
+{"op":"control","control":"gate","id":"wall1-gate1","action":"open"}
+{"op":"settle"}
 {"op":"key","key":"Ctrl+Z"}
+{"op":"settle"}
+{"op":"key","key":"Ctrl+Z"}
+{"op":"settle"}
+{"op":"advance","frames":40}
+{"op":"key","key":"Ctrl+Z"}
+{"op":"settle"}
+{"op":"control","control":"speed","rate":1}
 {"op":"advance","frames":2}
 {"op":"control","control":"send","carrier":"stranger#5","to":{"ground":[98,-68]}}
 {"op":"settle"}
