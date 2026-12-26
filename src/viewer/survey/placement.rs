@@ -417,7 +417,6 @@ impl Survey {
                 ui.colored_label(GOLD, state);
             }
             self.harm_lines(ui, id);
-            marked = self.mark_toggles(ui, &[], &[id.to_owned()]);
             ui.colored_label(
                 if connected { MUTED } else { GOLD },
                 match self.live.roads.reaches.get(id) {
@@ -588,6 +587,10 @@ impl Survey {
                     control = super::barriers::focus_button(ui, id).or(control.take());
                 });
             });
+            // Last, so that it moves no row of the card out of sight.
+            if self.entrances.iter().any(|name| name == id) {
+                marked = self.mark_toggles(ui, &[], &[id.to_owned()]);
+            }
         }
         self.aim_break(ui, falling);
         if cancel {

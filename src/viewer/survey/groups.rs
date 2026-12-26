@@ -583,7 +583,7 @@ impl Survey {
                 ring(foot, (0.8 * metre).max(8.), color);
             }
             if let Some(flags) = flags {
-                super::marks::paint(p, Mark::over(head).center(), flags);
+                super::marks::paint(p, head, flags);
             }
             let Some(mark) = mark else { continue };
             if chosen && mark.follows.comes() && aim.is_none() {

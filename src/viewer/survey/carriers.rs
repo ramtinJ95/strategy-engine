@@ -845,9 +845,6 @@ impl Survey {
             self.control(control);
         }
         self.group_button(ui, id);
-        if let Some(control) = self.mark_toggles(ui, std::slice::from_ref(&person), &[]) {
-            self.control(control);
-        }
         let following = self.navigation.leading();
         let builds =
             (self.live.cache.delivery()).and_then(|t| Some(&t.builds()[t.builds_on(&person)?]));
@@ -967,8 +964,14 @@ impl Survey {
                     .on_hover_text("Take them off the ground again")
                     .clicked()
             {
-                self.control(Control::RemovePerson { carrier: person });
+                self.control(Control::RemovePerson {
+                    carrier: person.clone(),
+                });
             }
         });
+        // Last, so that it moves no row of the card out of sight.
+        if let Some(control) = self.mark_toggles(ui, std::slice::from_ref(&person), &[]) {
+            self.control(control);
+        }
     }
 }

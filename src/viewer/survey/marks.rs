@@ -1,5 +1,5 @@
 //! Marks on the cards and over people: a toggle for each mark, and a small
-//! flag in its colour beside the head of whoever carries it.
+//! pennant in its colour on a pole over the head of whoever carries it.
 use super::{INK, MUTED, Survey, Ui, controls::Control, egui};
 use crate::{
     PersonId,
@@ -85,14 +85,15 @@ impl Survey {
     }
 }
 
-/// A pennant for each mark, side by side above the right of the head.
+/// One pole that rises from the head, so that it reads as carried by them,
+/// with a pennant for each mark one under another above the diamond's room.
 pub(super) fn paint(p: &Painter, head: Pos2, flags: &[Color32]) {
+    let top = head - egui::vec2(0., 40. + 12. * (flags.len() as f32 - 1.));
+    p.line_segment([head, top], Stroke::new(3.5, INK));
+    p.line_segment([head, top], Stroke::new(1.5, Color32::WHITE));
     for (n, color) in flags.iter().enumerate() {
-        let foot = head + egui::vec2(14. + 11. * n as f32, -4.);
-        let top = foot - egui::vec2(0., 26.);
-        p.line_segment([foot, top], Stroke::new(3.5, INK));
-        p.line_segment([foot, top], Stroke::new(1.5, Color32::WHITE));
-        let cloth = [top, top + egui::vec2(14., 5.5), top + egui::vec2(0., 11.)];
+        let at = top + egui::vec2(0., 12. * n as f32);
+        let cloth = [at, at + egui::vec2(14., 5.5), at + egui::vec2(0., 11.)];
         p.add(egui::Shape::convex_polygon(
             cloth.to_vec(),
             *color,
