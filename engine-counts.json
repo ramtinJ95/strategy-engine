@@ -1,0 +1,462 @@
+{
+  "before": [
+    {
+      "tick": 7,
+      "camera": {
+        "target": [
+          110.0,
+          13.0
+        ],
+        "target_y": 0.46793357,
+        "yaw": 247.5,
+        "span": 72.0,
+        "tilt": 60.0,
+        "size": [
+          1160,
+          602
+        ]
+      },
+      "cutaway": null,
+      "request": {
+        "from": "plot1",
+        "to": "build#1",
+        "good": "timber",
+        "units": 11,
+        "unclaimed": 11,
+        "delivered": 0
+      },
+      "work": {
+        "id": "build#1",
+        "work": {
+          "kind": "wall",
+          "id": "wall1",
+          "points": [
+            [
+              100,
+              8
+            ],
+            [
+              100,
+              14
+            ],
+            [
+              100,
+              22
+            ]
+          ],
+          "openings": [],
+          "kit": "palisade"
+        },
+        "takes": {
+          "goods": [
+            {
+              "good": "timber",
+              "units": 11
+            }
+          ],
+          "ticks": 6600
+        },
+        "from": [
+          "plot1"
+        ],
+        "drop": {
+          "side": [
+            105.75,
+            15.5
+          ]
+        },
+        "spot": [
+          103.25,
+          14.0
+        ],
+        "worker": "plot11.1",
+        "ordered": 7,
+        "phase": "gathers",
+        "resting": false,
+        "crowded": false
+      }
+    },
+    {
+      "tick": 7327,
+      "camera": {
+        "target": [
+          110.0,
+          13.0
+        ],
+        "target_y": 0.46793357,
+        "yaw": 247.5,
+        "span": 72.0,
+        "tilt": 60.0,
+        "size": [
+          1160,
+          602
+        ]
+      },
+      "cutaway": null,
+      "request": {
+        "from": "plot1",
+        "to": "build#1",
+        "good": "timber",
+        "units": 11,
+        "unclaimed": 9,
+        "delivered": 1
+      },
+      "work": {
+        "id": "build#1",
+        "work": {
+          "kind": "wall",
+          "id": "wall1",
+          "points": [
+            [
+              100,
+              8
+            ],
+            [
+              100,
+              14
+            ],
+            [
+              100,
+              22
+            ]
+          ],
+          "openings": [],
+          "kit": "palisade"
+        },
+        "takes": {
+          "goods": [
+            {
+              "good": "timber",
+              "units": 11
+            }
+          ],
+          "ticks": 6600
+        },
+        "from": [
+          "plot1"
+        ],
+        "drop": {
+          "side": [
+            105.75,
+            15.5
+          ]
+        },
+        "spot": [
+          103.25,
+          14.0
+        ],
+        "worker": "plot11.1",
+        "ordered": 7,
+        "phase": "gathers",
+        "resting": false,
+        "crowded": false
+      }
+    },
+    {
+      "tick": 7375,
+      "camera": {
+        "target": [
+          110.0,
+          13.0
+        ],
+        "target_y": 0.46793357,
+        "yaw": 247.5,
+        "span": 72.0,
+        "tilt": 60.0,
+        "size": [
+          1160,
+          602
+        ]
+      },
+      "cutaway": null,
+      "request": {
+        "from": "plot1",
+        "to": "build#1",
+        "good": "timber",
+        "units": 11,
+        "unclaimed": 9,
+        "delivered": 2
+      },
+      "work": {
+        "id": "build#1",
+        "work": {
+          "kind": "wall",
+          "id": "wall1",
+          "points": [
+            [
+              100,
+              8
+            ],
+            [
+              100,
+              14
+            ],
+            [
+              100,
+              22
+            ]
+          ],
+          "openings": [],
+          "kit": "palisade"
+        },
+        "takes": {
+          "goods": [
+            {
+              "good": "timber",
+              "units": 11
+            }
+          ],
+          "ticks": 6600
+        },
+        "from": [
+          "plot1"
+        ],
+        "drop": {
+          "side": [
+            105.75,
+            15.5
+          ]
+        },
+        "spot": [
+          103.25,
+          14.0
+        ],
+        "worker": "plot11.1",
+        "ordered": 7,
+        "phase": "gathers",
+        "resting": false,
+        "crowded": false
+      }
+    }
+  ],
+  "after": [
+    {
+      "tick": 7,
+      "camera": {
+        "target": [
+          110.0,
+          13.0
+        ],
+        "target_y": 0.46793357,
+        "yaw": 247.5,
+        "span": 72.0,
+        "tilt": 60.0,
+        "size": [
+          1160,
+          602
+        ]
+      },
+      "cutaway": null,
+      "request": {
+        "from": "plot1",
+        "to": "build#1",
+        "good": "timber",
+        "units": 11,
+        "unclaimed": 11,
+        "delivered": 0
+      },
+      "work": {
+        "id": "build#1",
+        "work": {
+          "kind": "wall",
+          "id": "wall1",
+          "points": [
+            [
+              100,
+              8
+            ],
+            [
+              100,
+              14
+            ],
+            [
+              100,
+              22
+            ]
+          ],
+          "openings": [],
+          "kit": "palisade"
+        },
+        "takes": {
+          "goods": [
+            {
+              "good": "timber",
+              "units": 11
+            }
+          ],
+          "ticks": 6600
+        },
+        "from": [
+          "plot1"
+        ],
+        "drop": {
+          "side": [
+            105.75,
+            15.5
+          ]
+        },
+        "spot": [
+          103.25,
+          14.0
+        ],
+        "worker": "plot11.1",
+        "ordered": 7,
+        "phase": "gathers",
+        "resting": false,
+        "crowded": false
+      }
+    },
+    {
+      "tick": 7327,
+      "camera": {
+        "target": [
+          110.0,
+          13.0
+        ],
+        "target_y": 0.46793357,
+        "yaw": 247.5,
+        "span": 72.0,
+        "tilt": 60.0,
+        "size": [
+          1160,
+          602
+        ]
+      },
+      "cutaway": null,
+      "request": {
+        "from": "plot1",
+        "to": "build#1",
+        "good": "timber",
+        "units": 11,
+        "unclaimed": 9,
+        "delivered": 1
+      },
+      "work": {
+        "id": "build#1",
+        "work": {
+          "kind": "wall",
+          "id": "wall1",
+          "points": [
+            [
+              100,
+              8
+            ],
+            [
+              100,
+              14
+            ],
+            [
+              100,
+              22
+            ]
+          ],
+          "openings": [],
+          "kit": "palisade"
+        },
+        "takes": {
+          "goods": [
+            {
+              "good": "timber",
+              "units": 11
+            }
+          ],
+          "ticks": 6600
+        },
+        "from": [
+          "plot1"
+        ],
+        "drop": {
+          "side": [
+            105.75,
+            15.5
+          ]
+        },
+        "spot": [
+          103.25,
+          14.0
+        ],
+        "worker": "plot11.1",
+        "ordered": 7,
+        "phase": "gathers",
+        "resting": false,
+        "crowded": false
+      }
+    },
+    {
+      "tick": 7375,
+      "camera": {
+        "target": [
+          110.0,
+          13.0
+        ],
+        "target_y": 0.46793357,
+        "yaw": 247.5,
+        "span": 72.0,
+        "tilt": 60.0,
+        "size": [
+          1160,
+          602
+        ]
+      },
+      "cutaway": null,
+      "request": {
+        "from": "plot1",
+        "to": "build#1",
+        "good": "timber",
+        "units": 11,
+        "unclaimed": 9,
+        "delivered": 2
+      },
+      "work": {
+        "id": "build#1",
+        "work": {
+          "kind": "wall",
+          "id": "wall1",
+          "points": [
+            [
+              100,
+              8
+            ],
+            [
+              100,
+              14
+            ],
+            [
+              100,
+              22
+            ]
+          ],
+          "openings": [],
+          "kit": "palisade"
+        },
+        "takes": {
+          "goods": [
+            {
+              "good": "timber",
+              "units": 11
+            }
+          ],
+          "ticks": 6600
+        },
+        "from": [
+          "plot1"
+        ],
+        "drop": {
+          "side": [
+            105.75,
+            15.5
+          ]
+        },
+        "spot": [
+          103.25,
+          14.0
+        ],
+        "worker": "plot11.1",
+        "ordered": 7,
+        "phase": "gathers",
+        "resting": false,
+        "crowded": false
+      }
+    }
+  ]
+}
