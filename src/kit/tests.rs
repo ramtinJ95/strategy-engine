@@ -25,6 +25,51 @@ fn street(seed: u32) -> Session {
 }
 
 #[test]
+fn roof_craft_keeps_resolved_plans_and_real_part_ownership() {
+    use crate::geometry::Model;
+    let kit = kit().unwrap();
+    for (kind, feature, support) in [
+        ("store", "turret", "wall_front"),
+        ("watermill", "loft", "roof_front"),
+        ("bakery", "stack_front", "roof_front"),
+    ] {
+        let mut site = Site::new([0.; 2], [6.; 2], Some(Side::South));
+        kit.roll_fitted(&mut site, shape(kind), 73);
+        site.landmark = kit.building(shape(kind)).landmark;
+        site.construction.as_mut().unwrap().roof = Roof::Gable;
+        let intact = Model::build("craft", &site, 0., 0.);
+        let roof = intact
+            .sections
+            .iter()
+            .find(|s| s.part == Part::Roof)
+            .unwrap();
+        assert!(
+            roof.range.len() < 180,
+            "unbounded roof detail on {kind}: {}",
+            roof.range.len()
+        );
+        assert!(intact.spans.iter().any(|s| s.name == feature));
+        // Every added roof primitive participates in physical part ownership.
+        for i in roof.range.clone() {
+            assert!(
+                intact.spans.iter().any(|s| s.range.contains(&i)),
+                "{kind} detached detail {i}"
+            );
+        }
+        site.asset_seed = None;
+        assert_eq!(intact, Model::build("craft", &site, 0., 0.));
+        site.broken = vec![support.into()];
+        let damaged = Model::build("craft", &site, 0., 0.);
+        assert!(
+            !damaged.spans.iter().any(|s| s.name == feature),
+            "{kind} kept unsupported work cue"
+        );
+        site.broken.clear();
+        assert_eq!(intact, Model::build("craft", &site, 0., 0.));
+    }
+}
+
+#[test]
 fn street_replays_and_reloads_without_a_random_stream() {
     let mut s = street(recipe().seed);
     let bytes = |world: &World| serde_json::to_vec(world).unwrap();

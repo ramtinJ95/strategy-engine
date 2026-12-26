@@ -44,7 +44,6 @@ pub(crate) const TIMBER: Paint = [91, 56, 42, finish::TIMBER];
 const OAK: Paint = [151, 87, 47, finish::TIMBER];
 const IRON: Paint = [54, 46, 45, finish::PLAIN];
 const ASHLAR: Paint = [155, 140, 123, finish::STONE];
-pub(crate) const LANTERN_CAP: Paint = [236, 171, 48, finish::PLAIN];
 pub(crate) const GLASS: Paint = [75, 105, 117, finish::GLOW];
 pub(crate) const PANE_DEPTH: f32 = 0.04;
 

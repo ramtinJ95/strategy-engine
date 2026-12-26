@@ -23,7 +23,8 @@ fn building(id: &str, placed: &crate::PlacedSite, seed: u32) {
             .iter()
             .filter_map(|(shape, paint)| matches!(shape, Shape::Triangle(_)).then_some(*paint))
             .collect();
-        assert_eq!(faces, [c.tile.paint(); 4]);
+        assert!((4..=8).contains(&faces.len()));
+        assert!(faces.iter().all(|paint| *paint == c.tile.paint()));
     }
     assert_eq!(c.eave_lip, Some(kit().unwrap().town_eave_lip));
     assert_eq!(c.crown_clearance, crate::CrownClearance::Model);

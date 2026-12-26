@@ -42,7 +42,7 @@ impl Model {
         kit: &crate::kit::BuildingKit,
         front: Vec3,
         [right, near]: [f32; 2],
-        taller: f32,
+        [taller, breadth]: [f32; 2],
     ) {
         const STEPS: u8 = 6;
         let along = UP.cross(front);
@@ -55,17 +55,23 @@ impl Model {
         let foot = roof.eaves + at;
         let h = roof.rise + 1.0 + taller;
         let mut course = |y, w, height, paint| {
-            self.block(foot + UP * y, Vec3::new(w, height, w), paint);
+            self.block(
+                foot + UP * y,
+                Vec3::new(w * breadth, height, w * breadth),
+                paint,
+            );
         };
         course((roof.rise + h) * 0.5, 0.91, h - roof.rise + 0.1, brick);
         course(roof.rise + 0.02, 1.05, 0.2, coping);
+        course(roof.rise + (h - roof.rise) * 0.5, 0.96, 0.18, coping);
         course(h - 0.21, 1.01, 0.17, fireclay);
         course(h, 1.15, 0.23, coping);
         // The foot steps down the slope with the tiles under it.
         let out = roof.face_at(kit, at).1;
-        let (deep, wide) = (1.16 / f32::from(STEPS), UP.cross(out).abs() * 1.16);
+        let span = 1.16 * breadth;
+        let (deep, wide) = (span / f32::from(STEPS), UP.cross(out).abs() * span);
         for step in 0..STEPS {
-            let mid = out * ((f32::from(step) + 0.5) * deep - 0.58);
+            let mid = out * ((f32::from(step) + 0.5) * deep - span * 0.5);
             let low = [-0.5, 0.5]
                 .into_iter()
                 .flat_map(|x| [-0.5, 0.5].map(|z| wide * x + out * (deep * z)))
@@ -79,7 +85,7 @@ impl Model {
             );
         }
         for side in [-1., 1.] {
-            let root = foot + UP * h + along * (side * 0.26);
+            let root = foot + UP * h + along * (side * 0.26 * breadth);
             let pot = (
                 root + UP * 0.41,
                 [Vec3::X, UP, Vec3::Z],
@@ -137,7 +143,11 @@ impl Model {
             }
             Landmark::Lantern => {
                 let peak = if site.loading_bay() { 0.88 } else { 1.72 };
-                self.lantern(ridge, roof, super::lantern_tile(kit, site, tile), peak);
+                let size = site
+                    .construction
+                    .and_then(|c| kit.building(c.archetype).lantern_size)
+                    .unwrap_or([1.8, 1.8, 1.18, peak]);
+                self.lantern(ridge, roof, kit, super::lantern_tile(kit, site, tile), size);
             }
         }
     }
@@ -169,25 +179,95 @@ impl Model {
         }
     }
 
-    fn lantern(&mut self, ridge: Vec3, roof: &RoofFrame, cap: Paint, peak: f32) {
-        let low = roof.bite(0.9);
-        self.tower(ridge - UP * low, low + 1.18, 1.21, peak, cap, roof);
-        for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
-            let t = n.cross(UP);
-            let edge = ridge + n * 0.9;
-            for h in [0.35, 0.6, 0.85] {
+    fn lantern(
+        &mut self,
+        ridge: Vec3,
+        roof: &RoofFrame,
+        kit: &crate::kit::BuildingKit,
+        cap: Paint,
+        [length, breadth, height, peak]: [f32; 4],
+    ) {
+        let along = roof.axis;
+        let across = along.cross(UP);
+        let size = |w, h, d| along.abs() * w + UP * h + across.abs() * d;
+        let low = [-1., 1.]
+            .into_iter()
+            .flat_map(|u| {
+                [-1., 1.].map(|v| {
+                    roof.rise
+                        - roof
+                            .face_at(
+                                kit,
+                                along * (length * u * 0.5) + across * (breadth * v * 0.5),
+                            )
+                            .0
+                        + 0.12
+                })
+            })
+            .fold(0., f32::max);
+        self.block(
+            ridge + UP * ((height - low) * 0.5),
+            size(length, height + low, breadth),
+            TIMBER,
+        );
+        let crown = ridge + UP * height;
+        self.block(crown, size(length + 0.3, 0.18, breadth + 0.3), super::OAK);
+        for u in [-1., 1.] {
+            for v in [-1., 1.] {
                 self.block(
-                    edge + UP * h,
-                    t.abs() * 1.3 + n.abs() * 0.12 + UP * 0.14,
-                    TIMBER,
+                    ridge
+                        + along * (u * (length * 0.5 - 0.04))
+                        + across * (v * (breadth * 0.5 - 0.04))
+                        + UP * (height * 0.5),
+                    size(0.16, height + 0.04, 0.16),
+                    roof.plaster,
                 );
             }
         }
-        self.block(
-            ridge + UP * (1.22 + peak),
-            Vec3::splat(0.25),
-            super::LANTERN_CAP,
-        );
+        for (n, t, reach, span) in [
+            (along, across, length, breadth),
+            (-along, across, length, breadth),
+            (across, along, breadth, length),
+            (-across, along, breadth, length),
+        ] {
+            let edge = ridge + n * (reach * 0.5);
+            // Dark recessed vents with broad, pale slats and corner posts:
+            // the working void is legible even on the away-facing side.
+            for h in [0.28, 0.53, 0.78] {
+                self.block(
+                    edge + UP * (h * height) + n * 0.025,
+                    t.abs() * (span - 0.25) + n.abs() * 0.14 + UP * 0.1,
+                    super::OAK,
+                );
+            }
+        }
+        // A long, low hipped cap rather than a pointed domestic cupola.
+        // Lap the cap into its bearing beam; an air gap would leave the
+        // zero-thickness slopes physically unsupported.
+        let bed = crown + UP * (0.07 - peak * 0.03 / (breadth * 0.5 + 0.18));
+        let top = bed + UP * peak;
+        let ridge_end = along * ((length - breadth).max(0.) * 0.5);
+        for side in [-1., 1.] {
+            let toe = bed + across * (side * (breadth * 0.5 + 0.18));
+            let end = along * (length * 0.5 + 0.18);
+            if ridge_end.length_squared() > 0. {
+                self.quad(
+                    [top - ridge_end, top + ridge_end, toe + end, toe - end],
+                    cap,
+                );
+            } else {
+                self.triangle([top, toe + end, toe - end], cap);
+            }
+            let edge = bed + end * side;
+            self.triangle(
+                [
+                    edge - across * (breadth * 0.5 + 0.18),
+                    edge + across * (breadth * 0.5 + 0.18),
+                    top + ridge_end * side,
+                ],
+                cap,
+            );
+        }
     }
 
     fn sails(&mut self, end: Vec3, roof: &RoofFrame) {
