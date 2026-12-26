@@ -25,6 +25,50 @@ fn street(seed: u32) -> Session {
 }
 
 #[test]
+fn roof_craft_keeps_resolved_plans_and_real_part_ownership() {
+    use crate::geometry::Model;
+    let kit = kit().unwrap();
+    for (kind, feature, support) in [
+        ("store", "turret", "wall_front"),
+        ("watermill", "loft", "roof_front"),
+        ("bakery", "stack_front", "roof_front"),
+    ] {
+        let mut site = Site::new([0.; 2], [6.; 2], Some(Side::South));
+        kit.roll_fitted(&mut site, shape(kind), 73);
+        site.landmark = kit.building(shape(kind)).landmark;
+        let intact = Model::build("craft", &site, 0., 0.);
+        let roof = intact
+            .sections
+            .iter()
+            .find(|s| s.part == Part::Roof)
+            .unwrap();
+        assert!(
+            roof.range.len() < 180,
+            "unbounded roof detail on {kind}: {}",
+            roof.range.len()
+        );
+        assert!(intact.spans.iter().any(|s| s.name == feature));
+        // Every added roof primitive participates in physical part ownership.
+        for i in roof.range.clone() {
+            assert!(
+                intact.spans.iter().any(|s| s.range.contains(&i)),
+                "{kind} detached detail {i}"
+            );
+        }
+        site.asset_seed = None;
+        assert_eq!(intact, Model::build("craft", &site, 0., 0.));
+        site.broken = vec![support.into()];
+        let damaged = Model::build("craft", &site, 0., 0.);
+        assert!(
+            !damaged.spans.iter().any(|s| s.name == feature),
+            "{kind} kept unsupported work cue"
+        );
+        site.broken.clear();
+        assert_eq!(intact, Model::build("craft", &site, 0., 0.));
+    }
+}
+
+#[test]
 fn street_replays_and_reloads_without_a_random_stream() {
     let mut s = street(recipe().seed);
     let bytes = |world: &World| serde_json::to_vec(world).unwrap();
@@ -660,7 +704,12 @@ fn hip_ridge_carries_the_full_shaft_and_sails_clear_the_eave() {
             if mark == Landmark::Sails {
                 let rim = length * 0.5 + kit().unwrap().lip(Roof::Hip) + 0.075;
                 let mut spars = 0;
-                for &(shape, _) in &model.pieces {
+                let sails = model
+                    .spans
+                    .iter()
+                    .filter(|s| TURRETS.contains(&s.name))
+                    .flat_map(|s| &model.pieces[s.range.clone()]);
+                for &(shape, _) in sails {
                     if let Shape::Block { center, axes } = shape
                         && axes[0].y != 0.
                         && axes[0].dot(axis.cross(Vec3::Y)) != 0.
@@ -989,14 +1038,23 @@ fn joined_wings_stand_outside_the_body_under_its_eaves() {
     // The back wall's five bays run x -2.5..5.5. The back wing covers or
     // cuts the eastern three (x 0.7..5.5), which stay solid wall; the two
     // clear bays keep their windows.
+    let kit = kit().unwrap();
+    let window = parts::parts().id(&kit.window.part);
     let model = Model::build("range", &site, 0., 0.);
     let back: Vec<_> = (model.placements.iter())
+        .filter(|p| {
+            p.part == window
+                && model.sections.iter().any(|s| {
+                    s.part == Part::Wall
+                        && s.range.start <= p.pieces.start
+                        && p.pieces.end <= s.range.end
+                })
+        })
         .filter(|p| p.units[2] == glam::Vec3::Z && (0.2..1.).contains(&p.center.z))
         .map(|p| p.center.x)
         .collect();
     assert_eq!(back.len(), 2, "{back:?}");
     assert!(back.iter().all(|&x| x < 0.7), "{back:?}");
-    let kit = kit().unwrap();
     let mut c = site.construction.unwrap();
     c.roof = Roof::Gable;
     let wing = |side, offset, width, depth| Wing::new(Plan::Joined, side, offset, width, depth);

@@ -14,6 +14,7 @@ impl Model {
     pub(super) fn loading_canopy(
         &mut self,
         kit: &crate::kit::BuildingKit,
+        site: &Site,
         n: Vec3,
         width: f32,
         depth: f32,
@@ -71,6 +72,16 @@ impl Model {
                 painted("timber", [104, 72, 48]),
             );
         }
+        self.carry(
+            kit,
+            site.construction
+                .and_then(|c| kit.building(c.archetype).canopy_cover.as_ref()),
+            (
+                top + slope * 0.5 + up * 0.125,
+                [t, up, slope.normalize()],
+                Vec3::new(span * 0.5, 0.018, slope.length() * 0.5),
+            ),
+        );
         self.block(
             top + slope - UP * 0.08,
             size(span + 0.2, 0.17, 0.11),

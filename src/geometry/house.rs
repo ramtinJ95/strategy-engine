@@ -15,6 +15,7 @@ const LAP: f32 = 0.02;
 
 const UP: Vec3 = Vec3::Y;
 
+mod craft;
 mod walls;
 mod wing;
 pub(crate) use crate::kit::bays;
@@ -357,7 +358,7 @@ impl Model {
                     m.waterwheel(end, width, depth, wall, rotor);
                 });
             } else if site.loading_bay() {
-                m.loading_canopy(kit, front, width, depth);
+                m.loading_canopy(kit, site, front, width, depth);
             }
             for wing in &wings {
                 m.span(on_side(WINGS, front, wing.out), |m| {
@@ -413,6 +414,15 @@ impl Model {
             {
                 m.shell_end = m.pieces.len();
             }
+            let craft = site
+                .construction
+                .and_then(|c| kit.building(c.archetype).roof_craft.as_ref());
+            if let Some(craft) = craft {
+                // These are dressed physical roof sections, not a second shell.
+                // Resolved, seeded dimensions keep their rhythm after a save or refit.
+                let rhythm = wall.to_bits().rotate_left(7) ^ rise.to_bits();
+                m.roof_craft(&frame, kit, (front, site.landmark), craft, rhythm);
+            }
             if let Some(landmark) = site.landmark {
                 let deep = frame.axis.dot(front).abs() > 0.5;
                 m.span(TURRETS[usize::from(deep)], |m| {
@@ -422,10 +432,16 @@ impl Model {
             let carries = site.carries();
             for part in carries {
                 match part {
-                    Fixture::Gables => m.dressed_gables(&frame, front, tile),
+                    Fixture::Gables => m.dressed_gables(&frame, front, tile, craft.is_none()),
                     Fixture::Flue => m.flue(&frame, kit),
-                    Fixture::Loft => m.hoist_loft(&frame, tile),
-                    &Fixture::Stack { at, taller } => m.stack(&frame, kit, front, at, taller),
+                    &Fixture::Loft { size } => {
+                        m.hoist_loft(&frame, tile, size.unwrap_or([1.74, 0.92]))
+                    }
+                    &Fixture::Stack {
+                        at,
+                        taller,
+                        breadth,
+                    } => m.stack(&frame, kit, front, at, [taller, breadth.unwrap_or(1.)]),
                     // Built with the walls.
                     Fixture::Wheel { .. } | Fixture::Wheat => {}
                 }

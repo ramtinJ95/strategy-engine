@@ -133,7 +133,13 @@ impl Model {
     }
 
     /// A coped ridge and braced gables, each part named by what it stands on.
-    pub(super) fn dressed_gables(&mut self, frame: &RoofFrame, door: Vec3, tile: Paint) {
+    pub(super) fn dressed_gables(
+        &mut self,
+        frame: &RoofFrame,
+        door: Vec3,
+        tile: Paint,
+        coping: bool,
+    ) {
         let RoofFrame {
             axis,
             eaves,
@@ -148,10 +154,13 @@ impl Model {
         let peak = eaves + UP * rise;
         let run = depth * 0.5;
         let half = width * 0.5;
-        // Tiled coping and exposed rake beams, including both end trusses.
-        self.span("ridge", |m| {
-            m.block(peak, size(width + 2. * lip + 0.1, 0.18, 0.27), tile);
-        });
+        // A roof-craft recipe already supplies its ridge and rake members.
+        // The vents and end trusses remain, whichever recipe dresses them.
+        if coping {
+            self.span("ridge", |m| {
+                m.block(peak, size(width + 2. * lip + 0.1, 0.18, 0.27), tile);
+            });
+        }
         for sign in [-1., 1.] {
             let start = self.pieces.len();
             let n = axis * sign;
@@ -186,12 +195,14 @@ impl Model {
                     0.13,
                     TIMBER,
                 );
-                let top = peak + n * (half + lip);
-                let toe = eaves
-                    + n * (half + lip)
-                    + end * (run + lip)
-                    + UP * (0.09 - (rise - 0.09) * lip / run);
-                self.brace(top, toe, n, 0.165, OAK);
+                if coping {
+                    let top = peak + n * (half + lip);
+                    let toe = eaves
+                        + n * (half + lip)
+                        + end * (run + lip)
+                        + UP * (0.09 - (rise - 0.09) * lip / run);
+                    self.brace(top, toe, n, 0.165, OAK);
+                }
             }
             self.mark(on_side(ROOFS, door, n), start);
         }
@@ -225,7 +236,7 @@ impl Model {
 
     /// A projecting hoist loft straddles the front slope. Its cheeks
     /// start at the tiles, so that nothing of it hangs into the room.
-    pub(super) fn hoist_loft(&mut self, frame: &RoofFrame, tile: Paint) {
+    pub(super) fn hoist_loft(&mut self, frame: &RoofFrame, tile: Paint, [width, hood]: [f32; 2]) {
         let RoofFrame {
             axis,
             eaves,
@@ -240,17 +251,18 @@ impl Model {
         let run = depth * 0.5;
         let start = self.pieces.len();
         let face = eaves + front * (run + lip);
-        let h = rise * 0.78;
+        let h = rise * 0.94;
+        let half = width * 0.5;
         let reach = run + lip;
         self.block(
             face - front * 0.04 + UP * (h * 0.5),
-            size(1.74, h, 0.08),
+            size(width, h, 0.16),
             plaster,
         );
         // Where the slope, a little under its tiles, rises to the plate.
         let slope = |y: f32| front * (run * (1. - y / rise));
         for sign in [-1., 1.] {
-            let cheek = eaves + axis * (sign * 0.87);
+            let cheek = eaves + axis * (sign * half);
             let toe = -rise * lip / run - 0.05;
             self.triangle(
                 [
@@ -261,20 +273,20 @@ impl Model {
                 plaster,
             );
         }
-        self.block(face, size(2.04, 0.23, 0.39), TIMBER);
+        self.block(face, size(width + 0.3, 0.23, 0.39), TIMBER);
         self.block(
             face + UP * (h * 0.5),
-            size(1.06, h - 0.12, 0.09),
+            size(width - 0.5, h - 0.12, 0.19),
             crate::Finish::Oak.paint(),
         );
-        self.block(face + UP * h, size(1.95, 0.18, 0.24), TIMBER);
-        let apex = face + UP * (h + 0.92);
+        self.block(face + UP * h, size(width + 0.21, 0.22, 0.28), TIMBER);
+        let apex = face + UP * (h + hood);
         for end in [face, eaves] {
             self.triangle(
                 [
-                    end - axis * 0.87 + UP * h,
-                    end + axis * 0.87 + UP * h,
-                    end + UP * (h + 0.92),
+                    end - axis * half + UP * h,
+                    end + axis * half + UP * h,
+                    end + UP * (h + hood),
                 ],
                 plaster,
             );
@@ -282,19 +294,19 @@ impl Model {
         for sign in [-1., 1.] {
             let side = axis * sign;
             self.block(
-                face + side * 0.81 + UP * (h * 0.5),
+                face + side * (half - 0.06) + UP * (h * 0.5),
                 size(0.16, h, 0.2),
                 TIMBER,
             );
             self.brace(
-                face + side * 0.46 + UP * 0.12,
+                face + side * (half - 0.16) + UP * 0.12,
                 face + UP * (h - 0.12),
                 front,
                 0.14,
                 TIMBER,
             );
             let lip_end = apex + front * 0.17;
-            let edge = lip_end + side * 1.12 - UP * (0.92 * 1.12 / 0.87);
+            let edge = lip_end + side * (half + 0.25) - UP * (hood * (half + 0.25) / half);
             let tail = front * (reach + 0.17);
             self.quad([lip_end, edge, edge - tail, lip_end - tail], tile);
             self.brace(lip_end, edge, front, 0.14, OAK);
@@ -311,13 +323,20 @@ impl Model {
         );
         self.block(
             face + UP * (h + 0.33) + front * 0.07,
-            size(0.18, 0.21, 0.6),
+            size(0.26, 0.25, 0.6),
             TIMBER,
         );
         let tackle = face + UP * (h + 0.19) + front * 0.3;
-        self.block(tackle, size(0.11, 0.33, 0.12), IRON);
-        self.block(tackle - UP * 0.68, size(0.045, 1.14, 0.045), END);
-        self.block(tackle - UP * 1.25, size(0.15, 0.22, 0.1), IRON);
+        self.block(tackle, size(0.23, 0.4, 0.12), IRON);
+        self.block(tackle - UP * 0.85, size(0.065, 1.4, 0.065), END);
+        self.block(tackle - UP * 1.6, size(0.23, 0.22, 0.15), IRON);
+        self.brace(
+            face + UP * (h - 0.5),
+            face + UP * (h + 0.2) + front * 0.26,
+            axis,
+            0.18,
+            OAK,
+        );
         self.mark("loft", start);
     }
 }

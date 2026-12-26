@@ -1235,7 +1235,12 @@ fn replace_and_restore_a_town_shift() {
                 assert_eq!(f.traffic.unwrap().tick, 210);
                 assert_eq!(f.traffic.unwrap().work.unwrap().assigned, 8192);
                 assert!(f.view.camera.unwrap().span > 175.);
-                assert!(f.view.stats.draw_calls <= 75, "{:?}", f.view.stats);
+                // Base/first rooflines: 75 draws; shared members: 81.
+                // One shared-part batch in each of three solid pages,
+                // in camera and sun-shadow passes, adds six calls, not
+                // one per building. This saves 311,712 initial geometry
+                // bytes (4,403,904 -> 4,092,192); allow a round margin.
+                assert!(f.view.stats.draw_calls <= 85, "{:?}", f.view.stats);
             }
             _ => {}
         }

@@ -437,7 +437,11 @@ pub(crate) enum Fixture {
     /// A stone flue up from the hearth, in place of the chimney.
     Flue,
     /// A hoist loft out over the door.
-    Loft,
+    Loft {
+        /// Width of the loft and rise of its hood, in metres.
+        #[serde(default)]
+        size: Option<[f32; 2]>,
+    },
     /// A brick stack in place of the chimney. `at` is its middle, to the
     /// right and towards the door from the middle of the roof, seen from
     /// before the door. It ends a metre over the ridge, or so much `taller`.
@@ -445,6 +449,9 @@ pub(crate) enum Fixture {
         at: [f32; 2],
         #[serde(default)]
         taller: f32,
+        /// Width relative to the original 91 cm shaft.
+        #[serde(default)]
+        breadth: Option<f32>,
     },
 }
 
@@ -452,7 +459,7 @@ impl Fixture {
     fn needs(&self) -> (f32, f32, bool) {
         match self {
             Self::Wheel { .. } => (4., 0., false),
-            Self::Loft => (0., 1.5, true),
+            Self::Loft { .. } => (0., 1.5, true),
             Self::Gables | Self::Flue => (0., 0., true),
             Self::Wheat | Self::Stack { .. } => (0., 0., false),
         }
@@ -502,6 +509,19 @@ struct Entrance {
     lift_cm: u16,
 }
 
+/// Joinery and roof courses, independent of the resolved plan and role.
+/// Variation is drawn from already-resolved dimensions, never the world RNG.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RoofCraft {
+    /// Shared dimensioned member from assets/parts.json, not copied meshes.
+    pub member: String,
+    pub trim: Finish,
+    pub edge: f32,
+    pub ridge: f32,
+    pub courses: [u8; 2],
+}
+
 /// One shape a building can have. Inclusive height intervals in centimetres.
 /// Each list entry has one ticket in the draw; repeat an entry to increase
 /// its weight.
@@ -529,6 +549,14 @@ pub(crate) struct Building {
     /// What its roof bears when it is fitted for a role.
     #[serde(default)]
     pub landmark: Option<Landmark>,
+    #[serde(default)]
+    pub roof_craft: Option<RoofCraft>,
+    /// Length, breadth, vent height and cap rise of a ridge lantern (metres).
+    #[serde(default)]
+    pub lantern_size: Option<[f32; 4]>,
+    /// Optional canvas over the loading bay's existing timber bed.
+    #[serde(default)]
+    pub canopy_cover: Option<Carried>,
     /// The parts every building of this kind carries, in the order they are
     /// built.
     #[serde(default)]
@@ -550,6 +578,32 @@ fn plot() -> [f64; 2] {
 
 impl Building {
     fn check(&self, kit: &BuildingKit) -> Result<(), String> {
+        if let Some(c) = &self.roof_craft
+            && parts::parts().find(&c.member).is_none()
+        {
+            return Err(format!(
+                "roof member {} is not in assets/parts.json",
+                c.member
+            ));
+        }
+        if let Some(c) = &self.roof_craft
+            && (!(0.06..=0.24).contains(&c.edge)
+                || !(0.12..=0.5).contains(&c.ridge)
+                || c.courses[0] > c.courses[1]
+                || c.courses[1] > 3)
+        {
+            return Err(
+                "roof craft needs edge 0.06..0.24, ridge 0.12..0.5 and 0..3 ordered courses".into(),
+            );
+        }
+        if let Some(size) = self.lantern_size
+            && !size
+                .into_iter()
+                .zip([(1., 3.2), (1., 2.), (0.6, 1.8), (0.4, 1.2)])
+                .all(|(m, (lo, hi))| (lo..=hi).contains(&m))
+        {
+            return Err("lantern dimensions exceed the roof seat".into());
+        }
         for (field, [min, max], lo, hi) in [
             ("wall_cm", self.wall_cm, 260, 600),
             ("rise_cm", self.rise_cm, 50, 400),
@@ -609,10 +663,23 @@ impl Building {
                     return Err(format!("it carries an unknown rotor {rotor}"));
                 }
                 // Its foot stays inside the smallest body.
-                Fixture::Stack { at, taller }
-                    if at.iter().any(|m| m.abs() > 1.4) || !(-0.5..=2.).contains(taller) =>
+                Fixture::Stack {
+                    at,
+                    taller,
+                    breadth,
+                } if at.iter().any(|m| m.abs() > 1.4)
+                    || at
+                        .iter()
+                        .any(|m| m.abs() + 0.58 * breadth.unwrap_or(1.) > 2.)
+                    || !(-0.5..=2.).contains(taller)
+                    || breadth.is_some_and(|b| !(1.0..=1.4).contains(&b)) =>
                 {
                     return Err("a stack needs `at` within 1.4 m and `taller` -0.5..2".into());
+                }
+                Fixture::Loft {
+                    size: Some([width, rise]),
+                } if !(1.74..=2.8).contains(width) || !(0.7..=1.4).contains(rise) => {
+                    return Err("a loft needs width 1.74..2.8 and hood rise 0.7..1.4".into());
                 }
                 _ => {}
             }
@@ -830,6 +897,7 @@ impl BuildingKit {
         for carried in [&kit.flue_pot, &kit.oven_pot, &kit.canopy_trim]
             .into_iter()
             .flatten()
+            .chain(kit.shapes.iter().filter_map(|s| s.canopy_cover.as_ref()))
         {
             if parts::parts().find(&carried.part).is_none() {
                 return Err(format!("{} is not in assets/parts.json", carried.part));
