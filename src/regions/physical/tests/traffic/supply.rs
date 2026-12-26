@@ -3341,7 +3341,7 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
     s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
         "return {{ version = 2, every = 60, tick = function(event, ask, order)
             order.group({{'{working}'}}, 'hold')
-            order.strike('{working}', 'watch2-b3', 'stakes')
+            order.strike('{working}', '{working}')
             for _, one in order.group({{'{working}'}}, 'hold') do one.wrong() end
         end }}"
     )));
@@ -5409,8 +5409,9 @@ fn two_strike_a_panel_until_it_breaks_and_a_load_between_blows_ends_the_same() {
     };
     let before = told(&mut s);
     let villager = who(&mut s, 0);
-    run(&mut s, json!({"op":"duty","resident":villager,"on":false}));
+    // Whoever is at work strikes nothing.
     assert!(strike(&mut s, &villager, panel("stakes")).is_err());
+    run(&mut s, json!({"op":"duty","resident":villager,"on":false}));
     assert!(strike(&mut s, &two[0], panel("roof")).is_err());
     assert!(strike(&mut s, &two[0], Target::Person(two[0].clone())).is_err());
     run(&mut s, json!({"op":"duty","resident":villager,"on":true}));

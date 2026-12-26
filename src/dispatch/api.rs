@@ -236,6 +236,9 @@ struct Whereabouts {
     told_by: Option<String>,
     /// The number of the group they are called to now, if any.
     group: Option<u32>,
+    /// They have an order to strike: one person, whoever of some kinds they
+    /// see, or a part of a site.
+    strikes: Option<bool>,
 }
 
 /// How far it is to a place, or why nobody can go there now.
@@ -473,6 +476,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 Where::Now(found) => Whereabouts {
                     told_by: found.told_by,
                     group: found.group.map(u32::from),
+                    strikes: Some(found.strikes),
                     site: match found.at {
                         At::Site(site) => Some(site),
                         At::Ground(_) => None,
@@ -502,6 +506,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                     fallen: None,
                     told_by: None,
                     group: None,
+                    strikes: None,
                 },
             };
             Ok(whereabouts.facts())
@@ -1529,6 +1534,7 @@ facts!(Whereabouts {
     fallen: Option<bool>,
     told_by: Option<String>,
     group: Option<u32>,
+    strikes: Option<bool>,
 });
 facts!(Way {
     metres: Option<f64>,

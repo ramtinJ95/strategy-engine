@@ -9,7 +9,7 @@ use super::{
     haul::{Bound, Loss},
     priority,
     stand::Stand,
-    walk::{Phase, Ways},
+    walk::{Phase, Place, Ways},
 };
 pub use crate::people::Fallen;
 use crate::{harm::Target, people::PersonId, state::state};
@@ -69,6 +69,10 @@ pub struct Strike {
     pub(super) lost: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) waits: Option<Wait>,
+    /// Where somebody who strikes at sight was to be when told to: they go
+    /// back there once whom they went for is down or out of sight.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) post: Option<Place>,
 }
 
 /// Why somebody who strikes has no place in reach of their target.
@@ -101,7 +105,7 @@ pub(super) struct Strikes {
 state!(plain Wait);
 state!(Hit { kept: at, takes; });
 state!(Prey { kept: who, chase, last = None; });
-state!(Strike { kept: target, prey = Prey::default(), hit, look, lost, waits; });
+state!(Strike { kept: target, prey = Prey::default(), hit, look, lost, waits, post = None; });
 state!(Strikes { kept: sought; passing: swings, seeks; });
 
 pub(super) fn never(ready: &u64) -> bool {
@@ -243,6 +247,11 @@ impl Traffic {
     }
 
     pub(crate) fn strike(&mut self, id: usize, target: Target, hit: Option<Hit>) {
+        let a = &self.agents[id];
+        // Whoever strikes at sight keeps the place they were to be at.
+        let post = (matches!(target, Target::Kinds(_)))
+            .then(|| a.walk.as_ref()?.to.clone())
+            .flatten();
         self.agents[id].strike = Some(Box::new(Strike {
             target,
             prey: Prey::default(),
@@ -250,6 +259,7 @@ impl Traffic {
             look: self.tick + LOOK,
             lost: 0,
             waits: None,
+            post,
         }));
         self.status = TrafficStatus::Running;
     }
@@ -429,7 +439,8 @@ impl Traffic {
                             .min(Some((strike.look, id)))
                             .or(Some((strike.look, id)));
                     }
-                } else if due {
+                } else if due && (strike.post.is_none() || !a.under_way()) {
+                    // Whoever keeps a post looks where they saw them last first.
                     stops = stops.or(Some(id));
                 }
                 continue;
@@ -491,14 +502,18 @@ impl Traffic {
     }
 
     /// Whoever lost whom they walked after and has nowhere to look for them
-    /// stops where they are, or at the first place on from there with room to
-    /// stand. Whether that was all they had to do.
+    /// goes back to their post, or without one stops where they are, or at
+    /// the first place on from there with room to stand. Whether that was all
+    /// they had to do.
     pub(crate) fn gives_up(&mut self, id: usize, ways: &mut impl Ways) -> bool {
         let strike = self.agents[id].strike.as_ref();
         if strike.is_none_or(|s| !s.prey.stops()) {
             return false;
         }
-        let stops = !self.agents[id].under_way() || self.stop_here(id, ways);
+        let stops = match strike.and_then(|s| s.post.clone()) {
+            Some(post) => self.send(id, post, ways).is_ok(),
+            None => !self.agents[id].under_way() || self.stop_here(id, ways),
+        };
         let strike = self.agents[id].strike.as_mut().expect("some");
         strike.prey.chase = !stops;
         strike.look = self.tick + PAUSE;
@@ -510,9 +525,11 @@ impl Traffic {
     pub(crate) fn sought(&mut self, id: usize, goes: bool, waits: Option<Wait>) {
         let tick = self.tick;
         if let Some(strike) = &mut self.agents[id].strike {
-            // Who goes to where they saw them last has done with them.
+            // Who goes to where they saw them last has done with them, but
+            // for going back to their post once there.
             if strike.prey.lost() {
-                (strike.prey.last, strike.prey.chase, strike.look) = (None, !goes, tick);
+                let back = !goes || strike.post.is_some();
+                (strike.prey.last, strike.prey.chase, strike.look) = (None, back, tick);
                 return;
             }
             strike.prey.chase |= goes && matches!(strike.target, Target::Kinds(_));

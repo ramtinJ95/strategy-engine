@@ -152,7 +152,6 @@ impl Mark {
         let (kind, follows) = (t.agents[seat].kind, Follows::of(t, seat));
         let without = !unhoused.is_empty() && unhoused.contains(&t.agents[seat].person);
         let has = match follows {
-            Follows::Fallen => false,
             Follows::Nothing => without || kind.mark().shows == Shows::Always,
             _ => true,
         };
@@ -201,6 +200,13 @@ impl Mark {
             let points = (0..corners).map(corner).collect();
             p.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
         };
+        // Whoever fell keeps a small dim mark of their kind, so a body tells
+        // which side it was on at night.
+        if self.follows == Follows::Fallen {
+            shape(6., INK);
+            shape(3.8, color.gamma_multiply(0.55));
+            return;
+        }
         let r = match self.follows {
             Follows::Nothing => 5.5,
             _ => 8.,
@@ -590,7 +596,12 @@ impl Survey {
                 let line = profile(&t.line_ahead(seat));
                 stroke(&line, Stroke::new(3., CLEAR.gamma_multiply(0.6)));
             }
-            mark.paint(p, Mark::over(head).center());
+            let over = match mark.follows {
+                // Whoever lies there is marked where they lie.
+                Follows::Fallen => pixel(at + DVec3::Y * (BODY.y * 0.5 + 0.4)),
+                _ => Mark::over(head).center(),
+            };
+            mark.paint(p, over);
         }
         let aim = aim?;
         let color = match (aim.look.refused.is_empty(), aim.found) {
@@ -873,7 +884,9 @@ impl Survey {
                     for mark in Mark::each(&all) {
                         mark.show(ui);
                     }
-                    ui.colored_label(Color32::WHITE, tally(&all));
+                    // Within the panel's width, so the counts at its end show.
+                    let text = egui::RichText::new(tally(&all)).color(Color32::WHITE);
+                    ui.add(egui::Label::new(text).wrap());
                 });
                 let mut waits: Vec<_> = Vec::new();
                 for w in g.people.iter().flat_map(|p| &p.waits) {

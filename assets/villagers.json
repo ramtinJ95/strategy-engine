@@ -4,7 +4,7 @@
       "name": "villager",
       "many": "villagers",
       "mark": {"color": [120,190,255], "corners": 4, "shows": "under_orders"},
-      "can": {"carry": true, "work": true, "home": true, "strike": null, "see": true, "tell": true},
+      "can": {"carry": true, "work": true, "home": true, "strike": {"reach": 2.2, "force": 25, "ticks": 40}, "see": true, "tell": true},
       "takes": 100,
       "heals": {"harm": 1, "ticks": 300, "when": "off_the_job"},
       "needs": [{"good": "bread", "units": 1, "ticks": 10800, "ahead": 1}],
