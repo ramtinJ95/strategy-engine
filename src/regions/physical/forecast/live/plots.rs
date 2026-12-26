@@ -5,7 +5,7 @@ use super::{
     Arc, DoorPath, Map, Navigation, Owners, Plot, Prepared, RoadClosure, Simulation, Stage, Store,
     Trial, Undo, Update, cannot_edit, migrate, owner,
 };
-use crate::{regions::Key, traffic::Denied};
+use crate::{closure::Carriers, regions::Key, traffic::Denied};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Each plot an edit replaces, with what it becomes: a plot, or None to
@@ -210,7 +210,8 @@ impl Store {
 
 /// Whether a site that an edit or its undo puts up is clear of a delivery
 /// already migrated to it: of the whole way of every carrier that keeps an
-/// old route, and of whoever is there while its damage changes. An open gate
+/// old route, and is not among those `turned` by what falls, and of whoever is
+/// there while its damage changes. An open gate
 /// admits the road they are on, and damage stops them only where something
 /// still stands or lies. What falls in a building stays on its plot and off
 /// the way to its door.
@@ -218,6 +219,7 @@ pub(super) fn keeps_clear(
     prepared: Option<&Prepared>,
     site: &crate::Site,
     was: Option<&crate::Site>,
+    turned: &[Carriers],
 ) -> Result<(), String> {
     let Some(Prepared {
         trial: Trial::Traffic(t),
@@ -226,17 +228,19 @@ pub(super) fn keeps_clear(
     else {
         return Ok(());
     };
-    let damaged = was.map_or(&[][..], |was| &was.broken) != site.broken;
+    // A piece that no edit touched yet has nothing before it, and is whole.
+    let before = was.map_or(&[][..], |was| &was.broken);
+    let damaged = before != site.broken;
     let blocked = match site.wreckage() {
         None if damaged && !site.defence() => Vec::new(),
         Some(left) => left.into_iter().map(Into::into).collect(),
         None if site.gate() && !site.gate_closed() => Vec::new(),
         None => vec![site.padded(0.)],
     };
-    let falls = was.is_some_and(|was| site.broken.len() > was.broken.len());
+    let falls = site.broken.len() > before.len();
     for area in blocked {
         if falls {
-            t.check_ways(area).map_err(Denied::in_full)?;
+            t.check_ways(area, turned).map_err(Denied::in_full)?;
         } else {
             t.check_retained_paths(area).map_err(Denied::in_full)?;
         }
@@ -308,7 +312,8 @@ fn check(
     }
     for ((_, plot), (_, was)) in planned.plots.iter().zip(previous) {
         if let Some(site) = plot.as_ref().and_then(Plot::site) {
-            keeps_clear(prepared.as_ref(), site, was.as_ref().and_then(Plot::site))
+            let was = was.as_ref().and_then(Plot::site);
+            keeps_clear(prepared.as_ref(), site, was, &report.rerouted)
                 .map_err(|e| format!("cannot edit {}: {e}", planned.id))?;
         }
     }

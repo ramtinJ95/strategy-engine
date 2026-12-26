@@ -269,7 +269,13 @@ impl Traffic {
     // Migration recompiles the current routes, but a carrier past the fork
     // can still be walking a door approach no longer in the road graph. It
     // takes up its way from where it is seen, and all it tows behind it.
-    fn retained_carrier(&self, meets: impl Fn(glam::DVec2, glam::DVec2) -> bool) -> Option<usize> {
+    // Whoever the edit `turned` has a way that was swept on the land as it is
+    // after it, so only where they stand counts.
+    fn retained_carrier(
+        &self,
+        turned: &[Carriers],
+        meets: impl Fn(glam::DVec2, glam::DVec2) -> bool,
+    ) -> Option<usize> {
         use glam::Vec3Swizzles;
         // Whoever is free has made room already, or does as the edit lands.
         let walkers = &mut (self.walkers()).filter(|(id, ..)| !self.agents[*id].at_leisure());
@@ -304,7 +310,7 @@ impl Traffic {
             {
                 return Some(i);
             }
-            if lane.stops(a) {
+            if lane.stops(a) || turned.iter().any(|crew| crew.ids.contains(&i)) {
                 continue;
             }
             if a.withdrawn() {
@@ -399,13 +405,18 @@ impl Traffic {
         if let Some((id, a)) = (self.agents.iter().enumerate()).find(|(_, a)| lies(a)) {
             return Err(a.because(id, |who| format!("{who} lies there")));
         }
-        self.check_ways(area)
+        self.check_ways(area, &[])
     }
 
-    /// The same for what may come to lie on whoever fell.
-    pub(crate) fn check_ways(&self, area: crate::spatial::Rect) -> Result<(), Denied> {
+    /// The same for what may come to lie on whoever fell. It has to come down:
+    /// those it `turned` may go close by it, as through the breach it leaves.
+    pub(crate) fn check_ways(
+        &self,
+        area: crate::spatial::Rect,
+        turned: &[Carriers],
+    ) -> Result<(), Denied> {
         let keep_clear = area.expanded(crate::routes::PATH_RADIUS);
-        match self.retained_carrier(|a, b| keep_clear.cuts(a, b)) {
+        match self.retained_carrier(turned, |a, b| keep_clear.cuts(a, b)) {
             Some(id) => Err(self.needs_ground(id)),
             None => Ok(()),
         }
@@ -453,7 +464,7 @@ impl Traffic {
     ) -> Result<(), Denied> {
         for deck in decks {
             let meets = |a, b| deck.meets(a, b, crate::routes::PATH_RADIUS);
-            if let Some(i) = self.retained_carrier(meets) {
+            if let Some(i) = self.retained_carrier(&[], meets) {
                 let why = |who: &str| format!("wait for {who} to clear the crossing");
                 return Err(self.agents[i].because(i, why));
             }
@@ -475,7 +486,7 @@ impl Traffic {
     pub(crate) fn check_gate(&self, gate: &crate::Site, reply: &mut RoadClosure) {
         if reply.stranded.is_empty()
             && let keep_clear = gate.padded(0.).expanded(crate::routes::PATH_RADIUS)
-            && let Some(i) = self.retained_carrier(|a, b| keep_clear.cuts(a, b))
+            && let Some(i) = self.retained_carrier(&[], |a, b| keep_clear.cuts(a, b))
         {
             let index = self.agents[i].lane;
             let lane = index.map(|index| &self.lanes[index]);
