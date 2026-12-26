@@ -1881,8 +1881,9 @@ reaches into a save from before they were kept.
 `show_losses` opens it in the viewer. `since` is in minutes of the valley's
 time: the siege starts at 05:59, so 720 is its first 17:59. `inspect` has the
 open answer as `losses`. `tests/traces/live-dawn.jsonl` sends the bread maker to
-the gate alone, reads the answer that night and the next morning, reads both
-again after a load from that night, and has a script open it:
+the gate alone and breaks a panel of the palisade at dusk, reads the answer
+that night and the next morning, reads both again after a load from that
+night, and has a script open it:
 
 ```sh
 STRATEGY_DRIVE_HZ=4 "$bin" --drive < tests/traces/live-dawn.jsonl > target/live-dawn.jsonl

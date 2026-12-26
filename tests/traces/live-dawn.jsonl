@@ -13,7 +13,9 @@
 {"op":"advance","frames":721}
 {"op":"control","control":"group","people":["plot4.3"],"order":{"go":{"ground":[134,-31]}}}
 {"op":"settle"}
-{"op":"wait_for","until":{"state":"broken","id":"watch2-b3","part":"stakes"},"max_frames":600}
+{"op":"advance","frames":20}
+{"op":"control","control":"break","id":"watch2-b3","part":"stakes"}
+{"op":"settle"}
 {"op":"control","control":"show_losses","since":720}
 {"op":"wait_for","until":{"state":"fallen","agent":"plot4.3"},"max_frames":600}
 {"op":"control","control":"speed","rate":0}

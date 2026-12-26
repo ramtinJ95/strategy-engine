@@ -4,12 +4,13 @@
 -- somewhere, and who holds there, strikes the raiders they see from dusk to
 -- dawn, and goes back to that place once they are down or gone.
 -- At night the raiders make for the middle of the street. If they can walk
--- there without a long way round, through an open gate, a gap or a breach,
--- they go and strike whom they see. If not, they all break the wall that hides
--- it from one of them, and go through once it falls. They stop when half of
--- them lie fallen, or at dawn: then all who stand go back to the hollow.
--- Whenever one of them is struck they all strike back. By day they fight only
--- while they are struck. By day whoever strikes for the rule stands down and
+-- there by any way, through an open gate, a gap or a breach, they go and
+-- strike whom they see, also when some of them are at a wall. Only if they
+-- have no way in at all do they break the wall that hides it from one of them,
+-- and go through once it falls. They stop when half of them lie fallen, or at
+-- dawn: then all who stand go back to the hollow, a few at a time. Whenever
+-- one of them is struck they all strike back. By day they fight only while
+-- they are struck. By day whoever strikes for the rule stands down and
 -- goes back to their work, also one who chases: nobody follows the raiders
 -- home.
 -- Nobody repairs at night: what is not done by dusk is called off, and what is
@@ -46,13 +47,10 @@ local DEFENDERS = { "villager" }
 local RAIDERS = "stranger"
 local STALE = 960
 -- Where the raiders wait by day, and where they make for at night: the middle
--- of the street. Within so many metres of it they are there.
-local HOLLOW = { x = 108, z = 2, within = 7 }
+-- of the street. Within so many metres of it they are there. Whoever is sent to
+-- the hollow stops within 13 metres of it, so that much counts as home.
+local HOLLOW = { x = 108, z = 2, within = 13 }
 local AIM = { x = 138, z = -13, within = 20 }
--- They take a way in only if it is at most this many times as long as the
--- straight line to the aim, or if one of them is in. A longer way round they
--- do not know of: they break in where they stand.
-local DETOUR = 1.5
 -- Whom they strike if they see any on the way or there.
 local PREY = { "villager" }
 -- Beaten: once this share of them lies fallen, those who stand go back to the
@@ -230,13 +228,20 @@ local function band(ask: Ask, keep: (Whereabouts) -> boolean, most: number?): { 
 	return names
 end
 
-local function strikes(now: Whereabouts): boolean
-	return now.strikes == true
+-- Who stands anywhere but at the hollow, and is not on the way there.
+local function out(now: Whereabouts): boolean
+	return now.doing ~= "walking" and not near(now, HOLLOW)
 end
 
--- At dawn: whoever strikes, or is not at the hollow.
-local function out(now: Whereabouts): boolean
-	return now.strikes == true or not near(now, HOLLOW)
+-- From dawn, and once they are beaten: whoever strikes, and whoever is out and
+-- in no group. Who was told to hold for want of a way back is in one.
+local function astray(now: Whereabouts): boolean
+	return now.strikes == true or (now.group == nil and out(now))
+end
+
+-- Who was told to hold for want of a way back.
+local function held(now: Whereabouts): boolean
+	return now.group ~= nil and not now.strikes and out(now)
 end
 
 -- Who waits for what to do at night: not on the way and striking at nothing.
@@ -259,6 +264,11 @@ end
 -- Who is not yet told to strike whom they see.
 local function calm(now: Whereabouts): boolean
 	return not inside(now)
+end
+
+-- Who is at the aim, or on the way in to strike whom they see.
+local function going(now: Whereabouts): boolean
+	return near(now, AIM) or (inside(now) and now.doing == "walking")
 end
 
 -- Whether half of them lie fallen.
@@ -308,33 +318,45 @@ local function wall(ask: Ask, names: { string }): (string?, string?, string?)
 	return nil, nil, nil
 end
 
--- Whether one of them can walk to the aim: by any way once one of them is
--- in, else without a long way round.
+-- Whether one of them is at the aim, or can walk there by any way, however
+-- long. Only with no way at all do they break in.
 local function open(ask: Ask, id: string): boolean
-	local metres, now = ask.way(id, AIM.x, AIM.z).metres, ask.person(id)
-	local x, z = AIM.x - now.x, AIM.z - now.z
-	return metres ~= nil
-		and (metres * metres <= DETOUR * DETOUR * (x * x + z * z) or #band(ask, inside, 1) > 0)
+	return near(ask.person(id), AIM) or ask.way(id, AIM.x, AIM.z).metres ~= nil
 end
 
--- Whoever waits joins whoever of them strikes a wall, at the same part. With
--- nobody at a wall the first of them looks for a way to the aim: with one
--- they all go there; with none the first of them who sees a wall strikes it.
+-- The first of them who waits, or else who strikes a wall, looks for a way to
+-- the aim: with one they go there, those at a wall too. With none, whoever
+-- waits joins whoever of them strikes a wall, at the same part, or the first
+-- of them who sees a wall strikes it.
 local function night(ask: Ask, order: Order)
+	local waiting = band(ask, waits, WAVE)
 	local eye = band(ask, breaks, 1)[1]
+	local first = waiting[1] or eye
+	if first == nil then
+		return
+	elseif open(ask, first) then
+		if #waiting < WAVE then
+			for _, id in band(ask, breaks, WAVE - #waiting) do
+				waiting[#waiting + 1] = id
+			end
+		end
+		through(order, waiting)
+		return
+	elseif #band(ask, going, 1) > 0 then
+		-- Some of them are in or on the way: what is short is room at the aim,
+		-- not a way. Whoever waits strikes whom they see where they stand, once.
+		for _, id in waiting do
+			if not ask.person(id).strikes then
+				order.strike(id, PREY)
+			end
+		end
+		return
+	end
 	local aim = if eye then ask.person(eye).striking else nil
 	if aim and aim.site and aim.part then
 		for _, id in band(ask, waits, STRIKERS) do
 			order.strike(id, aim.site, aim.part)
 		end
-		return
-	end
-	local waiting = band(ask, waits, WAVE)
-	local first = waiting[1]
-	if first == nil then
-		return
-	elseif open(ask, first) then
-		through(order, waiting)
 	else
 		local who, site, part = wall(ask, waiting)
 		if who and site and part then
@@ -343,13 +365,18 @@ local function night(ask: Ask, order: Order)
 	end
 end
 
--- Back to the hollow, which ends a strike, a chase or a walk. Whoever has no
--- way back stops striking where they stand, so that nobody tells them again.
-local function home(ask: Ask, order: Order, keep: (Whereabouts) -> boolean)
-	for _, id in go(order, band(ask, keep, WAVE), HOLLOW) do
-		if ask.person(id).strikes then
-			order.strike(id)
-		end
+-- Back to the hollow, a few at a time, which ends a strike, a chase or a walk.
+-- Whoever cannot go holds where they stand. When all who are sent can go, one
+-- of those who hold goes too, once they have a way: nobody is told in vain.
+local function home(ask: Ask, order: Order)
+	local stuck = go(order, band(ask, astray, WAVE), HOLLOW)
+	if #stuck > 0 then
+		order.group(stuck, "hold")
+		return
+	end
+	local one = band(ask, held, 1)[1]
+	if one and ask.way(one, HOLLOW.x, HOLLOW.z).metres ~= nil then
+		go(order, { one }, HOLLOW)
 	end
 end
 
@@ -363,17 +390,17 @@ local raid: Voice = {
 			end
 		end
 	end,
-	-- At dawn all go back. By day, and once they are beaten, whoever strikes
-	-- goes back at every look. At night they look twice for what to do.
+	-- At dawn, and at every look by day or once they are beaten, those who are
+	-- out go back. At night they look twice for what to do.
 	tick = function(event, ask, order)
 		local look = event.tick % AGAIN
 		if event.minute == DAWN then
-			home(ask, order, out)
+			home(ask, order)
 		elseif look ~= 60 and look ~= 180 then
 			return
 		elseif not by_night(event.minute) or beaten(ask) then
 			if look == 60 then
-				home(ask, order, strikes)
+				home(ask, order)
 			end
 		else
 			night(ask, order)

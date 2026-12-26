@@ -3475,6 +3475,97 @@ fn a_siege_calls_a_repair_off_at_dusk_and_once_its_builder_has_fallen() {
     assert!(s.cache.slot.refused().is_none() && s.cache.slot.failed().is_none());
 }
 
+/// More raiders than one wave stand in the settlement by day, none of them told
+/// to strike: all go back to the hollow, a wave at a look, each sent once.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn a_siege_sends_every_raider_in_the_settlement_home_by_day() {
+    use glam::Vec3Swizzles;
+    let pkg = river_valley();
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    run(&mut s, json!({"op":"start_work"}));
+    run(&mut s, json!({"op":"set_day_length","minutes":24}));
+    run(&mut s, json!({"op":"set_time","minute":480}));
+    let band: Vec<_> = (0..6)
+        .map(|i| striker(&mut s, [128. + 3. * f64::from(i), -13.]))
+        .collect();
+    s.cache
+        .apply_rule(crate::dispatch::Draft::shipped("river_siege"));
+    let hollow = glam::DVec2::new(108., 2.);
+    step_until(&mut s, |t| {
+        band.iter().all(|id| {
+            let seat = t.seat(id).unwrap();
+            let home = |at: glam::DVec3| at.xz().distance(hollow) <= 13.;
+            stands(t, seat) && t.agents[seat].at().is_some_and(home)
+        })
+    });
+    // One who cannot go with their wave holds until they can.
+    let sent = s.cache.orders().filter_map(|o| match o.order {
+        Action::Group { people, order } => Some((people.clone(), order.clone())),
+        _ => None,
+    });
+    let sent: Vec<_> = sent.collect();
+    for id in &band {
+        let to = |order: &crate::traffic::group::GroupOrder| {
+            matches!(order, crate::traffic::group::GroupOrder::Go(_))
+        };
+        let go = sent
+            .iter()
+            .filter(|(people, order)| people.contains(id) && to(order));
+        assert_eq!(go.count(), 1, "{sent:?}");
+    }
+    assert!(s.cache.slot.failed().is_none());
+}
+
+/// Raiders in a closed ring of palisade have no way to the street while its
+/// gate is shut: at night they break what hides the street from them and go
+/// through. With the gate open they walk out by it and break nothing.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn raiders_break_out_of_a_ring_only_while_its_gate_is_shut() {
+    use glam::Vec3Swizzles;
+    let aim = glam::DVec2::new(138., -13.);
+    for shut in [true, false] {
+        let pkg = river_valley();
+        let mut s = pkg.stream();
+        let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+        run(&mut s, json!({"op":"start_work"}));
+        run(&mut s, json!({"op":"set_day_length","minutes":24}));
+        run(&mut s, json!({"op":"set_time","minute":1310}));
+        run(
+            &mut s,
+            json!({"op":"wall","id":"ring","kit":"palisade",
+                "points":[[80,-4],[96,-4],[96,12]],"openings":[[96,6]]}),
+        );
+        run(
+            &mut s,
+            json!({"op":"wall","id":"ring2","kit":"palisade",
+                "points":[[95,12],[80,12],[80,-3]]}),
+        );
+        if shut {
+            run(
+                &mut s,
+                json!({"op":"gate_closure","id":"ring-gate1","action":"close"}),
+            );
+        }
+        let band = [[86., 2.], [88., 4.], [90., 6.]].map(|at| striker(&mut s, at));
+        s.cache
+            .apply_rule(crate::dispatch::Draft::shipped("river_siege"));
+        step_until(&mut s, |t| {
+            let there = |at: glam::DVec3| at.xz().distance(aim) <= 20.;
+            (band.iter()).any(|id| t.agents[t.seat(id).unwrap()].at().is_some_and(there))
+        });
+        let Reply::Losses(lost) = s.execute(Action::ShowLosses { since: Some(0.) }).unwrap() else {
+            panic!("another reply");
+        };
+        let ring = lost.broken.iter().filter(|b| b.site.starts_with("ring"));
+        assert_eq!(ring.count(), lost.broken.len(), "{:?}", lost.broken);
+        assert_eq!(!lost.broken.is_empty(), shut, "{:?}", lost.broken);
+        assert!(s.cache.slot.failed().is_none());
+    }
+}
+
 /// Once all of a house have fallen the siege still ends the day's meals in every
 /// other house, and begins them there at dawn.
 #[cfg(feature = "luau-dispatch")]

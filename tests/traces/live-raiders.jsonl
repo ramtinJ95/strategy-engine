@@ -18,12 +18,16 @@
 {"op":"inspect"}
 {"op":"control","control":"load","slot":"slot1"}
 {"op":"settle"}
-{"op":"control","control":"fit_gate","wall":"watch2","at":[119,6]}
+{"op":"control","control":"lay_wall","kit":"stone","points":[[116,-8],[116,0],[116,8]]}
 {"op":"settle"}
 {"op":"control","control":"set_time","minute":1310}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
 {"op":"advance","frames":40}
+{"op":"inspect"}
+{"op":"advance","frames":440}
+{"op":"control","control":"show_losses","since":720}
+{"op":"settle"}
 {"op":"inspect"}
 {"op":"control","control":"load","slot":"slot1"}
 {"op":"settle"}
