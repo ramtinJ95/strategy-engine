@@ -1035,6 +1035,15 @@ impl Driver {
                     let mut events = vec![Event::PointerMoved(shown.center())];
                     events.resize(200, step);
                     self.paint(events)?;
+                    // This turn belongs to the helper, not the next scene
+                    // scroll. End it after the map has consumed its delta.
+                    self.paint(vec![Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::Vec2::ZERO,
+                        phase: egui::TouchPhase::End,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: Modifiers::NONE,
+                    }])?;
                     point = find(&self.viewer.mode);
                 }
                 let point = point.ok_or("outside overview map")?;
