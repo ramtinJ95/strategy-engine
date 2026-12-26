@@ -5,11 +5,17 @@ edition = "2024"
 publish = false
 default-run = "strategy-engine"
 
+[[bin]]
+name = "strategy-engine"
+path = "src/main.rs"
+test = false
+
 # The strict type checker for scripts. It brings a Luau VM of its own, so it
 # is a program beside the engine; the engine never links it.
 [[bin]]
 name = "dispatch-check"
 required-features = ["luau-dispatch"]
+test = false
 
 [features]
 default = ["viewer", "luau-dispatch"]
@@ -33,19 +39,17 @@ schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = { version = "0.11", default-features = false }
-wgpu = "30"
+wgpu = { version = "30", features = ["noop"] }
 
 [build-dependencies]
 sha2 = { version = "0.11", default-features = false }
 cc = { version = "1", optional = true }
 
-[dev-dependencies]
-wgpu = { version = "30", features = ["noop"] }
-
 [profile.dev]
 # Keep file:line in backtraces while avoiding huge DWARF tables in target/.
 # Override on demand for interactive debugging with CARGO_PROFILE_DEV_DEBUG=2.
 debug = "line-tables-only"
+split-debuginfo = "unpacked"
 
 [profile.dev.package."*"]
 # Skip debuginfo for heavy third-party dependencies (wgpu, eframe, rusqlite, etc.).

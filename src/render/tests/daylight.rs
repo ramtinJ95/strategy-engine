@@ -459,15 +459,7 @@ fn stops() -> [Camera; 3] {
 #[ignore = "2048 vs 4096 daylight contacts; requires a wgpu adapter"]
 fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
     let mut r = Renderer::new().unwrap();
-    let mut reference = Renderer::with_shader(
-        r.device.clone(),
-        r.queue.clone(),
-        r.backend.clone(),
-        r.msaa,
-        crate::render::shaders::settlement_module(),
-        4096,
-    )
-    .unwrap();
+    let mut reference = Renderer::with_shadow_side(4096).unwrap();
     let depth = r.shadow.texture();
     assert_eq!(depth.width(), 2048);
     assert_eq!(depth.height(), 2048);

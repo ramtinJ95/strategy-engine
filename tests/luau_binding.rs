@@ -1066,14 +1066,30 @@ fn a_save_brings_back_its_rule_and_plays_on_to_the_same_stock() {
     assert_eq!(rule(later)["name"], "edited");
     assert_ne!(stands(later), stands(saved));
     let loaded = &frames[load + 1];
-    let back = drive(
-        r#"{"op":"control","control":"drawer","panel":"script"}
+    let alone_lines: Vec<_> = trace
+        .lines()
+        .take(save)
+        .chain(trace.lines().last())
+        .collect();
+    let alone_trace = alone_lines.join("\n");
+    let (back, alone) = std::thread::scope(|s| {
+        let alone = s.spawn(|| {
+            let alone_cache = seeded_cache("rule-save-alone");
+            let viewer = Viewer::with(None, 4, |engine| {
+                engine.env("STRATEGY_DRIVE_CACHE", &alone_cache.0);
+            });
+            show(viewer, &alone_trace)
+        });
+        let back = drive(
+            r#"{"op":"control","control":"drawer","panel":"script"}
 {"op":"control","control":"load","slot":"slot1"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"control","control":"speed","rate":4}
 {"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}"#,
-    );
+        );
+        (back, alone.join().unwrap())
+    });
     for f in [loaded, &back[2]] {
         assert_eq!((rule(f), stands(f)), (rule(saved), stands(saved)));
         assert_eq!(&f["script"]["orders"], orders);
@@ -1092,12 +1108,6 @@ fn a_save_brings_back_its_rule_and_plays_on_to_the_same_stock() {
     assert_eq!(rule(after), rule(saved));
     assert!(after["playing"] == true && tick(after) > tick(&frames[broken]));
 
-    let alone: Vec<_> = trace
-        .lines()
-        .take(save)
-        .chain(trace.lines().last())
-        .collect();
-    let alone = drive(&alone.join("\n"));
     let end = |f: &Value| {
         let supply = &f["traffic"]["supply"];
         (supply["stock"].clone(), supply["requests"].clone())
@@ -1147,7 +1157,7 @@ fn a_save_brings_back_its_rule_and_plays_on_to_the_same_stock() {
 fn a_town_stands_in_another_process_as_it_was_saved() {
     let cache = seeded_cache("town-save");
     let drive = |lines: &[&str]| {
-        let viewer = Viewer::with(None, 10, |engine| {
+        let viewer = Viewer::with(None, 4, |engine| {
             engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
         });
         show(viewer, &lines.join("\n"))
@@ -1157,10 +1167,19 @@ fn a_town_stands_in_another_process_as_it_was_saved() {
         .collect();
     let save = trace.iter().position(|line| line.contains(r#""save""#));
     let (before, after) = trace.split_at(save.unwrap());
-    let here = drive(&trace);
-    let load = r#"{"op":"control","control":"load","slot":"slot1"}"#;
-    let anew = drive(&[&[trace[0], load], &after[1..]].concat());
-    let never = drive(&[before, &after[1..]].concat());
+    let (here, anew, never) = std::thread::scope(|s| {
+        let never = s.spawn(|| {
+            let never_cache = seeded_cache("town-save-never");
+            let viewer = Viewer::with(None, 4, |engine| {
+                engine.env("STRATEGY_DRIVE_CACHE", &never_cache.0);
+            });
+            show(viewer, &[before, &after[1..]].concat().join("\n"))
+        });
+        let here = drive(&trace);
+        let load = r#"{"op":"control","control":"load","slot":"slot1"}"#;
+        let anew = drive(&[&[trace[0], load], &after[1..]].concat());
+        (here, anew, never.join().unwrap())
+    });
 
     let here = &here[before.len() + 1..];
     let town = |f: &Value| {
@@ -1414,23 +1433,27 @@ fn draft(path: &Path) -> Command {
 
 #[test]
 fn scripted_working_street_matches_every_native_byte() {
-    for workers in ["1", "4"] {
-        let out = draft(Path::new("tests/dispatch/working-street.luau"))
-            .env("STRATEGY_WORKERS", workers)
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(out.stdout.len(), NATIVE.len());
-        assert_eq!(
-            out.stdout.iter().zip(NATIVE).position(|(a, b)| a != b),
-            None,
-            "workers {workers}"
-        );
-    }
+    std::thread::scope(|s| {
+        for workers in ["1", "4"] {
+            s.spawn(move || {
+                let out = draft(Path::new("tests/dispatch/working-street.luau"))
+                    .env("STRATEGY_WORKERS", workers)
+                    .output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                assert_eq!(out.stdout.len(), NATIVE.len());
+                assert_eq!(
+                    out.stdout.iter().zip(NATIVE).position(|(a, b)| a != b),
+                    None,
+                    "workers {workers}"
+                );
+            });
+        }
+    });
 }
 
 #[test]

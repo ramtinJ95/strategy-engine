@@ -23,15 +23,38 @@ struct Package(PathBuf);
 
 impl Package {
     fn new(recipe: Recipe) -> Self {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::{
+            collections::HashMap,
+            sync::{
+                Arc, Mutex, OnceLock,
+                atomic::{AtomicUsize, Ordering},
+            },
+        };
+        type BakeCache = Mutex<HashMap<String, Arc<OnceLock<PathBuf>>>>;
+        static CACHE: OnceLock<BakeCache> = OnceLock::new();
+        static TEMPLATE: AtomicUsize = AtomicUsize::new(0);
         static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let key = serde_json::to_string(&recipe).unwrap();
+        let entry = {
+            let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
+            Arc::clone(cache.entry(key).or_default())
+        };
+        let template = entry.get_or_init(|| {
+            let path = std::env::temp_dir().join(format!(
+                "engine-tpl-{}-{}.sqlite",
+                std::process::id(),
+                TEMPLATE.fetch_add(1, Ordering::Relaxed)
+            ));
+            let count = regions::bake(recipe, &path).unwrap();
+            assert_eq!(count, usize::from(recipe.side / 48).pow(2));
+            path
+        });
         let path = std::env::temp_dir().join(format!(
             "engine-{}-{}.sqlite",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let count = regions::bake(recipe, &path).unwrap();
-        assert_eq!(count, usize::from(recipe.side / 48).pow(2));
+        std::fs::copy(template, &path).unwrap();
         Self(path)
     }
 

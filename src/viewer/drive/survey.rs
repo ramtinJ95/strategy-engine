@@ -5,13 +5,48 @@ use super::{Event, Key, Mode, Modifiers, Viewer};
 const RANGE: &str = include_str!("../../../scenes/range.jsonl");
 
 fn survey_fixture(name: &str, scene: &str) -> (Driver, crate::Recipe, std::path::PathBuf) {
-    let crate::Command::Generate { recipe } = serde_json::from_str(scene).unwrap() else {
-        unreachable!()
+    survey_fixture_at_rate(name, scene, None)
+}
+
+fn survey_fixture_at_rate(
+    name: &str,
+    scene: &str,
+    hz: Option<u32>,
+) -> (Driver, crate::Recipe, std::path::PathBuf) {
+    use std::{
+        collections::HashMap,
+        path::PathBuf,
+        sync::{
+            Arc, Mutex, OnceLock,
+            atomic::{AtomicUsize, Ordering},
+        },
     };
+    type SurveyCache = Mutex<HashMap<String, Arc<OnceLock<(crate::Recipe, PathBuf)>>>>;
+    static CACHE: OnceLock<SurveyCache> = OnceLock::new();
+    static TEMPLATE: AtomicUsize = AtomicUsize::new(0);
+    let entry = {
+        let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
+        Arc::clone(cache.entry(scene.to_owned()).or_default())
+    };
+    let (recipe, template) = entry.get_or_init(|| {
+        let crate::Command::Generate { recipe } = serde_json::from_str(scene).unwrap() else {
+            unreachable!()
+        };
+        let path = std::env::temp_dir().join(format!(
+            "survey-tpl-{}-{}.sqlite",
+            std::process::id(),
+            TEMPLATE.fetch_add(1, Ordering::Relaxed)
+        ));
+        crate::regions::bake(recipe, &path).unwrap();
+        (recipe, path)
+    });
     let path = std::env::temp_dir().join(format!("survey-{}-{name}.sqlite", std::process::id()));
-    crate::regions::bake(recipe, &path).unwrap();
-    let driver = Driver::new(Some(&path)).unwrap();
-    (driver, recipe, path)
+    std::fs::copy(template, &path).unwrap();
+    let driver = match hz {
+        Some(hz) => Driver::at_rate(Some(&path), hz).unwrap(),
+        None => Driver::new(Some(&path)).unwrap(),
+    };
+    (driver, *recipe, path)
 }
 
 fn live_river(name: &str, hz: u32) -> (Driver, crate::Recipe, std::path::PathBuf) {
@@ -109,7 +144,7 @@ fn key(side: i32, p: glam::DVec3) -> [i32; 2] {
 #[test]
 #[ignore = "real live HUD, window input and streaming; requires a wgpu adapter"]
 fn live_hud_keeps_the_view_and_delivery_while_choosing_an_action() {
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     let first = driver.frame(Action::Settle {}).unwrap();
     let viewport = first.view.viewport;
     let label = |text: &str| Action::Click { label: text.into() };
@@ -287,7 +322,7 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
 #[test]
 #[ignore = "map jump and a subsequent wheel turn; requires a wgpu adapter"]
 fn live_map_jump_ends_its_own_wheel_turn() {
-    let mut driver = Driver::at_rate(None, 60).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     driver.execute(Action::Settle {}).unwrap();
     // The helper widens the map to reach this point. Send the next scene
     // turn at the same timestamp: streaming must not have to age it apart.
@@ -322,7 +357,7 @@ fn live_map_jump_ends_its_own_wheel_turn() {
 #[test]
 #[ignore = "live preview worker; requires a wgpu adapter"]
 fn live_road_keeps_clicks_that_arrive_before_the_first_reply() {
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     driver.frame(Action::Settle {}).unwrap();
     driver
         .frame(Action::Click {
@@ -414,7 +449,7 @@ fn scene_switch_parks_the_delivery_and_restores_the_same_valley() {
 #[test]
 #[ignore = "lamplight in the live valley; requires a wgpu adapter"]
 fn live_lamps_light_the_town_and_the_bridge_by_night_only() {
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     let mut shots = Vec::new();
     for line in include_str!("../../../tests/traces/live-lamps.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -452,7 +487,7 @@ fn live_lamps_light_the_town_and_the_bridge_by_night_only() {
 #[test]
 #[ignore = "rain in the live valley; requires a wgpu adapter"]
 fn live_rain_wets_the_open_ground_and_a_room_only_once_its_roof_is_broken() {
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     let mut act = |line: &str| {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert!(f.view.editor_error.is_none(), "{line}");
@@ -794,7 +829,7 @@ fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
 #[test]
 #[ignore = "streamed delivery and rendered carriers; requires a wgpu adapter"]
 fn streamed_delivery_crosses_the_seam_while_the_camera_is_away() {
-    let (mut driver, recipe, path) = live_river("grain", 60);
+    let (mut driver, recipe, path) = live_river("grain", 4);
     let mut shot = 0;
     let mut home = [0.; 2];
     let mut origin = [0; 2];
@@ -1017,7 +1052,7 @@ fn default_valley_finishes_the_bread_order_with_the_camera_away() {
 #[ignore = "streamed deck, feet and live closure; requires a wgpu adapter"]
 fn streamed_bridge_carries_flour_and_lets_whoever_is_on_it_over() {
     use glam::Vec3Swizzles;
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     let mut shot = 0;
     for line in include_str!("../../../tests/traces/streamed-bridge.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -1144,7 +1179,7 @@ fn live_bakery_turns_to_a_slanted_lane_and_still_bakes_and_sends_bread() {
 #[test]
 #[ignore = "stone and timber crossings over a seam; requires a wgpu adapter"]
 fn live_crossing_is_drawn_carries_bread_and_waits_for_its_carrier_to_be_undone() {
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     let mut shot = 0;
     for line in include_str!("../../../tests/traces/live-crossings.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -1242,7 +1277,7 @@ fn check_scene(
 #[test]
 #[ignore = "direct placement in the built-in valley; requires a wgpu adapter"]
 fn live_placement_tracks_the_pointer_and_commits_the_gesture() {
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     let mut built = None;
     let mut moved = None;
     let mut doors = Vec::new();
@@ -1421,7 +1456,7 @@ fn live_wall_gate_closes_mid_delivery_and_the_line_comes_down_and_back() {
 #[test]
 #[ignore = "walls on slopes and gates on fitted roads; requires a wgpu adapter"]
 fn live_walls_step_down_a_slope_and_gate_the_ramp_during_a_delivery() {
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     let mut shot = 0;
     for line in include_str!("../../../tests/traces/live-slope-walls.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -2907,7 +2942,7 @@ fn live_shapes_put_a_building_of_known_parts_to_work_and_in_a_save() {
 #[test]
 #[ignore = "wall and gate tools by their dock labels; requires a wgpu adapter"]
 fn live_wall_tools_say_no_before_the_click_and_build_what_they_show() {
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     let mut shot = 0;
     for line in include_str!("../../../tests/traces/live-wall-tools.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -3523,7 +3558,7 @@ fn dusk_shadows_do_not_depend_on_where_the_camera_has_been() {
         ),
     ] {
         let source = crate::viewer::Input::Scene(Some(&path)).open().unwrap();
-        let mut driver = Driver::with_size(source, crate::TICK_HZ, false, size).unwrap();
+        let mut driver = Driver::with_size(source, 4, false, size).unwrap();
         driver.execute(Action::Settle {}).unwrap();
         driver
             .execute(Action::Control(crate::viewer::Control::SetTime {
@@ -3573,7 +3608,7 @@ fn dusk_shadows_do_not_depend_on_where_the_camera_has_been() {
 #[test]
 #[ignore = "survey daylight control; requires a wgpu adapter"]
 fn daylight_sets_the_clock_of_a_package_without_navigation() {
-    let (mut driver, _, path) = survey_fixture("noon", RANGE);
+    let (mut driver, _, path) = survey_fixture_at_rate("noon", RANGE, Some(4));
     driver.execute(Action::Settle {}).unwrap();
     let f = driver
         .frame(Action::Key {
@@ -3697,8 +3732,11 @@ fn survey_holds_last_image_until_the_new_camera_is_covered() {
 #[test]
 #[ignore = "streamed water and resident oracle; requires a wgpu adapter"]
 fn survey_river_matches_resident_at_spring_seam_corner_and_pass() {
-    let (mut driver, recipe, path) =
-        survey_fixture("water", include_str!("../../../scenes/river.jsonl"));
+    let (mut driver, recipe, path) = survey_fixture_at_rate(
+        "water",
+        include_str!("../../../scenes/river.jsonl"),
+        Some(4),
+    );
     let world = recipe.build().unwrap();
     let mut stops = vec![];
     for line in include_str!("../../../tests/traces/river-survey.jsonl").lines() {
@@ -3878,7 +3916,7 @@ fn cross_range(name: &str, scene: &str) {
 #[test]
 #[ignore = "built-in live valley; requires a wgpu adapter"]
 fn streamed_valley_previews_commits_and_undoes_new_land() {
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     // A recording spans the swaps between committed and previewed land.
     driver.execute(Action::ProfileStart {}).unwrap();
     let mut shots = Vec::new();
@@ -4031,35 +4069,39 @@ fn the_cached_sky_map_matches_a_redrawn_one_capture_for_capture() {
             include_str!("../../../tests/traces/valley-preview.jsonl"),
         ),
     ];
-    for (name, trace) in cases {
-        let (mut driver, path) = match name {
-            "steps" => (Driver::at_rate(None, 10).unwrap(), None),
-            "valley" => {
-                let river = std::path::Path::new("scenes/river.jsonl");
-                (Driver::new(Some(river)).unwrap(), None)
-            }
-            _ => {
-                let (driver, _, path) = live_river(&format!("sky-{name}"), 10);
-                (driver, Some(path))
-            }
-        };
-        // Settling a live edit can take a different number of display
-        // frames per run. Redraw this very scene at its actual clock;
-        // comparing two replays would also compare the moving water.
-        let mut captured = false;
-        for line in trace.lines() {
-            let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
-            if frame.view.png_base64.is_some() {
-                captured = true;
-                driver.viewer.renderer.uncached_sky = true;
-                still(&mut driver);
-                driver.viewer.renderer.uncached_sky = false;
-            }
+    std::thread::scope(|s| {
+        for (name, trace) in cases {
+            s.spawn(move || {
+                let (mut driver, path) = match name {
+                    "steps" => (Driver::at_rate(None, 10).unwrap(), None),
+                    "valley" => {
+                        let river = std::path::Path::new("scenes/river.jsonl");
+                        (Driver::new(Some(river)).unwrap(), None)
+                    }
+                    _ => {
+                        let (driver, _, path) = live_river(&format!("sky-{name}"), 10);
+                        (driver, Some(path))
+                    }
+                };
+                // Settling a live edit can take a different number of display
+                // frames per run. Redraw this very scene at its actual clock;
+                // comparing two replays would also compare the moving water.
+                let mut captured = false;
+                for line in trace.lines() {
+                    let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+                    if frame.view.png_base64.is_some() {
+                        captured = true;
+                        driver.viewer.renderer.uncached_sky = true;
+                        still(&mut driver);
+                        driver.viewer.renderer.uncached_sky = false;
+                    }
+                }
+                assert!(captured, "{name}");
+                drop(driver);
+                if let Some(path) = path {
+                    std::fs::remove_file(path).unwrap();
+                }
+            });
         }
-        assert!(captured, "{name}");
-        drop(driver);
-        if let Some(path) = path {
-            std::fs::remove_file(path).unwrap();
-        }
-    }
+    });
 }
