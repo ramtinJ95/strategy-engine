@@ -1,7 +1,8 @@
 # Engine roadmap
 
-**Current focus: Milestone A — Playable Riverside Valley.**
-We start building [*A siege on the river*](design.md) when **one siege day runs in the default valley with every rule in Luau**. People with homes and day jobs feed a household. Some are called from work to the gate. A second kind of actor crosses open ground and breaks a wall. The survivors stand down and repair it. The engine supplies the mechanisms as general parts and data. The rules of the day are a reference script, not game content.
+**Milestone A passed on 26 December 2026.** Current work is on the [game roadmap](game-roadmap.md). This page keeps what the engine built, the deferred Finish items and Milestone B.
+
+Milestone A set this bar. We start building [*A siege on the river*](design.md) when **one siege day runs in the default valley with every rule in Luau**. People with homes and day jobs feed a household. Some are called from work to the gate. A second kind of actor crosses open ground and breaks a wall. The survivors stand down and repair it. The engine supplies the mechanisms as general parts and data. The rules of the day are a reference script, not game content.
 
 The valley can already be read, shaped, lit, rained on, breached, saved and given one scripted delivery rule (see [Built](#built-the-valley-so-far)). Its 24 people live in nine houses, some of them work, and everybody is somewhere to be seen and sent. One script already runs a siege day there: the houses eat bread, a scout's news calls people to the gate, raiders break in and fight them, and the wall is repaired. Milestone A finishes those mechanisms. Work that only improves the picture waits until the day runs (see [Finish](#finish-after-the-first-siege-day)).
 
@@ -113,6 +114,8 @@ Run **one saved day** in the default valley (no fixture flags), with its rules i
 No rule of the day lives in Rust. Changing who eats, who musters or when a strike lands needs no rebuild. A human can follow the day and operate the viewer responsively.
 
 Once this passes, **start building the game** (scouting, levy mustering, night sieges, combat, seasons, and economy in Luau).
+
+- [x] **Passed (26 December 2026).** The owner played the day in the default valley and accepted it. `tests/traces/live-day.jsonl` replays the day with `assets/scripts/siege-day.luau`. The trace still places the raiders, adds fuel and sets the rain by hand, and the defenders cannot strike. The [game roadmap](game-roadmap.md) starts there.
 
 ---
 
