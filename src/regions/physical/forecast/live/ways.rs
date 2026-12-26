@@ -171,8 +171,14 @@ impl Map<'_> {
     }
 
     pub(super) fn fits_with(&mut self, gait: &Gait, at: DVec2, zones: Zones<'_>) -> bool {
+        self.nav.keeps_free(at, BY_GATE, 0.) && self.body_fits(gait, at, zones)
+    }
+
+    /// Physical room for a body, also on a road or a door path. Keeping those
+    /// clear is a rule for waiting, not for approaching someone there. The
+    /// way to this point is still found and swept against the same solids.
+    pub(super) fn body_fits(&mut self, gait: &Gait, at: DVec2, zones: Zones<'_>) -> bool {
         Self::off_works(zones.keep_off, at)
-            && self.nav.keeps_free(at, BY_GATE, 0.)
             && (self.ask_with_works(gait, zones.works, |land, sim| land.round(sim, at)))
                 .is_ok_and(|r| r.is_some())
     }

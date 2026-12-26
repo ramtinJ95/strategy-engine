@@ -5491,6 +5491,64 @@ fn a_load_whose_order_got_another_goes_back_to_where_it_came_from() {
 }
 
 #[test]
+fn somebody_outside_a_door_can_be_reached_from_the_street() {
+    use crate::harm::Target;
+    let pkg = river_valley();
+    // Both ways of ordering contact must use physical room on a door path,
+    // not the places where somebody idle can wait without blocking it.
+    for at_sight in [false, true] {
+        let mut s = pkg.stream();
+        bread_without(&mut s, 0..6);
+        let kind = "villager".parse().unwrap();
+        let at = [134.35, -18.5];
+        let Reply::PersonPut { resident, .. } = s.execute(Action::PutPerson { kind, at }).unwrap()
+        else {
+            panic!("another reply")
+        };
+        let foe = striker(&mut s, [138., -13.]);
+        let target = if at_sight {
+            Target::Kinds(vec![kind])
+        } else {
+            Target::Person(resident.clone())
+        };
+        strike(&mut s, &foe, target).unwrap();
+        step_until(&mut s, |t| {
+            t.agents[t.seat(&resident).unwrap()].fallen.is_some()
+        });
+    }
+}
+
+#[test]
+fn contact_still_needs_an_open_approach_and_somebody_outdoors() {
+    let pkg = river_valley();
+    let mut s = pkg.stream();
+    bread_without(&mut s, 0..6);
+    let foe = striker(&mut s, [112., -68.]);
+    let kind = "villager".parse().unwrap();
+    let at = [98., -68.];
+    let Reply::PersonPut { resident, .. } = s.execute(Action::PutPerson { kind, at }).unwrap()
+    else {
+        panic!("another reply")
+    };
+    let target = crate::harm::Target::Person(resident);
+    s.execute(action(json!({"op":"wall","id":"wall1","kit":"palisade",
+        "points":[[107,-80],[107,-74],[107,-58]],"openings":[[107,-70]]})))
+        .unwrap();
+    s.execute(action(
+        json!({"op":"gate_closure","id":"wall1-gate1","action":"close"}),
+    ))
+    .unwrap();
+    assert!(strike(&mut s, &foe, target.clone()).is_err());
+    let indoors = crate::harm::Target::Person("plot5.2".parse().unwrap());
+    assert!(strike(&mut s, &foe, indoors).is_err());
+    s.execute(action(
+        json!({"op":"gate_closure","id":"wall1-gate1","action":"open"}),
+    ))
+    .unwrap();
+    strike(&mut s, &foe, target).unwrap();
+}
+
+#[test]
 fn as_many_as_fit_strike_and_the_idle_make_room() {
     let pkg = river_valley();
     let mut s = pkg.stream();

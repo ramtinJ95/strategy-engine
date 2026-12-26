@@ -492,12 +492,23 @@ impl Map<'_> {
             }
             let free = !holds(p, false) && others.leave(p, 0.);
             let near = |q: &DVec2| q.distance(p) < APART;
-            if !free && tried.held.iter().any(near) || !self.stands(kind, p) {
+            if !free && tried.held.iter().any(near)
+                || !self.body_fits(kind.gait(), p, super::super::Zones::default())
+            {
                 continue;
             }
             let body = self.ground(p)?;
-            let reaches = (bulk.nearest(body)).is_some_and(|q| q.distance(body) <= reach);
-            if !reaches {
+            let Some(touch) = bulk.nearest(body).filter(|q| q.distance(body) <= reach) else {
+                continue;
+            };
+            // A road can run beside a wall. Being near someone on its other
+            // side does not make this a place to approach them from.
+            if off.is_none()
+                && !self.ask_with_works(kind.gait(), &[], |land, sim| {
+                    land.pass(&[], p);
+                    land.sees(sim, p, touch.xz())
+                })?
+            {
                 continue;
             }
             if free && asks {
