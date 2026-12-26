@@ -302,6 +302,21 @@ impl Traffic {
         let Some((order, board)) = row.stopped.zip(self.supply.as_deref()) else {
             return row;
         };
+        if row.tick == self.tick && row.cause == Cause::NoCarrier {
+            // A split supply chain may have another way to feed this lack.
+            // Do not turn the traced branch into a claim about all of them.
+            let single = |id: usize| {
+                let target = board.requests[id].target;
+                !board
+                    .requests
+                    .iter()
+                    .enumerate()
+                    .any(|(i, r)| i != id && r.target == target && !r.closed && r.coming() != 0)
+            };
+            row.shut_by = (row.order.into_iter().chain(row.stopped).all(single))
+                .then(|| self.carriers_shut_by(order))
+                .flatten();
+        }
         let stops = |a: &Agent| {
             let lane = a.lane.map(|lane| &self.lanes[lane]);
             lane.is_some_and(|l| {
@@ -315,6 +330,103 @@ impl Traffic {
         }
         row
     }
+
+    /// An order may have a way while everyone who could take it is stranded
+    /// on another trip. Cite a gate only if all its working hands are stopped
+    /// and their current orders agree on that obstruction. A queue, an idle
+    /// alternative, absent staff or an unnamed obstruction proves no such cause.
+    fn carriers_shut_by(&self, order: usize) -> Option<&str> {
+        let board = self.supply.as_deref()?;
+        let mut gate = None;
+        for (seat, a) in self.agents.iter().enumerate() {
+            let Some(crew) = a.lane else { continue };
+            if !board
+                .choices
+                .get(crew)
+                .is_some_and(|ids| ids.contains(&order))
+                || a.away()
+                || self.free(seat)
+            {
+                continue;
+            }
+            let lane = &self.lanes[crew];
+            if !a.follows() || !lane.stops(a) {
+                return None;
+            }
+            let request = &board.requests[lane.delivery.as_ref()?.request];
+            let shut = request
+                .shut_by
+                .as_deref()
+                .filter(|_| request.route.barred)?;
+            if gate.is_some_and(|gate| gate != shut) {
+                return None;
+            }
+            gate = Some(shut);
+        }
+        gate
+    }
+}
+
+#[test]
+fn waiting_goods_only_cite_a_gate_that_strands_all_their_working_carriers() {
+    use crate::{Command, Session};
+    let ready = |count| {
+        let mut lines = include_str!("../../scenes/supply.jsonl").lines();
+        let mut s = Session::default();
+        s.execute(serde_json::from_str(lines.next().unwrap()).unwrap())
+            .unwrap();
+        let Command::Supply { mut plan } = serde_json::from_str(lines.next().unwrap()).unwrap()
+        else {
+            unreachable!()
+        };
+        plan.crews[0].count = count;
+        let mut t = Traffic::supply(&mut s, plan).unwrap();
+        for (i, a) in t.agents.iter_mut().enumerate() {
+            a.person = Some(format!("mill.{}", i + 1).parse().unwrap());
+        }
+        t.advance(300).unwrap();
+        t.lanes[0].barred = true;
+        let r = &mut t.supply.as_mut().unwrap().requests[0];
+        r.route.barred = true;
+        r.shut_by = Some("gate".into());
+        t
+    };
+    let waiting = |t: &Traffic| {
+        let board = t.supply.as_deref().unwrap();
+        t.stopped(board.waits_for(t, 1).unwrap())
+            .shut_by
+            .map(str::to_owned)
+    };
+    let mut t = ready(1);
+    // Grain can leave; its only hand is stopped on the timber delivery.
+    assert_eq!(waiting(&t).as_deref(), Some("gate"));
+    let board = t.supply.as_deref().unwrap();
+    let row = board.waits_for(&t, 1).unwrap();
+    assert_eq!((row.good, row.cause), ("grain", Cause::NoCarrier));
+    let old = MissRow {
+        tick: t.tick - 1,
+        ..row
+    };
+    assert!(t.stopped(old).shut_by.is_none());
+    // Another pending order makes the shared shortage ambiguous.
+    let mut split = t.clone();
+    let board = split.supply.as_mut().unwrap();
+    let other = board.requests[1].clone();
+    board.requests.push(other);
+    assert!(waiting(&split).is_none());
+    // An unused hand is not stranded, even when its crewmate is.
+    assert!(waiting(&ready(2)).is_none());
+    // A mere queue, no staff, and a reopened way cannot explain this lack.
+    t.lanes[0].barred = false;
+    assert!(waiting(&t).is_none());
+    t.lanes[0].barred = true;
+    t.agents[0].off = true;
+    assert!(waiting(&t).is_none());
+    t.agents[0].off = false;
+    let r = &mut t.supply.as_mut().unwrap().requests[0];
+    r.route.barred = false;
+    r.shut_by = None;
+    assert!(waiting(&t).is_none());
 }
 
 impl Loss {
