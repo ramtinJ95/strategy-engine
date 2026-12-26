@@ -21,7 +21,7 @@ We build [*A siege on the river*](design.md) one slice at a time, on the engine 
 - [ ] **Defenders who fight:** People called to the gate strike the raiders they see. The player chooses who is called with the group order. Both sides can lose people.
   - *Not started.* The villager kind has no strike in `assets/villagers.json`, and the script names its levy.
 - [ ] **An outcome to read at dawn:** Raiders choose what to strike from what they see. They stop when they are beaten or when day comes, not after the first fall. At dawn the player reads who fell, what broke and which work stands still.
-  - *Not started.* The script names one part to break. Nothing tells the player how the night ended.
+  - *In progress.* Default valley: at dawn **Scenario → What was lost** lists who fell, what broke and whether its repair is ordered, and which work stands still and why. Missing: the raiders strike the one part that the script names, and stop after the first fall.
 - [ ] **A second night on the same save:** The raiders that lived come again. The settlement meets them with the people and the stock that it has left.
   - *Not started.* A script keeps nothing from one call to the next, and nothing counts the days.
 
