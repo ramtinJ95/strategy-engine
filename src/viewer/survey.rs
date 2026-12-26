@@ -61,7 +61,8 @@ pub(super) fn package_name(path: &Path) -> String {
         .into_owned()
 }
 
-const AGAIN: &str = "Discards stock, needs, counts and ordered work · Everyone goes back to work";
+const AGAIN: &str =
+    "Discards stock, needs, counts and ordered work · Everyone goes back to work · Marks stay";
 
 impl Stage for Survey {
     fn environment(&self) -> crate::Environment {

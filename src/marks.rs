@@ -171,8 +171,9 @@ impl Marks {
         here: Here<'_>,
     ) -> Result<(), String> {
         let declared = named(mark)?;
+        // On nobody is nothing to do, as when a rule found nobody marked.
         if people.is_empty() && sites.is_empty() {
-            return Err("a mark goes on people or sites, and none is named".into());
+            return Ok(());
         }
         for (some, carrier, what) in [
             (!people.is_empty(), Carrier::Person, "people"),

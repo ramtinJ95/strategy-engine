@@ -239,6 +239,12 @@ impl Cache {
                     (self.prepared, self.slot) = (Some(heard.prepared), heard.slot);
                     let mut closures = heard.closures.into_iter();
                     for (order, by) in heard.orders {
+                        if let Action::Mark { people, sites, .. } = &order
+                            && people.is_empty()
+                            && sites.is_empty()
+                        {
+                            continue;
+                        }
                         self.giver = Some(by);
                         if order.closes().is_some() {
                             let closure = closures.next().expect("what it comes to");
