@@ -10,11 +10,11 @@
       "estimated_renderer_bytes": 80913860
     },
     "after": {
-      "draw_calls": 137,
-      "triangles": 197881,
-      "scene_vertex_bytes": 1066216,
-      "scene_index_bytes": 957900,
-      "estimated_renderer_bytes": 80955136
+      "draw_calls": 140,
+      "triangles": 197761,
+      "scene_vertex_bytes": 1049792,
+      "scene_index_bytes": 946236,
+      "estimated_renderer_bytes": 80927048
     }
   },
   {
@@ -28,11 +28,11 @@
       "estimated_renderer_bytes": 91799300
     },
     "after": {
-      "draw_calls": 137,
-      "triangles": 204028,
-      "scene_vertex_bytes": 1066216,
-      "scene_index_bytes": 957900,
-      "estimated_renderer_bytes": 91840576
+      "draw_calls": 140,
+      "triangles": 203908,
+      "scene_vertex_bytes": 1049792,
+      "scene_index_bytes": 946236,
+      "estimated_renderer_bytes": 91812488
     }
   },
   {
@@ -46,11 +46,11 @@
       "estimated_renderer_bytes": 91799300
     },
     "after": {
-      "draw_calls": 135,
-      "triangles": 200359,
-      "scene_vertex_bytes": 1066216,
-      "scene_index_bytes": 957900,
-      "estimated_renderer_bytes": 91840576
+      "draw_calls": 138,
+      "triangles": 200239,
+      "scene_vertex_bytes": 1049792,
+      "scene_index_bytes": 946236,
+      "estimated_renderer_bytes": 91812488
     }
   },
   {
@@ -64,11 +64,11 @@
       "estimated_renderer_bytes": 91799300
     },
     "after": {
-      "draw_calls": 137,
-      "triangles": 205039,
-      "scene_vertex_bytes": 1066216,
-      "scene_index_bytes": 957900,
-      "estimated_renderer_bytes": 91840576
+      "draw_calls": 140,
+      "triangles": 204919,
+      "scene_vertex_bytes": 1049792,
+      "scene_index_bytes": 946236,
+      "estimated_renderer_bytes": 91812488
     }
   },
   {
@@ -82,11 +82,11 @@
       "estimated_renderer_bytes": 91799300
     },
     "after": {
-      "draw_calls": 133,
-      "triangles": 200403,
-      "scene_vertex_bytes": 1066216,
-      "scene_index_bytes": 957900,
-      "estimated_renderer_bytes": 91840576
+      "draw_calls": 136,
+      "triangles": 200283,
+      "scene_vertex_bytes": 1049792,
+      "scene_index_bytes": 946236,
+      "estimated_renderer_bytes": 91812488
     }
   },
   {
@@ -100,11 +100,11 @@
       "estimated_renderer_bytes": 92077328
     },
     "after": {
-      "draw_calls": 83,
-      "triangles": 127793,
-      "scene_vertex_bytes": 1181656,
-      "scene_index_bytes": 1120488,
-      "estimated_renderer_bytes": 92118604
+      "draw_calls": 85,
+      "triangles": 127673,
+      "scene_vertex_bytes": 1165232,
+      "scene_index_bytes": 1108824,
+      "estimated_renderer_bytes": 92090516
     }
   },
   {
@@ -118,11 +118,11 @@
       "estimated_renderer_bytes": 92377564
     },
     "after": {
-      "draw_calls": 101,
-      "triangles": 128431,
-      "scene_vertex_bytes": 1309512,
-      "scene_index_bytes": 1292868,
-      "estimated_renderer_bytes": 92418840
+      "draw_calls": 103,
+      "triangles": 128311,
+      "scene_vertex_bytes": 1293088,
+      "scene_index_bytes": 1281204,
+      "estimated_renderer_bytes": 92390752
     }
   },
   {
@@ -136,11 +136,11 @@
       "estimated_renderer_bytes": 91799300
     },
     "after": {
-      "draw_calls": 108,
-      "triangles": 162024,
-      "scene_vertex_bytes": 1066216,
-      "scene_index_bytes": 957900,
-      "estimated_renderer_bytes": 91840576
+      "draw_calls": 110,
+      "triangles": 163058,
+      "scene_vertex_bytes": 1049792,
+      "scene_index_bytes": 946236,
+      "estimated_renderer_bytes": 91812488
     }
   },
   {
@@ -154,11 +154,11 @@
       "estimated_renderer_bytes": 91799300
     },
     "after": {
-      "draw_calls": 104,
-      "triangles": 151428,
-      "scene_vertex_bytes": 1066216,
-      "scene_index_bytes": 957900,
-      "estimated_renderer_bytes": 91840576
+      "draw_calls": 107,
+      "triangles": 151452,
+      "scene_vertex_bytes": 1049792,
+      "scene_index_bytes": 946236,
+      "estimated_renderer_bytes": 91812488
     }
   },
   {
@@ -172,11 +172,11 @@
       "estimated_renderer_bytes": 91799300
     },
     "after": {
-      "draw_calls": 105,
-      "triangles": 162708,
-      "scene_vertex_bytes": 1066216,
-      "scene_index_bytes": 957900,
-      "estimated_renderer_bytes": 91840576
+      "draw_calls": 107,
+      "triangles": 163742,
+      "scene_vertex_bytes": 1049792,
+      "scene_index_bytes": 946236,
+      "estimated_renderer_bytes": 91812488
     }
   },
   {
@@ -190,11 +190,11 @@
       "estimated_renderer_bytes": 91799300
     },
     "after": {
-      "draw_calls": 105,
-      "triangles": 156980,
-      "scene_vertex_bytes": 1066216,
-      "scene_index_bytes": 957900,
-      "estimated_renderer_bytes": 91840576
+      "draw_calls": 108,
+      "triangles": 156920,
+      "scene_vertex_bytes": 1049792,
+      "scene_index_bytes": 946236,
+      "estimated_renderer_bytes": 91812488
     }
   },
   {
@@ -208,11 +208,11 @@
       "estimated_renderer_bytes": 91795592
     },
     "after": {
-      "draw_calls": 75,
-      "triangles": 105619,
-      "scene_vertex_bytes": 1063240,
-      "scene_index_bytes": 957168,
-      "estimated_renderer_bytes": 91836868
+      "draw_calls": 76,
+      "triangles": 107847,
+      "scene_vertex_bytes": 1046816,
+      "scene_index_bytes": 945504,
+      "estimated_renderer_bytes": 91808780
     }
   },
   {
@@ -226,11 +226,11 @@
       "estimated_renderer_bytes": 91795592
     },
     "after": {
-      "draw_calls": 83,
-      "triangles": 112942,
-      "scene_vertex_bytes": 1063240,
-      "scene_index_bytes": 957168,
-      "estimated_renderer_bytes": 91836868
+      "draw_calls": 84,
+      "triangles": 115110,
+      "scene_vertex_bytes": 1046816,
+      "scene_index_bytes": 945504,
+      "estimated_renderer_bytes": 91808780
     }
   },
   {
@@ -244,11 +244,11 @@
       "estimated_renderer_bytes": 91795592
     },
     "after": {
-      "draw_calls": 75,
-      "triangles": 106541,
-      "scene_vertex_bytes": 1063240,
-      "scene_index_bytes": 957168,
-      "estimated_renderer_bytes": 91836868
+      "draw_calls": 76,
+      "triangles": 108853,
+      "scene_vertex_bytes": 1046816,
+      "scene_index_bytes": 945504,
+      "estimated_renderer_bytes": 91808780
     }
   },
   {
@@ -262,11 +262,11 @@
       "estimated_renderer_bytes": 91795592
     },
     "after": {
-      "draw_calls": 83,
-      "triangles": 112174,
-      "scene_vertex_bytes": 1063240,
-      "scene_index_bytes": 957168,
-      "estimated_renderer_bytes": 91836868
+      "draw_calls": 84,
+      "triangles": 114342,
+      "scene_vertex_bytes": 1046816,
+      "scene_index_bytes": 945504,
+      "estimated_renderer_bytes": 91808780
     }
   },
   {
@@ -280,11 +280,11 @@
       "estimated_renderer_bytes": 92077328
     },
     "after": {
-      "draw_calls": 89,
-      "triangles": 122575,
-      "scene_vertex_bytes": 1181656,
-      "scene_index_bytes": 1120488,
-      "estimated_renderer_bytes": 92118604
+      "draw_calls": 91,
+      "triangles": 122455,
+      "scene_vertex_bytes": 1165232,
+      "scene_index_bytes": 1108824,
+      "estimated_renderer_bytes": 92090516
     }
   },
   {
@@ -298,11 +298,11 @@
       "estimated_renderer_bytes": 92111264
     },
     "after": {
-      "draw_calls": 112,
-      "triangles": 176796,
-      "scene_vertex_bytes": 1199416,
-      "scene_index_bytes": 1136664,
-      "estimated_renderer_bytes": 92152540
+      "draw_calls": 115,
+      "triangles": 176844,
+      "scene_vertex_bytes": 1182992,
+      "scene_index_bytes": 1125000,
+      "estimated_renderer_bytes": 92124452
     }
   },
   {
@@ -316,11 +316,11 @@
       "estimated_renderer_bytes": 92389820
     },
     "after": {
-      "draw_calls": 105,
-      "triangles": 163794,
-      "scene_vertex_bytes": 1313704,
-      "scene_index_bytes": 1300932,
-      "estimated_renderer_bytes": 92431096
+      "draw_calls": 107,
+      "triangles": 163998,
+      "scene_vertex_bytes": 1297280,
+      "scene_index_bytes": 1289268,
+      "estimated_renderer_bytes": 92403008
     }
   },
   {
@@ -334,11 +334,11 @@
       "estimated_renderer_bytes": 92389820
     },
     "after": {
-      "draw_calls": 106,
-      "triangles": 158686,
-      "scene_vertex_bytes": 1313704,
-      "scene_index_bytes": 1300932,
-      "estimated_renderer_bytes": 92431096
+      "draw_calls": 108,
+      "triangles": 158890,
+      "scene_vertex_bytes": 1297280,
+      "scene_index_bytes": 1289268,
+      "estimated_renderer_bytes": 92403008
     }
   },
   {
@@ -352,11 +352,11 @@
       "estimated_renderer_bytes": 92389820
     },
     "after": {
-      "draw_calls": 105,
-      "triangles": 143155,
-      "scene_vertex_bytes": 1313704,
-      "scene_index_bytes": 1300932,
-      "estimated_renderer_bytes": 92431096
+      "draw_calls": 107,
+      "triangles": 143167,
+      "scene_vertex_bytes": 1297280,
+      "scene_index_bytes": 1289268,
+      "estimated_renderer_bytes": 92403008
     }
   },
   {
@@ -370,11 +370,11 @@
       "estimated_renderer_bytes": 92389820
     },
     "after": {
-      "draw_calls": 106,
-      "triangles": 153679,
-      "scene_vertex_bytes": 1313704,
-      "scene_index_bytes": 1300932,
-      "estimated_renderer_bytes": 92431096
+      "draw_calls": 108,
+      "triangles": 153559,
+      "scene_vertex_bytes": 1297280,
+      "scene_index_bytes": 1289268,
+      "estimated_renderer_bytes": 92403008
     }
   },
   {
@@ -388,11 +388,11 @@
       "estimated_renderer_bytes": 92389820
     },
     "after": {
-      "draw_calls": 105,
-      "triangles": 146764,
-      "scene_vertex_bytes": 1313704,
-      "scene_index_bytes": 1300932,
-      "estimated_renderer_bytes": 92431096
+      "draw_calls": 107,
+      "triangles": 146644,
+      "scene_vertex_bytes": 1297280,
+      "scene_index_bytes": 1289268,
+      "estimated_renderer_bytes": 92403008
     }
   }
 ]

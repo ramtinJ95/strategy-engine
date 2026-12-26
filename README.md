@@ -47,4 +47,36 @@ their existing archetype: separating that is a later game-side data decision.
 The owner should judge unaided recognition, particularly the Store from behind;
 this evidence demonstrates the visual change, not a completed blind-reader gate.
 
-Implementation commit: `74f3e572672706afac90627c7c47326092191569`.
+## Combined fix round: shared members, same look
+
+`approved-vs-fix.png` compares the approved first version (left) with the fixed
+build (right), at native scale. All roof-member faces remain closed physical
+geometry; drawing now uses the existing shared `block` part with dimensioned
+poses instead of repeating its mesh. The mill's second ridge/rake pass is
+removed; the canonical craft members, vents and trusses remain.
+
+Exact resident-town initial geometry (`town-profile.jsonl`, 60 Hz,
+`--drive scenes/town.jsonl`): base **4,018,768 B**, first version **4,403,904 B**,
+fixed **4,092,192 B**. The unchanged town budget remains **4,200,000 B**; no viewer
+or budget edits were needed. All three builds resolve the same town plan.
+
+Annotated saving, matching the measured counter exactly (`town-cost.json`):
+
+- 80 homes and 16 Stores: 876 roof members, including 102 pairs of courses.
+- Copied member meshes: 388,800 B; shared poses: 77,088 B (876 × 88 B).
+- Saving: **311,712 B**. Final versus base: **+73,424 B** (+1.83%).
+- The remaining delta is 77,088 B of shared-member poses minus 3,664 B net Store
+  lantern mesh/corner-sharing change. The town contains no watermill, so its
+  saving is not attributed to the five duplicate mill members removed in Live.
+
+The sail test still checks 20 spars and their original clearances, now selecting
+the actual sail assembly. The roof-skin test reuses `shell_end` and keeps its
+wall, structural-trim, closure and chimney checks. The ownership test keeps the
+bakery's native hip. All three previously failing tests and the affected
+ownership, attachment and assembly tests pass. No tolerance was loosened.
+
+The new release repeats the 112-reply siege-day gameplay comparison unchanged
+(sight-query timing counters excluded), plus normal roof lift/lower, three real
+roof breaks and Undo. Revised captures were visually inspected.
+
+Implementation commit: `de8cc80e5f37d375b14b16eca4c5dcf8d86f9161`.

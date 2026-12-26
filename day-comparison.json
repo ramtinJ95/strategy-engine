@@ -1,0 +1,23 @@
+{
+  "base": "5a142fc6285aba5ed7f7b252ad1deed04546047a",
+  "after": "de8cc80e5f37d375b14b16eca4c5dcf8d86f9161",
+  "replies": 112,
+  "fields": [
+    "minute",
+    "camera",
+    "cutaway",
+    "traffic",
+    "roads",
+    "people",
+    "groups",
+    "sightings",
+    "script",
+    "selected",
+    "speed"
+  ],
+  "excluded_sightings_timing_fields": [
+    "held_ms",
+    "took_ms"
+  ],
+  "differences": []
+}

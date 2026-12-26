@@ -1,5 +1,6 @@
-import hashlib, json, pathlib, subprocess
+import hashlib, json, pathlib, subprocess, sys
 root = pathlib.Path.home() / 'hands-on-craft26'
+after_folder = sys.argv[1] if len(sys.argv) > 1 else 'after'
 out = root / 'evidence'
 out.mkdir(exist_ok=True)
 manifest = []
@@ -7,7 +8,7 @@ cost = []
 for trace, folder in [('views', 'stills'), ('detail', 'detail')]:
     frames = []
     for version in ['base', 'after']:
-        frames.append([json.loads(l) for l in (root/version/f'{trace}.jsonl').read_text().splitlines()])
+        frames.append([json.loads(l) for l in (root/('base' if version == 'base' else after_folder)/f'{trace}.jsonl').read_text().splitlines()])
     for n, (b, a) in enumerate(zip(*frames)):
         assert not a.get('editor_error'), (trace, n, a.get('editor_error'))
         assert not a.get('error'), (trace, n, a.get('error'))
@@ -17,7 +18,7 @@ for trace, folder in [('views', 'stills'), ('detail', 'detail')]:
     for i, (b, a) in enumerate(zip(*shots)):
         row = {'trace':trace,'shot':i,'camera':a['camera'],'minute':a['minute'],'size':a['size']}
         for version in ['base', 'after']:
-            source = root/version/folder/f'{i:02d}.png'
+            source = root/('base' if version == 'base' else after_folder)/folder/f'{i:02d}.png'
             name = f'{version}-{trace}-{i:02d}.png'
             (out/name).write_bytes(source.read_bytes())
             row[version] = {'file':name,'sha256':hashlib.sha256(source.read_bytes()).hexdigest()}

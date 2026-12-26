@@ -1,0 +1,5 @@
+{"op":"control","control":"effect","effect":"wind","on":false}
+{"op":"advance","frames":1}
+{"op":"profile_start"}
+{"op":"advance","frames":1}
+{"op":"profile_read","after":0}

@@ -1,0 +1,23 @@
+{
+  "base_bytes": 4018768,
+  "first_bytes": 4403904,
+  "first_delta_bytes": 385136,
+  "roof_craft_buildings": {
+    "house": 80,
+    "store": 16
+  },
+  "course_pairs": {
+    "house": 86,
+    "store": 16
+  },
+  "roof_members": 876,
+  "duplicate_watermill_members_removed": 5,
+  "watermills_in_town": 0,
+  "copied_member_mesh_bytes": 388800,
+  "shared_member_pose_bytes": 77088,
+  "expected_town_saving_bytes": 311712,
+  "expected_final_bytes": 4092192,
+  "measured_final_bytes": 4092192,
+  "final_delta_from_base_bytes": 73424,
+  "same_resolved_town_plan": true
+}
