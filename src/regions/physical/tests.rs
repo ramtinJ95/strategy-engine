@@ -9,8 +9,12 @@ use crate::{
 };
 use serde_json::json;
 use std::{
+    collections::HashMap,
     path::PathBuf,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 const RANGE: &str = include_str!("../../../scenes/range.jsonl");
@@ -26,15 +30,35 @@ impl Package {
     }
 
     fn with(source: &str, edit: impl FnOnce(&mut Recipe)) -> Self {
+        type BakeCache = Mutex<HashMap<(String, String), Arc<OnceLock<PathBuf>>>>;
+        static CACHE: OnceLock<BakeCache> = OnceLock::new();
+        static TEMPLATE: AtomicUsize = AtomicUsize::new(0);
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let (mut recipe, roads) = crate::regions::bake::scene_source(source).unwrap();
         edit(&mut recipe);
+        let key = (
+            serde_json::to_string(&recipe).unwrap(),
+            serde_json::to_string(&roads).unwrap(),
+        );
+        let entry = {
+            let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
+            Arc::clone(cache.entry(key).or_default())
+        };
+        let template = entry.get_or_init(|| {
+            let path = std::env::temp_dir().join(format!(
+                "physical-tpl-{}-{}.sqlite",
+                std::process::id(),
+                TEMPLATE.fetch_add(1, Ordering::Relaxed)
+            ));
+            crate::regions::storage::bake(recipe, &roads, &path, true).unwrap();
+            path
+        });
         let path = std::env::temp_dir().join(format!(
             "physical-{}-{}.sqlite",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        crate::regions::storage::bake(recipe, &roads, &path, true).unwrap();
+        std::fs::copy(template, &path).unwrap();
         Self(path, recipe, roads)
     }
 
@@ -59,17 +83,7 @@ impl Drop for Package {
 }
 
 fn river_valley() -> Package {
-    static BASE: std::sync::OnceLock<Package> = std::sync::OnceLock::new();
-    let base =
-        BASE.get_or_init(|| Package::with(include_str!("../../../scenes/river.jsonl"), |_| {}));
-    static COPY: AtomicUsize = AtomicUsize::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "physical-river-{}-{}.sqlite",
-        std::process::id(),
-        COPY.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::copy(&base.0, &path).unwrap();
-    Package(path, base.1, base.2.clone())
+    Package::with(include_str!("../../../scenes/river.jsonl"), |_| {})
 }
 
 #[test]

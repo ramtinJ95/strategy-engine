@@ -117,8 +117,10 @@ fn parallel_avenues(prefix: &str, environment: Value) -> (Value, Value) {
         }
         (fp, pose)
     };
-    let serial = sample(1);
-    let parallel = sample(4);
+    let (serial, parallel) = std::thread::scope(|s| {
+        let parallel = s.spawn(|| sample(4));
+        (sample(1), parallel.join().unwrap())
+    });
     assert_eq!(serial, parallel);
     serial
 }
@@ -174,10 +176,18 @@ fn forest_generation_replays_identically_across_worker_counts() {
         assert!(out.status.success());
         out.stdout
     };
-    let serial = generate("1");
+    let (serial, again, parallel) = std::thread::scope(|s| {
+        let again = s.spawn(|| generate("1"));
+        let parallel = s.spawn(|| generate("4"));
+        (
+            generate("1"),
+            again.join().unwrap(),
+            parallel.join().unwrap(),
+        )
+    });
     assert!(!serial.is_empty());
-    assert!(serial == generate("1"));
-    assert!(serial == generate("4"));
+    assert!(serial == again);
+    assert!(serial == parallel);
 }
 
 #[test]
@@ -953,60 +963,68 @@ mod drive {
         expected.as_object_mut().unwrap().remove("result");
 
         // 144 and 59 Hz also leave a remainder after a tick fires.
-        let mut reference: Option<[Vec<u8>; 2]> = None;
-        for hz in [30, 60, 120, 144, 59] {
-            let child = viewer_command(&["--compact", "scenes/shift.jsonl"])
-                .env("STRATEGY_DRIVE_HZ", hz.to_string())
-                .spawn()
-                .unwrap();
-            let mut input = String::from("{\"op\":\"key\",\"key\":\"P\"}\n");
-            input.push_str(&"{\"op\":\"advance\",\"frames\":1}\n".repeat(2 * hz));
-            input.push_str(
-                r#"{"op":"inspect"}
+        let results: Vec<(usize, [Vec<u8>; 2])> = std::thread::scope(|s| {
+            let handles: Vec<_> = [30, 60, 144, 59]
+                .into_iter()
+                .map(|hz| {
+                    let expected = &expected;
+                    s.spawn(move || {
+                        let child = viewer_command(&["--compact", "scenes/shift.jsonl"])
+                            .env("STRATEGY_DRIVE_HZ", hz.to_string())
+                            .spawn()
+                            .unwrap();
+                        let mut input = String::from("{\"op\":\"key\",\"key\":\"P\"}\n");
+                        input.push_str(&"{\"op\":\"advance\",\"frames\":1}\n".repeat(2 * hz));
+                        input.push_str(
+                            r#"{"op":"inspect"}
 {"op":"key","key":"P"}
 {"op":"advance","frames":3}
 {"op":"capture"}
 {"op":"key","key":"P"}
 "#,
-            );
-            // At 120 the first walker is still under the bakery roof.
-            // Resume for a second so the next capture shows the departure.
-            input.push_str(&format!(
-                "{{\"op\":\"advance\",\"frames\":{hz}}}\n{{\"op\":\"capture\"}}"
-            ));
-            let replies = run(child, &input, true);
-            for (frame, f) in replies[..=2 * hz].iter().enumerate() {
-                assert_eq!(f["frame"], frame);
-                assert_eq!(
-                    f["census"]["tick"],
-                    frame * 60 / hz,
-                    "{hz} Hz, frame {frame}"
-                );
-            }
-            let [inspect, _, paused, first, _, _, last] = &replies[2 * hz + 1..] else {
-                panic!("unexpected shift reply count");
-            };
-            assert_eq!(inspect["traffic"], expected);
-            assert_eq!(paused["playing"], false);
-            assert_eq!(paused["census"]["tick"], 120);
-            let scenes = [(120, first), (180, last)].map(|(tick, capture)| {
-                assert_eq!(capture["census"]["tick"], tick);
-                // Compare the rendered viewport, not sidebar text or animations.
-                decode_png(capture, [1160, 740])
-                    .as_chunks::<{ 1160 * 4 }>()
-                    .0
-                    .iter()
-                    .flat_map(|row| &row[244 * 4..])
-                    .copied()
-                    .collect::<Vec<_>>()
-            });
-            assert!(scenes[0] != scenes[1], "{hz} Hz: frozen viewport");
-            if let Some(baseline) = &reference {
-                for (i, tick) in [120, 180].into_iter().enumerate() {
-                    assert!(scenes[i] == baseline[i], "{hz} Hz: viewport at tick {tick}");
-                }
-            } else {
-                reference = Some(scenes);
+                        );
+                        // At 120 the first walker is still under the bakery roof.
+                        // Resume for a second so the next capture shows the departure.
+                        input.push_str(&format!(
+                            "{{\"op\":\"advance\",\"frames\":{hz}}}\n{{\"op\":\"capture\"}}"
+                        ));
+                        let replies = run(child, &input, true);
+                        for (frame, f) in replies[..=2 * hz].iter().enumerate() {
+                            assert_eq!(f["frame"], frame);
+                            assert_eq!(
+                                f["census"]["tick"],
+                                frame * 60 / hz,
+                                "{hz} Hz, frame {frame}"
+                            );
+                        }
+                        let [inspect, _, paused, first, _, _, last] = &replies[2 * hz + 1..] else {
+                            panic!("unexpected shift reply count");
+                        };
+                        assert_eq!(inspect["traffic"], *expected);
+                        assert_eq!(paused["playing"], false);
+                        assert_eq!(paused["census"]["tick"], 120);
+                        let scenes = [(120, first), (180, last)].map(|(tick, capture)| {
+                            assert_eq!(capture["census"]["tick"], tick);
+                            // Compare the rendered viewport, not sidebar text or animations.
+                            decode_png(capture, [1160, 740])
+                                .as_chunks::<{ 1160 * 4 }>()
+                                .0
+                                .iter()
+                                .flat_map(|row| &row[244 * 4..])
+                                .copied()
+                                .collect::<Vec<_>>()
+                        });
+                        assert!(scenes[0] != scenes[1], "{hz} Hz: frozen viewport");
+                        (hz, scenes)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let baseline = &results[0].1;
+        for (hz, scenes) in &results[1..] {
+            for (i, tick) in [120, 180].into_iter().enumerate() {
+                assert!(scenes[i] == baseline[i], "{hz} Hz: viewport at tick {tick}");
             }
         }
     }

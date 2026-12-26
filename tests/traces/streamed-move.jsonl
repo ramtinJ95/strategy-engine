@@ -33,8 +33,7 @@
 {"op":"wait_for","until":{"state":"at_door","agent":"plot4.1","id":"plot3"},"max_frames":1100}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":1200}
-{"op":"advance","frames":1200}
-{"op":"advance","frames":1200}
+{"op":"control","control":"speed","rate":4}
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":900}
 {"op":"settle"}
 {"op":"capture"}

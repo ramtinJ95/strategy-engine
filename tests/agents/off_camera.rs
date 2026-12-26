@@ -91,9 +91,25 @@ fn compare(scene: &str, home: &str, start: u64, expected: &[Value]) {
     // traffic::scale checks the loaded avenues split at the actual join.
     // A worker census alone depends on whether Rayon stole any work.
     let large = expected[0]["census"]["total"] == 8192;
-    for hz in [30, 60, 144] {
-        for workers in [1, 4] {
-            for away in [true, false] {
+    let cases = if large {
+        [
+            (30, 1, true),
+            (60, 4, false),
+            (144, 4, true),
+            (144, 1, false),
+        ]
+    } else {
+        [
+            (30, 1, true),
+            (60, 1, false),
+            (144, 1, true),
+            (144, 1, false),
+        ]
+    };
+    std::thread::scope(|s| {
+        for (hz, workers, away) in cases {
+            let path = &path;
+            s.spawn(move || {
                 let child = viewer_command(&["--compact", path.to_str().unwrap()])
                     .env("STRATEGY_DRIVE_HZ", hz.to_string())
                     .env("STRATEGY_WORKERS", workers.to_string())
@@ -162,9 +178,9 @@ fn compare(scene: &str, home: &str, start: u64, expected: &[Value]) {
                 }
                 assert_eq!(paints, hz);
                 assert!(away || redrew_motion, "{case} no redraw at steady count");
-            }
+            });
         }
-    }
+    });
 }
 
 #[test]

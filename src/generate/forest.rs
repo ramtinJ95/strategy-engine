@@ -74,11 +74,13 @@ fn reload_plan(world: &World) -> Session {
 
 #[test]
 fn planting_changes_only_prop_positions_and_never_rescatters_a_save() {
+    use rayon::prelude::*;
     let base = forest();
-    let cases = (0..100)
+    let cases: Vec<_> = (0..100)
         .map(|seed| Recipe { seed, ..base })
-        .chain((0..base.homes).map(|homes| Recipe { homes, ..base }));
-    for recipe in cases {
+        .chain((0..base.homes).map(|homes| Recipe { homes, ..base }))
+        .collect();
+    cases.into_par_iter().for_each(|recipe| {
         let previous = previous_plan(recipe);
         let world = recipe.build().unwrap();
         if recipe.seed == base.seed && recipe.homes == base.homes {
@@ -122,7 +124,7 @@ fn planting_changes_only_prop_positions_and_never_rescatters_a_save() {
         }
         reload_plan(&previous);
         reload_plan(&world);
-    }
+    });
 }
 
 fn check(seed: u32) {
@@ -456,9 +458,8 @@ fn maximum_verges_and_rocks_leave_roads_open() {
 
 #[test]
 fn forest_entrances() {
-    for seed in 0..200 {
-        check(seed);
-    }
+    use rayon::prelude::*;
+    (0..200).into_par_iter().for_each(check);
 }
 
 #[test]
