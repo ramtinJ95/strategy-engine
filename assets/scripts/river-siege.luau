@@ -3,12 +3,14 @@
 -- sent what it lacked. The rule calls nobody to arms: whoever the player sent
 -- somewhere, and who holds there, strikes the raiders they see from dusk to
 -- dawn, and goes back to that place once they are down or gone.
--- At night the raiders leave the hollow, break one part of the palisade, pass
--- the breach and strike whom they see for as long as they stand. Whenever one
--- of them is struck they all strike back. By day they fight only while they
--- are struck: at dawn and at every look after, whoever has an order to strike
--- goes back to the hollow. Whoever held for the rule goes back to their work
--- at dawn.
+-- At night the raiders make for the middle of the street. If they can walk
+-- there without a long way round, through an open gate, a gap or a breach,
+-- they go and strike whom they see. If not, they all break the wall that hides
+-- it from one of them, and go through once it falls. They stop when half of
+-- them lie fallen, or at dawn: then all who stand go back to the hollow.
+-- Whenever one of them is struck they all strike back. By day they fight only
+-- while they are struck. Whoever held for the rule goes back to their work at
+-- dawn.
 -- A script remembers nothing from one call to the next: it goes by the hour,
 -- by where people are and by who told them last.
 
@@ -39,18 +41,25 @@ local LAST = 10
 local DEFENDERS = { "villager" }
 local RAIDERS = "stranger"
 local STALE = 960
--- `within` so many metres they are there. The palisade is further from the
--- hollow than that, so whoever strikes it is not taken for one still there.
+-- Where the raiders wait by day, and where they make for at night: the middle
+-- of the street. Within so many metres of it they are there.
 local HOLLOW = { x = 108, z = 2, within = 7 }
-local SITE, PART = "watch2-b3", "stakes"
--- Where they go once they are through, the far side of the gate, and whom they
--- strike if they see any on the way or there.
-local BEYOND = { x = 138, z = -28, within = 10 }
+local AIM = { x = 138, z = -13, within = 20 }
+-- They take a way in only if it is at most this many times as long as the
+-- straight line to the aim, or if one of them is in. A longer way round they
+-- do not know of: they break in where they stand.
+local DETOUR = 1.5
+-- Whom they strike if they see any on the way or there.
 local PREY = { "villager" }
+-- Beaten: once this share of them lies fallen, those who stand go back to the
+-- hollow and raid no more. The fallen stay fallen, so they stay beaten.
+local BEATEN = 1 / 2
 
--- A tick has steps for few ways: these many blows are ordered in one, and a
--- group of this many is ordered twice. The others are next.
-local STRIKERS, WAVE = 4, 8
+-- A tick has steps for few ways. On one look of a raid they ask one way, and
+-- send at most WAVE of them by one order, twice if some cannot go, or one of
+-- them strikes a wall; or at most STRIKERS of them join whoever strikes one.
+-- The others are next.
+local STRIKERS, WAVE = 3, 4
 -- Ticks between two looks at who holds, and at raiders who are not yet there.
 local AGAIN = 300
 
@@ -90,14 +99,17 @@ local function near(now: { x: number, z: number }, spot: Spot): boolean
 	return x * x + z * z <= spot.within * spot.within
 end
 
--- One order to all of them, or to the others if some have no way.
-local function go(order: Order, names: { string }, to: Spot)
+-- One order to all of them, or to the others if some have no way. Those who
+-- have none.
+local function go(order: Order, names: { string }, to: Spot): { string }
+	local stuck = {}
 	if #names == 0 then
-		return
+		return stuck
 	end
 	local kept: { [string]: boolean } = {}
 	for _, one in order.group(names, "go", to.x, to.z) do
 		kept[one.person] = true
+		stuck[#stuck + 1] = one.person
 	end
 	local rest = {}
 	for _, id in names do
@@ -108,6 +120,7 @@ local function go(order: Order, names: { string }, to: Spot)
 	if #rest > 0 and #rest < #names then
 		order.group(rest, "go", to.x, to.z)
 	end
+	return stuck
 end
 
 local function told(ask: Ask): boolean
@@ -157,20 +170,68 @@ local function watch(ask: Ask, order: Order, minute: number, time: number)
 end
 
 -- What the raiders do is up to a voice of their own. It knows nobody but them:
--- no defenders, no news and no place where a villager is.
+-- no defenders, no news and no place where a villager is. It knows where they
+-- stand, which way they can go and what they see.
 
--- Those who are near a place, or are not, and are not on the way anywhere.
--- With no place everyone. Whom the player told something is left alone.
-local function raiders(ask: Ask, at: Spot?, there: boolean?): { string }
+-- Those of them who stand and whom the player told nothing, by id, that `keep`
+-- takes: as many as `most`, or all.
+local function band(ask: Ask, keep: (Whereabouts) -> boolean, most: number?): { string }
 	local names = {}
 	for _, one in ask.people() do
-		local now = ask.person(one.id)
-		local stays = at == nil or now.doing ~= "walking" and near(now, at) == there
-		if #names < WAVE and not now.fallen and now.told_by ~= "player" and stays then
-			names[#names + 1] = one.id
+		if most and #names >= most then
+			break
+		end
+		if one.kind == RAIDERS and not one.fallen then
+			local now = ask.person(one.id)
+			if now.told_by ~= "player" and keep(now) then
+				names[#names + 1] = one.id
+			end
 		end
 	end
 	return names
+end
+
+local function strikes(now: Whereabouts): boolean
+	return now.strikes == true
+end
+
+-- At dawn: whoever strikes, or is not at the hollow.
+local function out(now: Whereabouts): boolean
+	return now.strikes == true or not near(now, HOLLOW)
+end
+
+-- Who waits for what to do at night: not on the way and striking at nothing.
+-- Whoever looks out for somebody at the aim and sees nobody is there.
+local function waits(now: Whereabouts): boolean
+	return now.doing ~= "walking" and now.striking == nil and not (now.strikes and near(now, AIM))
+end
+
+-- Who strikes a part of a site.
+local function breaks(now: Whereabouts): boolean
+	local aim = now.striking
+	return aim ~= nil and aim.part ~= nil
+end
+
+-- Who is in, or on the way: told to strike whom they see.
+local function inside(now: Whereabouts): boolean
+	return now.strikes == true and not breaks(now)
+end
+
+-- Who is not yet told to strike whom they see.
+local function calm(now: Whereabouts): boolean
+	return not inside(now)
+end
+
+-- Whether half of them lie fallen.
+local function beaten(ask: Ask): boolean
+	local fallen, all = 0, 0
+	for _, one in ask.people() do
+		if one.kind == RAIDERS then
+			all += 1
+			fallen += if one.fallen then 1 else 0
+		end
+	end
+	return fallen > 0 and fallen >= BEATEN * all
 end
 
 -- Whether somebody is one of them, standing or not.
@@ -183,56 +244,100 @@ local function ours(ask: Ask, id: string?): boolean
 	return false
 end
 
--- Through the breach to the far side of the gate, and at whomever they see for
--- as long as they stand.
+-- To the aim, and at whomever they see for as long as they stand.
 local function through(order: Order, names: { string })
-	go(order, names, BEYOND)
+	go(order, names, AIM)
 	for _, id in names do
 		order.strike(id, PREY)
 	end
 end
 
--- Whoever has an order to strike goes back to the hollow, which ends it, also
--- from a chase. Whoever has none is home or on the way, and is told nothing.
-local function home(ask: Ask, order: Order)
-	local roused = {}
-	for _, id in raiders(ask) do
-		if ask.person(id).strikes then
-			roused[#roused + 1] = id
+-- The first of them from whom something hides the aim that they can break:
+-- who, what it is, and the part of it that the rest of it stands on.
+local function wall(ask: Ask, names: { string }): (string?, string?, string?)
+	for _, id in names do
+		local seen = ask.sight(id, AIM.x, AIM.z)
+		local site = seen.behind
+		if seen.look == "hidden" and site then
+			for _, piece in ask.parts(site) do
+				if #piece.on == 0 then
+					return id, site, piece.part
+				end
+			end
 		end
 	end
-	go(order, roused, HOLLOW)
+	return nil, nil, nil
+end
+
+-- Whether one of them can walk to the aim: by any way once one of them is
+-- in, else without a long way round.
+local function open(ask: Ask, id: string): boolean
+	local metres, now = ask.way(id, AIM.x, AIM.z).metres, ask.person(id)
+	local x, z = AIM.x - now.x, AIM.z - now.z
+	return metres ~= nil
+		and (metres * metres <= DETOUR * DETOUR * (x * x + z * z) or #band(ask, inside, 1) > 0)
+end
+
+-- Whoever waits joins whoever of them strikes a wall, at the same part. With
+-- nobody at a wall the first of them looks for a way to the aim: with one
+-- they all go there; with none the first of them who sees a wall strikes it.
+local function night(ask: Ask, order: Order)
+	local eye = band(ask, breaks, 1)[1]
+	local aim = if eye then ask.person(eye).striking else nil
+	if aim and aim.site and aim.part then
+		for _, id in band(ask, waits, STRIKERS) do
+			order.strike(id, aim.site, aim.part)
+		end
+		return
+	end
+	local waiting = band(ask, waits, WAVE)
+	local first = waiting[1]
+	if first == nil then
+		return
+	elseif open(ask, first) then
+		through(order, waiting)
+	else
+		local who, site, part = wall(ask, waiting)
+		if who and site and part then
+			order.strike(who, site, part)
+		end
+	end
+end
+
+-- Back to the hollow, which ends a strike, a chase or a walk. Whoever has no
+-- way back stops striking where they stand, so that nobody tells them again.
+local function home(ask: Ask, order: Order, keep: (Whereabouts) -> boolean)
+	for _, id in go(order, band(ask, keep, WAVE), HOLLOW) do
+		if ask.person(id).strikes then
+			order.strike(id)
+		end
+	end
 end
 
 local raid: Voice = {
 	kinds = { RAIDERS },
 	strike = function(event, ask, order)
-		if event.site == SITE and event.part == PART and event.outcome == "breaks" then
-			-- Only their own breach lets them through.
-			if ours(ask, event.by) then
-				through(order, raiders(ask))
-			end
-		elseif ours(ask, event.person) then
-			-- One of them is struck: at any hour they all strike whom they see.
-			for _, id in raiders(ask) do
+		-- One of them is struck: at any hour they all strike whom they see.
+		if ours(ask, event.person) then
+			for _, id in band(ask, calm) do
 				order.strike(id, PREY)
 			end
 		end
 	end,
+	-- At dawn all go back. By day, and once they are beaten, whoever strikes
+	-- goes back at every look. At night they look twice for what to do.
 	tick = function(event, ask, order)
-		local turn = event.tick % AGAIN == 60
-		if not by_night(event.minute) then
-			if event.minute == DAWN or turn then
-				home(ask, order)
+		local look = event.tick % AGAIN
+		if event.minute == DAWN then
+			home(ask, order, out)
+		elseif look ~= 60 and look ~= 180 then
+			return
+		elseif not by_night(event.minute) or beaten(ask) then
+			if look == 60 then
+				home(ask, order, strikes)
 			end
-		elseif ask.part(SITE, PART) then
-			for n, id in raiders(ask, HOLLOW, true) do
-				if n <= STRIKERS then
-					order.strike(id, SITE, PART)
-				end
-			end
-		elseif turn then
-			through(order, raiders(ask, HOLLOW, true))
+		else
+			night(ask, order)
 		end
 	end,
 }
