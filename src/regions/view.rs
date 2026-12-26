@@ -1313,7 +1313,8 @@ impl Live {
             Action::Restock { .. }
             | Action::Reorder { .. }
             | Action::RemovePerson { .. }
-            | Action::SetNeed { .. } => {
+            | Action::SetNeed { .. }
+            | Action::Mark { .. } => {
                 self.cache.execute(action, None)?;
                 self.state_gen += 1;
             }

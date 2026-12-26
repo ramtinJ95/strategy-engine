@@ -81,6 +81,14 @@ pub enum ScriptOrder {
         people: Vec<PersonId>,
         order: GroupOrder,
     },
+    Mark {
+        mark: String,
+        set: bool,
+        #[serde(default)]
+        people: Vec<PersonId>,
+        #[serde(default)]
+        sites: Vec<String>,
+    },
 }
 
 crate::state::state!(plain ScriptOrder);
@@ -179,6 +187,8 @@ pub(crate) trait Ask {
     fn works(&self) -> Vec<(&build::Build, Option<&PersonId>, Option<&String>)>;
     fn shut(&self) -> Vec<(&String, Option<String>)>;
     fn passage(&self, id: &str) -> Option<(bool, Turned)>;
+    fn marks(&self, id: &str) -> Result<Vec<String>, String>;
+    fn marked(&self, mark: &str) -> Result<Vec<String>, String>;
     fn hears(&self, news: &News) -> bool;
     fn may_give(&self, order: &ScriptOrder) -> Result<(), String>;
     fn told(&self, why: Denied) -> String;

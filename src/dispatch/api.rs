@@ -665,6 +665,30 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             Ok(passage.map_or(Answer::Nil, |p| p.facts()))
         },
     },
+    // By name. Of one of its own people, or of a building of the valley.
+    Host {
+        name: "marks",
+        signature: "(person_or_site: string) -> {string}",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [Value::Text(id)] = *args else {
+                return Err("marks takes a person or a site".into());
+            };
+            Ok(texts(valley.marks(id)?))
+        },
+    },
+    // Its own people who carry it by id, then for the valley the buildings.
+    Host {
+        name: "marked",
+        signature: "(mark: string) -> {string}",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [Value::Text(mark)] = *args else {
+                return Err("marked takes the name of a mark".into());
+            };
+            Ok(texts(valley.marked(mark)?))
+        },
+    },
 ];
 
 pub(super) const ORDERS: &[Host<Order>] = &[
@@ -1008,7 +1032,39 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             })
         },
     },
+    // As the player's: on all of them, or on none.
+    Host {
+        name: "mark",
+        signature: "(people_or_sites: {string}, mark: string, on: boolean) -> ()",
+        steps: |_| price::LOOK,
+        run: |args| {
+            let [Value::List(who), Value::Text(mark), Value::Flag(set)] = *args else {
+                return Err("mark takes people or sites, a mark, and true to set it".into());
+            };
+            let (mut people, mut sites) = (Vec::new(), Vec::new());
+            for one in who {
+                let Value::Text(id) = one else {
+                    return Err("mark takes a list of the ids of people or sites".into());
+                };
+                match id.parse() {
+                    Ok(person) => people.push(person),
+                    Err(_) => sites.push((*id).to_owned()),
+                }
+            }
+            Ok(ScriptOrder::Mark {
+                mark: mark.into(),
+                set,
+                people,
+                sites,
+            })
+        },
+    },
 ];
+
+/// Names as a script gets them.
+fn texts(names: Vec<String>) -> Answer {
+    Answer::List(names.into_iter().map(Answer::Text).collect())
+}
 
 /// The player's order for work, with all else left to the engine.
 fn work(work: build::Job) -> ScriptOrder {

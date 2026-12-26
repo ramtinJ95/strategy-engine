@@ -189,6 +189,7 @@ impl Cache {
         let harm = self.harm.left();
         let asked = self.asked()?;
         let slot = self.slot.lend()?;
+        let marks = self.marks.clone();
         Ok(Some(worker::Hearing {
             news,
             slot,
@@ -199,6 +200,7 @@ impl Cache {
             tellers,
             harm,
             asked,
+            marks,
         }))
     }
 
@@ -244,6 +246,16 @@ impl Cache {
                             let closed = closed.inspect_err(|_| self.giver = None)?;
                             self.stood.extend(closed);
                             continue;
+                        }
+                        if let Action::Mark {
+                            mark,
+                            set,
+                            people,
+                            sites,
+                        } = &order
+                        {
+                            let marked = self.mark(mark, *set, people, sites);
+                            marked.inspect_err(|_| self.giver = None)?;
                         }
                         self.ordered(&order);
                         self.job_given(&order);
