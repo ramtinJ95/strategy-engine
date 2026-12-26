@@ -392,6 +392,41 @@ fn a_script_knows_strangers_from_when_a_scout_is_home() {
     assert!(away(0, 0).hypot(away(1, 2)) > 10.);
 }
 
+/// A narrow standing place by a door is reachable, but a shut approach is not.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "door approaches in the default valley require a wgpu adapter"]
+fn live_contact_reaches_a_door_but_not_across_a_shut_gate() {
+    let trace = include_str!("traces/live-door-reach.jsonl");
+    let frames = play(trace);
+    let blocked = trace
+        .lines()
+        .position(|line| line.contains("\"carrier\":\"stranger#2\",\"target\""))
+        .unwrap();
+    for (line, f) in trace.lines().zip(&frames).take(blocked) {
+        assert!(f["editor_error"].is_null(), "{line}: {}", f["editor_error"]);
+    }
+    assert!(frames[blocked]["editor_error"].is_string());
+    let parts: Vec<_> = frames.iter().filter(|f| f["people"].is_array()).collect();
+    let [before, direct, sight, shut] = parts[..] else {
+        panic!("{} inspections", parts.len());
+    };
+    let person = |f: &Value, id: &str| {
+        f["traffic"]["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["person"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert!(person(before, "villager#1")["fallen"].is_null());
+    assert!(person(direct, "villager#1")["fallen"].is_object());
+    assert!(person(sight, "villager#2")["fallen"].is_object());
+    assert_eq!(shut["roads"]["gates"]["wall1-gate1"], true);
+    assert!(person(shut, "villager#3")["fallen"].is_null());
+}
+
 /// A siege day in the default valley by one script, from the scout's morning
 /// over the fight at the shut gate to the mended palisade at the next dawn. What
 /// was saved while that repair ran plays on to the same end in another process,

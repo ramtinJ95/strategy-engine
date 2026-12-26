@@ -49,6 +49,21 @@ struct Tried {
     open: bool,
     asks: Option<DVec2>,
     first: bool,
+    refined: bool,
+}
+
+impl Tried {
+    /// Only after the usual places found no open way: narrow standing space
+    /// can lie between samples. Try the intervening half-steps once, with
+    /// the same clearance and route checks and the same number of attempts.
+    fn refine(&mut self) -> bool {
+        if self.refined || self.open {
+            return false;
+        }
+        self.refined = true;
+        self.places.clear();
+        true
+    }
 }
 
 enum Within {
@@ -312,6 +327,9 @@ impl Map<'_> {
                 Err(why) if tried.places.len() > before => lost = Some(why),
                 Err(_) => {
                     let Some(place) = tried.asks.take() else {
+                        if (lost.is_some() || !tried.taken) && tried.refine() {
+                            continue;
+                        }
                         return self.wait_for(
                             t,
                             seat,
@@ -334,6 +352,9 @@ impl Map<'_> {
                 }
             }
             if tried.places.len() == TRIES {
+                if (lost.is_some() || !tried.taken) && tried.refine() {
+                    continue;
+                }
                 return self.wait_for(t, seat, to, (!passes).then_some(zone), lost, &mut tried);
             }
         };
@@ -440,8 +461,14 @@ impl Map<'_> {
                 idle,
             } => (bulk, *reach, *from, off, idle),
         };
+        let tried = tried.expect("tried state for Within::Reach");
+        let step = if tried.refined {
+            STATION * 0.5
+        } else {
+            STATION
+        };
         let over = bulk.over().ok_or(NOTHING)?;
-        let [lo, hi] = [(over.min - reach) / STATION, (over.max + reach) / STATION];
+        let [lo, hi] = [(over.min - reach) / step, (over.max + reach) / step];
         let [lo, hi] = [lo.ceil().as_ivec2(), hi.floor().as_ivec2()];
         // The least way there, but as near as can be to who comes by: they
         // are in reach the longest then.
@@ -472,7 +499,9 @@ impl Map<'_> {
         // No way round to the other side while there is room on this one.
         let side = |p: DVec2| (p - middle)[1 - along].is_sign_positive();
         let mut places: Vec<_> = (lo.y..=hi.y)
-            .flat_map(|z| (lo.x..=hi.x).map(move |x| DVec2::new(x.into(), z.into()) * STATION))
+            .flat_map(|z| (lo.x..=hi.x).map(move |x| (x, z)))
+            .filter(|&(x, z)| !tried.refined || x % 2 != 0 || z % 2 != 0)
+            .map(|(x, z)| DVec2::new(x.into(), z.into()) * step)
             .map(|p| {
                 let under = falls.is_some_and(|area| area.contains(p));
                 let round = off.is_some() && side(p) != side(from);
@@ -480,7 +509,6 @@ impl Map<'_> {
                 ([under, round, asks, !files(p)], far(p), p)
             })
             .collect();
-        let tried = tried.expect("tried state for Within::Reach");
         places.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         for ([_, _, asks, _], _, p) in places {
             let near = (p - at).abs().max_element() < BESIDE;
