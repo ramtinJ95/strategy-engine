@@ -17,6 +17,7 @@ use crate::{
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 mod api;
@@ -116,6 +117,7 @@ pub(crate) fn checker() -> Result<PathBuf, NoChecker> {
 const EVERY: u32 = crate::TICK_HZ;
 const VOICES: usize = 4;
 
+#[derive(Clone)]
 struct Speaker {
     voice: Voice,
     handlers: Vec<&'static CStr>,
@@ -153,7 +155,8 @@ pub(crate) struct Draft {
     pub(crate) path: Option<PathBuf>,
     pub(crate) name: String,
     source: String,
-    vm: vm::Vm,
+    bytecode: Arc<[u8]>,
+    vm: Option<vm::Vm>,
     speakers: Vec<Speaker>,
     every: Option<u32>,
     loads: vm::Budget,
@@ -213,13 +216,47 @@ impl Draft {
         })
     }
 
-    /// The same checked module in a VM of its own.
+    fn fresh_copy(&self, vm: vm::Vm) -> Self {
+        let mut speakers = self.speakers.clone();
+        for s in &mut speakers {
+            s.spent = 0;
+        }
+        Self {
+            path: None,
+            name: self.name.clone(),
+            source: self.source.clone(),
+            bytecode: Arc::clone(&self.bytecode),
+            vm: Some(vm),
+            speakers,
+            every: self.every,
+            loads: full(),
+            news: full(),
+            rejected: None,
+            decided: self.decided,
+            #[cfg(test)]
+            attempts: 0,
+        }
+    }
+
+    /// The same checked module in a VM of its own, loaded from cached bytecode.
     pub(crate) fn again(&self) -> Result<Self, String> {
-        Self::saved(self.name.clone(), self.source.clone(), self.decided)
+        let vm = vm::Vm::load_bytecode(CAP, &self.bytecode)?;
+        Ok(self.fresh_copy(vm))
+    }
+
+    /// Move the live VM into a hearing copy while keeping metadata intact here.
+    /// If the hearing is cancelled before returning, the next call reloads from
+    /// the cached bytecode.
+    pub(crate) fn lend(&mut self) -> Result<Self, String> {
+        let vm = match self.vm.take() {
+            Some(vm) => vm,
+            None => vm::Vm::load_bytecode(CAP, &self.bytecode)?,
+        };
+        Ok(self.fresh_copy(vm))
     }
 
     fn prepare(source: String) -> Result<Self, String> {
-        let mut vm = vm::Vm::load(CAP, &source)?;
+        let (mut vm, bytecode) = vm::Vm::compile_and_load(CAP, &source)?;
         let mut version = None;
         let mut every = None;
         let mut voices = 0;
@@ -280,7 +317,8 @@ impl Draft {
             path: None,
             name: shipped.map_or("edited", |s| s.0).into(),
             source,
-            vm,
+            bytecode,
+            vm: Some(vm),
             speakers,
             every,
             loads: full(),
@@ -378,7 +416,11 @@ impl Draft {
         let none = &mut |_: usize, _: &[vm::Value<'_>], _: &mut u64| {
             unreachable!("no host function was given")
         };
-        let n = (self.vm.call(&ask, &mut self.loads, none)?).ok_or("expected one number")?;
+        if self.vm.is_none() {
+            self.vm = Some(vm::Vm::load_bytecode(CAP, &self.bytecode)?);
+        }
+        let vm = self.vm.as_mut().expect("just loaded");
+        let n = (vm.call(&ask, &mut self.loads, none)?).ok_or("expected one number")?;
         // Reject fractions, negatives, infinities, NaN and overflow before
         // the ordinary stock, demand, capacity and skip checks.
         Ok(api::whole(n).map_err(|_| "expected a u32 load")?)
@@ -406,9 +448,12 @@ impl Draft {
         if !self.hears(news) {
             return Ok(Answered::default());
         }
+        if self.vm.is_none() {
+            self.vm = Some(vm::Vm::load_bytecode(CAP, &self.bytecode)?);
+        }
         let handler = api::handler(news);
-        let questions: Vec<_> = api::QUESTIONS.iter().map(|h| h.name).collect();
-        let orders: Vec<_> = api::ORDERS.iter().map(|h| h.name).collect();
+        let questions = &*api::QUESTION_NAMES;
+        let orders = &*api::ORDER_NAMES;
         let mut all = Answered::default();
         for voice in 0..self.speakers.len() {
             let speaker = &self.speakers[voice];
@@ -420,14 +465,15 @@ impl Draft {
                 handler,
                 voice,
                 facts: &api::told(news, &asker),
-                questions: &questions,
-                orders: &orders,
+                questions,
+                orders,
             };
             let mut refusals = Vec::new();
             let mut copy = None;
             let mut given = Ok(Vec::new());
             let had = self.news.steps;
-            let called = self.vm.call(&ask, &mut self.news, &mut |row, args, left| {
+            let vm = self.vm.as_mut().expect("just loaded");
+            let called = vm.call(&ask, &mut self.news, &mut |row, args, left| {
                 let Some(order) = row.checked_sub(api::QUESTIONS.len()) else {
                     let question = &api::QUESTIONS[row];
                     api::charge(left, (question.steps)(args))?;

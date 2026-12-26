@@ -33,6 +33,7 @@ impl Candidate {
         for (r, &n) in board.requests.iter().zip(&self.unclaimed) {
             spare[r.source] -= i64::from(n);
         }
+        let mut to_bring: Option<ArrayVec<u64, MAX_BINS>> = None;
         for from in 0..board.requests.len() {
             let Request { source, target, .. } = board.requests[from];
             let lacks = (-spare[source]).clamp(0, self.unclaimed[from].into()) as u32;
@@ -48,13 +49,20 @@ impl Candidate {
             let has: BTreeMap<usize, u32> = has.collect();
             let all = has.values().fold(0, |all: u32, &n| all.saturating_add(n));
             let units = lacks.min(all);
-            let to = self.least_first(board, has.keys().copied());
+            let totals = to_bring.get_or_insert_with(|| self.to_bring(board));
+            let to = self.least_first(board, has.keys().copied(), totals);
             for (to, n) in deal_orders(&to, units, 1, has) {
                 self.moves.push((from, to, n));
                 self.units[from] -= n;
                 self.unclaimed[from] -= n;
                 self.units[to] += n;
                 self.unclaimed[to] += n;
+                if !board.requests[from].closed {
+                    totals[source] -= u64::from(n);
+                }
+                if !board.requests[to].closed {
+                    totals[board.requests[to].source] += u64::from(n);
+                }
                 spare[source] += i64::from(n);
                 spare[board.requests[to].source] -= i64::from(n);
             }
@@ -74,6 +82,7 @@ impl Candidate {
 
     fn ask_up(&mut self, board: &Supply) {
         self.asked.iter_mut().for_each(|n| *n = 0);
+        let mut to_bring: Option<ArrayVec<u64, MAX_BINS>> = None;
         // A pass goes one link up the chain. Rings of processes are bounded
         // by the batches each keeps inputs for, and rings of orders are cut.
         for _ in 0..=board.requests.len() + board.production.len() {
@@ -88,7 +97,8 @@ impl Candidate {
             }
             for (bin, &units) in short.iter().enumerate().filter(|(_, n)| **n > 0) {
                 if !board.production.iter().any(|job| job.output == bin) {
-                    more |= self.top_up(board, bin, units, &short);
+                    let totals = to_bring.get_or_insert_with(|| self.to_bring(board));
+                    more |= self.top_up(board, bin, units, &short, totals);
                 }
             }
             if !more {
@@ -124,6 +134,16 @@ impl Candidate {
         short
     }
 
+    fn to_bring(&self, board: &Supply) -> ArrayVec<u64, MAX_BINS> {
+        let mut totals: ArrayVec<u64, MAX_BINS> = (0..board.stock.len()).map(|_| 0).collect();
+        for (r, &units) in board.requests.iter().zip(&self.units) {
+            if !r.closed {
+                totals[r.source] += u64::from(units - r.delivered);
+            }
+        }
+        totals
+    }
+
     /// These orders, those first whose way is open and whose source has the
     /// least still to bring to anyone, and of equals the one that was asked for
     /// the least. Else each unit that is short would go to the same one.
@@ -131,25 +151,29 @@ impl Candidate {
         &self,
         board: &Supply,
         orders: impl Iterator<Item = usize>,
+        to_bring: &[u64],
     ) -> ArrayVec<usize, MAX_FLOWS> {
-        let to_bring = |source: usize| -> u64 {
-            (board.requests.iter().zip(&self.units))
-                .filter(|(r, _)| r.source == source && !r.closed)
-                .map(|(r, &units)| u64::from(units - r.delivered))
-                .sum()
-        };
         let mut orders: ArrayVec<_, MAX_FLOWS> = orders.collect();
-        orders.sort_by_cached_key(|&id| {
-            let r = &board.requests[id];
-            (r.route.barred, to_bring(r.source), self.units[id])
-        });
+        if orders.len() > 1 {
+            orders.sort_by_key(|&id| {
+                let r = &board.requests[id];
+                (r.route.barred, to_bring[r.source], self.units[id])
+            });
+        }
         orders
     }
 
     /// Add what a bin is short of to the orders that bring it, in lots, by
     /// the rule that dealt them out when work started.
-    fn top_up(&mut self, board: &Supply, bin: usize, units: i64, short: &[i64]) -> bool {
-        let from = self.least_first(board, board.bring(bin));
+    fn top_up(
+        &mut self,
+        board: &Supply,
+        bin: usize,
+        units: i64,
+        short: &[i64],
+        to_bring: &mut [u64],
+    ) -> bool {
+        let from = self.least_first(board, board.bring(bin), to_bring);
         if from.is_empty() {
             return false;
         }
@@ -174,6 +198,9 @@ impl Candidate {
             self.more[id] += n;
             self.units[id] += n;
             self.unclaimed[id] += n;
+            if !board.requests[id].closed {
+                to_bring[board.requests[id].source] += u64::from(n);
+            }
             more |= n != 0;
         }
         more
@@ -214,7 +241,8 @@ impl Traffic {
         let mut then = Candidate::new(board);
         let bins = 0..board.stock.len();
         let short: ArrayVec<i64, MAX_BINS> = bins.map(|at| -i64::from(board.spare(at))).collect();
-        then.top_up(board, bin, units.into(), &short);
+        let mut to_bring = then.to_bring(board);
+        then.top_up(board, bin, units.into(), &short, &mut to_bring);
         if then.more.iter().map(|&n| u64::from(n)).sum::<u64>() != u64::from(units) {
             return Err("too many units requested".into());
         }

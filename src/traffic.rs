@@ -820,10 +820,25 @@ impl Leg {
     // `travelled` along this leg: the place that its shift there puts at
     // its own travel. Off every vehicle's road that is its own place.
     fn drawn(&self, member: Member<'_>, travelled: f64) -> f64 {
+        if self.trails.is_empty() {
+            return travelled;
+        }
         let spacing = gap(self.forecast.size).x;
+        let mut seats: arrayvec::ArrayVec<usize, 16> = arrayvec::ArrayVec::new();
+        for t in &self.trails {
+            if seats.try_push(member.shafts(t.most).seat).is_err() {
+                break;
+            }
+        }
+        let seat_of = |i: usize, t: &Trail| {
+            seats
+                .get(i)
+                .copied()
+                .unwrap_or_else(|| member.shafts(t.most).seat)
+        };
         let shift = |at| {
-            (self.trails.iter())
-                .map(|t| t.shift(member.shafts(t.most).seat, spacing, at))
+            (self.trails.iter().enumerate())
+                .map(|(i, t)| t.shift(seat_of(i, t), spacing, at))
                 .fold(0., f64::max)
         };
         if shift(travelled) == 0. {
@@ -831,8 +846,8 @@ impl Leg {
         }
         // A place plus its shift only ever grows, so halving the interval
         // finds it.
-        let deepest = (self.trails.iter())
-            .map(|t| t.back(member.shafts(t.most).seat, spacing))
+        let deepest = (self.trails.iter().enumerate())
+            .map(|(i, t)| t.back(seat_of(i, t), spacing))
             .fold(0., f64::max);
         let (mut low, mut high) = (travelled - deepest, travelled);
         for _ in 0..48 {
@@ -1119,6 +1134,17 @@ pub struct Census {
     pub task_workers_last_tick: u32,
 }
 
+#[derive(Clone, Default)]
+struct SeatIndex(std::collections::HashMap<PersonId, usize>);
+
+impl std::fmt::Debug for SeatIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SeatIndex")
+            .field("len", &self.0.len())
+            .finish()
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct Traffic {
     pub tick: u64,
@@ -1149,6 +1175,9 @@ pub struct Traffic {
     /// The building by whose door those without a home stay.
     #[serde(skip)]
     gathers: Option<String>,
+    /// O(1) lookup from `PersonId` to first seat index in `agents`.
+    #[serde(skip)]
+    seats: SeatIndex,
 }
 
 state!(Traffic {
@@ -1157,7 +1186,8 @@ state!(Traffic {
     made: districts = Districts::again(&lanes, agents.len())?,
         pool = space::pool(agents.len(), work.is_some() || supply.is_some())?,
         workers_last_tick = 0,
-        task_workers_last_tick = 0;
+        task_workers_last_tick = 0,
+        seats = Default::default();
     then: Traffic::settled;
 });
 
@@ -1182,6 +1212,7 @@ impl Clone for Traffic {
             strikes: self.strikes.clone(),
             handed: self.handed.clone(),
             gathers: self.gathers.clone(),
+            seats: self.seats.clone(),
         };
         copy.reserve_names();
         copy
@@ -1194,6 +1225,7 @@ impl Traffic {
         self.sound()?;
         self.reserve_names();
         self.settle_roads();
+        self.rebuild_seats();
         Ok(())
     }
 
@@ -1295,6 +1327,7 @@ impl Traffic {
             strikes: Default::default(),
             handed: Default::default(),
             gathers: None,
+            seats: Default::default(),
         };
         traffic.reserve_names();
         Ok(traffic)
@@ -1327,11 +1360,37 @@ impl Traffic {
         for (agent, person) in crews.zip(people) {
             agent.person = Some(person);
         }
+        self.rebuild_seats();
+    }
+
+    pub(super) fn rebuild_seats(&mut self) {
+        self.seats.0.clear();
+        for (i, a) in self.agents.iter().enumerate() {
+            if let Some(person) = &a.person {
+                self.seats.0.entry(person.clone()).or_insert(i);
+            }
+        }
     }
 
     /// Which seat of this delivery a person has.
     pub(crate) fn seat(&self, person: &PersonId) -> Option<usize> {
-        (self.agents.iter()).position(|a| a.person.as_ref() == Some(person))
+        if let Some(&idx) = self.seats.0.get(person) {
+            if self.agents.get(idx).and_then(|a| a.person.as_ref()) == Some(person) {
+                return Some(idx);
+            }
+            return self
+                .agents
+                .iter()
+                .position(|a| a.person.as_ref() == Some(person));
+        }
+        debug_assert_eq!(
+            self.agents
+                .iter()
+                .position(|a| a.person.as_ref() == Some(person)),
+            None,
+            "seat index out of sync for {person}"
+        );
+        None
     }
 
     /// The building someone is in while nobody sees them on a road.
@@ -1616,6 +1675,7 @@ impl Traffic {
             strikes: _,
             handed,
             gathers,
+            seats: _,
         } = self;
         assert_eq!(handed, &other.handed);
         assert_eq!(gathers, &other.gathers);

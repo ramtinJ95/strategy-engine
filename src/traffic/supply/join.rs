@@ -388,6 +388,7 @@ impl Traffic {
         });
         self.agents.splice(first..first, seats);
         self.lanes.push(lane);
+        self.rebuild_seats();
         Ok(id)
     }
 
@@ -443,6 +444,7 @@ impl Traffic {
         let custody = self.custody.as_mut().expect("a delivery");
         custody.more_requests(board.requests.len());
         self.districts = Districts::new(&self.lanes, self.agents.len());
+        self.rebuild_seats();
         priority::admit(&mut self.lanes, &self.agents, None);
         self.recount();
         self.reserve_names();

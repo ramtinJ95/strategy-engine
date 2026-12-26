@@ -261,11 +261,41 @@ impl Traffic {
         }
     }
 
-    /// Where someone will be, from here on, with how far off that is.
-    fn passes(&self, id: usize) -> Vec<(f64, DVec2)> {
+    /// Visit every 2D waypoint along `id`'s future path in order without allocating.
+    /// Returns `true` if `visit` short-circuits by returning `true`.
+    fn visit_future_points(&self, id: usize, mut visit: impl FnMut(DVec2) -> bool) -> bool {
+        fn visit_leg(
+            leg: &super::Leg,
+            from: f64,
+            to: f64,
+            reverse: bool,
+            visit: &mut impl FnMut(DVec2) -> bool,
+        ) -> bool {
+            if !reverse {
+                if visit(leg.point(from).0.xz()) {
+                    return true;
+                }
+                for (&at, &p) in leg.offsets.iter().zip(&leg.forecast.points) {
+                    if from < at && at < to && visit(p.xz()) {
+                        return true;
+                    }
+                }
+                visit(leg.point(to).0.xz())
+            } else {
+                if visit(leg.point(to).0.xz()) {
+                    return true;
+                }
+                for (&at, &p) in leg.offsets.iter().zip(&leg.forecast.points).rev() {
+                    if from < at && at < to && visit(p.xz()) {
+                        return true;
+                    }
+                }
+                visit(leg.point(from).0.xz())
+            }
+        }
         let a = &self.agents[id];
-        let line: Vec<DVec2> = match (a.lane, &a.walk) {
-            (_, Some(_)) => self.line_ahead(id).into_iter().map(|p| p.xz()).collect(),
+        match (a.lane, a.walk.as_deref()) {
+            (_, Some(_)) => self.visit_line_ahead(id, visit),
             (Some(lane), None) => {
                 let leg = self.lanes[lane].leg_for(a);
                 let trip = &leg.forecast;
@@ -275,27 +305,54 @@ impl Traffic {
                 } else {
                     (at, trip.distance)
                 };
-                let mut line = leg.between_places(from, to);
-                if a.withdrawn() {
-                    line.reverse();
-                }
-                line.into_iter().map(|p| p.xz()).collect()
+                visit_leg(leg, from, to, a.withdrawn(), &mut visit)
             }
-            (None, None) => Vec::new(),
-        };
+            (None, None) => false,
+        }
+    }
+
+    /// Where someone will be, from here on, with how far off that is.
+    fn passes(&self, id: usize) -> Vec<(f64, DVec2)> {
         let mut places = Vec::new();
         let mut walked = 0.;
-        for p in line.windows(2) {
-            let length = p[0].distance(p[1]);
-            let steps = (length / MEET).ceil().max(1.);
-            places.extend((0..steps as usize).map(|i| {
-                let t = i as f64 / steps;
-                (walked + length * t, p[0].lerp(p[1], t))
-            }));
-            walked += length;
+        let mut prev: Option<DVec2> = None;
+        self.visit_future_points(id, |cur| {
+            if let Some(p0) = prev {
+                let length = p0.distance(cur);
+                let steps = (length / MEET).ceil().max(1.);
+                places.extend((0..steps as usize).map(|i| {
+                    let t = i as f64 / steps;
+                    (walked + length * t, p0.lerp(cur, t))
+                }));
+                walked += length;
+            }
+            prev = Some(cur);
+            false
+        });
+        if let Some(last) = prev {
+            places.push((walked, last));
         }
-        places.extend(line.last().map(|&p| (walked, p)));
         places
+    }
+
+    /// Whether any 2 m sample point along `id`'s future path is within `reach` of `stop`.
+    fn passes_within(&self, id: usize, stop: DVec2, reach: f64) -> bool {
+        let mut prev: Option<DVec2> = None;
+        let hit = self.visit_future_points(id, |cur| {
+            if let Some(p0) = prev {
+                let length = p0.distance(cur);
+                let steps = (length / MEET).ceil().max(1.);
+                for i in 0..steps as usize {
+                    let t = i as f64 / steps;
+                    if p0.lerp(cur, t).distance(stop) <= reach {
+                        return true;
+                    }
+                }
+            }
+            prev = Some(cur);
+            false
+        });
+        hit || prev.is_some_and(|last| last.distance(stop) <= reach)
     }
 
     /// Where someone can meet a person: the first place where they are before
@@ -331,9 +388,10 @@ impl Traffic {
             None | Some(Target::Kinds(_)) => false,
             Some(Target::Part { .. }) => true,
             Some(Target::Person(who)) => {
-                let passes = self.seat(who).map(|seat| self.passes(seat));
-                (passes.into_iter().flatten().map(|p| p.1).chain([at.xz()]))
-                    .any(|p| p.distance(stop) <= kind.reach)
+                at.xz().distance(stop) <= kind.reach
+                    || self
+                        .seat(who)
+                        .is_some_and(|seat| self.passes_within(seat, stop, kind.reach))
             }
         }
     }

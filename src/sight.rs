@@ -581,26 +581,43 @@ impl Stands {
         });
     }
 
+    /// Light from one burning lamp at `p`.
+    fn lamplight_one(&self, p: DVec3, lamp: &Lamp, level: f64) -> f64 {
+        let away = p - lamp.at;
+        let (d2, reach) = (away.length_squared(), f64::from(lamp.light.reach));
+        if d2 >= reach * reach || lamp.out.is_some_and(|o| o.dot(away) <= 0.) {
+            return 0.;
+        }
+        let near = tune::SOCKET / d2.sqrt().max(1e-9);
+        if near < 1. {
+            let ray = self.ray(lamp.at + away * near, p);
+            if ray.met.is_some() || ray.buried.is_some() || ray.unknown {
+                return 0.;
+            }
+        }
+        // As the renderer lights a surface that faces the lamp.
+        let share = d2 / (reach * reach);
+        let rim = 1. - share * share;
+        level * rim * rim / (d2 + 0.35)
+    }
+
     /// The light of the lamps that reach a point, over the sky's.
     fn lamplight(&self, p: DVec3, lamps: &[(&Lamp, f64)]) -> f64 {
         let mut sum = 0.;
         for &(lamp, level) in lamps {
-            let away = p - lamp.at;
-            let (d2, reach) = (away.length_squared(), f64::from(lamp.light.reach));
-            if d2 >= reach * reach || lamp.out.is_some_and(|o| o.dot(away) <= 0.) {
-                continue;
+            sum += self.lamplight_one(p, lamp, level);
+        }
+        sum
+    }
+
+    /// The same without collecting a temporary `Vec` of lamps.
+    fn lamplight_at(&self, p: DVec3, air: &Seeing) -> f64 {
+        let mut sum = 0.;
+        for lamp in self.tiles.iter().flatten().flat_map(|t| &t.lamps) {
+            let level = air.lamps.level(lamp.light.hours, lamp.lead);
+            if level > 0. {
+                sum += self.lamplight_one(p, lamp, f64::from(level * lamp.light.strength));
             }
-            let near = tune::SOCKET / d2.sqrt().max(1e-9);
-            if near < 1. {
-                let ray = self.ray(lamp.at + away * near, p);
-                if ray.met.is_some() || ray.buried.is_some() || ray.unknown {
-                    continue;
-                }
-            }
-            // As the renderer lights a surface that faces the lamp.
-            let share = d2 / (reach * reach);
-            let rim = 1. - share * share;
-            sum += level * rim * rim / (d2 + 0.35);
         }
         sum
     }
@@ -618,13 +635,18 @@ impl Stands {
         lamps
     }
 
+    /// Pre-collected burning lamps in reach of a viewer, reused across many rays.
+    pub(crate) fn lamps_around(&self, at: DVec2, reach: f64, air: &Seeing) -> Lamps<'_> {
+        Lamps(self.lamps(at, reach, air))
+    }
+
     /// The one answer to whether someone sees a point.
-    fn look<'t>(
+    fn look_with<'t>(
         &'t self,
         eye: &Eye,
         to: DVec3,
         air: &Seeing,
-        lamps: &[(&Lamp, f64)],
+        lamplight: impl FnOnce() -> f64,
     ) -> (Look, Option<Met<'t>>, f64) {
         let from = eye.toward(to.xz());
         let distance = from.distance(to);
@@ -651,7 +673,7 @@ impl Stands {
             return (Look::Hidden, met, distance);
         }
         let sees = |light: f64| veiled <= (light / tune::DAYLIGHT).min(1.);
-        let look = if sees(air.light) || sees(air.light + self.lamplight(to, lamps)) {
+        let look = if sees(air.light) || sees(air.light + lamplight()) {
             Look::Seen
         } else {
             Look::Dark
@@ -675,8 +697,8 @@ impl Stands {
         let Some(y) = height.or_else(|| Some(self.floor(at)? + tune::BODY)) else {
             return blind(Look::Unknown);
         };
-        let lamps = self.lamps(at, 0., air);
-        let (look, met, distance) = self.look(eye, DVec3::new(at.x, y, at.y), air, &lamps);
+        let to = DVec3::new(at.x, y, at.y);
+        let (look, met, distance) = self.look_with(eye, to, air, || self.lamplight_at(to, air));
         let behind = (look == Look::Hidden).then(|| match met {
             Some(m) => Blocker {
                 id: m.owner.id.to_string(),
@@ -694,11 +716,40 @@ impl Stands {
         }
     }
 
+    /// Whether `eye` sees `at`, skipping blocker string allocation and lazily
+    /// collecting burning lamps once for `(center, reach)` only when daylight
+    /// is not enough.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sees_only<'s>(
+        &'s self,
+        eye: &Eye,
+        at: DVec2,
+        height: Option<f64>,
+        air: &Seeing,
+        lamps: &mut Option<Lamps<'s>>,
+        center: DVec2,
+        reach: f64,
+    ) -> Look {
+        let distance = eye.toward(at).xz().distance(at);
+        if distance > tune::REACH {
+            return Look::Far;
+        }
+        let Some(y) = height.or_else(|| Some(self.floor(at)? + tune::BODY)) else {
+            return Look::Unknown;
+        };
+        let to = DVec3::new(at.x, y, at.y);
+        let (look, _, _) = self.look_with(eye, to, air, || {
+            let list = lamps.get_or_insert_with(|| self.lamps_around(center, reach, air));
+            self.lamplight(to, &list.0)
+        });
+        look
+    }
+
     /// All the ground an eye may see, cell by cell.
     pub fn view(&self, eye: &Eye, air: &Seeing) -> View {
         let c = eye.at.xz();
         let reach = tune::REACH + eye.step.max_element();
-        let lamps = self.lamps(c, reach, air);
+        let mut lamps: Option<Vec<(&Lamp, f64)>> = None;
         let (min, half) = ((c - reach).floor().as_ivec2(), self.half);
         let max = (c + reach).floor().as_ivec2();
         let [min, max] = [
@@ -724,7 +775,11 @@ impl Stands {
                     Look::Far
                 } else if let Some((tile, i)) = self.cell(cell) {
                     let y = f64::from(tile.floor[i]) + tune::BODY;
-                    let (look, met, _) = self.look(eye, DVec3::new(at.x, y, at.y), air, &lamps);
+                    let to = DVec3::new(at.x, y, at.y);
+                    let (look, met, _) = self.look_with(eye, to, air, || {
+                        let list = lamps.get_or_insert_with(|| self.lamps(c, reach, air));
+                        self.lamplight(to, list)
+                    });
                     if let Some(m) = met {
                         hiding.entry(&m.owner.id).or_insert((m.owner.plan, 0)).1 += 1;
                     }
@@ -748,6 +803,9 @@ impl Stands {
         view
     }
 }
+
+/// Burning lamps pre-collected for a viewer's reach.
+pub(crate) struct Lamps<'a>(Vec<(&'a Lamp, f64)>);
 
 /// Something that stands in the way of a view, and how many cells it hides.
 #[derive(Clone, Debug)]

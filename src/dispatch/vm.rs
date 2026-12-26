@@ -13,6 +13,7 @@ use std::any::Any;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::{NonNull, null, null_mut};
+use std::sync::Arc;
 
 use super::abi::ARGS;
 
@@ -172,12 +173,16 @@ unsafe extern "C" {
         improper_ctypes,
         reason = "mlua-sys 0.14's non-exhaustive repr(C) options match Luau 0.748 luacode.h"
     )]
-    fn dispatch_load(
+    fn dispatch_compile(
         state: *mut lua::lua_State,
         text: *const c_char,
         len: usize,
         options: *mut lua::lua_CompileOptions,
+        out_code: *mut *mut c_char,
+        out_size: *mut usize,
     ) -> c_int;
+    fn dispatch_free(code: *mut c_char);
+    fn dispatch_install(state: *mut lua::lua_State, code: *const c_char, size: usize) -> c_int;
     fn dispatch_call(state: *mut lua::lua_State, call: *mut Call) -> c_int;
 }
 
@@ -196,7 +201,7 @@ struct Context<'a, 'b> {
     /// The last answer, or why there was none, and the same as vm.cpp reads
     /// it: that points into the first.
     last: Result<Answer, String>,
-    laid: Vec<Raw>,
+    laid: &'a mut Vec<Raw>,
 }
 
 /// # Safety
@@ -221,8 +226,11 @@ unsafe extern "C" fn answer(
         };
         (&mut *context.cast::<Context>(), args, &mut *fuel)
     };
-    // SAFETY: the text is on the script's stack until this returns.
-    let values: Vec<_> = raw.iter().map(|raw| unsafe { raw.value() }).collect();
+    let mut values: ArrayVec<Value<'_>, { ARGS + 64 }> = ArrayVec::new();
+    for r in raw {
+        // SAFETY: the text is on the script's stack until this returns.
+        values.push(unsafe { r.value() });
+    }
     let mut args: ArrayVec<Value<'_>, ARGS> = ArrayVec::new();
     let mut at = 0;
     while at < count && !args.is_full() {
@@ -245,7 +253,7 @@ unsafe extern "C" fn answer(
     let asked = AssertUnwindSafe(|| (context.asked)(row, &args, fuel));
     context.last = catch_unwind(asked).unwrap_or_else(|panic| Err(broke(&*panic)));
     match &context.last {
-        Ok(answer) => answer.lay(&mut context.laid),
+        Ok(answer) => answer.lay(context.laid),
         // Raises this reason in the script.
         Err(why) => context.laid.push(Raw {
             kind: 6,
@@ -385,11 +393,16 @@ unsafe extern "C" fn reserve(
 pub(super) struct Vm {
     state: NonNull<lua::lua_State>,
     heap: NonNull<Heap>,
+    /// Reused marshalling buffers, always cleared before returning from a call.
+    facts: Vec<Raw>,
+    hosts: Vec<Raw>,
+    laid: Vec<Raw>,
 }
 
 // SAFETY: one owner, no thread-affine resources, global allocator, no
 // outstanding calls or callbacks between &mut operations. The state and
-// boxed heap stay put when the handle moves. NonNull keeps it !Sync.
+// boxed heap stay put when the handle moves, and scratch buffers are empty
+// between calls. NonNull keeps it !Sync.
 unsafe impl Send for Vm {}
 
 impl Drop for Vm {
@@ -405,11 +418,27 @@ impl Drop for Vm {
 }
 
 impl Vm {
+    #[cfg(test)]
     pub(super) fn load(cap: usize, text: &str) -> Result<Self, String> {
         Self::load_with_heap(Heap::new(cap), text)
     }
 
+    pub(super) fn compile_and_load(cap: usize, text: &str) -> Result<(Self, Arc<[u8]>), String> {
+        Self::compile_and_load_with_heap(Heap::new(cap), text)
+    }
+
+    pub(super) fn load_bytecode(cap: usize, bytecode: &[u8]) -> Result<Self, String> {
+        let mut vm = Self::new_state(Heap::new(cap))?;
+        vm.install_bytecode(bytecode)?;
+        Ok(vm)
+    }
+
+    #[cfg(test)]
     fn load_with_heap(heap: Heap, text: &str) -> Result<Self, String> {
+        Self::compile_and_load_with_heap(heap, text).map(|(vm, _)| vm)
+    }
+
+    fn new_state(heap: Heap) -> Result<Self, String> {
         let heap = NonNull::from(Box::leak(Box::new(heap)));
         // SAFETY: reserve cannot panic. The heap outlives protected bootstrap,
         // partial-state cleanup on OOM, and the final close on success.
@@ -419,26 +448,73 @@ impl Vm {
             unsafe { drop(Box::from_raw(heap.as_ptr())) }
             return Err(MEMORY.into());
         };
-        let mut vm = Self { state, heap };
+        Ok(Self {
+            state,
+            heap,
+            facts: Vec::new(),
+            hosts: Vec::new(),
+            laid: Vec::new(),
+        })
+    }
+
+    fn compile_and_load_with_heap(heap: Heap, text: &str) -> Result<(Self, Arc<[u8]>), String> {
+        let mut vm = Self::new_state(heap)?;
+        let ptr = vm.state.as_ptr();
         // Instruction budgets depend on the bytecode emitted at these levels.
         let mut options = lua::lua_CompileOptions::default();
         options.optimizationLevel = 1;
         options.debugLevel = 1;
+        let mut code = null_mut();
+        let mut size = 0;
         // SAFETY: fresh state. The shim borrows options only during
-        // compilation, catches compiler exceptions and loads under a
-        // protected call.
-        unsafe {
+        // compilation and catches compiler exceptions.
+        let compiled = unsafe {
             lua::lua_gc(ptr, lua::LUA_GCSTOP, 0);
-            let status = dispatch_load(ptr, text.as_ptr().cast(), text.len(), &mut options);
-            // luau_load gives the same status for bad syntax and for OOM.
-            if status != lua::LUA_OK && heap.as_ref().denied {
+            dispatch_compile(
+                ptr,
+                text.as_ptr().cast(),
+                text.len(),
+                &mut options,
+                &mut code,
+                &mut size,
+            )
+        };
+        if compiled != lua::LUA_OK {
+            // SAFETY: no active call; heap is live.
+            if unsafe { vm.heap.as_ref().denied } {
                 return Err(MEMORY.into());
             }
-            vm.settle(status)?;
+            vm.settle(compiled)?;
+            return Err("it stopped with an error".into());
+        }
+        // SAFETY: `dispatch_compile` returned 0, so `code` points to `size`
+        // bytes allocated by `luau_compile` and freed via `dispatch_free`.
+        let bytecode: Arc<[u8]> = unsafe {
+            let bytes = std::slice::from_raw_parts(code.cast::<u8>(), size);
+            let arc = Arc::from(bytes);
+            dispatch_free(code);
+            arc
+        };
+        vm.install_bytecode(&bytecode)?;
+        Ok((vm, bytecode))
+    }
+
+    fn install_bytecode(&mut self, bytecode: &[u8]) -> Result<(), String> {
+        let ptr = self.state.as_ptr();
+        // SAFETY: fresh state; bytecode came from `dispatch_compile` and is
+        // loaded under a protected call.
+        unsafe {
+            lua::lua_gc(ptr, lua::LUA_GCSTOP, 0);
+            let status = dispatch_install(ptr, bytecode.as_ptr().cast(), bytecode.len());
+            // luau_load gives the same status for bad syntax and for OOM.
+            if status != lua::LUA_OK && self.heap.as_ref().denied {
+                return Err(MEMORY.into());
+            }
+            self.settle(status)?;
             (*lua::lua_callbacks(ptr)).debugstep = Some(dispatch_step);
             lua::lua_singlestep(ptr, 1);
         }
-        Ok(vm)
+        Ok(())
     }
 
     /// Take the message a failed call left.
@@ -477,7 +553,9 @@ impl Vm {
         budget: &mut Budget,
         answer: &mut Asked<'_>,
     ) -> Result<(), String> {
-        self.enter((null(), voice), &[], &[], [0, 0], budget, answer)
+        self.facts.clear();
+        self.hosts.clear();
+        self.enter((null(), voice), [0, 0], budget, answer)
             .map(drop)
     }
 
@@ -489,36 +567,42 @@ impl Vm {
         budget: &mut Budget,
         answer: &mut Asked<'_>,
     ) -> Result<Option<f64>, String> {
-        let mut facts = Vec::new();
-        ask.facts.lay(&mut facts);
-        let hosts: Vec<Raw> = (ask.questions.iter().chain(ask.orders))
-            .map(|&name| Value::Text(name).raw())
-            .collect();
+        self.facts.clear();
+        ask.facts.lay(&mut self.facts);
+        self.hosts.clear();
+        self.hosts.extend(
+            ask.questions
+                .iter()
+                .chain(ask.orders)
+                .map(|&name| Value::Text(name).raw()),
+        );
         let split = [ask.questions.len(), ask.orders.len()];
         let handler = (ask.handler.as_ptr(), ask.voice);
-        self.enter(handler, &facts, &hosts, split, budget, answer)
+        self.enter(handler, split, budget, answer)
     }
 
     fn enter(
         &mut self,
         (handler, voice): (*const c_char, usize),
-        facts: &[Raw],
-        hosts: &[Raw],
         [questions, orders]: [usize; 2],
         budget: &mut Budget,
         asked: &mut Asked<'_>,
     ) -> Result<Option<f64>, String> {
+        self.laid.clear();
+        let facts_ptr = self.facts.as_ptr();
+        let hosts_ptr = self.hosts.as_ptr();
+        let state_ptr = self.state.as_ptr();
         let mut context = Context {
             asked,
             last: Ok(Answer::Nil),
-            laid: Vec::new(),
+            laid: &mut self.laid,
         };
         let mut call = Call {
             fuel: budget.steps,
             handler,
             voice,
-            facts: facts.as_ptr(),
-            hosts: hosts.as_ptr(),
+            facts: facts_ptr,
+            hosts: hosts_ptr,
             questions,
             orders,
             answer,
@@ -528,12 +612,16 @@ impl Vm {
         };
         // SAFETY: no active call. The VM borrows the call, its slices and the
         // context only until the protected call returns.
-        let status = unsafe { dispatch_call(self.state.as_ptr(), &mut call) };
+        let status = unsafe { dispatch_call(state_ptr, &mut call) };
+        drop(context);
+        self.facts.clear();
+        self.hosts.clear();
+        self.laid.clear();
         budget.collect = false;
         if call.fuel == u64::MAX {
             budget.steps = 0;
             // SAFETY: no active call; drops the error value.
-            unsafe { lua::lua_settop(self.state.as_ptr(), 0) };
+            unsafe { lua::lua_settop(state_ptr, 0) };
             return Err(STEPS.into());
         }
         budget.steps = call.fuel;

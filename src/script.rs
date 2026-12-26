@@ -21,7 +21,7 @@ use glam::DVec2;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// The orders a script may issue. Each matches its counterpart in
 /// `regions::Action` on the wire so saved refusals keep the same JSON format.
@@ -666,15 +666,33 @@ impl Slot {
     /// Whether the rule that was in force is refused only now: the built-in
     /// one takes over at this tick.
     pub fn check_again(&mut self, now: Option<u64>) -> bool {
+        let mut checked: HashMap<String, Result<(), String>> = HashMap::new();
         for unfit in &mut self.unfit {
             let rule = unfit.text.prepare();
-            unfit.reason = rule.and_then(|rule| rule.check_again()).err();
+            unfit.reason = rule
+                .and_then(|rule| {
+                    checked
+                        .entry(unfit.text.source.clone())
+                        .or_insert_with(|| rule.check_again())
+                        .clone()
+                })
+                .err();
         }
-        if let Err(why) = self.rule.check_again() {
+        if let Some(source) = self.rule.source().map(str::to_owned)
+            && let Err(why) = checked
+                .entry(source)
+                .or_insert_with(|| self.rule.check_again())
+                .clone()
+        {
             let text = self.rule.text().expect("a script");
             self.leave_out(text, true, why);
         }
-        if let Err(why) = self.before.check_again() {
+        if let Some(source) = self.before.source().map(str::to_owned)
+            && let Err(why) = checked
+                .entry(source)
+                .or_insert_with(|| self.before.check_again())
+                .clone()
+        {
             let text = self.before.text().expect("a script");
             self.leave_out(text, false, why);
         }
@@ -744,6 +762,18 @@ impl Slot {
         Ok(Self {
             rule: self.rule.again()?,
             before: self.before.again()?,
+            since: self.since,
+            failed: self.failed.clone(),
+            refused: self.refused.clone(),
+            unfit: self.unfit.clone(),
+            lost: self.lost,
+        })
+    }
+
+    pub fn lend(&mut self) -> Result<Self, String> {
+        Ok(Self {
+            rule: self.rule.lend()?,
+            before: self.before.lend()?,
             since: self.since,
             failed: self.failed.clone(),
             refused: self.refused.clone(),
@@ -951,7 +981,7 @@ impl Script {
 #[cfg(feature = "viewer")]
 pub(crate) fn api() -> Option<String> {
     #[cfg(feature = "luau-dispatch")]
-    return Some(crate::dispatch::definitions());
+    return Some(crate::dispatch::definitions().to_owned());
     #[cfg(not(feature = "luau-dispatch"))]
     None
 }
@@ -1060,6 +1090,13 @@ impl Dispatcher {
         }
     }
 
+    fn lend(&mut self) -> Result<Self, String> {
+        match self.draft_mut() {
+            Some(draft) => Ok(Self::Luau(Box::new(draft.lend()?))),
+            None => Ok(Self::Native),
+        }
+    }
+
     fn rule(&self, tick: Option<u64>) -> Rule {
         match self.draft() {
             Some(draft) => {
@@ -1120,6 +1157,10 @@ impl Dispatcher {
     }
 
     fn again(&self) -> Result<Self, String> {
+        Ok(Self::Native)
+    }
+
+    fn lend(&mut self) -> Result<Self, String> {
         Ok(Self::Native)
     }
 

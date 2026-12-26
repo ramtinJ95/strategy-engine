@@ -80,6 +80,7 @@ impl Districts {
             self.parts.push(Part {
                 lanes: ids.len(),
                 people: ids.iter().map(|&i| usize::from(lanes[i].flow.count)).sum(),
+                dirty: 0,
             });
         }
     }

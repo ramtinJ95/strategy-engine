@@ -338,17 +338,24 @@ pub(crate) fn deal<K: Copy + Ord>(
 ) -> Vec<(K, u32)> {
     let mut shares: Vec<_> = places.iter().map(|&at| (at, 0)).collect();
     let mut left = units;
+    let mut remaining_with_stock = has
+        .iter()
+        .filter(|&(k, &v)| v != 0 && places.contains(k))
+        .count();
     for i in (0..places.len()).cycle() {
         if left == 0 {
             break;
         }
         let mut n = lot.min(left);
-        if places.iter().any(|at| has.get(at).is_some_and(|&n| n != 0)) {
+        if remaining_with_stock > 0 {
             let Some(rest) = has.get_mut(&places[i]).filter(|n| **n != 0) else {
                 continue;
             };
             n = n.min(*rest);
             *rest -= n;
+            if *rest == 0 {
+                remaining_with_stock -= 1;
+            }
         }
         shares[i].1 += n;
         left -= n;

@@ -41,7 +41,9 @@ fn names(json: &str) -> Result<Vec<String>, String> {
 /// `plot4.2`: the second person registered under plot4. `stranger#1`: the
 /// first stranger put on the ground, under no site. No site id holds a dot or
 /// a hash, so none of them ever reads as another.
-#[derive(Clone, Debug, Deserialize, Eq, JsonSchema, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(
+    Clone, Debug, Deserialize, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd, Serialize,
+)]
 #[serde(try_from = "String", into = "String")]
 pub struct PersonId {
     origin: Origin,
@@ -52,6 +54,21 @@ pub struct PersonId {
 enum Origin {
     Site(Arc<str>),
     Kind(Kind),
+}
+
+impl std::hash::Hash for Origin {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            Self::Site(site) => {
+                0u8.hash(state);
+                site.hash(state);
+            }
+            Self::Kind(kind) => {
+                1u8.hash(state);
+                kind.index().hash(state);
+            }
+        }
+    }
 }
 
 impl PersonId {
@@ -126,7 +143,15 @@ impl Canonical for PersonId {
     fn feed(&self, out: &mut Section) {
         match &self.origin {
             Origin::Site(site) => site.as_ref().feed(out),
-            Origin::Kind(kind) => format!("#{kind}").feed(out),
+            Origin::Kind(kind) => {
+                let name = kind.name();
+                let mut buf = arrayvec::ArrayString::<64>::new();
+                if buf.try_push('#').is_ok() && buf.try_push_str(name).is_ok() {
+                    buf.as_str().feed(out);
+                } else {
+                    format!("#{name}").feed(out);
+                }
+            }
         }
         self.n.feed(out);
     }

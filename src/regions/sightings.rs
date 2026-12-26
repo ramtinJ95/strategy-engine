@@ -4,7 +4,7 @@
 //! there by then the tick waits for it, so that one trace is one valley.
 use super::{Cache, sight::Asked};
 use crate::{
-    At, PersonId, Trial,
+    PersonId, Trial,
     people::Person,
     script::Report,
     sightings::{Account, Book, Glimpse, Moment, Told, rules},
@@ -19,14 +19,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Grid parameters for a ground-survey look, avoiding materialising every square center.
+pub(super) struct GroundGrid {
+    pub across: usize,
+    pub square: u16,
+    pub corner: f64,
+}
+
 /// Everyone who looks at one tick, and what there is to see.
 pub(super) struct Round {
     pub lookers: Vec<Looker>,
     pub others: Vec<(PersonId, DVec2)>,
     /// Where someone was seen before.
     pub places: Vec<[f64; 2]>,
-    /// The middle of each square of ground, on a look that takes it in.
-    pub squares: Vec<DVec2>,
+    /// The ground grid on a look that takes it in.
+    pub ground: Option<GroundGrid>,
     pub asked: Asked,
 }
 
@@ -390,16 +397,23 @@ impl Cache {
         if lookers.is_empty() {
             return Ok(None);
         }
-        let blank = ground.then(|| self.sightings.book.blank(self.side));
+        let ground = ground.then(|| {
+            let square = self.sightings.book.square();
+            let across = self.side as usize / usize::from(square);
+            let corner = across as f64 * f64::from(square) * -0.5;
+            GroundGrid {
+                across,
+                square,
+                corner,
+            }
+        });
         Ok(Some(Round {
             lookers,
             others: (t.agents.iter().filter(|a| !a.kind.tells()))
                 .filter_map(placed)
                 .collect(),
             places: self.sightings.book.places(),
-            squares: (blank.iter())
-                .flat_map(|g| g.squares().map(|(_, at, _)| at))
-                .collect(),
+            ground,
             asked: self.asked()?,
         }))
     }
@@ -415,20 +429,30 @@ impl Cache {
     }
 
     /// The door somebody is behind, or has come to and waits by.
-    fn door_of(&self, id: &PersonId) -> Option<String> {
+    fn door_of(&self, id: &PersonId) -> Option<&str> {
         let seat = self.walked().and_then(|t| Some((t, t.seat(id)?)));
-        if let Some((t, seat)) = seat
-            && let Some(walk) = t.agents[seat].walk.as_deref()
-            && walk.phase == Phase::Stands
-            && !walk.barred
-            && let Some(Place::Site(site)) = &walk.to
-        {
-            return Some(site.clone());
+        if let Some((t, seat)) = seat {
+            if let Some(walk) = t.agents[seat].walk.as_deref()
+                && walk.phase == Phase::Stands
+                && !walk.barred
+                && let Some(Place::Site(site)) = &walk.to
+            {
+                return Some(site.as_str());
+            }
+            self.people.get(id)?;
+            if t.body(seat).is_some() {
+                return None;
+            }
+            return t.inside(seat).ok();
         }
-        match self.person(id).ok()?.at {
-            At::Site(site) => Some(site),
-            At::Ground(_) => None,
+        let person = self.people.get(id)?;
+        if person.out.as_ref().and_then(|out| out.point()).is_some() {
+            return None;
         }
+        person
+            .home
+            .as_deref()
+            .or_else(|| person.work.as_ref().map(|job| job.site.as_str()))
     }
 
     /// Whether whoever comes to this building tells there what they saw.
@@ -443,7 +467,7 @@ impl Cache {
     fn hear(&mut self, now: Moment) -> Result<Vec<Report>, String> {
         let there = |id: &PersonId| {
             let site = self.door_of(id).filter(|site| self.takes_reports(site))?;
-            Some((id.clone(), site))
+            Some((id.clone(), site.to_owned()))
         };
         let carried = self.sightings.book.carried.keys();
         let there: Vec<_> = carried.filter_map(there).collect();

@@ -305,12 +305,12 @@ extern "C" {
 // The compiler can throw (e.g. std::bad_alloc) and has no protected API.
 // Only pass bytecode produced here, never a buffer supplied by the caller.
 // A failure leaves its message on the stack, if it has one.
-int dispatch_load(lua_State* state, const char* text, size_t len,
-                  lua_CompileOptions* options) noexcept {
-    Chunk chunk = {nullptr, 0};
-    char* code = nullptr;
+int dispatch_compile(lua_State* state, const char* text, size_t len,
+                     lua_CompileOptions* options, char** out_code, size_t* out_size) noexcept {
+    *out_code = nullptr;
+    *out_size = 0;
     try {
-        code = luau_compile(text, len, options, &chunk.size);
+        *out_code = luau_compile(text, len, options, out_size);
     } catch (const std::exception& error) {
         // Leave what went wrong as the message of a failed protected call.
         lua_setthreaddata(state, const_cast<char*>(error.what()));
@@ -319,14 +319,20 @@ int dispatch_load(lua_State* state, const char* text, size_t len,
         return status;
     } catch (...) {
         // Compilation and loading are one staging failure.
-    }
-    if (!code)
         return -1;
-    chunk.code = code;
+    }
+    return *out_code ? 0 : -1;
+}
+
+void dispatch_free(char* code) noexcept {
+    std::free(code);
+}
+
+int dispatch_install(lua_State* state, const char* code, size_t size) noexcept {
+    Chunk chunk = {code, size};
     lua_setthreaddata(state, &chunk);
     const int status = lua_cpcall(state, install, nullptr);
     lua_setthreaddata(state, nullptr);
-    std::free(code);
     return status;
 }
 
