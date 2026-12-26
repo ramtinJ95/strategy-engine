@@ -1209,8 +1209,11 @@ impl Cache {
         if self.derives {
             return;
         }
+        let now = self.now().minutes();
         match (self.trial_tick(), &mut self.played) {
-            (Some(tick), Some(played)) => played.order(tick, action.clone(), self.giver.clone()),
+            (Some(tick), Some(played)) => {
+                played.order(now, tick, action.clone(), self.giver.clone());
+            }
             _ => self.played = None,
         }
     }

@@ -3183,7 +3183,8 @@ fn a_script_goes_on_without_who_fell_and_knows_who_ordered_a_strike() {
                 if event.person ~= '{scout}' or event.by or not event.left then ask.wrong() end
             end,
             voices = {{ {{ kinds = {{ 'stranger' }}, tick = function(event, ask)
-                if ask.person('{foe}').told_by ~= 'player' then ask.wrong() end
+                local foe = ask.person('{foe}')
+                if foe.told_by ~= 'player' or foe.told_at >= event.time then ask.wrong() end
             end, strike = function(event, ask, order)
                 if event.by ~= '{foe}' then ask.wrong() end
                 for _, of in {{ 'harm', 'left', 'takes' }} do
