@@ -1005,7 +1005,9 @@ impl Survey {
                 self.group.start_box(pos, adds);
                 return;
             }
-            if adds && !self.chosen_so_far().is_empty() {
+            if adds && let Some(site) = id {
+                self.control(Control::ChooseInside { site });
+                response.ctx.request_repaint();
                 return;
             }
             self.control(super::controls::Control::Select { id: id.clone() });

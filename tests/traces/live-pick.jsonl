@@ -1,0 +1,32 @@
+{"op":"settle"}
+{"op":"click","label":"Scenario"}
+{"op":"click","label":"New game"}
+{"op":"advance","frames":10}
+{"op":"click","label":"A siege on the river"}
+{"op":"click","label":"Start new game…"}
+{"op":"click","label":"Start A siege on the river"}
+{"op":"settle"}
+{"op":"click","label":"Scenario"}
+{"op":"click","label":"Pause  Space"}
+{"op":"capture"}
+{"op":"drag","from":[560,250],"to":[760,450]}
+{"op":"capture"}
+{"op":"world_pointer","id":"plot6","action":"shift_click"}
+{"op":"world_pointer","id":"plot7","action":"shift_click"}
+{"op":"world_pointer","id":"plot8","action":"click"}
+{"op":"shift_click","label":"Mathilda · No work · At home"}
+{"op":"world_pointer","id":"plot8","action":"click"}
+{"op":"shift_click","label":"Conrad · No work · At home"}
+{"op":"click","label":"Send"}
+{"op":"world_pointer","at":[136,-20],"action":"hover"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"inspect"}
+{"op":"world_pointer","at":[136,-20],"action":"click"}
+{"op":"click","label":"Play  Space"}
+{"op":"click","label":"1x"}
+{"op":"click","label":"2x"}
+{"op":"advance","frames":120}
+{"op":"click","label":"Pause  Space"}
+{"op":"capture"}
+{"op":"inspect"}

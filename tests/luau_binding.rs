@@ -1719,6 +1719,52 @@ fn a_new_game_opens_on_what_its_start_brings() {
     }
 }
 
+/// Six who are at home in three houses are chosen with the mouse alone, two
+/// of them by name, and hold where they were sent by the watch gate. A box
+/// over the roofs takes nobody indoors and says so.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "people at home chosen with the mouse in the default valley require a wgpu adapter"]
+fn six_at_home_in_three_houses_are_chosen_with_the_mouse_and_hold_by_the_gate() {
+    let trace = include_str!("traces/live-pick.jsonl");
+    let frames = play(trace);
+    let nobody = |f: &Value| (f["refusal"].as_str()).is_some_and(|r| r.starts_with("Nobody out"));
+    for (line, f) in trace.lines().zip(&frames) {
+        assert!(f["editor_error"].is_null() || nobody(f), "{line}: {f}");
+    }
+    let chosen = |f: &Value| f["chosen"].as_array().cloned().unwrap_or_default();
+    let shots: Vec<_> = frames
+        .iter()
+        .filter(|f| f["png_base64"].is_string())
+        .collect();
+    let [before, boxed, picked, _] = shots[..] else {
+        panic!("{} captures", shots.len());
+    };
+    assert!(chosen(before).is_empty() && chosen(boxed).is_empty() && nobody(boxed));
+    let labels = picked["labels"].as_array().unwrap();
+    assert!((labels.iter()).any(|l| l[0].as_str().unwrap().contains("send 6 people here")));
+    let looks: Vec<_> = (trace.lines().zip(&frames))
+        .filter_map(|(line, f)| line.contains("inspect").then_some(f))
+        .collect();
+    let of = |f: &Value, id: &Value| {
+        let people = f["people"].as_array().unwrap();
+        people.iter().find(|p| p["id"] == *id).unwrap().clone()
+    };
+    let homes = std::collections::BTreeSet::from_iter(chosen(looks[0]).iter().map(|id| {
+        let p = of(looks[0], id);
+        assert!(p["work"].is_null() && p["at"]["site"] == p["home"], "{p}");
+        p["home"].to_string()
+    }));
+    assert_eq!((chosen(looks[0]).len(), homes.len()), (6, 3));
+    let held = looks[1]["groups"][0]["people"].as_array().unwrap();
+    assert_eq!(held.len(), 6);
+    for p in held {
+        let at = &of(looks[1], &p["resident"])["at"]["ground"];
+        let off = (at[0].as_f64().unwrap() - 136.).hypot(at[1].as_f64().unwrap() + 20.);
+        assert!(p["holds"] == true && off < 8., "{p} at {at}");
+    }
+}
+
 /// Two nights of the game that the player picks, with nothing done until dusk
 /// but to look on. The mill has a batch under way then. With the miller called
 /// to the gate it stops, and House 1 goes short in the morning. With the others

@@ -7,7 +7,7 @@ use super::{
     preview::BLOCKED,
 };
 use crate::harm::Target;
-use crate::viewer::hud::{ACCENT, BODY, MARGIN, PARCHMENT, PIN_INK, QUIET, SMALL};
+use crate::viewer::hud::{ACCENT, BODY, MARGIN, PARCHMENT, PIN_INK, QUIET, REPEAT, SMALL};
 use crate::{Camera, PersonId};
 use egui::{Color32, Pos2, Stroke, Vec2};
 use glam::Vec3Swizzles;
@@ -445,6 +445,16 @@ impl Survey {
             pin.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &action));
             if enabled && pin.clicked() {
                 self.navigation.wheel.drop();
+                // Shift-click on a building's pin is one on the building.
+                let control = match control {
+                    Control::Select { id: Some(site) }
+                        if ui.input(|i| i.modifiers.contains(REPEAT.1))
+                            && self.site(&site).is_some() =>
+                    {
+                        Control::ChooseInside { site }
+                    }
+                    control => control,
+                };
                 self.control(control);
                 ui.ctx().request_repaint();
             }

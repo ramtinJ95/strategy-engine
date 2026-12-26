@@ -263,6 +263,8 @@ pub enum Action {
     /// view if its panel has clipped it. A control is named by its own text,
     /// else by the label beside it. Read-only text never matches.
     Click { label: String },
+    /// The same with Shift held, as on a name that is added to a choice.
+    ShiftClick { label: String },
     /// Set the one slider or number field named exactly this, as a player
     /// typing the value would. It clamps the value to its range and step.
     Set { label: String, value: f64 },
@@ -1009,6 +1011,10 @@ impl Driver {
             Action::Click { label } => {
                 let point = self.control(&label, |w| !w.numeric())?.rect.center();
                 self.drag(point, point)?;
+            }
+            Action::ShiftClick { label } => {
+                let point = self.control(&label, |w| !w.numeric())?.rect.center();
+                self.pointer(point, Pointer::ShiftClick)?;
             }
             Action::Type { text } => {
                 if !self.ctx.text_edit_focused() {
