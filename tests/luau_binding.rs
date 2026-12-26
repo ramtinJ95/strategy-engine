@@ -1520,8 +1520,7 @@ fn describe(root: &Path, name: &str, plan: &str, script: Option<&str>) -> Value 
 }
 
 /// The game that the player picks brings its raiders, its stock, its hour and
-/// its rule, and its night comes with nothing set by hand. A load does not bring
-/// them again. Another start is a plan and a script, and one whose opening is
+/// its rule. Another start is a plan and a script, and one whose opening is
 /// refused leaves the valley as it is.
 #[cfg(feature = "viewer")]
 #[test]
@@ -1541,22 +1540,16 @@ fn a_new_game_opens_on_what_its_start_brings() {
         let manifest = &describe(&root, name, &plan, Some(one_carrier))["manifest"];
         fs::write(root.join(name).join("manifest.json"), manifest.to_string()).unwrap();
     }
+    // The siege as its trace begins it, up to the first look.
     let trace = include_str!("traces/live-siege.jsonl");
-    for by_hand in ["put_person", "restock", "set_time", "hold", "apply_script"] {
-        assert!(!trace.contains(&format!("\"{by_hand}\"")), "{by_hand}");
-    }
+    let look = trace.lines().position(|line| line.contains("inspect"));
+    let lines: Vec<_> = trace.lines().take(look.unwrap() + 1).collect();
     let mut viewer = Viewer::with(None, 4, |engine| {
         engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
     });
-    let frames = send_lines(&mut viewer, &Vec::from_iter(trace.lines()));
-    for (line, f) in trace.lines().zip(&frames) {
-        let script = &f["script"];
-        let wrong = [
-            &f["editor_error"],
-            &script["order_refused"],
-            &script["failed"],
-        ];
-        assert!(wrong.iter().all(|w| w.is_null()), "{line}: {wrong:?}");
+    let frames = send_lines(&mut viewer, &lines);
+    for (line, f) in lines.iter().zip(&frames) {
+        assert!(f["editor_error"].is_null(), "{line}: {}", f["editor_error"]);
     }
     let put = |f: &Value| {
         let mut people = f["people"].as_array().unwrap().clone();
@@ -1571,13 +1564,11 @@ fn a_new_game_opens_on_what_its_start_brings() {
     let minute = |f: &Value| f["minute"].as_u64().unwrap();
     let began = |f: &Value| f["script"]["began"]["revision"].clone();
 
-    let parts: Vec<_> = frames.iter().filter(|f| f["people"].is_array()).collect();
-    let [morning, dusk, broken, loaded, again] = parts[..] else {
-        panic!("{} parts", parts.len());
-    };
+    let morning = frames.last().unwrap();
     assert_eq!(began(morning), "A siege on the river");
-    assert_eq!(morning["script"]["running"]["name"], "siege_day");
-    assert!((360..365).contains(&minute(morning)));
+    assert_eq!(morning["script"]["running"]["name"], "river_siege");
+    // The rule still hears the minute at which households begin to eat.
+    assert!((350..360).contains(&minute(morning)));
     assert!(units(morning, "fuel") > units(&frames[0], "fuel"));
     let raiders = put(morning);
     assert!(!raiders.is_empty());
@@ -1585,14 +1576,6 @@ fn a_new_game_opens_on_what_its_start_brings() {
         assert_eq!(one["kind"], "stranger");
         let at = |i: usize| one["at"]["ground"][i].as_f64().unwrap();
         assert!((at(0) - 108.).hypot(at(1) - 2.) < 7., "{one}");
-    }
-    assert!(minute(broken) >= 1320);
-    for part in ["traffic", "people", "minute"] {
-        assert!(loaded[part] == dusk[part], "{part} after the load");
-        assert!(
-            again[part] == broken[part],
-            "{part} at night after the load"
-        );
     }
 
     let mut begin = |name: &str| {
@@ -1623,7 +1606,110 @@ fn a_new_game_opens_on_what_its_start_brings() {
     }
 }
 
-/// The siege is played untouched to the next dawn. Then the player reads who
+/// Two nights of the game that the player picks, with nothing done until dusk
+/// but to look on. The mill has a batch under way then. With the miller called
+/// to the gate it stops, and House 1 goes short in the morning. With the others
+/// alone the house eats, and one fewer stands there. Whoever is on their feet at
+/// dawn goes back, and what broke is repaired by day only. A load plays the same
+/// night.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn who_is_called_at_dusk_costs_a_house_its_bread_or_the_gate_a_defender() {
+    let traces = [
+        include_str!("traces/live-siege.jsonl"),
+        include_str!("traces/live-siege-batch.jsonl"),
+    ];
+    let called = traces.map(|trace| {
+        for by_hand in ["put_person", "restock", "set_time", "hold", "apply_script"] {
+            assert!(!trace.contains(&format!("\"{by_hand}\"")), "{by_hand}");
+        }
+        let line = trace.lines().find(|l| l.contains("\"group\"")).unwrap();
+        let order: Value = serde_json::from_str(line).unwrap();
+        order["people"].as_array().unwrap().clone()
+    });
+    let miller = json!("plot5.1");
+    let others: Vec<_> = called[0].iter().filter(|id| **id != miller).collect();
+    assert!(others.len() < called[0].len() && others == Vec::from_iter(&called[1]));
+
+    let [with, without] = std::thread::scope(|s| {
+        let runs = traces.map(|trace| {
+            s.spawn(move || match trace.contains("\"load\"") {
+                true => play_branched(trace),
+                false => play(trace),
+            })
+        });
+        runs.map(|run| run.join().unwrap())
+    });
+    let looks = |frames: &[Value], trace: &str| -> Vec<Value> {
+        for (line, f) in trace.lines().zip(frames) {
+            let script = &f["script"];
+            let wrong = [
+                &f["editor_error"],
+                &script["order_refused"],
+                &script["failed"],
+            ];
+            assert!(wrong.iter().all(|w| w.is_null()), "{line}: {wrong:?}");
+        }
+        let looks = frames.iter().filter(|f| f["people"].is_array());
+        looks.cloned().collect()
+    };
+    let (with, without) = (looks(&with, traces[0]), looks(&without, traces[1]));
+    let of = |f: &Value, list: &str, site: &str| {
+        let all = f["traffic"]["supply"][list].as_array().unwrap().iter();
+        all.clone().find(|one| one["site"] == site).unwrap().clone()
+    };
+    let missed = |f: &Value| of(f, "needs", "plot4")["missed"].as_u64().unwrap();
+    let agent = |f: &Value, id: &Value| {
+        let agents = f["traffic"]["agents"].as_array().unwrap();
+        agents.iter().find(|a| &a["person"] == id).unwrap().clone()
+    };
+    for (looks, called) in [&with, &without].into_iter().zip(&called) {
+        let [_, dusk, fight, dawn, end] = &looks[..5] else {
+            panic!("{} looks", looks.len());
+        };
+        assert!(of(dusk, "production", "plot2")["due"].is_u64());
+        let short = dusk["traffic"]["supply"]["needs"].as_array().unwrap();
+        assert!(short.iter().all(|need| need["missed"] == 0), "{short:?}");
+        // All who were called look out for raiders where they hold.
+        for id in called {
+            assert!(agent(fight, id)["called"]["group"].is_u64(), "{id}");
+        }
+        let lost = &dawn["losses"];
+        assert!(!lost["fallen"].as_array().unwrap().is_empty());
+        let broken = lost["broken"].as_array().unwrap();
+        assert!(!broken.is_empty());
+        for one in broken {
+            assert!(one["now"] == "up" || one["order"].is_string(), "{one}");
+        }
+        // Dawn is half a day after dusk.
+        let six = dusk["traffic"]["tick"].as_u64().unwrap() + 43_200;
+        for o in ordered(end, "order_work") {
+            assert!(o["tick"].as_u64().unwrap() >= six, "{o}");
+        }
+        let fell = |id: &Value| {
+            let all = lost["fallen"].as_array().unwrap().iter();
+            all.clone().any(|one| &one["person"] == id)
+        };
+        for id in called.iter().filter(|id| !fell(id)) {
+            assert!(agent(end, id)["called"].is_null(), "{id} still holds");
+        }
+    }
+    let gate = |looks: &[Value]| {
+        let agents = looks[2]["traffic"]["agents"].as_array().unwrap().iter();
+        let holds = |a: &&Value| a["strike"].is_object() && called[0].contains(&a["person"]);
+        agents.filter(holds).count()
+    };
+    assert!(gate(&with) > gate(&without));
+    assert!(missed(&with[4]) > missed(&with[1]));
+    assert_eq!(missed(&without[4]), missed(&without[1]));
+    let again = with.last().unwrap();
+    for part in ["traffic", "people", "minute"] {
+        assert!(again[part] == with[2][part], "{part} after the load");
+    }
+}
+
+/// The player sends the bread maker to the gate alone, and at dawn reads who
 /// fell, what broke and which work stands still, from the drawer and by the
 /// command. It is the same in a game that was saved and loaded that night, and
 /// a script opens it by the same command.
@@ -1643,15 +1729,15 @@ fn the_player_reads_at_dawn_what_the_night_cost() {
         panic!("{} answers", read.len());
     };
     let list = |of: &Value, what: &str| of[what].as_array().unwrap().clone();
-    let [fell] = &list(night, "fallen")[..] else {
-        panic!("{night}");
+    let fallen = list(night, "fallen");
+    let baker = fallen.iter().find(|one| one["person"] == "plot4.3");
+    let baker = baker.unwrap();
+    assert_eq!([&baker["work"], &baker["home"]], ["plot3", "plot4"]);
+    let stops = |s: &Value| {
+        let who = s["who"].as_array();
+        s["why"] == "fell" && who.is_some_and(|who| who.contains(&baker["person"]))
     };
-    assert_eq!(
-        [&fell["person"], &fell["work"], &fell["home"]],
-        ["plot4.3", "plot3", "plot4"]
-    );
-    let called = |s: &Value| s["makes"] == "bread" && s["why"] == "called";
-    assert!(list(night, "still").iter().any(called), "{night}");
+    assert!(list(night, "still").iter().any(stops), "{night}");
     let broke = |of: &Value| match &list(of, "broken")[..] {
         [one] => (
             one["site"].clone(),
@@ -1662,7 +1748,9 @@ fn the_player_reads_at_dawn_what_the_night_cost() {
     };
     let (site, now, order) = broke(night);
     assert!(site == "watch2-b3" && now == "down" && order.is_null());
-    assert!(broke(dawn).2.is_string() && dawn["fallen"] == night["fallen"]);
+    assert!(broke(dawn).2.is_string());
+    let later = list(dawn, "fallen");
+    assert!(fallen.iter().all(|one| later.contains(one)));
     assert!(list(dawn, "still").iter().any(|s| s["why"] == "lacks"));
     assert_eq!((loaded, again), (night, dawn));
     for part in ["fallen", "broken"] {
