@@ -696,7 +696,14 @@ impl Survey {
             State::Queued | State::Waiting
                 if let Some(who) = r.yield_to.and_then(|l| t.first_of(l)) =>
             {
-                format!("Lets the crew of {} through first", name(who))
+                let goes = t.passage(id).is_some_and(|p| {
+                    matches!(self.passage_sign(who, p.stopped), super::map::Sign::Goes(_))
+                });
+                if goes {
+                    format!("Lets the crew of {} through first", name(who))
+                } else {
+                    format!("Waits for the crew of {}", name(who))
+                }
             }
             State::Queued => "About to set out".into(),
             _ if ahead.as_ref().is_some_and(|a| a.stopped) => {
@@ -766,8 +773,9 @@ impl Survey {
             facts.push((
                 "Passage",
                 format!(
-                    "{}'s crew first\n{} to {}\n{where_now} · {:.0} m apart{shared}",
+                    "{}'s crew · {}\n{} to {}\n{where_now} · {:.0} m apart{shared}",
                     self.person_name(self.person(passage.passing)?),
+                    self.passage_sign(passage.passing, passage.stopped).says(),
                     site(passage.from),
                     site(passage.to),
                     passage.apart,
@@ -814,7 +822,7 @@ impl Survey {
                     if label == "Passage" && passing.is_some() {
                         visit |= ui
                             .link(value)
-                            .on_hover_text("Find the passing crew · Keep this carrier selected")
+                            .on_hover_text("Find this crew · Keep this carrier selected")
                             .clicked();
                     } else {
                         ui.colored_label(egui::Color32::WHITE, value);

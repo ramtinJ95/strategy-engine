@@ -1813,7 +1813,7 @@ fn live_returning_carrier_explains_the_current_crew_trip() {
             outbound |= !crew.returning && crew.agent.state == State::Walking;
             returning |= crew.returning && crew.agent.state == State::Walking;
             if let Some(other) = crew.yield_to {
-                assert!(says("Passage") && says("crew first"));
+                assert!(says("Passage"));
                 let granted = t.resident(t.first_of(other).unwrap()).unwrap();
                 assert!(granted.agent.state != State::Idle);
                 passage = true;
@@ -1866,6 +1866,62 @@ fn live_returning_carrier_explains_the_current_crew_trip() {
             .iter()
             .any(|r| { r.demand.good == "bread" && r.demand.to == "plot4" && r.delivered > 0 })
     );
+}
+
+#[test]
+#[ignore = "a direct dependency is not necessarily a grant; requires a wgpu adapter"]
+fn live_crew_passage_shows_a_waiting_dependency() {
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    for line in include_str!("../../../tests/traces/live-passage-chain.jsonl").lines() {
+        driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    let f = driver.frame(Action::Capture {}).unwrap();
+    let t = f.traffic.unwrap();
+    let p = t
+        .passage(t.seat(&"plot12.1".parse().unwrap()).unwrap())
+        .unwrap();
+    let middle = t.resident(p.passing).unwrap();
+    assert!(middle.yield_to.is_some() && middle.agent.state == crate::traffic::State::Queued);
+    let link = f
+        .view
+        .labels
+        .iter()
+        .find(|l| l.0.contains("m apart"))
+        .unwrap()
+        .0
+        .clone();
+    assert!(link.contains("Fenna") && link.contains("also waits for Hanna"));
+    assert!(!link.contains("first"));
+    let selected = serde_json::to_value(f.view.carrier).unwrap();
+    let click = serde_json::json!({"op":"click", "label":link});
+    driver
+        .frame(serde_json::from_value(click).unwrap())
+        .unwrap();
+    let f = driver.frame(Action::Settle {}).unwrap();
+    assert_eq!(serde_json::to_value(f.view.carrier).unwrap(), selected);
+    assert!(
+        f.view
+            .labels
+            .iter()
+            .any(|l| l.0.contains("also waits for Hanna"))
+    );
+    assert!(!f.view.labels.iter().any(|l| l.0.contains("passes first")));
+    for action in [
+        serde_json::json!({"op":"control", "control":"speed", "rate":4}),
+        serde_json::json!({"op":"advance", "frames":70}),
+    ] {
+        driver
+            .frame(serde_json::from_value(action).unwrap())
+            .unwrap();
+    }
+    let f = driver.frame(Action::Capture {}).unwrap();
+    let t = f.traffic.unwrap();
+    let p = t
+        .passage(t.seat(&"plot12.1".parse().unwrap()).unwrap())
+        .unwrap();
+    let middle = t.resident(p.passing).unwrap();
+    assert!(middle.yield_to.is_none() && middle.agent.state == crate::traffic::State::Walking);
+    assert!(f.view.labels.iter().any(|l| l.0.contains("passes first")));
 }
 
 /// Only the player pauses: with no delivery, over a delivery that is done or

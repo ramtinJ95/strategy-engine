@@ -18,6 +18,7 @@ pub(crate) struct Passage<'a> {
     pub from: &'a str,
     pub to: &'a str,
     pub shared_road: bool,
+    pub stopped: bool,
     pub on: Option<Ribbon>,
     pub apart: f64,
 }
@@ -51,6 +52,7 @@ impl Traffic {
             // Reuse the arbiter's geometry, but never call an open-ground
             // detour a road, nor name a gate from an unrelated old closure.
             shared_road: !leg.course.open && !next.course.open && leg.shares_road(next),
+            stopped: self.lanes[other].stops(b) || b.state == State::Blocked,
             on: b.position.map(|_| next.forecast.ribbon_at(b.next.max(1))),
             apart: at(a, leg).xz().distance(at(b, next).xz()),
         })
