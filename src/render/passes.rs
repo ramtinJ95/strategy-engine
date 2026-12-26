@@ -142,7 +142,6 @@ pub(super) struct SkyKey {
 }
 
 impl SkyKey {
-    #[cfg(test)]
     pub(super) fn clear(&mut self) {
         self.valid = false;
     }

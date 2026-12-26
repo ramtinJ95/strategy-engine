@@ -40,6 +40,8 @@ impl Renderer {
         // A capture reports what it takes to draw it, whatever came before.
         self.lamplight.forget();
         self.flues.forget();
+        self.sky_key.clear();
+        self.rain_key.clear();
         self.shadow_key.clear();
         self.sky_movers_key.clear();
         let stats = self.draw(geometry, camera, &target, cutaway.as_deref(), frame);
