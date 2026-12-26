@@ -17,11 +17,11 @@ We build [*A siege on the river*](design.md) one slice at a time, on the engine 
 
 **Steps, in order:**
 - [x] **A night that starts by itself:** A new game brings its raiders, its stock and its script. The player places nobody, restocks nothing and sets no weather.
-  - *Done (#517).* Default valley: **Scenario → New game → A siege on the river** starts at 06:00 with three raiders in the hollow, and `tests/traces/live-siege.jsonl` plays it to the broken palisade at night with nothing set by hand.
-- [ ] **Defenders who fight:** People called to the gate strike the raiders they see. The player chooses who is called with the group order. Both sides can lose people.
-  - *In progress.* Default valley with the **River siege** rule: whom the player sends with the group order holds there, strikes the raiders they see from dusk to dawn and walks back to their place; six at the gate drop all three raiders and lose five (`tests/traces/live-fight.jsonl`); raiders struck by day strike back, hold in the hollow again by the next look and still break in that night (`tests/traces/live-fight-day.jsonl`). **A siege on the river** still starts on the siege-day rule, whose levy does not fight.
+  - *Done (#517).* Default valley: **Scenario → New game → A siege on the river** starts at dawn with three raiders in the hollow, and `tests/traces/live-siege.jsonl` plays it past the next dawn with nothing set by hand.
+- [x] **Defenders who fight:** People called to the gate strike the raiders they see. The player chooses who is called with the group order. Both sides can lose people.
+  - *Done (#525).* Default valley: **A siege on the river** runs on the **River siege** rule, and from the same start the player either calls the miller at dusk, which costs House 1 its bread the next morning (`tests/traces/live-siege.jsonl`), or lets the batch finish and has one fewer at the gate (`tests/traces/live-siege-batch.jsonl`).
 - [ ] **An outcome to read at dawn:** Raiders choose what to strike from what they see. They stop when they are beaten or when day comes, not after the first fall. At dawn the player reads who fell, what broke and which work stands still.
-  - *In progress.* Default valley: at dawn **Scenario → What was lost** lists who fell, what broke and whether its repair is ordered, and which work stands still and why. Missing: the raiders strike the one part that the script names, and stop after the first fall.
+  - *In progress.* Default valley: at dawn **Scenario → What was lost** lists who fell, what broke and whether its repair is ordered, and which work stands still and why. Missing: the raiders strike the one part that the script names.
 - [ ] **A second night on the same save:** The raiders that lived come again. The settlement meets them with the people and the stock that it has left.
   - *Started.* A rule remembers by marks that the player sees and sets on the cards (`assets/marks.json`), saved with the valley; `marked-levy.luau` musters whoever carries `levy`. Nothing counts the days, and the raiders that lived do not come again.
 

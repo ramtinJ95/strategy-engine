@@ -2,13 +2,17 @@
   {"name": "Riverside Valley", "script": "built_in"},
   {
     "name": "A siege on the river",
-    "script": {"named": "siege_day"},
+    "script": {"named": "river_siege"},
     "opening": [
-      {"op": "set_time", "minute": 360},
+      {"op": "set_time", "minute": 359},
       {"op": "put_person", "kind": "stranger", "at": [112, 0]},
       {"op": "put_person", "kind": "stranger", "at": [112, 4]},
       {"op": "put_person", "kind": "stranger", "at": [108, 2]},
-      {"op": "restock", "stock": {"site": "plot3", "good": "fuel", "units": 1}}
+      {"op": "restock", "stock": {"site": "plot1", "good": "bread", "units": 11}},
+      {"op": "restock", "stock": {"site": "plot1", "good": "grain", "units": 20}},
+      {"op": "restock", "stock": {"site": "plot2", "good": "grain", "units": 3}},
+      {"op": "restock", "stock": {"site": "plot3", "good": "flour", "units": 1}},
+      {"op": "restock", "stock": {"site": "plot3", "good": "fuel", "units": 12}}
     ]
   }
 ]

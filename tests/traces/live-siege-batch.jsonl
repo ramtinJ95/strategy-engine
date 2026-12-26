@@ -1,0 +1,34 @@
+{"op":"settle"}
+{"op":"control","control":"drawer","panel":"scenario"}
+{"op":"click","label":"New game"}
+{"op":"advance","frames":10}
+{"op":"click","label":"A siege on the river"}
+{"op":"click","label":"Start new game…"}
+{"op":"click","label":"Start A siege on the river"}
+{"op":"settle"}
+{"op":"control","control":"speed","rate":0}
+{"op":"control","control":"drawer","panel":null}
+{"op":"scroll","at":[640,360],"delta":-90}
+{"op":"settle"}
+{"op":"pointer","at":[20,300],"action":"hover"}
+{"op":"inspect"}
+{"op":"control","control":"speed","rate":4}
+{"op":"advance","frames":721}
+{"op":"control","control":"speed","rate":0}
+{"op":"inspect"}
+{"op":"control","control":"group","people":["plot6.1","plot6.2","plot7.1","plot7.2","plot8.1"],"order":{"go":{"ground":[134,-31]}}}
+{"op":"settle"}
+{"op":"control","control":"speed","rate":4}
+{"op":"advance","frames":30}
+{"op":"capture"}
+{"op":"advance","frames":260}
+{"op":"inspect"}
+{"op":"capture"}
+{"op":"advance","frames":535}
+{"op":"control","control":"show_losses","since":720}
+{"op":"settle"}
+{"op":"inspect"}
+{"op":"capture"}
+{"op":"control","control":"show_losses","since":null}
+{"op":"advance","frames":120}
+{"op":"inspect"}

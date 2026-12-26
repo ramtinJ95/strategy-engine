@@ -1848,13 +1848,23 @@ shuts is shut from the start, and undo does not open it. If one of its
 commands is refused, the game does not start, and the message names it. A load
 does not carry out an opening. The weather is the same for every start.
 
-`tests/traces/live-siege.jsonl` picks **A siege on the river** in the panel,
-sends a scout and plays to the night. It puts nobody on the ground, and sets no
-stock, hour, weather or script:
+A rule that is applied on the very minute at which it acts does not act on it.
+The siege therefore opens at 05:59, and its households eat from 06:00.
+
+`tests/traces/live-siege.jsonl` and `tests/traces/live-siege-batch.jsonl` pick
+**A siege on the river** in the panel and look on until 18:00, when the mill has
+a batch under way. Then each sends people to the gate by one group order and
+plays past the next dawn. The first calls the miller too, and House 1 goes short
+of bread in the morning. The second lets the batch finish, and has one fewer at
+the gate. Both look and take their pictures at the same ticks from the same
+camera. They put nobody on the ground, and set no stock, hour, weather or
+script:
 
 ```sh
-STRATEGY_DRIVE_HZ=4 "$bin" --drive < tests/traces/live-siege.jsonl > target/live-siege.jsonl
-jq -c 'select(.people) | [.minute, .script.running.name, (.people | map(select(.kind == "stranger").at.ground))]' target/live-siege.jsonl
+for run in live-siege live-siege-batch; do
+  STRATEGY_DRIVE_HZ=4 "$bin" --drive < tests/traces/$run.jsonl > target/$run.jsonl
+  jq -c 'select(.people) | [.minute, (.traffic.supply.needs[] | select(.site == "plot4").missed), (.losses.fallen // [] | map(.name))]' target/$run.jsonl
+done
 ```
 
 ### Read what the night cost
@@ -1869,10 +1879,10 @@ reaches into a save from before they were kept.
 
 `{"op":"show_losses","since":720}` asks an engine the same, and `control`
 `show_losses` opens it in the viewer. `since` is in minutes of the valley's
-time: the siege starts at 06:00, so 720 is its first 18:00. `inspect` has the
-open answer as `losses`. `tests/traces/live-dawn.jsonl` plays the siege untouched
-to 06:25, reads the answer, reads it again after a load from that night, and has
-a script open it:
+time: the siege starts at 05:59, so 720 is its first 17:59. `inspect` has the
+open answer as `losses`. `tests/traces/live-dawn.jsonl` sends the bread maker to
+the gate alone, reads the answer that night and the next morning, reads both
+again after a load from that night, and has a script open it:
 
 ```sh
 STRATEGY_DRIVE_HZ=4 "$bin" --drive < tests/traces/live-dawn.jsonl > target/live-dawn.jsonl
