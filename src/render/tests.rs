@@ -224,7 +224,7 @@ fn paint_layer(renderer: &Renderer, layer: u32, pixel: impl Fn(u32, u32, u32) ->
 #[test]
 #[ignore = "pan over a roof through the production shader; requires a wgpu adapter"]
 fn brush_crosses_the_repeat_edge_continuously_at_every_scale() {
-    let mut renderer = Renderer::new().unwrap();
+    let mut renderer = Renderer::with_private_atlas().unwrap();
     let mut world = crate::World::default();
     let mut hut = crate::Site::new([-2.5, 0.], [6., 6.], Some(crate::Side::North));
     hut.roof_rise = Some(2.2875);
@@ -355,7 +355,7 @@ fn address(
 fn painted_metres_stay_put_during_orbit() {
     use crate::geometry::finish::{PLASTER, TILE};
     use glam::Vec3;
-    let mut renderer = Renderer::new().unwrap();
+    let mut renderer = Renderer::with_private_atlas().unwrap();
     for code in [PLASTER, TILE] {
         address_ramp(&renderer, code);
     }
@@ -429,7 +429,7 @@ fn painted_metres_stay_put_during_orbit() {
 fn door_quads_carry_paint_through_rotation_and_distant_orbit() {
     use crate::geometry::{Shape, finish};
     use glam::Vec3;
-    let mut renderer = Renderer::new().unwrap();
+    let mut renderer = Renderer::with_private_atlas().unwrap();
     for code in [finish::OAK, finish::TIMBER, finish::PLASTER] {
         address_ramp(&renderer, code);
     }

@@ -289,6 +289,7 @@ impl ShadowKey {
 }
 
 /// Every kit part's mesh, uploaded once and drawn by each placement.
+#[derive(Clone)]
 pub(super) struct SharedParts {
     pub(super) vertices: gpu::Buffer,
     pub(super) indices: gpu::Buffer,
