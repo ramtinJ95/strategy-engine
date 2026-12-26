@@ -696,7 +696,14 @@ impl Survey {
             State::Queued | State::Waiting
                 if let Some(who) = r.yield_to.and_then(|l| t.first_of(l)) =>
             {
-                format!("Lets the crew of {} through first", name(who))
+                let goes = t.passage(id).is_some_and(|p| {
+                    matches!(self.passage_sign(who, p.stopped), super::map::Sign::Goes(_))
+                });
+                if goes {
+                    format!("Lets the crew of {} through first", name(who))
+                } else {
+                    format!("Waits for the crew of {}", name(who))
+                }
             }
             State::Queued => "About to set out".into(),
             _ if ahead.as_ref().is_some_and(|a| a.stopped) => {
@@ -746,14 +753,34 @@ impl Survey {
                 _ if let Some(who) = crew.yield_walker => {
                     Some(format!("Lets {} by first", name(who)))
                 }
-                _ if let Some(who) = crew.yield_to.and_then(|l| t.first_of(l)) => {
-                    Some(format!("Lets the crew of {} through first", name(who)))
-                }
                 _ => None,
             };
             if let Some(passage) = passage {
                 facts.push(("Passage", passage));
             }
+        }
+        if let Some(passage) = t.passage(id) {
+            let where_now = match passage.on {
+                Some(crate::routes::Ribbon::Open) => "On open ground".into(),
+                Some(_) => "On road".into(),
+                None => format!("At {}", site(passage.from)),
+            };
+            let shared = if passage.shared_road {
+                "\nTrips share a road"
+            } else {
+                ""
+            };
+            facts.push((
+                "Passage",
+                format!(
+                    "{}'s crew · {}\n{} to {}\n{where_now} · {:.0} m apart{shared}",
+                    self.person_name(self.person(passage.passing)?),
+                    self.passage_sign(passage.passing, passage.stopped).says(),
+                    site(passage.from),
+                    site(passage.to),
+                    passage.apart,
+                ),
+            ));
         }
         if state != State::Idle {
             let mut way = format!("{} to {}", end(r.from), end(r.to));
@@ -783,16 +810,31 @@ impl Survey {
         let (Some(facts), Some(person)) = (self.carrier_facts(id), self.person(id).cloned()) else {
             return;
         };
+        let passing = self.live.cache.delivery().and_then(|t| t.passage(id));
+        let passing = passing.map(|p| self.carrier_name(p.passing));
+        let mut visit = false;
         egui::Grid::new("carrier")
             .spacing([14., 6.])
             .max_col_width(260.)
             .show(ui, |ui| {
                 for (label, value) in facts {
                     ui.colored_label(MUTED, label);
-                    ui.colored_label(egui::Color32::WHITE, value);
+                    if label == "Passage" && passing.is_some() {
+                        visit |= ui
+                            .link(value)
+                            .on_hover_text("Find this crew · Keep this carrier selected")
+                            .clicked();
+                    } else {
+                        ui.colored_label(egui::Color32::WHITE, value);
+                    }
                     ui.end_row();
                 }
             });
+        if visit {
+            self.control(Control::GoTo {
+                place: passing.expect("a passing crew"),
+            });
+        }
         let sight = self.sight_button(ui, crate::regions::Viewer::Person(person.clone()));
         if let Some(control) = sight {
             self.control(control);

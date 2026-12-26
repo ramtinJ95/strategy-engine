@@ -13,7 +13,7 @@ use glam::{DVec2, DVec3, Vec3Swizzles};
 impl Leg {
     // Look for a common line segment walked in either direction.
     // Different routes may split the same road at different junctions.
-    fn shares_road(&self, other: &Self) -> bool {
+    pub(super) fn shares_road(&self, other: &Self) -> bool {
         let (lo, hi) = self.bounds;
         let (min, max) = other.bounds;
         if lo.cmpgt(max).any() || min.cmpgt(hi).any() {

@@ -315,6 +315,36 @@ impl Survey {
             let sign = Sign::Waits(format!("waits for {} to pass", self.carrier_name(by)));
             spots.extend(self.crew_spot(id, sign));
         }
+        // Road queues stay quiet in normal play. Selecting a member shows
+        // just their current crew and the crew it actually lets through.
+        if let Some(passage) = self.carrier().and_then(|id| delivery?.passage(id)) {
+            let heads = [passage.waiting, passage.passing];
+            spots.retain(|p| {
+                !heads.iter().any(
+                    |&id| matches!(&p.thing, Thing::Carrier(who) if Some(who) == self.person(id)),
+                )
+            });
+            let waits = Sign::Waits(format!(
+                "crew waits for {}",
+                self.person_name(self.person(passage.passing).expect("crew member")),
+            ));
+            spots.extend(self.crew_spot(passage.waiting, waits));
+            let mut sign = self.passage_sign(passage.passing, passage.stopped);
+            let text = match &mut sign {
+                Sign::Goes(text) | Sign::Waits(text) | Sign::Blocked(text) => text,
+                _ => unreachable!("a crew's passage sign"),
+            };
+            text.push_str(&format!(
+                " · {} to {}",
+                self.site_name(passage.from),
+                self.site_name(passage.to)
+            ));
+            spots.extend(self.crew_spot(passage.passing, sign).map(|mut place| {
+                // GoTo keeps the context signs visible at settlement scale.
+                place.span = 56.;
+                place
+            }));
+        }
         let stopped = |t: &crate::Traffic, id| t.crew_ahead(id).is_some_and(|a| a.stopped);
         if let Some(t) = delivery {
             for id in (0..t.agents.len()).filter(|&id| stopped(t, id)) {
@@ -325,6 +355,31 @@ impl Survey {
         spots.extend(self.last_seen());
         spots.extend(places);
         spots
+    }
+
+    pub(super) fn passage_sign(&self, id: usize, stopped: bool) -> Sign {
+        let t = self.live.cache.delivery().expect("a crew's delivery");
+        let r = t.resident(id).expect("a crew member");
+        if stopped {
+            return Sign::Blocked("no way on".into());
+        }
+        if r.held {
+            return Sign::Waits("told to wait".into());
+        }
+        if let Some(who) = r.yield_walker {
+            return Sign::Waits(format!("also waits for {}", self.carrier_name(who)));
+        }
+        if let Some(lane) = r.yield_to {
+            let who = t.first_of(lane).and_then(|who| self.person(who));
+            let who = who.map_or("another crew".into(), |who| {
+                format!("{}'s crew", self.person_name(who))
+            });
+            return Sign::Waits(format!("also waits for {who}"));
+        }
+        if r.agent.state == State::Waiting {
+            return Sign::Waits("also waiting".into());
+        }
+        Sign::Goes("passes first".into())
     }
 
     fn crew_spot(&self, id: usize, sign: Sign) -> Option<Place> {

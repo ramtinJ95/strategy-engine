@@ -11,7 +11,53 @@ use crate::harm::Target;
 use crate::people::Job;
 use crate::routes::Ribbon;
 
+/// A selected crew's current wait, not a local obstacle or a new grant.
+pub(crate) struct Passage<'a> {
+    pub waiting: usize,
+    pub passing: usize,
+    pub from: &'a str,
+    pub to: &'a str,
+    pub shared_road: bool,
+    pub stopped: bool,
+    pub on: Option<Ribbon>,
+    pub apart: f64,
+}
+
 impl Traffic {
+    pub(crate) fn passage(&self, id: usize) -> Option<Passage<'_>> {
+        let a = self.agents.get(id)?;
+        if a.walk.is_some()
+            || a.withdrawn()
+            || a.fallen.is_some()
+            || a.off && a.state == State::Idle
+        {
+            return None;
+        }
+        let lane = &self.lanes[a.lane?];
+        if lane.held || lane.yield_walker.is_some() {
+            return None;
+        }
+        let other = lane.yield_to?;
+        let waiting = self.first_of(a.lane?)?;
+        let passing = self.first_of(other)?;
+        let (a, b) = (&self.agents[waiting], &self.agents[passing]);
+        let (leg, next) = (lane.leg_for(a), self.lanes[other].leg_for(b));
+        let (from, to, _) = next.endpoints();
+        let at = |a: &Agent, leg: &Leg| a.position.unwrap_or(leg.forecast.points[0]);
+        Some(Passage {
+            waiting,
+            passing,
+            from,
+            to,
+            // Reuse the arbiter's geometry, but never call an open-ground
+            // detour a road, nor name a gate from an unrelated old closure.
+            shared_road: !leg.course.open && !next.course.open && leg.shares_road(next),
+            stopped: self.lanes[other].stops(b) || b.state == State::Blocked,
+            on: b.position.map(|_| next.forecast.ribbon_at(b.next.max(1))),
+            apart: at(a, leg).xz().distance(at(b, next).xz()),
+        })
+    }
+
     pub(crate) fn single_trip_progress(&self) -> Option<Resident<'_>> {
         if self.lanes.len() == 1 && self.lanes[0].flow.trips > 1 {
             Some(self.resident(0).expect("nonempty lane"))
