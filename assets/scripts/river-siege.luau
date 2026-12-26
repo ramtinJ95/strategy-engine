@@ -80,6 +80,24 @@ local function one_of(kinds: { string }, kind: string): boolean
 	return false
 end
 
+-- The houses where somebody is left to eat. Elsewhere no meal can be ended, and
+-- that one refused order would drop those of all the others.
+local function eating(ask: Ask): { House }
+	local left: { [string]: boolean } = {}
+	for _, one in ask.people() do
+		if one.home and not one.fallen then
+			left[one.home] = true
+		end
+	end
+	local houses = {}
+	for _, house in EATS do
+		if left[house.site] then
+			houses[#houses + 1] = house
+		end
+	end
+	return houses
+end
+
 -- Only a meal that is set can be ended, so it is set first.
 local function feed(order: Order, house: House, units: number)
 	order.set_need(house.site, MEAL, if units > 0 then units else 1, house.ticks)
@@ -275,7 +293,7 @@ return {
 	end,
 	tick = function(event, ask, order)
 		if event.minute == DAWN or event.minute == DUSK - LAST then
-			for _, house in EATS do
+			for _, house in eating(ask) do
 				feed(order, house, if event.minute == DAWN then house.units else 0)
 			end
 		elseif event.minute == DUSK then
