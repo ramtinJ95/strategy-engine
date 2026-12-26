@@ -34,6 +34,8 @@ pub(super) fn heading(ui: &mut Ui, traffic: &Traffic, orders: &[Ordered<'_>], na
         .on_hover_text(CUSTODY.label("Show active tickets and recent transfers"));
     let toggle = title.clicked()
         || (ui.is_enabled() && ui.ctx().current_pass_index() == 0 && ui.input(|i| CUSTODY.hit(i)));
+    let screen = ui.ctx().content_rect();
+    let width = 844_f32.min(screen.width() - 32.);
     egui::Popup::from_response(&title)
         .id(ui.make_persistent_id("custody"))
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -42,31 +44,36 @@ pub(super) fn heading(ui: &mut Ui, traffic: &Traffic, orders: &[Ordered<'_>], na
         .align(egui::RectAlign::RIGHT)
         .gap(28.)
         .frame(egui::Frame::popup(ui.style()).fill(crate::viewer::INK))
-        .width(844.)
+        .width(width)
         .show(|ui| {
+            ui.set_width(width);
             let trace = traffic.custody_trace(None, None).expect("supply trial");
+            // Share the screen budget between the lists, including when all
+            // four have a long history. Short lists still shrink to fit.
+            let lists = 2 + usize::from(!trace.unmet.is_empty()) + usize::from(!orders.is_empty());
+            let height = ((screen.height() - 180.) / lists as f32).min(210.);
             ui.heading(format!("Delivery custody · tick {}", trace.tick));
             ui.label("Who carries · Ticket = request / unit / attempt · Site [bin] · Previous and next holder");
-            rows(ui, "Active tickets", &trace.active, false, names);
+            rows(ui, "Active tickets", &trace.active, false, height, names);
             ui.separator();
             if trace.truncated {
                 ui.label(format!("History truncated · oldest retained #{}", trace.oldest));
             }
-            rows(ui, "Recent events", &trace.events, true, names);
+            rows(ui, "Recent events", &trace.events, true, height, names);
             if !trace.unmet.is_empty() {
                 ui.separator();
-                unmet(ui, &trace.unmet, trace.unmet_dropped, names);
+                unmet(ui, &trace.unmet, trace.unmet_dropped, height, names);
             }
             if !orders.is_empty() {
                 ui.separator();
                 ui.colored_label(GOLD, format!("Orders · {}", orders.len()));
-                let height = ui.text_style_height(&egui::TextStyle::Monospace);
+                let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
                 egui::ScrollArea::both()
                     .id_salt("orders")
-                    .max_height(6. * height)
+                    .max_height(height.min(6. * row_height))
                     .stick_to_bottom(true)
                     .auto_shrink([false, true])
-                    .show_rows(ui, height, orders.len(), |ui, visible| {
+                    .show_rows(ui, row_height, orders.len(), |ui, visible| {
                         for order in &orders[visible] {
                             line(ui, order_label(order, names));
                         }
@@ -77,19 +84,21 @@ pub(super) fn heading(ui: &mut Ui, traffic: &Traffic, orders: &[Ordered<'_>], na
 
 /// Each lack with the order that should have brought it, by its place in a
 /// ticket, and what the goods waited for.
-fn unmet(ui: &mut Ui, rows: &[MissRow<'_>], dropped: u64, names: &Names) {
+fn unmet(ui: &mut Ui, rows: &[MissRow<'_>], dropped: u64, height: f32, names: &Names) {
     ui.colored_label(GOLD, format!("Unmet needs · {}", rows.len()));
     if dropped != 0 {
         ui.label(format!("{dropped} older ones are not shown"));
     }
-    let height = ui.text_style_height(&egui::TextStyle::Monospace);
-    egui::ScrollArea::both()
+    egui::ScrollArea::vertical()
         .id_salt("unmet")
-        .max_height(6. * height)
+        .max_height(height)
         .stick_to_bottom(true)
         .auto_shrink([false, true])
-        .show_rows(ui, height, rows.len(), |ui, visible| {
-            for m in &rows[visible] {
+        .show(ui, |ui| {
+            // Miss history is bounded to 256 entries. Unlike the large ticket
+            // lists, these rows have variable height: never virtualize them as
+            // single lines, which would overlap their wrapped explanations.
+            for m in rows {
                 let order = match (m.order, m.stopped) {
                     (None, _) => "no request".into(),
                     (Some(order), Some(at)) if at != order => {
@@ -106,13 +115,13 @@ fn unmet(ui: &mut Ui, rows: &[MissRow<'_>], dropped: u64, names: &Names) {
                     (Some(who), Some(site)) => format!("{} at {}", names.of(who), names.of(site)),
                     (who, site) => names.of(who.or(site).unwrap_or_default()).to_owned(),
                 };
-                line(
-                    ui,
-                    format!(
-                        "t{} · {who} lacked {} {} · {order} · {why}",
-                        m.tick, m.units, m.good
-                    ),
-                );
+                let text = egui::RichText::new(format!(
+                    "t{} · {who} lacked {} {}\n{order} · {why}",
+                    m.tick, m.units, m.good
+                ))
+                .monospace()
+                .color(egui::Color32::LIGHT_GRAY);
+                ui.add(egui::Label::new(text).wrap());
             }
         });
 }
@@ -120,6 +129,80 @@ fn unmet(ui: &mut Ui, rows: &[MissRow<'_>], dropped: u64, names: &Names) {
 fn line(ui: &mut Ui, label: String) {
     let text = (egui::RichText::new(label).monospace()).color(egui::Color32::LIGHT_GRAY);
     ui.add(egui::Label::new(text).extend());
+}
+
+#[test]
+fn unmet_explanations_wrap_and_latest_record_fits() {
+    use crate::traffic::needs::Cause;
+
+    let person = "plot4.2".parse().unwrap();
+    let names = Names(Some(
+        [
+            ("plot4.2".into(), "Quentin".into()),
+            ("plot4".into(), "House 1".into()),
+            ("plot2".into(), "Watermill".into()),
+        ]
+        .into(),
+    ));
+    let rows: Vec<_> = (0..256)
+        .map(|tick| MissRow {
+            tick,
+            person: Some(&person),
+            site: Some("plot4"),
+            good: "bread",
+            units: 1,
+            order: Some(3),
+            stopped: Some(1),
+            cause: Cause::NoWorker,
+            cause_good: "flour",
+            cause_site: Some("plot2"),
+            shut_by: None,
+        })
+        .collect();
+    for width in [844., 758.] {
+        let ctx = egui::Context::default();
+        let draw = || {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(width + 16., 300.),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(width);
+                    unmet(ui, &rows, 0, 100., &names);
+                },
+            );
+            out.textures_delta.clear(); // No renderer in this layout check.
+            out
+        };
+        // The second layout has the content height, so following the bottom
+        // must show the whole last record, not just its first line.
+        draw();
+        let out = draw();
+        let text: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with('t') => Some((s.clip_rect, t)),
+                _ => None,
+            })
+            .collect();
+        let (clip, last) = text.last().unwrap();
+        let rect = last.galley.rect.translate(last.pos.to_vec2());
+        assert!(
+            clip.expand(1.).contains_rect(rect),
+            "{width}: {rect:?} in {clip:?}"
+        );
+        assert!(last.galley.rows.len() > 1);
+        assert!(text.windows(2).all(|pair| {
+            let a = pair[0].1;
+            let b = pair[1].1;
+            a.pos.y + a.galley.size().y <= b.pos.y
+        }));
+    }
 }
 
 /// An order as the command it is, who gave it and on what.
@@ -201,15 +284,22 @@ fn holder_labels_match_protocol_names() {
     }
 }
 
-fn rows(ui: &mut Ui, title: &str, rows: &[Row<'_>], follow_latest: bool, names: &Names) {
+fn rows(
+    ui: &mut Ui,
+    title: &str,
+    rows: &[Row<'_>],
+    follow_latest: bool,
+    max_height: f32,
+    names: &Names,
+) {
     ui.colored_label(GOLD, format!("{title} · {}", rows.len()));
     let height = ui.text_style_height(&egui::TextStyle::Monospace);
     // A popup starts with its previous size. Let a new event expand the
     // viewport immediately; shrink to the actual content for short lists.
     egui::ScrollArea::both()
         .id_salt(title)
-        .min_scrolled_height(210.)
-        .max_height(210.)
+        .min_scrolled_height(max_height)
+        .max_height(max_height)
         .stick_to_bottom(follow_latest)
         .auto_shrink([false, true])
         .show_rows(ui, height, rows.len(), |ui, visible| {
