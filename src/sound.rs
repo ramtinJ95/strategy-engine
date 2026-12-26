@@ -8,6 +8,7 @@ pub(crate) const EAR: f32 = 0.5;
 const TILE: f64 = 8.;
 const FULL_DB: f64 = 94.;
 const SLEW: f32 = 0.5;
+const MASTER_SLEW: f32 = 20.;
 const ROOM: f32 = 0.3;
 const TOP: f32 = 0.45;
 
@@ -24,6 +25,19 @@ struct Band {
 struct Recipe {
     efficiency: f64,
     bands: [Band; 4],
+    perspective: Perspective,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Perspective {
+    height: [f32; 2],
+    gain: f32,
+}
+
+pub(crate) fn perspective(height: f32) -> f32 {
+    let p = &SOUNDS.river.perspective;
+    let t = ((height - p.height[0]) / (p.height[1] - p.height[0])).clamp(0., 1.);
+    1. + (p.gain - 1.) * t
 }
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -431,17 +445,19 @@ impl Mix {
     pub fn pass(&mut self, levels: &Levels, master: f32, samples: u64) {
         // Exactly the same clocks, filters and event consumption as listening.
         for _ in 0..samples {
-            self.next(levels, master);
+            self.next(levels, master, false);
         }
     }
-    fn next(&mut self, levels: &Levels, master: f32) -> f32 {
+    fn next(&mut self, levels: &Levels, master: f32, audible: bool) -> f32 {
         if !master.is_finite() {
             self.faults = self.faults.saturating_add(1);
             self.master = 0.;
             return 0.;
         }
-        self.master +=
-            (master - self.master).clamp(-SLEW / self.rate as f32, SLEW / self.rate as f32);
+        self.master += (master - self.master).clamp(
+            -MASTER_SLEW / self.rate as f32,
+            MASTER_SLEW / self.rate as f32,
+        );
         let mut power = 0.;
         let sum: f32 = self
             .voices
@@ -452,11 +468,15 @@ impl Mix {
                 x
             })
             .sum();
-        (sum / (1. + power / (ROOM * ROOM)).sqrt()).tanh() * self.master
+        if audible {
+            (sum / (1. + power / (ROOM * ROOM)).sqrt()).tanh() * self.master
+        } else {
+            0.
+        }
     }
     pub fn fill(&mut self, levels: &Levels, master: f32, out: &mut [f32]) {
         for x in out {
-            *x = self.next(levels, master);
+            *x = self.next(levels, master, true);
         }
     }
 }
@@ -502,6 +522,21 @@ fn samples_fade_resample_and_pass_without_replaying_muted_events() {
         b.fill(&Levels::default(), 0.8, &mut other);
         assert_eq!(out, other);
         assert!(out[rate as usize * 2..].iter().all(|x| *x == 0.));
+        // Master control is quick; source/camera transitions keep their own
+        // slow slew. Full input still has headroom and volume scales last.
+        let full = Levels {
+            river: [2.; 4],
+            ..Levels::default()
+        };
+        a.fill(&full, 1., &mut out);
+        assert!(out.iter().all(|x| x.is_finite() && x.abs() < 1.));
+        a.fill(&full, 0., &mut out);
+        assert!(out[rate as usize / 10..].iter().all(|x| *x == 0.));
+        let mut soft = vec![0.; out.len()];
+        Mix::new(rate).fill(&full, 0.4, &mut soft);
+        Mix::new(rate).fill(&full, 1., &mut out);
+        let power = |xs: &[f32]| xs[rate as usize * 2..].iter().map(|x| x * x).sum::<f32>();
+        assert!((7.9..8.1).contains(&(10. * (power(&out) / power(&soft)).log10())));
         let mut cue = Levels::default();
         cue.cues[0] = Cue {
             serial: 1,

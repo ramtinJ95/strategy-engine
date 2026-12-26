@@ -1633,10 +1633,14 @@ The river sounds where its water loses its fall: each stretch by its depth,
 speed and drop, less with distance and duller from afar. The listener hangs over
 the middle of the picture, higher the more land it shows. A pause leaves the
 river running, in the picture and in the sound.
+Settlement-scale water leaves room for nearby contacts; close water keeps its
+surveyed force. This perspective profile is data in `sounds.json`.
 
 Original sampled water replaces synthetic noise. Rain follows its actual
 intensity; the standing roof, canopy, crown or deck over the camera's ground
 target muffles it, even with a lifted roof. Wind follows weather strength.
+On an exposed walkable road deck the listener stands above the deck, not on
+the terrain below; roofs and upper floors still shelter the listener.
 Sparse countryside calls give way to soft insects at dusk, retreating in rain
 and strong wind. A hidden interface never mutes the world.
 
@@ -1676,6 +1680,10 @@ observed damage contacts use the same mixer. No enemy footsteps or remote
 unseen contacts reveal current enemy positions. `sound.triggers` counts played
 step, work, impact and break cues; pause leaves those counts still. Loading,
 seeking, a recovered sound device or unmuting does not replay old cues.
+Master-off and zero volume use a short, click-free fade under 0.1 seconds,
+separate from the slower camera/source transitions. Hostile part contacts
+require the actual struck part to be on screen and physically unobstructed,
+including by other parts of its own site, also while a broken page reloads.
 
 [Environmental listening](../tests/traces/live-listening.jsonl) records normal
 movement, 24 seconds of river, hidden HUD, outdoor/covered rain, lifted roof,

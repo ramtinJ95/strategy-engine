@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 pub(super) struct Activity {
     stamp: Option<(u64, u64)>,
     feet: BTreeMap<PersonId, (DVec3, f64)>,
+    contacts: BTreeMap<Target, (DVec3, std::sync::Arc<crate::geometry::Model>, u64)>,
     cues: [Cue; 4],
     serial: u64,
 }
@@ -38,6 +39,7 @@ impl Activity {
             Some((old, before)) if old == id && tick == before => None,
             _ => {
                 self.feet.clear();
+                self.contacts.clear();
                 self.cues = [Cue::default(); 4];
                 None
             }
@@ -55,7 +57,7 @@ impl Survey {
             camera.target[1].into(),
         );
         let cache = &self.live.cache;
-        let share = self.environment().river();
+        let share = self.environment().river() * crate::sound::perspective(height);
         let key = (
             ear.as_vec3().to_array().map(f32::to_bits),
             cache.cache_id(),
@@ -74,10 +76,7 @@ impl Survey {
                 levels
             }
         };
-        let ground = ear.xz();
-        let shelter = cache.rest(ground).is_some_and(|y| {
-            cache.sound_shelter(DVec3::new(ground.x, f64::from(y) + 1., ground.y))
-        });
+        let shelter = cache.sound_shelter(ear.xz());
         levels.weather(self.environment(), shelter, height);
         let activity = &mut derived.listening;
         let Some(t) = cache.delivery().filter(|_| self.live.locked.is_none()) else {
@@ -85,6 +84,23 @@ impl Survey {
             return levels;
         };
         let before = activity.advances(cache.cache_id(), t.tick);
+        activity
+            .contacts
+            .retain(|_, (_, _, tick)| t.tick.saturating_sub(*tick) <= 120);
+        // Keep the actual physical strike point and intact geometry through
+        // page replacement, so a visible failure neither vanishes nor exposes
+        // a different hidden part of the same building.
+        for strike in t.agents.iter().filter_map(|a| a.strike.as_deref()) {
+            if let Some(target @ Target::Part { site, part }) = strike.now()
+                && let Some(at) = strike.contact()
+                && let Some(model) = cache.sound_model(site)
+                && model.spans.iter().any(|s| s.name == part)
+            {
+                activity
+                    .contacts
+                    .insert(target.clone(), (at, model.clone(), t.tick));
+            }
+        }
         let attenuation = |at: DVec3| (1. / (1. + ear.distance_squared(at) / 144.)) as f32;
         // Kinds that report to the valley are its own people. Never sonify an
         // enemy's current position from a dated report or the hidden census.
@@ -139,19 +155,19 @@ impl Survey {
                 };
                 let at = match &blow.target {
                     Target::Person(p) => t.seat(p).and_then(|seat| t.body(seat)),
-                    // A broken page is being replaced. The layout still knows
-                    // where its part stood while that page is absent.
-                    Target::Part { site, .. } => self
-                        .stands_at(site)
-                        .map(|p| DVec3::new(p.x, f64::from(cache.rest(p).unwrap_or(0.)) + 1., p.y)),
+                    Target::Part { .. } => activity.contacts.get(&blow.target).map(|p| p.0),
                     Target::Kinds(_) => None,
                 };
                 if let Some(at) = at {
                     // A visible wall contact reveals only the part that was
                     // visibly hit, not the assailant behind it. Offscreen or
                     // occluded contacts on unknown enemies remain silent.
-                    let visible = matches!(&blow.target, Target::Part { site, .. } if cache.sound_contact_seen(camera, at, site));
-                    if !ours && !hurt && !visible {
+                    let visible = matches!(&blow.target, Target::Part { part, .. }
+                        if activity.contacts.get(&blow.target).is_some_and(|(_, model, _)|
+                            cache.sound_contact_seen(camera, at, model, part)));
+                    if matches!(blow.target, Target::Part { .. }) && !visible
+                        || matches!(blow.target, Target::Person(_)) && !ours && !hurt
+                    {
                         continue;
                     }
                     activity.emit(
@@ -172,6 +188,46 @@ impl Survey {
 
 #[test]
 fn activity_consumes_only_new_contiguous_ticks() {
+    // A front part cannot make an obscured part of the same model audible.
+    use crate::geometry::{Cast, Model, Section, Shape, Span};
+    let mut model = Model::default();
+    for z in [3., 6.] {
+        model.pieces.push((
+            Shape::Block {
+                center: glam::vec3(0., 0., z),
+                axes: [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z].map(|a| a * 0.5),
+            },
+            [0; 4],
+        ));
+    }
+    model.sections.push(Section {
+        part: crate::Part::Wall,
+        range: 0..2,
+    });
+    model.spans = vec![
+        Span {
+            name: "near",
+            range: 0..1,
+        },
+        Span {
+            name: "far",
+            range: 1..2,
+        },
+    ];
+    let ray = Cast::segment(DVec3::ZERO, DVec3::Z * 10., DVec3::ZERO);
+    assert!(crate::regions::view::sound_ray(ray, &model, "near").is_some());
+    assert!(crate::regions::view::sound_ray(ray, &model, "far").is_none());
+    assert!(
+        crate::regions::view::sound_ray(
+            Cast {
+                start: DVec3::X * 5.,
+                ..ray
+            },
+            &model,
+            "near"
+        )
+        .is_none()
+    );
     let mut a = Activity::default();
     assert_eq!(a.advances(1, 600), None);
     assert_eq!(a.advances(1, 601), Some(600));

@@ -1,6 +1,7 @@
 {
   "river": {
     "efficiency": 3e-6,
+    "perspective": { "height": [8,28], "gain": 0.56 },
     "bands": [
       { "hz": [90, 260], "calm": 0.55, "rough": 0.22, "lost_db_m": 0.004 },
       { "hz": [300, 900], "calm": 0.35, "rough": 0.33, "lost_db_m": 0.015 },
@@ -19,8 +20,8 @@
     { "source": "day", "clips": ["bird","bird2"], "gain": 0.009, "overlap": 0, "gap": [38,94], "cooldown": 0 },
     { "source": "night", "clips": ["night"], "gain": 0.0045, "overlap": 1.9, "gap": [0,0], "cooldown": 0 },
     { "source": "step", "clips": ["step","step2"], "gain": 0.035, "overlap": 0, "gap": [0,0], "cooldown": 0.32 },
-    { "source": "work", "clips": ["work","work2"], "gain": 0.045, "overlap": 0, "gap": [0,0], "cooldown": 1.3 },
-    { "source": "impact", "clips": ["impact"], "gain": 0.075, "overlap": 0, "gap": [0,0], "cooldown": 0.65 },
-    { "source": "break", "clips": ["break"], "gain": 0.09, "overlap": 0, "gap": [0,0], "cooldown": 1.0 }
+    { "source": "work", "clips": ["work","work2"], "gain": 0.0713, "overlap": 0, "gap": [0,0], "cooldown": 1.3 },
+    { "source": "impact", "clips": ["impact"], "gain": 0.119, "overlap": 0, "gap": [0,0], "cooldown": 0.65 },
+    { "source": "break", "clips": ["break"], "gain": 0.1427, "overlap": 0, "gap": [0,0], "cooldown": 1.0 }
   ]
 }
