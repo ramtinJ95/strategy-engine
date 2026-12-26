@@ -1,5 +1,6 @@
 use super::super::playback::custody::facts;
 use super::{GOLD, MUTED, Survey, Ui, controls::Control};
+use crate::harm::Target;
 use crate::viewer::{egui, hud::SMALL};
 use crate::{
     ClosureAction, PersonId, Rule, Script,
@@ -306,7 +307,23 @@ impl Survey {
                 continue;
             }
             let mut who: Vec<_> = order.told();
-            who.retain(|who| !news.iter().any(|n| n.0.contains(who)));
+            // Told to strike whom they see, they still go where they were sent.
+            let goes = matches!(
+                order,
+                Action::Send { .. }
+                    | Action::Group {
+                        order: GroupOrder::Go(_),
+                        ..
+                    }
+            );
+            let stands = |later: &Action| {
+                let target = match later {
+                    Action::Strike { target, .. } => target.as_ref(),
+                    _ => None,
+                };
+                goes && matches!(target, Some(Target::Kinds(_)))
+            };
+            who.retain(|who| !news.iter().any(|n| n.0.contains(who) && !stands(n.1)));
             let about = match order {
                 Action::GateClosure { id, .. } | Action::RoadClosure { id, .. } => {
                     let later = |n: &(_, &Action, _)| n.1.closes() == Some(id);
@@ -338,12 +355,14 @@ impl Survey {
                     None => lines.push((who.collect(), told)),
                 }
             }
+            let mut named = Vec::new();
             for (who, told) in lines {
                 note += " · ";
-                if !who.is_empty() {
+                if !who.is_empty() && who != named {
                     note += &format!("{} ", who.join(", "));
                 }
                 note += &told;
+                named = who;
             }
             (by.on.clone(), note)
         });

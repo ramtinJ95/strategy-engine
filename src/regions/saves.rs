@@ -9,7 +9,7 @@ use super::{Action, Area, Cache, storage};
 use crate::{
     Trial,
     fingerprint::{Canonical, Section},
-    people::Moved,
+    people::{Moved, PersonId},
     script::{Giver, Unfit},
     slot_store,
     state::{Fields, state},
@@ -19,6 +19,7 @@ use glam::DVec2;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 const KIND: &str = "streamed_valley";
 /// Raised only when a type changes its shape, and then no older save loads.
@@ -30,12 +31,16 @@ const FORMAT: u32 = 1;
 #[derive(Clone, Default)]
 pub(super) struct Played {
     orders: Vec<(u64, Action, Option<Giver>)>,
+    /// The valley's time, in minutes, at which each person was last told.
+    told: BTreeMap<PersonId, f64>,
 }
 
-state!(Played { kept: orders; });
+state!(Played { kept: orders, told = Default::default(); });
 
 impl Played {
-    pub fn order(&mut self, tick: u64, order: Action, by: Option<Giver>) {
+    pub fn order(&mut self, now: f64, tick: u64, order: Action, by: Option<Giver>) {
+        let told = order.told().into_iter().cloned();
+        self.told.extend(told.map(|who| (who, now)));
         self.orders.push((tick, order, by));
     }
 
@@ -45,6 +50,10 @@ impl Played {
             order,
             by: by.as_ref(),
         })
+    }
+
+    pub fn told_at(&self, who: &PersonId) -> Option<f64> {
+        self.told.get(who).copied()
     }
 }
 
