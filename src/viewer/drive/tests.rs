@@ -2,6 +2,96 @@ use super::*;
 use crate::environment::hour;
 
 #[test]
+#[ignore = "minimum-size live HUD pointer input; requires a wgpu adapter"]
+fn narrow_live_dock_keeps_store_clear_of_overlays() {
+    use crate::regions::view::SiteTool;
+    let stock_visible = |frame: &Frame<'_>, goods: &[&str]| {
+        let stock_right = frame.view.size[0] as f32 * 0.5 - 203.;
+        for good in goods {
+            let i = frame
+                .view
+                .labels
+                .iter()
+                .position(|(s, _)| s == good)
+                .unwrap();
+            let count = &frame.view.labels[i + 1];
+            assert!(count.0.parse::<u32>().is_ok(), "{good} has a visible count");
+            for (_, at) in &frame.view.labels[i..=i + 1] {
+                assert!(
+                    at[0] < stock_right && at[1] >= 7. && at[1] + 7. <= frame.view.viewport[0][1],
+                    "{good} and its count must fit in the stock region"
+                );
+            }
+        }
+    };
+    let mut driver = Driver::with_size(Source::Valley, 4, false, [790, 590]).unwrap();
+    let first = driver.frame(Action::Settle {}).unwrap();
+    stock_visible(&first, &["Grain", "Bread", "Timber", "Stone"]);
+    let store = first
+        .view
+        .labels
+        .iter()
+        .find(|(s, _)| s == "Store")
+        .unwrap()
+        .1;
+    let click = |label: &str| Action::Click {
+        label: label.into(),
+    };
+    let key =
+        |key: &str| serde_json::from_value(serde_json::json!({"op":"key", "key":key})).unwrap();
+    // Both the physical button and the driver's label lookup must enter placement,
+    // rather than opening the later-painted Overlays button as before.
+    let pointer =
+        serde_json::from_value(serde_json::json!({"op":"pointer", "at":store, "action":"click"}))
+            .unwrap();
+    for action in [pointer, click("Store")] {
+        let placed = driver.frame(action).unwrap();
+        assert!(placed.view.drawer.is_none());
+        assert!(
+            matches!(&placed.view.roads.unwrap().tool, Some(SiteTool::Place { role, .. }) if role.entry().name == "Store")
+        );
+        let cancelled = driver.frame(key("Escape")).unwrap();
+        assert!(cancelled.view.roads.unwrap().tool.is_none());
+    }
+    // Pointer activation need not grant keyboard focus. Tab to Store using the
+    // actual focus chain, then continue across the wrapped row to the tools.
+    let mut store_focused = false;
+    for _ in 0..driver.controls.len() {
+        driver.frame(key("Tab")).unwrap();
+        let focused = driver.ctx.memory(|m| m.focused()).map(|id| id.value());
+        store_focused = driver
+            .controls
+            .iter()
+            .any(|w| Some(w.node.0) == focused && w.names.iter().any(|n| n == "Store"));
+        if store_focused {
+            break;
+        }
+    }
+    assert!(store_focused);
+    driver.frame(key("Tab")).unwrap();
+    let overlays = driver.frame(key("Enter")).unwrap();
+    assert_eq!(overlays.view.drawer, Some(super::super::Drawer::Overlays));
+    // An ordinary placed workshop adds another tracked good. The complete
+    // block, including Stone after Planks and both counts, must still fit.
+    for action in [
+        serde_json::json!({"op":"key", "key":"Escape"}),
+        serde_json::json!({"op":"click", "label":"Production"}),
+        serde_json::json!({"op":"click", "label":"Workshop"}),
+        serde_json::json!({"op":"world_pointer", "at":[124,6], "action":"hover"}),
+        serde_json::json!({"op":"settle"}),
+        serde_json::json!({"op":"world_pointer", "at":[124,6], "action":"click"}),
+        serde_json::json!({"op":"settle"}),
+    ] {
+        driver
+            .frame(serde_json::from_value(action).unwrap())
+            .unwrap();
+    }
+    let five = driver.frame(Action::Capture {}).unwrap();
+    assert!(five.view.roads.unwrap().last_place.is_some());
+    stock_visible(&five, &["Grain", "Bread", "Timber", "Planks", "Stone"]);
+}
+
+#[test]
 fn view_without_a_slot_omits_saved() {
     let view = View {
         result: "frame",
