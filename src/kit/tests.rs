@@ -1038,14 +1038,23 @@ fn joined_wings_stand_outside_the_body_under_its_eaves() {
     // The back wall's five bays run x -2.5..5.5. The back wing covers or
     // cuts the eastern three (x 0.7..5.5), which stay solid wall; the two
     // clear bays keep their windows.
+    let kit = kit().unwrap();
+    let window = parts::parts().id(&kit.window.part);
     let model = Model::build("range", &site, 0., 0.);
     let back: Vec<_> = (model.placements.iter())
+        .filter(|p| {
+            p.part == window
+                && model.sections.iter().any(|s| {
+                    s.part == Part::Wall
+                        && s.range.start <= p.pieces.start
+                        && p.pieces.end <= s.range.end
+                })
+        })
         .filter(|p| p.units[2] == glam::Vec3::Z && (0.2..1.).contains(&p.center.z))
         .map(|p| p.center.x)
         .collect();
     assert_eq!(back.len(), 2, "{back:?}");
     assert!(back.iter().all(|&x| x < 0.7), "{back:?}");
-    let kit = kit().unwrap();
     let mut c = site.construction.unwrap();
     c.roof = Roof::Gable;
     let wing = |side, offset, width, depth| Wing::new(Plan::Joined, side, offset, width, depth);
