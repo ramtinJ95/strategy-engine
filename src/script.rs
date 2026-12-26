@@ -156,6 +156,14 @@ pub(crate) struct Found {
     pub told_by: Option<String>,
     pub group: Option<u16>,
     pub strikes: bool,
+    pub striking: Option<Aim>,
+}
+
+/// What somebody strikes at now.
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) enum Aim {
+    Person,
+    Part { site: String, part: String },
 }
 
 #[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
@@ -166,6 +174,15 @@ pub(crate) enum Whereabouts {
         age: u64,
         gone: Option<u64>,
     },
+}
+
+/// A part of a site that stands.
+#[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+pub(crate) struct Standing {
+    pub part: String,
+    /// The parts it rests on. None if it stands on the ground by itself.
+    pub on: Vec<String>,
+    pub now: Condition,
 }
 
 #[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
@@ -189,6 +206,7 @@ pub(crate) trait Ask {
     fn around(&self, at: DVec2, metres: f64) -> Result<Around, String>;
     fn sight(&self, viewer: &str, at: DVec2) -> Result<Option<crate::sight::Sighting>, String>;
     fn part(&self, site: &str, part: &str) -> Result<Option<Condition>, String>;
+    fn parts(&self, site: &str) -> Result<Vec<Standing>, String>;
     fn broken(&self) -> Vec<Broken>;
     fn works(&self) -> Vec<(&build::Build, Option<&PersonId>, Option<&String>)>;
     fn losses(&self, since: f64) -> Result<Losses, String>;

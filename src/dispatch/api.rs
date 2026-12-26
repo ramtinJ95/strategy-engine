@@ -8,7 +8,7 @@ use crate::{
     people::{At, PersonId},
     regions::{Broke, Stands},
     script::{
-        Arrival, Ask, Known, News, Report, ScriptOrder, Struck, Tick, UnmetNeed,
+        Aim, Arrival, Ask, Known, News, Report, ScriptOrder, Struck, Tick, UnmetNeed,
         Whereabouts as Where,
     },
     sight::Look,
@@ -165,6 +165,8 @@ const ANSWERS: &[(&str, &[(&str, &str)])] = &[
     ("Ground", Ground::FIELDS),
     ("Look", Point::FIELDS),
     ("Part", Part::FIELDS),
+    ("Piece", Piece::FIELDS),
+    ("Striking", Striking::FIELDS),
     ("Cannot", Cannot::FIELDS),
     ("Broken", Broken::FIELDS),
     ("Work", Work::FIELDS),
@@ -239,6 +241,15 @@ struct Whereabouts {
     /// They have an order to strike: one person, whoever of some kinds they
     /// see, or a part of a site.
     strikes: Option<bool>,
+    /// What they strike at now: somebody, or a part of a site. None while
+    /// whoever strikes at sight sees nobody to go for.
+    striking: Option<Striking>,
+}
+
+/// What somebody strikes at: a part of a site, or with neither, somebody.
+struct Striking {
+    site: Option<String>,
+    part: Option<String>,
 }
 
 /// How far it is to a place, or why nobody can go there now.
@@ -306,6 +317,15 @@ struct Strike {
 /// A part that stands: how much harm it takes until it breaks, and how much
 /// it does when whole.
 struct Part {
+    left: u32,
+    takes: u32,
+}
+
+/// A part that stands, and the parts it rests on: none if it stands on the
+/// ground by itself.
+struct Piece {
+    part: String,
+    on: Vec<String>,
     left: u32,
     takes: u32,
 }
@@ -477,6 +497,16 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                     told_by: found.told_by,
                     group: found.group.map(u32::from),
                     strikes: Some(found.strikes),
+                    striking: found.striking.map(|aim| match aim {
+                        Aim::Person => Striking {
+                            site: None,
+                            part: None,
+                        },
+                        Aim::Part { site, part } => Striking {
+                            site: Some(site),
+                            part: Some(part),
+                        },
+                    }),
                     site: match found.at {
                         At::Site(site) => Some(site),
                         At::Ground(_) => None,
@@ -507,6 +537,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                     told_by: None,
                     group: None,
                     strikes: None,
+                    striking: None,
                 },
             };
             Ok(whereabouts.facts())
@@ -628,6 +659,25 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 .facts(),
                 None => Answer::Nil,
             })
+        },
+    },
+    // What a site is made of as it stands now, in the order its kit names
+    // them. Empty once it is gone.
+    Host {
+        name: "parts",
+        signature: "(site: string) -> {Piece}",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [Value::Text(site)] = *args else {
+                return Err("parts takes a site".into());
+            };
+            let parts = valley.parts(site)?.into_iter().map(|p| Piece {
+                part: p.part,
+                on: p.on,
+                left: p.now.left,
+                takes: p.now.of,
+            });
+            Ok(Answer::List(parts.map(|p| p.facts()).collect()))
         },
     },
     // By site and part, so a script that takes the first always takes the
@@ -1369,6 +1419,7 @@ fact! {
     Option<u64>: "number?", |n| n.map_or(Value::Nil, |n| Value::Number(n as f64));
     Option<u32>: "number?", |n| n.map_or(Value::Nil, |n| Value::Number(f64::from(n)));
     Option<bool>: "boolean?", |on| on.map_or(Value::Nil, Value::Flag);
+    Option<Striking>: "Striking?", |aim| aim.as_ref().map_or(Answer::Nil, Striking::facts);
     Option<String>: "string?", |text| text.as_deref().map_or(Value::Nil, Value::Text);
     Option<PersonId>: "string?", |id| id.as_ref().map_or(Answer::Nil, |id| Answer::Text(id.to_string()));
     Option<Doing>: "(\"home\" | \"idle\" | \"working\" | \"carrying\" | \"walking\" | \"waiting\" | \"stopped\")?",
@@ -1435,6 +1486,7 @@ fact! {
             Why::Lacks => "lacks",
         });
     Vec<PersonId>: "{string}", |list| Answer::List(list.iter().map(Fact::value).collect());
+    Vec<String>: "{string}", |list| Answer::List(list.iter().map(Fact::value).collect());
     Vec<FellThen>: "{Fell}", |list| Answer::List(list.iter().map(FellThen::facts).collect());
     Vec<Broke>: "{Broke}", |list| Answer::List(list.iter().map(|b| BrokeThen {
         time: b.at.minutes(),
@@ -1535,6 +1587,11 @@ facts!(Whereabouts {
     told_by: Option<String>,
     group: Option<u32>,
     strikes: Option<bool>,
+    striking: Option<Striking>,
+});
+facts!(Striking {
+    site: Option<String>,
+    part: Option<String>,
 });
 facts!(Way {
     metres: Option<f64>,
@@ -1562,6 +1619,12 @@ facts!(Strike {
     outcome: Outcome,
 });
 facts!(Part {
+    left: u32,
+    takes: u32,
+});
+facts!(Piece {
+    part: String,
+    on: Vec<String>,
     left: u32,
     takes: u32,
 });

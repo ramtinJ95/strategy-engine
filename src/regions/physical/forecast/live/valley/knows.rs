@@ -9,7 +9,7 @@ use crate::{
     harm::{Condition, Target},
     motion::End,
     regions::{Action, Losses, Viewer},
-    script::{Ask, Broken, Known, News, ScriptOrder, Struck, Turned, Voice, Whereabouts},
+    script::{Ask, Broken, Known, News, ScriptOrder, Standing, Struck, Turned, Voice, Whereabouts},
     sightings::{Account, Around, Sighting},
     traffic::{
         Agent, Denied, Traffic,
@@ -381,6 +381,10 @@ impl Ask for Asker<'_, '_> {
 
     fn part(&self, site: &str, part: &str) -> Result<Option<Condition>, String> {
         self.valley.part(site, part)
+    }
+
+    fn parts(&self, site: &str) -> Result<Vec<Standing>, String> {
+        self.valley.parts(site)
     }
 
     fn broken(&self) -> Vec<Broken> {

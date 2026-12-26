@@ -108,7 +108,6 @@ impl Parts {
     }
 
     /// The parts it rests on.
-    #[cfg(test)]
     pub(crate) fn on(&self, name: &str) -> &[String] {
         &self.0[name].on
     }

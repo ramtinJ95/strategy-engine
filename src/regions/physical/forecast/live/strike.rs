@@ -3,7 +3,7 @@
 use super::{super::super::ground::CELL, Map};
 use crate::{
     Site,
-    geometry::Bulk,
+    geometry::{Bulk, Upright},
     harm::Target,
     kit::villagers::Kind,
     motion::End,
@@ -171,6 +171,13 @@ impl Map<'_> {
             return Err(format!("{id} has no part {part}"));
         }
         Ok(site.takes(part))
+    }
+
+    /// Each part of a site that stands, with what it rests on and how much
+    /// harm it takes when whole. None of a site that is gone.
+    #[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
+    pub(super) fn parts_of(&mut self, id: &str) -> Result<Vec<Upright>, String> {
+        Ok(self.find(id)?.map_or_else(Vec::new, |site| site.standing()))
     }
 
     /// Order somebody to strike a target, or to stop.

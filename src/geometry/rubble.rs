@@ -759,6 +759,10 @@ impl Bulk {
     }
 }
 
+/// A part that stands: its name, the parts it rests on, and how much harm it
+/// takes when whole.
+pub(crate) type Upright = (&'static str, &'static [String], std::num::NonZeroU32);
+
 impl Site {
     fn held(&self) -> Option<&'static Parts> {
         match &self.barrier {
@@ -806,6 +810,17 @@ impl Site {
             }
         }
         parts
+    }
+
+    /// Each part that stands, with the parts it rests on and how much harm it
+    /// takes when whole.
+    pub(crate) fn standing(&self) -> Vec<Upright> {
+        let Some(held) = self.held() else {
+            return Vec::new();
+        };
+        let up = self.parts().into_iter().filter(|(_, _, up)| *up);
+        up.filter_map(|(_, name, _)| Some((name, held.on(name), self.made_of(name)?.takes)))
+            .collect()
     }
 
     pub(crate) fn dressing(&self) -> Option<&'static crate::kit::dressing::Prop> {

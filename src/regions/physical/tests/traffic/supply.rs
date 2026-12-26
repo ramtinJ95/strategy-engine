@@ -3304,7 +3304,8 @@ fn a_script_gives_work_on_and_has_new_things_built() {
 /// The shipped script has strangers strike a palisade until it is down, hears
 /// the blow that broke it and sends them through by one order. A group order
 /// that one of them cannot follow names them and moves nobody, and the rest
-/// may still be ordered; any other refused order drops the lot.
+/// may still be ordered; any other refused order drops the lot. A script reads
+/// what a panel is made of, and the part somebody strikes at.
 #[cfg(all(feature = "luau-dispatch", feature = "viewer"))]
 #[test]
 fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
@@ -3321,7 +3322,9 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
     s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
         "return {{ version = 2, every = 60, tick = function(event, ask, order)
             local no = order.group({{'{working}', 'stranger#77'}}, 'go', 134, -27)
+            local up = ask.parts('watch2-b3')
             if #no ~= 1 or no[1].person ~= 'stranger#77' or {part}.left ~= {part}.takes
+                or #up ~= 2 or #up[1].on ~= 0 or up[2].on[1] ~= up[1].part
             then no.wrong() end
         end, voices = {{ {{ kinds = {{ 'stranger' }}, tick = function(event, ask, order)
             order.group({{'{}'}}, 'hold')
@@ -3368,6 +3371,26 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
         assert!(s.cache.slot.refused().is_some(), "{roster}");
         assert_eq!(s.cache.orders().count(), given.len(), "{roster}");
     }
+
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+        "return {{ version = 2, every = 60, voices = {{ {{ kinds = {{ 'stranger' }},
+            tick = function(event, ask, order)
+                local aim = ask.person('{0}').striking
+                if aim == nil then
+                    order.strike('{0}', 'watch2-b3', 'stakes')
+                elseif aim.site ~= 'watch2-b3' or aim.part ~= 'stakes' then
+                    aim.wrong()
+                end
+            end }} }} }}",
+        raid[0]
+    )));
+    s.execute(Action::Step { ticks: 120 }).unwrap();
+    assert!(
+        s.cache.slot.failed().is_none(),
+        "{:?}",
+        s.cache.slot.failed()
+    );
+    assert_eq!(s.cache.orders().count(), given.len() + 1);
 
     s.cache
         .apply_rule(crate::dispatch::Draft::shipped("breach"));
