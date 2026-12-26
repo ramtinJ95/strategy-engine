@@ -440,8 +440,11 @@ fn lamp_shadow(p: vec3f, at: vec3f, from_px: vec2f, start_open: bool, info: SkyI
         let uv_px = mix(from_px, at_px, part);
         let y = p.y + way.y * part;
         let limit = info.z_bias + (y + 0.08) * info.z_scale;
-        let texel = textureLoad(sky_map, vec2i(uv_px), 0);
-        if texel >= limit {
+        var texel = 0.;
+        if limit > 0. {
+            texel = textureLoad(sky_map, vec2i(uv_px), 0);
+        }
+        if limit <= 0. || texel >= limit {
             dark = max(dark, between);
             if dark > 0.98 {
                 return 0.;
@@ -453,6 +456,16 @@ fn lamp_shadow(p: vec3f, at: vec3f, from_px: vec2f, start_open: bool, info: SkyI
         }
         // Under the cover `p` itself stands under, the first metre is free.
         if !open && part * run <= EAVE {
+            continue;
+        }
+        let solid = smoothstep(0., solid_span, limit - texel);
+        let first = select(1., smoothstep(EAVE, EAVE + 0.6, part * run), !open);
+        let end_fade = smoothstep(EAVE, EAVE + 0.6, (1. - part) * run) * first;
+        let cur_between = max(dark, between);
+        let cur_over = max(dark, over_lamp);
+        let here_max = select(solid * min(1., EAVE / (SIZE * part)), solid * first, !open);
+        let last_max = solid * end_fade;
+        if here_max <= cur_between && last_max <= cur_over {
             continue;
         }
         // How far the ray is from open sky on its nearer side.
@@ -473,16 +486,22 @@ fn lamp_shadow(p: vec3f, at: vec3f, from_px: vec2f, start_open: bool, info: SkyI
                 }
             }
             deep = far;
+            if s < 0. {
+                let under_now = solid * smoothstep(0.5, 1., deep / EAVE);
+                let here_now = select(
+                    solid * min(1., deep / (SIZE * part)),
+                    under_now * first,
+                    !open,
+                );
+                let last_now = under_now * end_fade;
+                if here_now <= cur_between && last_now <= cur_over {
+                    break;
+                }
+            }
         }
-        let solid = smoothstep(0., solid_span, limit - texel);
         let under = solid * smoothstep(0.5, 1., deep / EAVE);
-        var here = solid * min(1., deep / (SIZE * part));
-        var last = under * smoothstep(EAVE, EAVE + 0.6, (1. - part) * run);
-        if !open {
-            let first = smoothstep(EAVE, EAVE + 0.6, part * run);
-            here = under * first;
-            last *= first;
-        }
+        let here = select(solid * min(1., deep / (SIZE * part)), under * first, !open);
+        let last = under * end_fade;
         // Dark whether the sky opens again before the lamp or not.
         if last > 0.98 {
             return 0.;
@@ -729,7 +748,8 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool, wet: Wetting, eye: 
     if cell == LAMP_OFF_GRID {
         return sum;
     }
-    if listed(cell, 0u) == LAMP_NONE {
+    let chunk0 = lamps.cells[cell][0];
+    if (chunk0.x & 255u) == LAMP_NONE {
         return sum;
     }
     let mist = scene.air.z * exp(-max(0., p.y - scene.air.x) / max(scene.air.y, 1e-3));
@@ -738,81 +758,116 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool, wet: Wetting, eye: 
     let from_face = p + n * 0.12;
     let from_px = from_face.xz * info.px_scale + info.px_bias;
     var start_open = true;
-    if lamps.mapped != 0u {
-        let start_limit = info.z_bias + (from_face.y + 0.08) * info.z_scale;
-        start_open = textureLoad(sky_map, vec2i(from_px), 0) >= start_limit;
-    }
-    for (var i = 0u; i < LAMP_CELL; i++) {
-        let index = listed(cell, i);
-        if index == LAMP_NONE {
-            break;
+    var start_loaded = lamps.mapped == 0u;
+    var done = false;
+    for (var c = 0u; c < LAMP_CELL / 16u && !done; c++) {
+        var chunk = chunk0;
+        if c > 0u {
+            chunk = lamps.cells[cell][c];
         }
-        let lamp = lamps.lights[index];
-        let way = lamp.at - p;
-        let d2 = dot(way, way);
-        // A pane or a flame shows the light it stands by.
-        if glows && d2 < 1. {
-            sum.own = max(sum.own, lamp.light * (lamp.inv_strongest * lamp.own * smoothstep(1., 0.6, d2)));
-        }
-        let reach2 = lamp.reach * lamp.reach;
-        if !has_halo {
-            if d2 >= reach2 || dot(normal, way) <= 0. {
-                continue;
+        for (var w = 0u; w < 4u && !done; w++) {
+            var word = chunk[w];
+            for (var b = 0u; b < 4u; b++) {
+                let index = word & 255u;
+                if index == LAMP_NONE {
+                    done = true;
+                    break;
+                }
+                word >>= 8u;
+                let lamp = lamps.lights[index];
+                let way = lamp.at - p;
+                let d2 = dot(way, way);
+                // A pane or a flame shows the light it stands by.
+                if glows && d2 < 1. {
+                    sum.own = max(sum.own, lamp.light * (lamp.inv_strongest * lamp.own * smoothstep(1., 0.6, d2)));
+                }
+                let reach2 = lamp.reach * lamp.reach;
+                let lit_possible = d2 < reach2 && dot(normal, way) > 0.;
+                var halo_possible = false;
+                var way_eye = 0.;
+                var aside2 = 0.;
+                var halo_r = 0.;
+                if has_halo {
+                    way_eye = dot(way, eye);
+                    if way_eye > -0.6 {
+                        let along = max(0., way_eye);
+                        let perp = way - eye * along;
+                        aside2 = dot(perp, perp);
+                        halo_r = lamp.reach * 0.55;
+                        halo_possible = aside2 < halo_r * halo_r;
+                    }
+                }
+                if !lit_possible && !halo_possible {
+                    continue;
+                }
+                // A window shines out of its wall, and neither lights nor shows in
+                // the mist behind it.
+                let to_lamp = way * inverseSqrt(max(d2, 1e-4));
+                var side = 1.;
+                if any(lamp.out != vec3f(0.)) {
+                    // render::lamps::BEHIND is where this starts.
+                    side = smoothstep(-LAMP_BEHIND, 0.55, -dot(to_lamp, lamp.out));
+                    if side <= 0. {
+                        continue;
+                    }
+                }
+                var within = false;
+                var walls_checked = lamp.walls == 0u;
+                if halo_possible {
+                    if !walls_checked {
+                        let found = way_out(p, lamp);
+                        if !found.open {
+                            continue;
+                        }
+                        within = found.within;
+                        walls_checked = true;
+                    }
+                    // The nearest the view ray above this point passes to the lamp.
+                    let aside = sqrt(aside2);
+                    let edge = max(0., 1. - aside / halo_r);
+                    let ahead = smoothstep(-0.6, 0.4, way_eye);
+                    sum.halo += lamp.light * (side * mist * ahead * edge * edge / (0.25 + aside));
+                }
+                if !lit_possible {
+                    continue;
+                }
+                let facing = dot(normal, to_lamp);
+                if facing <= 0. {
+                    continue;
+                }
+                let rim = 1. - d2 * d2 / (reach2 * reach2);
+                let arrives = side * rim * rim / (d2 + 0.35);
+                var mirrored = 0.;
+                if wet.shine > 0. {
+                    // The image of a flame is as bright from further off, only smaller.
+                    let image = side * rim * rim / (1. + 0.15 * d2);
+                    mirrored = max(0., image * glint(wet, to_lamp, eye) - lamp.faint);
+                }
+                // Let light too faint to see fade out before it costs a shadow.
+                let seen = max(0., facing * arrives - lamp.faint);
+                if seen + mirrored <= 0. {
+                    continue;
+                }
+                if !walls_checked {
+                    let found = way_out(p, lamp);
+                    if !found.open {
+                        continue;
+                    }
+                    within = found.within;
+                }
+                var open = 1.;
+                if !within {
+                    if !start_loaded {
+                        let start_limit = info.z_bias + (from_face.y + 0.08) * info.z_scale;
+                        start_open = textureLoad(sky_map, vec2i(from_px), 0) >= start_limit;
+                        start_loaded = true;
+                    }
+                    open = lamp_shadow(from_face, lamp.at, from_px, start_open, info);
+                }
+                sum.lit += lamp.light * (seen * open);
+                sum.glint += lamp.light * (mirrored * open);
             }
         }
-        // A window shines out of its wall, and neither lights nor shows in
-        // the mist behind it.
-        let to_lamp = way * inverseSqrt(max(d2, 1e-4));
-        var side = 1.;
-        if any(lamp.out != vec3f(0.)) {
-            // render::lamps::BEHIND is where this starts.
-            side = smoothstep(-LAMP_BEHIND, 0.55, -dot(to_lamp, lamp.out));
-            if side <= 0. {
-                continue;
-            }
-        }
-        var within = false;
-        if lamp.walls > 0u {
-            let found = way_out(p, lamp);
-            if !found.open {
-                continue;
-            }
-            within = found.within;
-        }
-        if has_halo {
-            // The nearest the view ray above this point passes to the lamp.
-            let along = max(0., dot(way, eye));
-            let aside = length(way - eye * along);
-            let edge = max(0., 1. - aside / (lamp.reach * 0.55));
-            let ahead = smoothstep(-0.6, 0.4, dot(way, eye));
-            sum.halo += lamp.light * (side * mist * ahead * edge * edge / (0.25 + aside));
-            if d2 >= reach2 {
-                continue;
-            }
-        }
-        let facing = dot(normal, to_lamp);
-        if facing <= 0. {
-            continue;
-        }
-        let rim = 1. - d2 * d2 / (reach2 * reach2);
-        let arrives = side * rim * rim / (d2 + 0.35);
-        var mirrored = 0.;
-        if wet.shine > 0. {
-            // The image of a flame is as bright from further off, only smaller.
-            let image = side * rim * rim / (1. + 0.15 * d2);
-            mirrored = max(0., image * glint(wet, to_lamp, eye) - lamp.faint);
-        }
-        // Let light too faint to see fade out before it costs a shadow.
-        let seen = max(0., facing * arrives - lamp.faint);
-        if seen + mirrored <= 0. {
-            continue;
-        }
-        var open = 1.;
-        if !within {
-            open = lamp_shadow(from_face, lamp.at, from_px, start_open, info);
-        }
-        sum.lit += lamp.light * (seen * open);
-        sum.glint += lamp.light * (mirrored * open);
     }
     return sum;
 }
@@ -830,11 +885,6 @@ fn lit_surface(s: Surface) -> vec4f {
     let inside = all(uv >= vec2f(0.)) && all(uv <= vec2f(1.)) && light.z >= 0. && light.z <= 1.;
     let key = lighting();
     let sun_dir = normalize(key.direction);
-    var visibility = 1.;
-    // Sun shadows. Off, the shadow pass isn't encoded and its map is stale.
-    if effect(EFFECT_SHADOWS) && inside && any(key.direct > vec3f(0.)) {
-        visibility = shadow_visibility(uv, light.z, n, sun_dir);
-    }
     var rgb = s.pigment;
     var normal = n;
     var cavity = 1.;
@@ -943,7 +993,17 @@ fn lit_surface(s: Surface) -> vec4f {
     if !IS_WATER && wet.soak > 1. {
         color = pow(color, vec3f(wet.soak)) * wet.dark;
     }
-    let direct = max(0., dot(normal, sun_dir)) * visibility * sun;
+    let ndotl = dot(normal, sun_dir);
+    var visibility = 1.;
+    // Sun shadows. Off, the shadow pass isn't encoded and its map is stale.
+    if effect(EFFECT_SHADOWS) && inside && any(key.direct > vec3f(0.)) {
+        if ndotl > 0. || wet.pool > 0. {
+            visibility = shadow_visibility(uv, light.z, n, sun_dir);
+        } else {
+            visibility = 0.;
+        }
+    }
+    let direct = max(0., ndotl) * visibility * sun;
     let sky_open = sky_visibility(p, n, info);
     var indirect = key.ambient * (0.84 + 0.16 * normal.y) * sky_open;
     if effect(EFFECT_BOUNCE) {

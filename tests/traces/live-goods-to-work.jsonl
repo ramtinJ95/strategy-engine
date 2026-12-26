@@ -18,7 +18,7 @@
 {"op":"key","key":"Escape"}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":300}
+{"op":"advance","frames":120}
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":2}
 {"op":"capture"}
@@ -76,7 +76,7 @@
 {"op":"wait_for","until":{"state":"broken","id":"watch2-b3","part":"stakes"},"max_frames":1500}
 {"op":"control","control":"group","people":["stranger#1","stranger#2","stranger#3"],"order":{"go":{"ground":[123,0]}}}
 {"op":"settle"}
-{"op":"advance","frames":20}
+{"op":"advance","frames":8}
 {"op":"wait_for","until":{"state":"standing","agent":"stranger#1"},"max_frames":1500}
 {"op":"wait_for","until":{"state":"standing","agent":"stranger#2"},"max_frames":1500}
 {"op":"wait_for","until":{"state":"standing","agent":"stranger#3"},"max_frames":1500}
@@ -84,7 +84,7 @@
 {"op":"control","control":"group","people":["stranger#1","stranger#2","stranger#3"],"order":{"go":{"ground":[136,-24]}}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":5}
+{"op":"advance","frames":2}
 {"op":"wait_for","until":{"state":"standing","agent":"stranger#1"},"max_frames":1500}
 {"op":"wait_for","until":{"state":"standing","agent":"stranger#2"},"max_frames":1500}
 {"op":"wait_for","until":{"state":"standing","agent":"stranger#3"},"max_frames":1500}

@@ -41,9 +41,9 @@ fn key(k: &str) -> Action {
     }
 }
 
-fn image(d: &Driver) -> String {
+fn image(d: &Driver) -> Vec<u8> {
     let target = &d.viewer.surface.as_ref().unwrap().0.output;
-    d.viewer.renderer.png_base64(target).unwrap()
+    d.viewer.renderer.readback(target).unwrap()
 }
 
 #[test]
@@ -53,9 +53,6 @@ fn daylight_first_bread_at_night() {
     // Verify the actual credit on both sides of that boundary below.
     const T: u64 = 5475;
     let (mut s, scene) = readiness(1020, 91, 2200);
-
-    // Independent of the viewer's prefix and per-frame batch sizes.
-    let workers = step_prefix(&mut s, 3600);
     let bread = |t: &Traffic| {
         let board = t.supply.as_ref().unwrap();
         let bin = board
@@ -65,41 +62,14 @@ fn daylight_first_bread_at_night() {
             .unwrap();
         (t.tick, board.requests[2].delivered, bin.units)
     };
-    let Reply::Traffic(t) = s.execute(Command::Step { ticks: 1874 }).unwrap() else {
-        unreachable!()
-    };
-    assert_eq!(bread(t), (5474, 0, 0));
-    let before = s.world.environment;
-    assert_eq!(before.minute(), 1158);
-    assert!(s.execute(Command::Step { ticks: 3601 }).is_err());
-    assert_eq!(s.world.environment, before);
-    let Reply::Traffic(t) = s.execute(Command::Step { ticks: 1 }).unwrap() else {
-        unreachable!()
-    };
-    assert_eq!(bread(t), (T, 1, 1));
-    let Reply::Fingerprint(expected) = s.execute(Command::Fingerprint {}).unwrap() else {
-        unreachable!()
-    };
-    assert_eq!(expected.tick, T);
-    assert_eq!(expected.sections.len(), 9);
-
-    // 2200 + 5475 × 91 = 500425 = 139 × 3600 + 25. From 17:00
-    // that's 19:19. At T-1 it's 19:18 + 3534, with a different moon.
-    let env = s.world.environment;
-    assert_eq!(
-        serde_json::to_value(env).unwrap(),
-        json!({"minute":1159,"progression":{"rate":91,"remainder":25}})
-    );
-    let light = env.light();
-    assert_ne!(before.light(), light);
 
     // Replay the prefix from zero. The last ten ticks take 5 or 24
     // display frames, ending on the very paint that credits the store.
-    let scene = format!(
+    let replay_scene = format!(
         "{scene}\n{{\"op\":\"step_census\",\"ticks\":3360}}\n{{\"op\":\"step_census\",\"ticks\":2105}}"
     );
     let drive = |hz| {
-        let editor = Editor::load(&scene).unwrap();
+        let editor = Editor::load(&replay_scene).unwrap();
         let mut d = Driver::from_source(
             Source::Editor(Box::new(editor)),
             hz,
@@ -119,9 +89,9 @@ fn daylight_first_bread_at_night() {
         let stop = d.frame(Action::ReplayState {}).unwrap();
         let traffic = stop.traffic.unwrap();
         assert_eq!(bread(traffic), (T, 1, 1));
-        assert_eq!(traffic.census().worker_limit, workers);
-        assert_eq!(stop.world.unwrap().environment, env);
-        assert_eq!(stop.view.replay_state.unwrap().fingerprint, expected);
+        let worker_limit = traffic.census().worker_limit;
+        let stop_env = stop.world.unwrap().environment;
+        let stop_fingerprint = stop.view.replay_state.unwrap().fingerprint;
         for label in ["19:19", "3 · bread to store · 1/4"] {
             assert!(
                 stop.view.labels.iter().any(|(s, _)| s == label),
@@ -131,13 +101,68 @@ fn daylight_first_bread_at_night() {
         let Mode::Edit(w) = &d.viewer.mode else {
             unreachable!()
         };
-        assert_eq!(w.last_frame.light, light);
+        let stop_light = w.last_frame.light;
         let image = image(&d);
-        let capture = d.frame(Action::Capture {}).unwrap();
-        (image, capture.view.png_base64.unwrap())
+        let ui_image = (worker_limit == 1).then(|| d.viewer.renderer.readback(&d.output).unwrap());
+        (
+            worker_limit,
+            stop_env,
+            stop_fingerprint,
+            stop_light,
+            image,
+            ui_image,
+        )
     };
-    let (a, ui_a) = drive(30);
-    let (b, ui_b) = drive(144);
+
+    let ((workers, env, light, expected), run_30, run_144) = std::thread::scope(|scope| {
+        let h30 = scope.spawn(|| drive(30));
+        let h144 = scope.spawn(|| drive(144));
+        // Independent of the viewer's prefix and per-frame batch sizes.
+        let workers = step_prefix(&mut s, 3600);
+        let Reply::Traffic(t) = s.execute(Command::Step { ticks: 1874 }).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(bread(t), (5474, 0, 0));
+        let before = s.world.environment;
+        assert_eq!(before.minute(), 1158);
+        assert!(s.execute(Command::Step { ticks: 3601 }).is_err());
+        assert_eq!(s.world.environment, before);
+        let Reply::Traffic(t) = s.execute(Command::Step { ticks: 1 }).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(bread(t), (T, 1, 1));
+        let Reply::Fingerprint(expected) = s.execute(Command::Fingerprint {}).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(expected.tick, T);
+        assert_eq!(expected.sections.len(), 9);
+
+        // 2200 + 5475 × 91 = 500425 = 139 × 3600 + 25. From 17:00
+        // that's 19:19. At T-1 it's 19:18 + 3534, with a different moon.
+        let env = s.world.environment;
+        assert_eq!(
+            serde_json::to_value(env).unwrap(),
+            json!({"minute":1159,"progression":{"rate":91,"remainder":25}})
+        );
+        let light = env.light();
+        assert_ne!(before.light(), light);
+        (
+            (workers, env, light, expected),
+            h30.join().unwrap(),
+            h144.join().unwrap(),
+        )
+    });
+
+    for (hz, (worker_limit, stop_env, stop_fingerprint, stop_light, _, _)) in
+        [(30, &run_30), (144, &run_144)]
+    {
+        assert_eq!(*worker_limit, workers, "{hz} Hz");
+        assert_eq!(*stop_env, env, "{hz} Hz");
+        assert_eq!(*stop_fingerprint, expected, "{hz} Hz");
+        assert_eq!(*stop_light, light, "{hz} Hz");
+    }
+    let (_, _, _, _, a, ui_a) = run_30;
+    let (_, _, _, _, b, ui_b) = run_144;
     assert!(a == b, "resident image differs at tick {T}");
     // The sidebar reports actual scheduling, which can vary with a pool.
     if workers == 1 {
@@ -261,65 +286,80 @@ fn daylight_grain_through_dusk() {
     });
 
     let scene = format!("{scene}\n{{\"op\":\"step_census\",\"ticks\":{START}}}");
-    for hz in [30, 144] {
-        let mut editor = Editor::load(&scene).unwrap();
-        editor.selected = Some("mill".into());
-        let mut d = Driver::from_source(Source::Editor(Box::new(editor)), hz, false).unwrap();
-        eprintln!(
-            "{}: {hz} Hz, worker limit {workers}",
-            d.viewer.renderer.backend
-        );
-        let Mode::Edit(w) = &mut d.viewer.mode else {
-            unreachable!()
-        };
-        w.navigation.jump([232.25, 38.]);
-        w.navigation.stop();
-        d.execute(key("F6")).unwrap();
-        // The supply board sits below the valley controls; bring the
-        // request into view as a player would, keeping it selected.
-        d.execute(Action::Click {
-            label: "1 · grain to mill · 0/4".into(),
-        })
-        .unwrap();
-        d.execute(key("P")).unwrap();
-        let mut painted = 0;
-        for (tick, time, credit, resident, env, expected) in &stops {
-            // First paint reaching this tick, counted from P (no per-stop rounding).
-            let due = ((tick - START) * hz).div_ceil(60);
-            d.execute(Action::Advance {
-                frames: due - painted,
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = [30, 144]
+            .into_iter()
+            .map(|hz| {
+                let scene = &scene;
+                let stops = &stops;
+                let hit = &hit;
+                scope.spawn(move || {
+                    let mut editor = Editor::load(scene).unwrap();
+                    editor.selected = Some("mill".into());
+                    let mut d =
+                        Driver::from_source(Source::Editor(Box::new(editor)), hz, false).unwrap();
+                    eprintln!(
+                        "{}: {hz} Hz, worker limit {workers}",
+                        d.viewer.renderer.backend
+                    );
+                    let Mode::Edit(w) = &mut d.viewer.mode else {
+                        unreachable!()
+                    };
+                    w.navigation.jump([232.25, 38.]);
+                    w.navigation.stop();
+                    d.execute(key("F6")).unwrap();
+                    // The supply board sits below the valley controls; bring the
+                    // request into view as a player would, keeping it selected.
+                    d.execute(Action::Click {
+                        label: "1 · grain to mill · 0/4".into(),
+                    })
+                    .unwrap();
+                    d.execute(key("P")).unwrap();
+                    let mut painted = 0;
+                    for (tick, time, credit, resident, env, expected) in stops {
+                        // First paint reaching this tick, counted from P (no per-stop rounding).
+                        let due = ((tick - START) * hz).div_ceil(60);
+                        d.execute(Action::Advance {
+                            frames: due - painted,
+                        })
+                        .unwrap();
+                        painted = due;
+                        let frame = d.frame(Action::ReplayState {}).unwrap();
+                        let t = frame.traffic.unwrap();
+                        assert_eq!(t.tick, u64::from(*tick));
+                        assert_eq!(t.census().worker_limit, workers);
+                        assert_eq!(
+                            frame.world.unwrap().environment,
+                            *env,
+                            "{hz} Hz, tick {tick}"
+                        );
+                        check_grain(t, *credit);
+                        assert_eq!(
+                            serde_json::to_value(t.resident(0).unwrap()).unwrap(),
+                            *resident
+                        );
+                        assert_eq!(frame.view.replay_state.unwrap().fingerprint, *expected);
+                        for label in [time.to_string(), format!("1 · grain to mill · {credit}/4")]
+                        {
+                            assert!(
+                                frame.view.labels.iter().any(|(s, _)| s == &label),
+                                "{hz} Hz, tick {tick}: {label}"
+                            );
+                        }
+                        let Mode::Edit(w) = &d.viewer.mode else {
+                            unreachable!()
+                        };
+                        assert_eq!(w.last_frame.light, env.light(), "{hz} Hz, tick {tick}");
+                        assert!(w.last_frame.shadow_direction().is_some());
+                        if matches!(env.minute(), 1080 | 1140) {
+                            check_roof(&mut d, u64::from(*tick), hit);
+                        }
+                    }
+                })
             })
-            .unwrap();
-            painted = due;
-            let frame = d.frame(Action::ReplayState {}).unwrap();
-            let t = frame.traffic.unwrap();
-            assert_eq!(t.tick, u64::from(*tick));
-            assert_eq!(t.census().worker_limit, workers);
-            assert_eq!(
-                frame.world.unwrap().environment,
-                *env,
-                "{hz} Hz, tick {tick}"
-            );
-            check_grain(t, *credit);
-            assert_eq!(
-                serde_json::to_value(t.resident(0).unwrap()).unwrap(),
-                *resident
-            );
-            assert_eq!(frame.view.replay_state.unwrap().fingerprint, *expected);
-            for label in [time.to_string(), format!("1 · grain to mill · {credit}/4")] {
-                assert!(
-                    frame.view.labels.iter().any(|(s, _)| s == &label),
-                    "{hz} Hz, tick {tick}: {label}"
-                );
-            }
-            let Mode::Edit(w) = &d.viewer.mode else {
-                unreachable!()
-            };
-            assert_eq!(w.last_frame.light, env.light(), "{hz} Hz, tick {tick}");
-            assert!(w.last_frame.shadow_direction().is_some());
-            if matches!(env.minute(), 1080 | 1140) {
-                check_roof(&mut d, u64::from(*tick), &hit);
-            }
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
         }
-    }
+    });
 }

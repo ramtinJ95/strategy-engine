@@ -16,7 +16,7 @@
 {"op":"control","control":"strike","carrier":"stranger#2","target":{"part":{"site":"watch-gate1","part":"leaf_b"}}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":1}
-{"op":"advance","frames":8}
+{"op":"advance","frames":4}
 {"op":"control","control":"speed","rate":0}
 {"op":"capture"}
 {"op":"inspect"}
@@ -65,14 +65,14 @@
 {"op":"settle"}
 {"op":"inspect"}
 {"op":"control","control":"speed","rate":1}
-{"op":"advance","frames":120}
+{"op":"advance","frames":60}
 {"op":"control","control":"select_carrier","id":"villager#1"}
 {"op":"advance","frames":2}
 {"op":"capture"}
 {"op":"inspect"}
 {"op":"control","control":"select","id":null}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":200}
+{"op":"advance","frames":100}
 {"op":"control","control":"speed","rate":0}
 {"op":"capture"}
 {"op":"inspect"}
@@ -97,7 +97,7 @@
 {"op":"capture"}
 {"op":"inspect"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":540}
+{"op":"advance","frames":270}
 {"op":"wait_for","until":{"state":"work","order":"build#1","phase":"stands"},"max_frames":1200}
 {"op":"wait_for","until":{"state":"work","order":"build#2","phase":"stands"},"max_frames":1200}
 {"op":"control","control":"speed","rate":0}

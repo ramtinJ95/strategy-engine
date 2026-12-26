@@ -307,6 +307,12 @@ type SpotsKey = (
     Option<PersonId>,
 );
 type LevelsKey = ([u32; 3], u64, u32);
+type RoadProfilesKey = (u64, i64, u64, u64, u64);
+type RoadSegment = [(glam::DVec2, f64); 2];
+type CorridorsKey = (Camera, [u32; 4], RoadProfilesKey);
+type PressingKey = (PlacesKey, std::collections::BTreeSet<String>);
+type WaitsKey = (PlacesKey, bool, Option<String>);
+type UnhousedSet = std::collections::HashSet<Option<PersonId>>;
 
 #[derive(PartialEq)]
 struct HoverKey {
@@ -347,6 +353,12 @@ struct DerivedCache {
     told: Option<(ToldKey, std::sync::Arc<crate::Told>)>,
     groups: Option<(StateKey, std::sync::Arc<Vec<crate::traffic::group::Group>>)>,
     hover: Option<(HoverKey, HoverOutcome)>,
+    road_profiles: Option<(RoadProfilesKey, std::sync::Arc<Vec<RoadSegment>>)>,
+    corridors: Option<(CorridorsKey, std::sync::Arc<Vec<Rect>>)>,
+    pin_layout: Option<(pins::PinLayoutKey, std::sync::Arc<pins::PinLayout>)>,
+    unhoused: Option<(StateKey, std::sync::Arc<UnhousedSet>)>,
+    pressing: Option<(PressingKey, std::sync::Arc<Vec<groups::Pressing>>)>,
+    waits: Option<(WaitsKey, Option<std::sync::Arc<hud::Waits>>)>,
 }
 
 pub(super) struct Survey {
@@ -549,6 +561,24 @@ impl Survey {
         let groups = std::sync::Arc::new(self.live.cache.groups());
         self.derived.borrow_mut().groups = Some((key, std::sync::Arc::clone(&groups)));
         groups
+    }
+
+    pub(super) fn cached_unhoused(&self) -> std::sync::Arc<UnhousedSet> {
+        let key = self.state_key();
+        if let Some((cached_key, unhoused)) = &self.derived.borrow().unhoused
+            && *cached_key == key
+        {
+            return std::sync::Arc::clone(unhoused);
+        }
+        let mut set = UnhousedSet::new();
+        if let Some(t) = self.live.cache.delivery() {
+            for e in t.supply.iter().flat_map(|b| b.unhoused()) {
+                set.insert(e.person.clone());
+            }
+        }
+        let set = std::sync::Arc::new(set);
+        self.derived.borrow_mut().unhoused = Some((key, std::sync::Arc::clone(&set)));
+        set
     }
 
     pub(super) fn set_error(&mut self, error: Option<String>) {

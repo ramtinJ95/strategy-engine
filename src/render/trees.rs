@@ -133,14 +133,18 @@ impl Topology {
             } else {
                 &mut detail
             };
-            for face in super::mesh::BLOCK_FACES {
-                let corners = face.map(|[a, b, c]| {
+            for (face, flip) in super::mesh::BLOCK_FACES
+                .into_iter()
+                .zip(super::mesh::BLOCK_FACE_FLIP)
+            {
+                let [a, b, c, d] = face.map(|[i, j, k]| {
                     let index = vertices.len() as u32;
-                    let offsets = u32::from_le_bytes([a as u8, b as u8, c as u8, 0]);
+                    let offsets = u32::from_le_bytes([i as u8, j as u8, k as u8, 0]);
                     vertices.push([0, direction, offsets, timber]);
                     index
                 });
-                output.extend(super::mesh::quad_indices(corners));
+                let quad = if flip { [a, d, c, b] } else { [a, b, c, d] };
+                output.extend(super::mesh::quad_indices(quad));
             }
         }
         let mut coarse = indices.clone();

@@ -144,10 +144,13 @@ pub(super) struct Mark {
 }
 
 impl Mark {
-    pub fn of(t: &Traffic, seat: usize) -> Option<Self> {
+    pub fn of(
+        t: &Traffic,
+        seat: usize,
+        unhoused: &std::collections::HashSet<Option<PersonId>>,
+    ) -> Option<Self> {
         let (kind, follows) = (t.agents[seat].kind, Follows::of(t, seat));
-        let mut unhoused = t.supply.iter().flat_map(|b| b.unhoused());
-        let without = unhoused.any(|e| e.person == t.agents[seat].person);
+        let without = !unhoused.is_empty() && unhoused.contains(&t.agents[seat].person);
         let has = match follows {
             Follows::Fallen => false,
             Follows::Nothing => without || kind.mark().shows == Shows::Always,
@@ -222,6 +225,7 @@ impl Mark {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Pressing {
     pub marks: Vec<Mark>,
     pub place: String,
@@ -553,12 +557,13 @@ impl Survey {
             p.circle_stroke(at, r, Stroke::new(2.5, color));
         };
         // Those in one building stand side by side over it.
+        let unhoused = self.cached_unhoused();
         let mut indoors: BTreeMap<[u64; 2], u32> = BTreeMap::new();
         for (seat, at, out) in self.whereabouts() {
             let agent = &t.agents[seat];
             let Some(id) = &agent.person else { continue };
             let chosen = self.chosen().contains(id);
-            let mark = Mark::of(t, seat);
+            let mark = Mark::of(t, seat, &unhoused);
             if !chosen && mark.is_none() {
                 continue;
             }

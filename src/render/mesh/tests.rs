@@ -410,17 +410,18 @@ fn indexed_site_stream_preserves_every_corner_and_paint() {
                         center,
                         axes: [x, y, z],
                     } => {
-                        // Expand the six faces independently, as before indexing.
-                        for (u, v, axis) in [(x, y, z), (z, y, x), (x, z, y)] {
-                            for o in [center + axis, center - axis] {
-                                for p in [
-                                    o - u - v,
-                                    o + u - v,
-                                    o + u + v,
-                                    o - u - v,
-                                    o + u + v,
-                                    o - u + v,
-                                ] {
+                        // Expand the six outward-CCW faces independently, as before indexing.
+                        for (u, v, axis, flip_pos) in
+                            [(x, y, z, false), (z, y, x, true), (x, z, y, true)]
+                        {
+                            for (o, flip) in [(center + axis, flip_pos), (center - axis, !flip_pos)]
+                            {
+                                let quad = if flip {
+                                    [o - u - v, o - u + v, o + u + v, o + u - v]
+                                } else {
+                                    [o - u - v, o + u - v, o + u + v, o - u + v]
+                                };
+                                for p in [quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]] {
                                     check(p);
                                 }
                             }

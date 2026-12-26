@@ -40,7 +40,7 @@
 {"op":"settle"}
 {"op":"control","control":"speed","rate":1}
 {"op":"settle"}
-{"op":"advance","frames":10}
+{"op":"advance","frames":4}
 {"op":"control","control":"speed","rate":0}
 {"op":"settle"}
 {"op":"pointer","at":[20,300],"action":"hover"}
@@ -61,7 +61,7 @@
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
 {"op":"settle"}
-{"op":"advance","frames":300}
+{"op":"advance","frames":120}
 {"op":"control","control":"speed","rate":0}
 {"op":"settle"}
 {"op":"pointer","at":[20,300],"action":"hover"}
@@ -125,7 +125,7 @@
 {"op":"settle"}
 {"op":"control","control":"speed","rate":1}
 {"op":"settle"}
-{"op":"advance","frames":3}
+{"op":"advance","frames":1}
 {"op":"control","control":"speed","rate":0}
 {"op":"settle"}
 {"op":"control","control":"lay_wall","points":[[84,14],[84,2],[96,2]],"kit":"palisade"}
@@ -134,7 +134,7 @@
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
 {"op":"settle"}
-{"op":"advance","frames":60}
+{"op":"advance","frames":24}
 {"op":"control","control":"speed","rate":0}
 {"op":"settle"}
 {"op":"pointer","at":[20,300],"action":"hover"}

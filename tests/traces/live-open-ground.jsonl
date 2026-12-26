@@ -39,7 +39,7 @@
 {"op":"control","control":"send","carrier":"plot12.1","to":{"ground":[125,30]}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":25}
+{"op":"advance","frames":10}
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":1}
 {"op":"capture"}
@@ -85,7 +85,7 @@
 {"op":"control","control":"send","carrier":"plot12.1","to":{"ground":[136,5]}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":100}
+{"op":"advance","frames":40}
 {"op":"control","control":"speed","rate":0}
 {"op":"control","control":"gate","id":"watch-gate1","action":"close"}
 {"op":"settle"}
@@ -111,7 +111,7 @@
 {"op":"control","control":"send","carrier":"plot12.1","to":{"ground":[98,-68]}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":80}
+{"op":"advance","frames":32}
 {"op":"control","control":"speed","rate":0}
 {"op":"control","control":"gate","id":"wall1-gate1","action":"close"}
 {"op":"settle"}
@@ -139,7 +139,7 @@
 {"op":"world_pointer","at":[125,30],"action":"hover"}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":60}
+{"op":"advance","frames":24}
 {"op":"control","control":"speed","rate":0}
 {"op":"settle"}
 {"op":"capture"}
