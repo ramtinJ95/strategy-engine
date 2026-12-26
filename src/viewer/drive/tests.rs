@@ -307,6 +307,7 @@ fn view_without_a_slot_omits_saved() {
         parted_unread: false,
         left_work: Vec::new(),
         groups: Vec::new(),
+        losses: None,
         household: None,
         people: None,
         profiler: false,
