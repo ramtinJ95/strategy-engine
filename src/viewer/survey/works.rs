@@ -391,23 +391,29 @@ pub(super) fn ahead(
     }
 }
 
-fn marks(goods: &[crate::traffic::Amount], there: impl Fn(usize) -> u32) -> Vec<(Color32, bool)> {
-    let all: u32 = goods.iter().map(|a| a.units).sum();
+fn marks(goods: &[crate::traffic::Amount], there: impl Fn(usize) -> u32) -> Vec<(Color32, f64)> {
+    let all: u64 = goods.iter().map(|a| u64::from(a.units)).sum();
     let mut marks = Vec::new();
     for (i, a) in goods.iter().enumerate() {
-        let n = match all {
-            0..=PILE => a.units,
-            _ => (a.units * PILE / all).max(1),
+        let n = if all <= u64::from(PILE) {
+            u64::from(a.units)
+        } else {
+            (u64::from(a.units) * u64::from(PILE) / all).max(1)
         };
         let [r, g, b] = crate::render::Load::dye(&a.good);
         // Lighter than on the back, to read on the dark plate.
         let color = Color32::from_rgb(r, g, b).lerp_to_gamma(Color32::WHITE, 0.3);
-        marks.extend((0..n).map(|k| (color, k < there(i) * n / a.units)));
+        let units = u64::from(a.units);
+        let filled = u64::from(there(i)) * n;
+        marks.extend((0..n).map(|k| {
+            let part = filled.saturating_sub(k * units).min(units);
+            (color, part as f64 / units as f64)
+        }));
     }
     marks
 }
 
-fn pile(p: &egui::Painter, at: egui::Pos2, marks: &[(Color32, bool)], edge: Option<Color32>) {
+fn pile(p: &egui::Painter, at: egui::Pos2, marks: &[(Color32, f64)], edge: Option<Color32>) {
     let n = marks.len();
     let one = Vec2::new(14., 5.);
     let rows = n.div_ceil(4);
@@ -426,11 +432,59 @@ fn pile(p: &egui::Painter, at: egui::Pos2, marks: &[(Color32, bool)], edge: Opti
         let (column, row) = ((i % 4) as f32, (i / 4) as f32);
         let from = plate.min + gap + Vec2::new(column, row) * (one + gap);
         let mark = Rect::from_min_size(from, one);
-        if there {
+        if there >= 1. {
             p.rect_filled(mark, 2., color);
         } else {
+            if there > 0. {
+                // Compacted cells can hold several units. Keep a partial cell
+                // visible, but leave a gap until all of its goods are there.
+                let width = (one.x * there as f32).clamp(2., one.x - 2.);
+                p.rect_filled(
+                    Rect::from_min_size(from, Vec2::new(width, one.y)),
+                    2.,
+                    color,
+                );
+            }
             let line = Stroke::new(1., color);
             p.rect_stroke(mark, 2., line, egui::StrokeKind::Inside);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::traffic::Amount;
+
+    #[test]
+    fn pile_marks_keep_partial_goods_visible_without_claiming_completion() {
+        let goods = |good: &str, units| Amount {
+            good: good.into(),
+            units,
+        };
+        let small = [goods("timber", 4)];
+        let exact = marks(&small, |_| 2);
+        assert_eq!(
+            exact.iter().map(|m| m.1).collect::<Vec<_>>(),
+            [1., 1., 0., 0.]
+        );
+
+        for units in [9, 1000] {
+            let compact = [goods("timber", units)];
+            assert!(marks(&compact, |_| 0).iter().all(|m| m.1 == 0.));
+            for delivered in [1, 2, units - 1] {
+                let partial = marks(&compact, |_| delivered);
+                assert!(partial.iter().any(|m| m.1 > 0.));
+                assert!(partial.iter().any(|m| m.1 < 1.));
+            }
+            assert!(marks(&compact, |_| units).iter().all(|m| m.1 == 1.));
+        }
+
+        let mixed = marks(&[goods("timber", 1000), goods("stone", 1000)], |i| {
+            if i == 0 { 1 } else { 999 }
+        });
+        assert_ne!(mixed[0].0, mixed[4].0);
+        assert!(mixed[..4].iter().any(|m| m.1 > 0.));
+        assert!(mixed[4..].iter().any(|m| m.1 < 1.));
     }
 }
