@@ -21,7 +21,7 @@
 {"op":"settle"}
 {"op":"control","control":"put_person","kind":"stranger","at":[138,-13]}
 {"op":"settle"}
-{"op":"control","control":"strike","carrier":"stranger#2","target":{"kinds":["villager"]}}
+{"op":"control","control":"strike","carrier":"stranger#1","target":{"kinds":["villager"]}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
 {"op":"wait_for","until":{"state":"fallen","agent":"villager#2"},"max_frames":300}
@@ -36,6 +36,6 @@
 {"op":"settle"}
 {"op":"control","control":"put_person","kind":"stranger","at":[112,-68]}
 {"op":"settle"}
-{"op":"control","control":"strike","carrier":"stranger#3","target":{"person":"villager#3"}}
+{"op":"control","control":"strike","carrier":"stranger#2","target":{"person":"villager#3"}}
 {"op":"settle"}
 {"op":"inspect"}

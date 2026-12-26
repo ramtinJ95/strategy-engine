@@ -5494,11 +5494,14 @@ fn a_load_whose_order_got_another_goes_back_to_where_it_came_from() {
 fn somebody_outside_a_door_can_be_reached_from_the_street() {
     use crate::harm::Target;
     let pkg = river_valley();
-    // Both ways of ordering contact must use physical room on a door path,
-    // not the places where somebody idle can wait without blocking it.
+    // Both orders must find narrow standing space between the usual samples,
+    // without relaxing clearance or walking through the person already there.
     for at_sight in [false, true] {
         let mut s = pkg.stream();
         bread_without(&mut s, 0..6);
+        s.execute(action(json!({"op":"wall","id":"remote","kit":"palisade",
+            "points":[[107,-80],[107,-74],[107,-58]],"openings":[[107,-70]]})))
+            .unwrap();
         let kind = "villager".parse().unwrap();
         let at = [134.35, -18.5];
         let Reply::PersonPut { resident, .. } = s.execute(Action::PutPerson { kind, at }).unwrap()
@@ -5512,9 +5515,36 @@ fn somebody_outside_a_door_can_be_reached_from_the_street() {
             Target::Person(resident.clone())
         };
         strike(&mut s, &foe, target).unwrap();
+        step_by(&mut s, |t| {
+            t.agents[t.seat(&foe).unwrap()]
+                .walk
+                .as_ref()
+                .is_some_and(|w| w.to.is_some())
+        });
+        let t = s.cache.traffic().unwrap();
+        let line: Vec<_> = t
+            .line_ahead(t.seat(&foe).unwrap())
+            .into_iter()
+            .map(|p| p.xz())
+            .collect();
+        let victim = glam::DVec2::from(at);
+        let nearest = crate::routes::closest(victim, &line);
+        assert!(
+            nearest.distance(victim) >= crate::traffic::walk::PAST - 1e-6,
+            "{line:?}"
+        );
+        let gate = |state| action(json!({"op":"gate_closure","id":"remote-gate1","action":state}));
+        s.execute(gate("close")).unwrap();
+        step_by(&mut s, |t| t.agents[t.seat(&foe).unwrap()].ready != 0);
+        let person = s.cache.people.get(&resident).unwrap();
+        assert!(person.hurt > 0 && !person.fallen());
+        s.execute(gate("open")).unwrap();
         step_until(&mut s, |t| {
             t.agents[t.seat(&resident).unwrap()].fallen.is_some()
         });
+        s.execute(gate("close")).unwrap();
+        s.execute(action(json!({"op":"vacate_site","id":"plot9"})))
+            .unwrap();
     }
 }
 
@@ -5531,6 +5561,12 @@ fn contact_still_needs_an_open_approach_and_somebody_outdoors() {
         panic!("another reply")
     };
     let target = crate::harm::Target::Person(resident);
+    // A real obstruction of the attacker's standing place is still refused.
+    assert!(
+        s.execute(action(json!({"op":"wall","id":"occupied","kit":"palisade",
+        "points":[[112,-80],[112,-74],[112,-58]]})))
+            .is_err()
+    );
     s.execute(action(json!({"op":"wall","id":"wall1","kit":"palisade",
         "points":[[107,-80],[107,-74],[107,-58]],"openings":[[107,-70]]})))
         .unwrap();
