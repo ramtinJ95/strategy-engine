@@ -94,8 +94,9 @@ fn present_script<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Rules
         .map_err(|e| serde::de::Error::custom(format!("invalid script identity: {e}")))
 }
 
-/// What a new game does once, in this order, before its first tick: orders of
-/// the player, by the commands they have for them, and the clock.
+/// What a new game does once, in this order, before its first tick: orders and
+/// layout edits of the player, by the commands they have for them, and the
+/// clock.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(try_from = "Vec<Action>")]
 pub(crate) struct Opening(Vec<Action>);
@@ -107,7 +108,7 @@ impl TryFrom<Vec<Action>> for Opening {
     /// looked at is no part of a game.
     fn try_from(orders: Vec<Action>) -> Result<Self, String> {
         let clock = |a: &Action| matches!(a, Action::SetTime { .. } | Action::SetDayLength { .. });
-        match orders.iter().find(|&a| !a.logged() && !clock(a)) {
+        match (orders.iter()).find(|&a| !a.logged() && !a.edits() && !clock(a)) {
             None => Ok(Self(orders)),
             Some(other) => Err(format!("an opening cannot have {}", written(other))),
         }
