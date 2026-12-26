@@ -32,9 +32,9 @@ pub(crate) use house::wall_facing;
 pub(crate) use house::{FLOOR, RoomWall};
 pub(crate) use probe::{Cast, contact_order, point};
 pub use probe::{Doorway, Hit};
-pub(crate) use rubble::Bulk;
 #[cfg(test)]
 use rubble::drawn_parts;
+pub(crate) use rubble::{Bulk, Upright};
 use std::ops::Range;
 
 // sRGB pigments; fourth byte selects the surface pattern in settlement.wgsl.

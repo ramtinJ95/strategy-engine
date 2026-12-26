@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     At, Kind, PersonId, Trial,
-    harm::Condition,
+    harm::{Condition, Target},
     motion::End,
     people::{People, Person},
     regions::{
@@ -19,7 +19,7 @@ use crate::{
         storage::Header,
     },
     routes,
-    script::{Broken, Found, Giver, Host, ScriptOrder, Slot, Tellers, Turned, Voice},
+    script::{Aim, Broken, Found, Giver, Host, ScriptOrder, Slot, Tellers, Turned, Voice},
     sight::{Eye, Stands, Tile},
     sightings::{Account, Around, Book, Moment},
     traffic::{
@@ -226,6 +226,13 @@ impl<'a> Valley<'a> {
             told_by: self.tellers.people.get(id).cloned(),
             group: agent.and_then(|a| Some(a.called.as_ref()?.group)),
             strikes: agent.is_some_and(|a| a.strikes()),
+            striking: (agent.and_then(|a| a.strike.as_ref()?.now())).map(|aim| match aim {
+                Target::Part { site, part } => Aim::Part {
+                    site: site.clone(),
+                    part: part.clone(),
+                },
+                Target::Person(_) | Target::Kinds(_) => Aim::Person,
+            }),
             to: match sent {
                 Some(Place::Site(site)) => Some(site.clone()),
                 _ => None,
@@ -249,6 +256,22 @@ impl<'a> Valley<'a> {
             let hit = self.harm.get(&(site.to_owned(), part.to_owned()));
             hit.copied().unwrap_or_else(|| Condition::after(0, takes))
         }))
+    }
+
+    /// Each part of a site that stands, what it rests on and what is left of
+    /// it. None while a script is tried, or of a site that is gone.
+    pub fn parts(&self, site: &str) -> Result<Vec<crate::script::Standing>, String> {
+        let Some(land) = &self.land else {
+            return Ok(Vec::new());
+        };
+        let parts = land.borrow_mut().map(&self.nav).parts_of(site)?;
+        let now = |(part, on, takes): (&str, &[String], _)| crate::script::Standing {
+            part: part.to_owned(),
+            on: on.to_vec(),
+            now: (self.harm.get(&(site.to_owned(), part.to_owned())).copied())
+                .unwrap_or_else(|| Condition::after(0, takes)),
+        };
+        Ok(parts.into_iter().map(now).collect())
     }
 
     /// Of what kind somebody is, where they would set out from now, and their
