@@ -86,78 +86,193 @@ fn edge(safe: Rect, to: Pos2, panels: &[Rect]) -> Pos2 {
     clear.unwrap_or(spot(1.)).center()
 }
 
-/// Keep targets disjoint, including their unpainted margins. Roofs influence
-/// placement, but panels and people are hard exclusions, never alert fallbacks.
+fn leader(roof: Rect, plate: Rect) -> [Pos2; 2] {
+    let from = roof.clamp(plate.center());
+    [from, plate.clamp(from)]
+}
+
+fn crosses([a, b]: [Pos2; 2], [c, d]: [Pos2; 2]) -> bool {
+    let side = |a: Pos2, b: Pos2, c: Pos2| (b - a).rot90().dot(c - a);
+    side(a, b, c) * side(a, b, d) < 0. && side(c, d, a) * side(c, d, b) < 0.
+}
+
+struct Neighbourhood<'a> {
+    hard: &'a [Rect],
+    corridors: &'a [Walkway],
+    scenery: &'a [Rect],
+    own_body: Rect,
+    roofs: &'a [Rect],
+    placed: &'a [(Rect, Rect)],
+    urgent: bool,
+}
+
+struct Walkway {
+    ends: [Pos2; 2],
+    half: Vec2,
+    bounds: Rect,
+}
+
+impl Walkway {
+    fn overlaps(&self, rect: Rect) -> bool {
+        if !self.bounds.intersects(rect) {
+            return false;
+        }
+        // A projected walking body swept along a road, not the large empty
+        // corners of a diagonal road's bounding rectangle.
+        let rect = rect.expand2(self.half);
+        let [a, b] = self.ends;
+        let mut enter = 0_f32;
+        let mut leave = 1_f32;
+        for (start, delta, low, high) in [
+            (a.x, b.x - a.x, rect.left(), rect.right()),
+            (a.y, b.y - a.y, rect.top(), rect.bottom()),
+        ] {
+            if delta.abs() < 1e-3 {
+                if start < low || start > high {
+                    return false;
+                }
+            } else {
+                let [u, v] = [(low - start) / delta, (high - start) / delta];
+                enter = enter.max(u.min(v));
+                leave = leave.min(u.max(v));
+            }
+        }
+        enter <= leave
+    }
+}
+
+/// Fit against the four roof edges and actual gaps, not a window-wide grid.
+/// The full hit margin participates, even where only a smaller chip is inked.
 fn place_pin(
-    at: Pos2,
+    roof: Rect,
     size: Vec2,
     ink: Vec2,
     safe: Rect,
-    avoid: &[Rect],
-    roofs: &[Rect],
+    hood: &Neighbourhood<'_>,
 ) -> Option<Rect> {
     let centers = Rect::from_min_max(safe.min + 0.5 * size, safe.max - 0.5 * size);
     if !centers.is_positive() {
         return None;
     }
     let make = |center| Rect::from_center_size(centers.clamp(center), size);
-    let clear = |r: &Rect| !avoid.iter().any(|a| a.intersects(r.expand(1.)));
+    let obstacles = || {
+        hood.hard.iter().chain(
+            hood.scenery
+                .iter()
+                .filter(|r| !hood.urgent && **r != hood.own_body),
+        )
+    };
+    let clear = |r: Rect| {
+        let r = r.expand(1.);
+        !obstacles().any(|a| a.intersects(r)) && !hood.corridors.iter().any(|c| c.overlaps(r))
+    };
     let cover = |r: Rect| {
         let r = Rect::from_center_size(r.center(), ink);
-        roofs
+        hood.roofs
             .iter()
-            .map(|roof| r.intersect(*roof))
-            .filter(Rect::is_positive)
-            .map(|r| r.area())
+            .chain(hood.scenery.iter().filter(|_| hood.urgent))
+            .map(|other| {
+                let overlap = r.intersect(*other);
+                if overlap.is_positive() {
+                    overlap.area()
+                        * if *other == roof && !hood.urgent {
+                            6.
+                        } else {
+                            12.
+                        }
+                } else {
+                    0.
+                }
+            })
             .sum::<f32>()
     };
     let score = |r: Rect| {
-        let delta = r.center() - at;
-        cover(r) * 12.
-            + 4. * delta.x * delta.x
-            + delta.y * delta.y
-            + (r.bottom() - at.y).max(0.) * 1000.
+        let line = leader(roof, r);
+        let gap = line[0].distance_sq(line[1]);
+        let association: f32 = hood
+            .placed
+            .iter()
+            .map(|(other, plate)| {
+                let crossing = crosses(line, leader(*other, *plate));
+                let reversed =
+                    (roof.center().x - other.center().x) * (r.center().x - plate.center().x) < 0.
+                        && (roof.center().y - other.center().y).abs() < size.y
+                        && (r.center().y - plate.center().y).abs() < size.y;
+                if crossing || reversed { 100_000. } else { 0. }
+            })
+            .sum();
+        // Do not let an early neighbour steal the caption space of a roof
+        // still to be assigned. A small overlap of one's own roof is clearer
+        // than a short line ending beside somebody else's house.
+        let own = r.center().distance_sq(roof.center());
+        let foreign = hood
+            .roofs
+            .iter()
+            .map(|other| (own - r.center().distance_sq(other.center())).max(0.))
+            .fold(0_f32, f32::max);
+        cover(r) + gap * 4. + own * 2. + if hood.urgent { 0. } else { foreign * 8. } + association
     };
     let mut best: Option<Rect> = None;
-    let mut offer = |r: Rect| {
-        if clear(&r) && best.is_none_or(|b| score(r) < score(b)) {
-            best = Some(r);
+    let mut best_score = f32::INFINITY;
+    let offer = |r: Rect, best: &mut Option<Rect>, best_score: &mut f32| {
+        let line = leader(roof, r);
+        let lower = line[0].distance_sq(line[1]) * 4. + r.center().distance_sq(roof.center()) * 2.;
+        if lower >= *best_score {
+            return;
+        }
+        if clear(r) {
+            let cost = score(r);
+            if cost < *best_score {
+                *best = Some(r);
+                *best_score = cost;
+            }
         }
     };
-    for lift in [12., 30., 48., 72., 100., 132., 168.] {
-        for across in [0., -0.5, 0.5, -1., 1.] {
-            offer(make(at + Vec2::new(across * size.x, -lift - 0.5 * size.y)));
+    let own = roof.expand2(0.5 * size + Vec2::splat(3.));
+    // Fit to exclusion edges, and slide each roof-edge lane to a gap's ends.
+    // Visit the own roof first, so distant candidates can be cheaply pruned.
+    for obstacle in std::iter::once(&roof)
+        .chain(obstacles())
+        .chain(hood.roofs)
+        .chain(
+            hood.corridors
+                .iter()
+                .filter(|c| c.bounds.intersects(own.expand2(size)))
+                .map(|c| &c.bounds),
+        )
+    {
+        let edge = obstacle.expand2(0.5 * size + Vec2::splat(3.));
+        let nearest = edge.clamp(roof.center());
+        for at in [
+            egui::pos2(nearest.x, edge.top()),
+            egui::pos2(nearest.x, edge.bottom()),
+            egui::pos2(edge.left(), nearest.y),
+            egui::pos2(edge.right(), nearest.y),
+            egui::pos2(edge.left(), own.top()),
+            egui::pos2(edge.right(), own.top()),
+            egui::pos2(edge.left(), own.bottom()),
+            egui::pos2(edge.right(), own.bottom()),
+            egui::pos2(own.left(), edge.top()),
+            egui::pos2(own.right(), edge.top()),
+            egui::pos2(own.left(), edge.bottom()),
+            egui::pos2(own.right(), edge.bottom()),
+        ] {
+            offer(make(at), &mut best, &mut best_score);
         }
     }
-    // Keep an available local target local. Only a genuinely blocked set of
-    // nearby slots justifies displacing a named marker across the settlement.
     if best.is_none() {
-        // A coarse scan can miss a label-height gap beside an inspector or
-        // above a walking corridor. Pack against real exclusion edges too.
-        for obstacle in avoid {
-            for y in [
-                obstacle.top() - 0.5 * size.y - 2.,
-                obstacle.bottom() + 0.5 * size.y + 2.,
+        // A wide report or a crowded inspector can need a gap offset on both
+        // axes. Only then visit exclusion corners; never scan empty pixels.
+        for obstacle in obstacles() {
+            let edge = obstacle.expand2(0.5 * size + Vec2::splat(3.));
+            for at in [
+                edge.left_top(),
+                edge.right_top(),
+                edge.left_bottom(),
+                edge.right_bottom(),
             ] {
-                for x in [at.x, centers.left(), centers.right()] {
-                    let r = make(egui::pos2(x, y));
-                    if clear(&r) && best.is_none_or(|b| score(r) < score(b)) {
-                        best = Some(r);
-                    }
-                }
+                offer(make(at), &mut best, &mut best_score);
             }
-        }
-        let mut y = centers.top();
-        while y <= centers.bottom() {
-            let mut x = centers.left();
-            while x <= centers.right() {
-                let r = make(egui::pos2(x, y));
-                if clear(&r) && best.is_none_or(|b| score(r) < score(b)) {
-                    best = Some(r);
-                }
-                x += 16.;
-            }
-            y += 12.;
         }
     }
     best
@@ -251,6 +366,7 @@ impl Survey {
         let hover = ui.input(|i| i.pointer.hover_pos());
         let over = |r: Rect| hover.is_some_and(|at| r.contains(at));
         let mut taken = self.hud.panels.clone();
+        // One pass keeps every real person and their group mark clickable.
         let people = self.kept_clear().map(|(at, marked)| {
             let [feet, head] = [-1., 1.].map(|y| pixel(at.xz().as_vec2(), at.y as f32 + y));
             let mut body = Rect::from_two_pos(feet, head);
@@ -260,16 +376,7 @@ impl Survey {
             }
             body
         });
-        let people: Vec<_> = people.collect();
-        // Every person remains a real pick target, not only people with a
-        // group mark or those currently near construction work.
-        taken.extend(self.live.cache.delivery().into_iter().flat_map(|t| {
-            t.agents.iter().filter_map(|a| a.at()).map(|at| {
-                let feet = pixel(at.xz().as_vec2(), at.y as f32 - 1.);
-                let head = pixel(at.xz().as_vec2(), at.y as f32 + 1.);
-                Rect::from_two_pos(feet, head).expand2(Vec2::new(0.25 * (feet.y - head.y), 2.))
-            })
-        }));
+        taken.extend(people);
         let indoors = self.indoors();
 
         if let Some((at, _, place)) = spots
@@ -314,13 +421,20 @@ impl Survey {
             .barriers()
             .map(|(_, site)| projected(site.model.bounds, 0., 1.))
             .collect();
-        scenery.extend(spots.iter().filter_map(|(_, _, place)| {
-            let Thing::Site(id) = &place.thing else {
-                return None;
-            };
-            let body = projected(self.live.cache.visible_model(id)?.bounds, 0., 0.55);
-            Some(body.shrink2(body.size() * 0.25))
-        }));
+        let bodies: Vec<_> = spots
+            .iter()
+            .map(|(_, _, place)| {
+                let Thing::Site(id) = &place.thing else {
+                    return Rect::NOTHING;
+                };
+                let Some(model) = self.live.cache.visible_model(id) else {
+                    return Rect::NOTHING;
+                };
+                let body = projected(model.bounds, 0., 0.55);
+                body.shrink2(body.size() * 0.25)
+            })
+            .collect();
+        scenery.extend(bodies.iter().copied().filter(Rect::is_positive));
         // Reserve stable walk corridors, not a moving box that makes labels
         // chase each passing carrier. Include the body's height above the
         // painted road as well as its loaded width.
@@ -333,15 +447,15 @@ impl Survey {
                 let [(a, Some(ay)), (b, Some(by))] = pair else {
                     continue;
                 };
-                let mut corridor = Rect::NOTHING;
-                for (at, y) in [(a, ay), (b, by)] {
-                    for lift in [0., height] {
-                        corridor.extend_with(projector.at_d(glam::dvec3(at.x, y + lift, at.y)));
-                    }
-                }
-                let corridor = corridor.expand(radius);
-                if corridor.intersects(rect) {
-                    corridors.push(corridor);
+                let feet =
+                    [(a, ay), (b, by)].map(|(at, y)| projector.at_d(glam::dvec3(at.x, *y, at.y)));
+                let head = projector.at_d(glam::dvec3(a.x, ay + height, a.y));
+                let rise = head - feet[0];
+                let ends = feet.map(|at| at + 0.5 * rise);
+                let half = Vec2::new(radius, radius + 0.5 * rise.y.abs());
+                let bounds = Rect::from_two_pos(ends[0], ends[1]).expand2(half);
+                if bounds.intersects(rect) {
+                    corridors.push(Walkway { ends, half, bounds });
                 }
             }
         }
@@ -357,15 +471,14 @@ impl Survey {
         }
         let roofs: Vec<_> = spots
             .iter()
-            .filter_map(|(_, _, place)| {
-                let Thing::Site(id) = &place.thing else {
-                    return None;
+            .map(|(at, _, place)| {
+                let model = match &place.thing {
+                    Thing::Site(id) => self.live.cache.visible_model(id),
+                    _ => None,
                 };
-                Some(projected(
-                    self.live.cache.visible_model(id)?.bounds,
-                    0.65,
-                    1.,
-                ))
+                model.map_or(Rect::from_center_size(*at, Vec2::ZERO), |m| {
+                    projected(m.bounds, 0.65, 1.)
+                })
             })
             .collect();
         let room = apart(&spots.iter().map(|s| s.0).collect::<Vec<_>>(), 9.);
@@ -401,41 +514,71 @@ impl Survey {
             Rect::from_center_size(half(size).clamp(at + off), size)
         };
         let free = |taken: &[Rect], r: &Rect| !taken.iter().any(|t| t.intersects(r.expand(1.)));
-        taken.extend(people);
-        let plates: Vec<_> = names
-            .iter()
-            .enumerate()
-            .map(|(i, name)| {
-                let urgent = matches!(
-                    spots[i].2.sign,
-                    Some(Sign::Breached | Sign::Short(_) | Sign::Waits(_) | Sign::Blocked(_))
-                );
-                let mut avoid = taken.clone();
-                let mut caution = roofs.clone();
-                if urgent {
-                    caution.extend_from_slice(&scenery);
-                    caution.extend_from_slice(&corridors);
-                } else {
-                    avoid.extend_from_slice(&scenery);
-                    avoid.extend_from_slice(&corridors);
-                }
-                let spot = place_pin(name.0, name.3, name.5, safe, &avoid, &caution);
-                taken.extend(spot);
-                spot
-            })
-            .collect();
+        let urgent = |i: usize| {
+            matches!(
+                spots[i].2.sign,
+                Some(Sign::Breached | Sign::Short(_) | Sign::Waits(_) | Sign::Blocked(_))
+            )
+        };
+        // Reserve urgent names first, then walk the neighbourhood in screen
+        // order. Selection and hover never change who claims a gap first.
+        let mut order: Vec<_> = (0..names.len()).collect();
+        let obscured = |i: usize| {
+            self.hud
+                .panels
+                .iter()
+                .any(|r| r.contains(roofs[i].center()))
+        };
+        order.sort_by(|&a, &b| {
+            (!urgent(a))
+                .cmp(&!urgent(b))
+                .then_with(|| obscured(a).cmp(&obscured(b)))
+                .then_with(|| names[a].0.x.total_cmp(&names[b].0.x))
+        });
+        let mut plates = vec![None; names.len()];
+        let mut placed = Vec::new();
+        for i in order {
+            let name = &names[i];
+            let spot = place_pin(
+                roofs[i],
+                name.3,
+                name.5,
+                safe,
+                &Neighbourhood {
+                    hard: &taken,
+                    corridors: &corridors,
+                    scenery: &scenery,
+                    own_body: bodies[i],
+                    roofs: &roofs,
+                    placed: &placed,
+                    urgent: urgent(i),
+                },
+            );
+            if let Some(plate) = spot {
+                taken.push(plate);
+                placed.push((roofs[i], plate));
+            }
+            plates[i] = spot;
+        }
         // At very distant zoom a name may collapse to a dot. Keep its roof
         // information visible, just as when the two markers were independent.
-        for (i, (at, _, _, _, roof, _)) in names.iter().enumerate() {
+        for (i, (_, _, _, _, roof, _)) in names.iter().enumerate() {
             if plates[i].is_none()
                 && let Some(roof) = roof
                 && let Some(plate) = place_pin(
-                    *at,
+                    roofs[i],
                     roof.size() + 2. * PADDING,
                     roof.size() + 2. * PADDING,
                     safe,
-                    &taken,
-                    &roofs,
+                    &Neighbourhood {
+                        hard: &taken,
+                        corridors: &corridors,
+                        scenery: &scenery,
+                        own_body: bodies[i],
+                        roofs: &roofs,
+                        placed: &placed,
+                        urgent: urgent(i),
+                    },
                 )
             {
                 p.rect_filled(plate, 2., PIN_INK);
@@ -445,11 +588,12 @@ impl Survey {
         }
         let named = plates.iter().flatten().any(|r| over(*r));
         let mut asked = None;
-        for (i, (at, plate)) in names.iter().map(|n| n.0).zip(&plates).enumerate() {
+        for (i, plate) in plates.iter().enumerate() {
             if let Some(plate) = plate {
                 let color = if spots[i].1 { ACCENT } else { RULE };
-                p.line_segment([at, plate.clamp(at)], Stroke::new(0.75, color));
-                p.circle_filled(at, 1.5, color);
+                let line = leader(roofs[i], *plate);
+                p.line_segment(line, Stroke::new(0.75, color));
+                p.circle_filled(line[0], 1.5, color);
             }
         }
         let sent = self.sending().and_then(|seat| self.person(seat)).cloned();

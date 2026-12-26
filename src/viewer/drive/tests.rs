@@ -56,14 +56,108 @@ fn live_shortages_keep_named_clickable_pins_beside_notifications() {
             "hidden need for {name}"
         );
     }
-    for (id, name) in hungry {
-        let frame = driver
-            .frame(Action::Click {
-                label: format!("{name} pin"),
-            })
-            .unwrap();
+    // Keep the inspector open throughout the crowded sequence. Use the real
+    // target margin as well as its centre, not a direct selection command.
+    for (step, name) in ["House 7", "House 8", "House 5", "House 6"]
+        .into_iter()
+        .enumerate()
+    {
+        let (id, _) = hungry.iter().find(|(_, n)| n == name).unwrap();
+        let target = driver
+            .controls
+            .iter()
+            .find(|w| w.shown() && w.names.contains(&format!("{name} pin")))
+            .unwrap()
+            .rect;
+        let at = if step % 2 == 0 {
+            target.center()
+        } else {
+            egui::pos2(target.center().x, target.bottom() - 2.)
+        };
+        click_at(&mut driver, at);
+        driver.frame(Action::Advance { frames: 8 }).unwrap();
+        let frame = driver.frame(Action::Inspect {}).unwrap();
         assert_eq!(frame.view.selected, Some(id.as_str()));
-        driver.frame(tap("Escape")).unwrap();
+        for (_, name) in &hungry {
+            assert!(
+                frame
+                    .view
+                    .labels
+                    .iter()
+                    .any(|(s, _)| s.starts_with(&format!("{name} · needs"))),
+                "hidden need for {name}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "default opening pin proximity; requires a wgpu adapter"]
+fn live_names_stay_in_their_roof_neighbourhood() {
+    use crate::viewer::{controls::Stage, geometry::ViewportProjector};
+    for size in [[1160, 740], [790, 590]] {
+        let mut driver = Driver::with_size(Source::Valley, 10, false, size).unwrap();
+        driver.frame(Action::Settle {}).unwrap();
+        driver
+            .frame(
+                serde_json::from_value(serde_json::json!({
+                    "op":"control", "control":"speed", "rate":0
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let Mode::Survey(survey) = &driver.viewer.mode else {
+            unreachable!()
+        };
+        let projector = ViewportProjector::new(survey.displayed.unwrap(), driver.viewport);
+        for (id, at) in survey.live.buildings() {
+            let Some(model) = survey.live.cache.visible_model(id) else {
+                continue;
+            };
+            let mut roof = egui::Rect::NOTHING;
+            let [low, high] = model.bounds;
+            if !driver
+                .viewport
+                .contains(projector.at_d(glam::dvec3(at.x, high.y, at.y)))
+            {
+                continue;
+            }
+            for x in [low.x, high.x] {
+                for z in [low.z, high.z] {
+                    for y in [low.y + 0.65 * (high.y - low.y), high.y] {
+                        roof.extend_with(projector.at_d(glam::dvec3(x, y, z)));
+                    }
+                }
+            }
+            let name = survey.site_name(id);
+            assert!(
+                driver
+                    .labels
+                    .iter()
+                    .any(|(s, _)| s == &name || s.starts_with(&format!("{name} ·"))),
+                "missing title {name} at {size:?}"
+            );
+            let target = driver
+                .controls
+                .iter()
+                .find(|w| w.shown() && w.names.contains(&format!("{name} pin")))
+                .unwrap_or_else(|| panic!("missing {name} at {size:?}"));
+            let from = roof.clamp(target.rect.center());
+            let gap = from.distance(target.rect.clamp(from));
+            eprintln!(
+                "pin_geometry {}",
+                serde_json::json!({
+                    "size":size, "name":name,
+                    "roof":[[roof.left(),roof.top()],[roof.right(),roof.bottom()]],
+                    "hit":[[target.rect.left(),target.rect.top()],[target.rect.right(),target.rect.bottom()]]
+                })
+            );
+            assert!(gap < 85., "{name} displaced {gap:.1}px at {size:?}");
+        }
+        let before = driver.labels.clone();
+        driver.frame(Action::Advance { frames: 8 }).unwrap();
+        // Paused carrier poses and pointer-free frames must not shuffle names.
+        assert_eq!(before, driver.labels);
     }
 }
 
