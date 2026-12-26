@@ -73,6 +73,8 @@ pub(crate) struct Cache {
     pub(super) digest: Option<String>,
     pub(super) edits: Vec<(Action, Moved)>,
     pub(super) turned: BTreeMap<String, Turned>,
+    /// What last ended the undo history without the player, as in "since ...".
+    pub(super) undo_ended: Option<String>,
     /// What the player and the rule wrote on people and buildings.
     pub(crate) marks: crate::marks::Marks,
     pub(super) requested: bool,
@@ -211,6 +213,7 @@ impl Cache {
             digest: header.digest.clone(),
             edits: Vec::new(),
             turned: BTreeMap::new(),
+            undo_ended: None,
             marks: Default::default(),
             requested: false,
             persisted: store.saved().map_err(|e| e.to_string())?,
@@ -675,6 +678,11 @@ impl Cache {
         if !action.aims() {
             self.await_look()?;
         }
+        if let (Action::UndoLayout {}, 0, Some(ended)) =
+            (&action, self.worker.undos, &self.undo_ended)
+        {
+            return Err(format!("Nothing to undo since {ended}"));
+        }
         self.begin_for(&action)?;
         let pending = match &action {
             Action::OrderWork { .. } => {
@@ -1068,8 +1076,18 @@ impl Cache {
                 turned.since = now;
             }
             let moved = self.people.edit(&housing, &refitted, seed);
+            let ends = self.ends_undo(&action);
             self.edits.push((action, moved));
+            if self.worker.undos == LAYOUT_HISTORY {
+                self.undo_ended = None;
+            }
             self.worker.undos = (self.worker.undos + 1).min(LAYOUT_HISTORY);
+            if ends.is_some() {
+                // Each entry holds the whole layout from before it, so an
+                // older one would take this change back as well.
+                self.worker.keep_undos(0)?;
+                self.undo_ended = ends;
+            }
         }
         if let Some(had) = had {
             let before = self.worker.navigation.as_deref();
@@ -1082,6 +1100,28 @@ impl Cache {
         self.strike();
         self.keep_marks();
         Ok(())
+    }
+
+    /// What a layout change that is not the player's did, if it is not: a
+    /// break by a blow, or what a rule shut, opened or had built. Work that
+    /// the player ordered is theirs, whoever finishes it.
+    fn ends_undo(&self, edit: &Action) -> Option<String> {
+        let struck = self.derives && matches!(edit, Action::Break { .. });
+        if !struck && self.giver.is_none() {
+            return None;
+        }
+        Some(match edit {
+            Action::Break { id, .. } => format!("{id} broke"),
+            Action::Repair { id, .. } => format!("{id} was repaired"),
+            Action::GateClosure { id, action } | Action::RoadClosure { id, action } => {
+                let turned = match action {
+                    crate::ClosureAction::Close => "shut",
+                    crate::ClosureAction::Open => "opened",
+                };
+                format!("the rule {turned} {id}")
+            }
+            _ => "the rule had something built".into(),
+        })
     }
 
     /// These people had one order: news of a group that stood down, or whose
@@ -1349,6 +1389,7 @@ impl Cache {
         if cache.source.0.seed == self.source.0.seed {
             cache.populate(self.everyone(), self.edits.clone())?;
             cache.turned = self.turned.clone();
+            cache.undo_ended.clone_from(&self.undo_ended);
             if let Some(rest) = cache.after_delivery() {
                 next.take(rest)?;
             }

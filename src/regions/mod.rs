@@ -58,7 +58,8 @@ use worker::Worker;
 // The root of a save. What is made is the package, open, and the view.
 state!(over Cache {
     kept: prepared, people, harm, played, parted, environment, sightings, edits,
-        slot = Default::default(), turned = Default::default(), marks = Default::default();
+        slot = Default::default(), turned = Default::default(), marks = Default::default(),
+        undo_ended = None;
     held: town by worker;
     made: baked, navigation_enabled, patience, held_frames, saves, stood,
         #[cfg(feature = "viewer")] overview, #[cfg(feature = "viewer")] reserved_ids,

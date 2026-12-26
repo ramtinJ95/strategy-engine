@@ -1317,8 +1317,8 @@ impl Live {
                 if self.cache.layout != layout {
                     self.refresh_layout();
                     self.publish_road = true;
-                    self.roads.undo_depth = self.cache.worker.undos;
                 }
+                self.roads.undo_depth = self.cache.worker.undos;
             }
             Action::Restock { .. }
             | Action::Reorder { .. }

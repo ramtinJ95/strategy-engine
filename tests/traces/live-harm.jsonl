@@ -88,6 +88,8 @@
 {"op":"control","control":"select","id":null}
 {"op":"control","control":"speed","rate":1}
 {"op":"wait_for","until":{"state":"broken","id":"wall1-b1","part":"stakes"},"max_frames":600}
+{"op":"key","key":"Ctrl+Z"}
+{"op":"advance","frames":2}
 {"op":"control","control":"send","carrier":"stranger#5","to":{"ground":[98,-68]}}
 {"op":"settle"}
 {"op":"wait_for","until":{"state":"standing","agent":"stranger#5"},"max_frames":600}
