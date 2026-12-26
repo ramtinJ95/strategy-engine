@@ -1762,6 +1762,59 @@ fn live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved() {
     assert_eq!(shot, 9);
 }
 
+#[test]
+#[ignore = "returning to a crew's current trip; requires a wgpu adapter"]
+fn live_returning_carrier_explains_the_current_crew_trip() {
+    use crate::traffic::State;
+    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let (mut outbound, mut returning, mut passage, mut reloaded) = (false, false, false, false);
+    for line in include_str!("../../../tests/traces/live-returning-carrier.jsonl").lines() {
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(f.view.editor_error.is_none(), "{line}");
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        let t = f.traffic.unwrap();
+        let seat = t.seat(&"plot12.1".parse().unwrap()).unwrap();
+        let a = &t.agents[seat];
+        let says = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
+        if a.off {
+            assert!(says("Off the job") && !says("crew's current trip"));
+        } else if a.state == State::Idle {
+            // Goods and orders wait, but this crew already has a trip. A
+            // returned person joins its next load, not its current manifest.
+            let board = t.supply.as_ref().unwrap();
+            assert!(board.stock.iter().any(|s| s.good == "grain" && s.units > 0));
+            assert!(
+                board
+                    .requests
+                    .iter()
+                    .any(|r| r.demand.good == "grain" && r.unclaimed > 0)
+            );
+            let crew = t.resident(t.first_of(a.lane.unwrap()).unwrap()).unwrap();
+            assert!(says("Waits for the crew's current trip") && says("Crew"));
+            assert!(!says("Waits for the next load"));
+            assert!(says("Nothing"));
+            outbound |= !crew.returning && crew.agent.state == State::Walking;
+            returning |= crew.returning && crew.agent.state == State::Walking;
+            if let Some(other) = crew.yield_to {
+                assert!(says("Passage") && says("Lets the crew of"));
+                let granted = t.resident(t.first_of(other).unwrap()).unwrap();
+                assert!(granted.agent.state != State::Idle);
+                passage = true;
+            } else {
+                assert!(!says("Passage"));
+            }
+        } else {
+            // The same person receives a reservation once the crew is back.
+            assert!(t.reservations().any(|(who, _)| who == seat));
+            assert!(says("is set aside") && !says("crew's current trip"));
+            reloaded = true;
+        }
+    }
+    assert!(outbound && returning && passage && reloaded);
+}
+
 /// Only the player pauses: with no delivery, over a delivery that is done or
 /// short, and when one starts or ends.
 #[test]

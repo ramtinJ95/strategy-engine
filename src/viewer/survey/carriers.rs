@@ -649,6 +649,12 @@ impl Survey {
             ]);
         }
         let ahead = t.crew_ahead(id);
+        // Returning to duty does not add a person to a load already assigned
+        // to their crew. Show that trip, rather than suggesting no work waits.
+        let crew = (state == State::Idle && !off)
+            .then(|| t.first_of(r.agent.lane?))
+            .flatten()
+            .and_then(|who| t.resident(who).ok());
         let now = match state {
             _ if let Some(recall) = r.agent.recall.as_deref()
                 && r.agent.position.is_some() =>
@@ -676,6 +682,7 @@ impl Survey {
                             self.person_name(id)
                         })
                     }
+                    _ if crew.is_some() => "Waits for the crew's current trip".into(),
                     TrafficStatus::Complete => "Every order is delivered".into(),
                     TrafficStatus::Shortage => "Nothing left to carry".into(),
                     _ => "Waits for the next load".into(),
@@ -729,6 +736,25 @@ impl Survey {
             _ => "Nothing".into(),
         };
         facts.push(("Carries", load));
+        if let Some(crew) = crew {
+            facts.push((
+                "Crew",
+                format!("{} · {} to {}", name(crew.id), end(crew.from), end(crew.to)),
+            ));
+            let passage = match () {
+                _ if crew.held => Some("Told to wait before setting out".into()),
+                _ if let Some(who) = crew.yield_walker => {
+                    Some(format!("Lets {} by first", name(who)))
+                }
+                _ if let Some(who) = crew.yield_to.and_then(|l| t.first_of(l)) => {
+                    Some(format!("Lets the crew of {} through first", name(who)))
+                }
+                _ => None,
+            };
+            if let Some(passage) = passage {
+                facts.push(("Passage", passage));
+            }
+        }
         if state != State::Idle {
             let mut way = format!("{} to {}", end(r.from), end(r.to));
             if let Some(ahead) = ahead.filter(|a| a.open && !a.stopped) {
