@@ -1,0 +1,5 @@
+[
+  {"name": "levy", "carried_by": ["person"], "look": {"color": [222, 54, 48]}},
+  {"name": "exempt", "carried_by": ["person"], "look": {"color": [244, 240, 226]}},
+  {"name": "camp", "carried_by": ["site"], "look": {"color": [176, 112, 230]}}
+]

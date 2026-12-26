@@ -407,6 +407,7 @@ impl Survey {
         let mut cancel = false;
         let mut rotate = None;
         let mut apply = false;
+        let mut marked = None;
         if self.entrances.iter().any(|name| name == id) {
             let enabled = self.can_move(id);
             let connected = !site.disconnected;
@@ -586,6 +587,10 @@ impl Survey {
                     control = super::barriers::focus_button(ui, id).or(control.take());
                 });
             });
+            // Last, so that it moves no row of the card out of sight.
+            if self.entrances.iter().any(|name| name == id) {
+                marked = self.mark_toggles(ui, &[], &[id.to_owned()]);
+            }
         }
         self.aim_break(ui, falling);
         if cancel {
@@ -600,7 +605,7 @@ impl Survey {
             self.live.error = self.live.execute(action).err();
             self.set_refitting(false);
             ui.ctx().request_repaint();
-        } else if let Some(control) = control {
+        } else if let Some(control) = control.or(marked) {
             self.control(control);
         }
     }

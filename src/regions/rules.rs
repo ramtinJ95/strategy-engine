@@ -186,9 +186,10 @@ impl Cache {
         let people = self.people.clone();
         let book = self.sightings.book.clone();
         let tellers = self.tellers();
-        let harm = self.harm.left();
+        let (harm, lost) = (self.harm.left(), self.harm.lost.clone());
         let asked = self.asked()?;
         let slot = self.slot.lend()?;
+        let marks = self.marks.clone();
         Ok(Some(worker::Hearing {
             news,
             slot,
@@ -198,7 +199,9 @@ impl Cache {
             book,
             tellers,
             harm,
+            lost,
             asked,
+            marks,
         }))
     }
 
@@ -237,6 +240,16 @@ impl Cache {
                     (self.prepared, self.slot) = (Some(heard.prepared), heard.slot);
                     let mut closures = heard.closures.into_iter();
                     for (order, by) in heard.orders {
+                        if let Action::Mark { people, sites, .. } = &order
+                            && people.is_empty()
+                            && sites.is_empty()
+                        {
+                            continue;
+                        }
+                        if let Action::ShowLosses { since } = order {
+                            self.harm.lost.show(since)?;
+                            continue;
+                        }
                         self.giver = Some(by);
                         if order.closes().is_some() {
                             let closure = closures.next().expect("what it comes to");
@@ -244,6 +257,16 @@ impl Cache {
                             let closed = closed.inspect_err(|_| self.giver = None)?;
                             self.stood.extend(closed);
                             continue;
+                        }
+                        if let Action::Mark {
+                            mark,
+                            set,
+                            people,
+                            sites,
+                        } = &order
+                        {
+                            let marked = self.mark(mark, *set, people, sites);
+                            marked.inspect_err(|_| self.giver = None)?;
                         }
                         self.ordered(&order);
                         self.job_given(&order);

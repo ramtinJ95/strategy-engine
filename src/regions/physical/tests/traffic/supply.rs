@@ -2206,8 +2206,9 @@ fn a_save_kept_from_the_first_engine_that_saved_state_still_loads() {
     assert!(all > 1 && theirs.iter().all(|e| e.person.is_some()));
     assert!((theirs.iter()).all(|e| e.schedule.unwrap().ticks == 300 * all));
     assert_eq!(theirs.iter().map(|e| e.due).min(), Some(3827));
-    // From before a save held a rule.
+    // From before a save held a rule, or marks.
     assert_eq!(s.cache.rule().name, "built_in");
+    assert!(!s.cache.marks.any());
     // And from when a process stopped for good after its batches. Now it goes
     // by what is asked, from the load on.
     let asked = |s: &mut Stream| {
@@ -3414,6 +3415,109 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
         assert!(s.cache.slot.failed().is_none(), "at work, or not");
         assert_eq!(s.cache.traffic().unwrap().builds()[0].resting, away);
     }
+}
+
+/// Who fell and what broke is the valley's to know: it outlives a delivery and
+/// a load, and a script reads what the player does, but for a fall between two
+/// others. What an undo took back is not listed, and an answer that reaches
+/// past the bound, or into a save from before any of it was kept, says so.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn what_was_lost_outlives_a_delivery_and_a_script_reads_what_the_player_does() {
+    use crate::{regions::Stands, traffic::still::Why};
+    let pkg = river_valley();
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let lost = |s: &mut Stream, since| {
+        let since = Some(since);
+        match s.execute(Action::ShowLosses { since }).unwrap() {
+            Reply::Losses(lost) => lost,
+            _ => panic!("another reply"),
+        }
+    };
+    let start = json!({"op":"start_work"});
+    run(&mut s, start.clone());
+    let t = s.cache.traffic().unwrap();
+    let seat = (0..crews(t)).find(|&seat| t.works_on(seat).is_some());
+    let baker = who(&mut s, seat.unwrap());
+    let [foe, rival] = [[100., 20.], [102., 18.]].map(|at| striker(&mut s, at));
+    run(&mut s, json!({"op":"duty","resident":&baker,"on":false}));
+    let out = json!({"ground":[104,22]});
+    run(&mut s, json!({"op":"send","resident":&baker,"to":out}));
+    step_until(&mut s, |t| stands(t, t.seat(&baker).unwrap()));
+    for (by, who) in [(&foe, &baker), (&rival, &foe)] {
+        strike(&mut s, by, crate::harm::Target::Person(who.clone())).unwrap();
+        step_until(&mut s, |t| t.agents[t.seat(who).unwrap()].fallen.is_some());
+    }
+    let stakes = json!({"op":"break","id":"watch2-b3","part":"stakes"});
+    run(&mut s, stakes.clone());
+    assert_eq!(lost(&mut s, 0.).broken.len(), 1);
+    run(&mut s, json!({"op":"undo_layout"}));
+    assert!(lost(&mut s, 0.).broken.is_empty());
+    run(&mut s, stakes);
+
+    let night = lost(&mut s, 0.);
+    let ([fell, other], [broke]) = (&night.fallen[..], &night.broken[..]) else {
+        panic!("{night:?}");
+    };
+    assert!(fell.person == baker && fell.work.is_some() && fell.home.is_some());
+    assert!(other.person == foe && other.kind.name() == "stranger" && other.home.is_none());
+    assert!(broke.now == Stands::Down && broke.order.is_none());
+    let stops = |s: &&crate::traffic::still::Still| s.why == Why::Fell;
+    let who = &night.still.iter().find(stops).unwrap().who;
+    assert_eq!(who[..], *std::slice::from_ref(&baker));
+    let later = other.at.minutes() + 1.;
+    assert!(lost(&mut s, later).fallen.is_empty());
+
+    run(&mut s, json!({"op":"save_slot","slot":"night"}));
+    let dawn = |s: &mut Stream| {
+        run(s, start.clone());
+        let work = json!({"kind":"repair","id":"watch2-b3","part":"stakes"});
+        run(s, json!({"op":"order_work","work":work}));
+        run(s, json!({"op":"step","ticks":600}));
+        lost(s, 0.)
+    };
+    let read = dawn(&mut s);
+    assert_eq!(read.fallen, night.fallen);
+    assert!(read.broken[0].at == broke.at && read.broken[0].order.is_some());
+    run(&mut s, json!({"op":"load_slot","slot":"night"}));
+    assert_eq!(dawn(&mut s), read);
+
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+        "return {{ version = 2, every = 60, tick = function(event, ask, order)
+            local lost = ask.losses(0)
+            local fell, broke = lost.fallen[1], lost.broken[1]
+            if fell.who ~= '{baker}' or #lost.fallen > 1 or not broke.order or #ask.losses(event.time).fallen > 0
+            then lost.wrong() end
+            order.show_losses(event.time)
+        end }}"
+    )));
+    run(&mut s, json!({"op":"step","ticks":60}));
+    let slot = &s.cache.slot;
+    assert!(slot.failed().is_none() && slot.refused().is_none());
+    let shown = s.cache.losses_shown().unwrap();
+    assert!(shown.since > fell.at.minutes() && shown.fallen.is_empty());
+
+    assert!(lost(&mut s, 0.).forgotten.is_none());
+    let now = s.cache.now();
+    for _ in 0..300 {
+        s.cache.harm.lost.fell(now, &foe);
+    }
+    let late = lost(&mut s, 0.);
+    assert!(late.forgotten.is_some() && late.fallen.len() < 300);
+
+    let dir = slots.0.join("saves");
+    let (_, head, state) = crate::slot_store::fetch(&dir, "night").unwrap();
+    let mut old: Value = serde_json::from_slice(&state).unwrap();
+    let harm = old["harm"].as_object_mut().unwrap();
+    assert!(harm.remove("lost").is_some());
+    crate::slot_store::store(&dir, "old", &head, &serde_json::to_vec(&old).unwrap()).unwrap();
+    run(&mut s, json!({"op":"load_slot","slot":"old"}));
+    let old = lost(&mut s, 0.);
+    assert!(old.forgotten == Some(old.now) && old.fallen.is_empty() && old.broken.is_empty());
+    assert!(lost(&mut s, later + 1e4).forgotten.is_none());
 }
 
 /// An aim that the player drops while a rule is being heard stays dropped. An
@@ -7926,4 +8030,82 @@ fn whoever_is_free_walks_from_where_they_are_and_holds_up_no_edit() {
     run(&mut s, json!({"op":"step","ticks":1200}));
     assert_eq!(amiss(s.cache.traffic().unwrap(), &[]), None);
     assert!(out(&mut s).values().all(|p| p.distance(at) > 2.));
+}
+
+/// The player and a rule set a mark by one command, and only a declared mark
+/// on whom it is for. A voice for raiders neither reads nor sets one on a
+/// villager. Marks outlive the Apply of another rule, and a load brings back
+/// those of the save.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn a_mark_is_one_command_for_the_player_and_a_rule_and_a_save_keeps_it() {
+    let pkg = river_valley();
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, cmd| s.execute(action(cmd)).map(drop);
+    run(
+        &mut s,
+        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":2}],
+            "stock":[{"site":"plot1","good":"grain","units":2}],
+            "requests":[{"from":"plot1","to":"plot2","good":"grain","units":2}]}}),
+    )
+    .unwrap();
+    let (a, b) = (who(&mut s, 0), who(&mut s, 1));
+    let mark = |set: bool, who: &crate::PersonId| json!({"op":"mark","mark":"levy","set":set,"people":[who]});
+    run(&mut s, mark(true, &a)).unwrap();
+    for bad in [
+        json!({"op":"mark","mark":"levee","set":true,"people":[&b]}),
+        json!({"op":"mark","mark":"camp","set":true,"people":[&b]}),
+        json!({"op":"mark","mark":"levy","set":true,"people":[&b, "plot99.1"]}),
+    ] {
+        assert!(run(&mut s, bad).is_err());
+    }
+    let on = |s: &Stream, mark| -> Vec<String> {
+        let people = s.cache.marks.people_with(mark).map(ToString::to_string);
+        people
+            .chain(s.cache.marks.sites_with(mark).cloned())
+            .collect()
+    };
+    assert_eq!(on(&s, "levy"), [a.to_string()]);
+    // The rule moves the mark to the other, and camps at the mill. The voice
+    // for raiders knows of no levy, and is refused a mark on a villager.
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+        "local raid = {{ kinds = {{ 'stranger' }}, tick = function(event, ask, order)
+            local known = ask.marked('levy')
+            if #known > 0 then known.wrong() end
+            order.mark({{ '{b}' }}, 'exempt', true)
+        end }}
+        return {{ version = 2, every = 60, voices = {{ raid }},
+            tick = function(event, ask, order)
+                local on = ask.marked('levy')
+                if #on == 1 and on[1] == '{a}' and ask.marks('{a}')[1] == 'levy' then
+                    order.mark(on, 'levy', false)
+                    order.mark({{ '{b}' }}, 'levy', true)
+                    order.mark({{ 'plot2' }}, 'camp', true)
+                end
+            end }}"
+    )));
+    run(&mut s, json!({"op":"step","ticks":120})).unwrap();
+    assert!(
+        s.cache.slot.failed().is_none(),
+        "{:?}",
+        s.cache.slot.failed()
+    );
+    assert!(s.cache.slot.refused().is_some());
+    let marked = |s: &Stream| (on(s, "levy"), on(s, "camp"), on(s, "exempt"));
+    let moved = (vec![b.to_string()], vec!["plot2".to_owned()], vec![]);
+    assert_eq!(marked(&s), moved);
+    // The log keeps who gave each: the player once, then the rule thrice.
+    let given: Vec<bool> = (s.cache.orders())
+        .filter(|o| matches!(o.order, Action::Mark { .. }))
+        .map(|o| o.by.is_some())
+        .collect();
+    assert_eq!(given, [false, true, true, true]);
+    run(&mut s, json!({"op":"apply_script","script":"built_in"})).unwrap();
+    run(&mut s, json!({"op":"save_slot","slot":"marks"})).unwrap();
+    run(&mut s, mark(false, &b)).unwrap();
+    assert!(on(&s, "levy").is_empty());
+    run(&mut s, json!({"op":"load_slot","slot":"marks"})).unwrap();
+    assert_eq!(marked(&s), moved);
 }

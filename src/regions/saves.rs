@@ -296,6 +296,8 @@ impl Cache {
             .then(|| Fields::of(state.clone())?.take("edits", None))
             .transpose()
             .map_err(&damaged)?;
+        // One from before losses were kept does not know what was lost so far.
+        let unkept = state.pointer("/harm/lost").is_none();
         let scratch = storage::Temporary::new().map_err(|e| e.to_string())?;
         let path = scratch.0.join("regions.sqlite");
         let copied = self.worker.copy(path.clone())?;
@@ -321,6 +323,9 @@ impl Cache {
                 S::over(cache)
             };
             let cache = next.as_mut();
+            if unkept {
+                cache.harm.lost.starts(cache.now());
+            }
             if cache.slot.check_again(cache.trial_tick()) {
                 cache.rule_changed();
             }

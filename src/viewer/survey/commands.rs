@@ -50,6 +50,7 @@ impl Survey {
             Control::SelectCarrier { id } => return self.pick_carrier(id).map(drop),
             Control::Follow { carrier } => return self.follow_carrier(carrier),
             Control::ChoosePeople { people } => return self.choose(people),
+            Control::ShowLosses { since } => Action::ShowLosses { since },
             Control::BuildAs { work } => {
                 self.live.build_as(work);
                 return Ok(());
@@ -133,6 +134,17 @@ impl Survey {
                 to,
             },
             Control::AimGroup { people, order } => Action::PreviewGroup { people, order },
+            Control::Mark {
+                mark,
+                set,
+                people,
+                sites,
+            } => Action::Mark {
+                mark,
+                set,
+                people,
+                sites,
+            },
             control => return self.order(control),
         };
         self.live.execute(action)

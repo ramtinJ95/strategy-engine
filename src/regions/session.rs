@@ -73,6 +73,8 @@ pub(crate) struct Cache {
     pub(super) digest: Option<String>,
     pub(super) edits: Vec<(Action, Moved)>,
     pub(super) turned: BTreeMap<String, Turned>,
+    /// What the player and the rule wrote on people and buildings.
+    pub(crate) marks: crate::marks::Marks,
     pub(super) requested: bool,
     pub(super) persisted: Vec<Change>,
     // Last: an edited package's directory outlives the worker reading it.
@@ -209,6 +211,7 @@ impl Cache {
             digest: header.digest.clone(),
             edits: Vec::new(),
             turned: BTreeMap::new(),
+            marks: Default::default(),
             requested: false,
             persisted: store.saved().map_err(|e| e.to_string())?,
             scratch: None,
@@ -1077,6 +1080,7 @@ impl Cache {
         self.settle_in();
         self.rebuilt(rebuilt, self.edits.len() + usize::from(undo), undo)?;
         self.strike();
+        self.keep_marks();
         Ok(())
     }
 
@@ -1130,6 +1134,35 @@ impl Cache {
         self.parted
             .retain(|old| !gone.iter().any(|new| new.resident == old.resident));
         self.parted.extend(gone);
+    }
+
+    /// Set or take off a mark, as the player or a rule orders it.
+    pub(super) fn mark(
+        &mut self,
+        mark: &str,
+        set: bool,
+        people: &[crate::PersonId],
+        sites: &[String],
+    ) -> Result<(), String> {
+        let nav = self.worker.navigation.as_deref();
+        let person = |id: &crate::PersonId| self.people.get(id).is_some();
+        let site = |id: &str| nav.is_some_and(|nav| nav.paths.contains_key(id));
+        let here = crate::marks::Here {
+            person: &person,
+            site: &site,
+        };
+        self.marks.set(mark, set, people, sites, here)
+    }
+
+    /// Nobody keeps a mark once they or their building are gone.
+    fn keep_marks(&mut self) {
+        let nav = self.worker.navigation.as_deref();
+        let person = |id: &crate::PersonId| self.people.get(id).is_some();
+        let site = |id: &str| nav.is_some_and(|nav| nav.paths.contains_key(id));
+        self.marks.keep(crate::marks::Here {
+            person: &person,
+            site: &site,
+        });
     }
 
     pub(super) fn ordered(&mut self, action: &Action) {
@@ -1448,6 +1481,7 @@ impl Cache {
                 let name = self.name(&resident).expect("somebody here").into();
                 self.people.remove(&resident);
                 self.forget();
+                self.keep_marks();
                 if nobody {
                     // Only the time of day goes on, as before the first.
                     (self.prepared, self.played) = (None, None);
@@ -1533,6 +1567,21 @@ impl Cache {
                 self.ordered(&Action::Convoy { lane, action });
                 return Ok(Reply::Traffic(self.traffic()?));
             }
+            Action::Mark {
+                mark,
+                set,
+                people,
+                sites,
+            } => {
+                self.mark(&mark, set, &people, &sites)?;
+                self.ordered(&Action::Mark {
+                    mark,
+                    set,
+                    people,
+                    sites,
+                });
+                return Ok(Reply::Marked(self.marks.clone()));
+            }
             Action::Groups {} => {
                 return Ok(Reply::Groups {
                     groups: self.groups(),
@@ -1563,6 +1612,12 @@ impl Cache {
                     return Err("sightings requires --regions --navigation".into());
                 }
                 return self.told(person.as_ref(), at).map(Reply::Sightings);
+            }
+            Action::ShowLosses { since } => {
+                if !self.navigation_enabled {
+                    return Err("show_losses requires --regions --navigation".into());
+                }
+                return self.show_losses(since);
             }
             Action::LaneDistance {} => {
                 let t = self

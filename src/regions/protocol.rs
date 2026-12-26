@@ -55,6 +55,18 @@ impl From<crate::script::ScriptOrder> for Action {
             ScriptOrder::CancelWork { order } => Self::CancelWork { order },
             ScriptOrder::Strike { resident, target } => Self::Strike { resident, target },
             ScriptOrder::Group { people, order } => Self::Group { people, order },
+            ScriptOrder::Mark {
+                mark,
+                set,
+                people,
+                sites,
+            } => Self::Mark {
+                mark,
+                set,
+                people,
+                sites,
+            },
+            ScriptOrder::ShowLosses { since } => Self::ShowLosses { since: Some(since) },
         }
     }
 }
@@ -632,6 +644,17 @@ pub enum Action {
     },
     /// Every group, with who left which work for it and what waits for them.
     Groups {},
+    /// Put a mark that assets/marks.json declares on people or on buildings,
+    /// or take it off with `set: false`. All of them get it, or nothing
+    /// changes. A rule reads marks and sets them by this same command.
+    Mark {
+        mark: String,
+        set: bool,
+        #[serde(default)]
+        people: Vec<PersonId>,
+        #[serde(default)]
+        sites: Vec<String>,
+    },
     /// Put somebody new of a kind on the ground at a point, [x,z], or as near
     /// to it as there is room. They belong to no house and no crew, and can
     /// be sent anywhere their kind can walk.
@@ -671,6 +694,15 @@ pub enum Action {
     Sightings {
         person: Option<PersonId>,
         at: Option<[f64; 2]>,
+    },
+    /// Open the answer to what was lost since then for the player, or with no
+    /// `since` close it: who fell, what broke and whether its repair is
+    /// ordered, and which work stands still now. `since` is in minutes of the
+    /// valley's time, as a script reads it from `event.time`. It goes on
+    /// across deliveries, so a night that saw a new one is still a whole one.
+    /// Requires --navigation.
+    ShowLosses {
+        since: Option<f64>,
     },
     /// Everyone who lives or works here, and the totals of the trial if there
     /// is one. Whoever has no part in it is not walked, and listed at home.
@@ -817,11 +849,13 @@ impl Action {
             | Self::Reorder { .. }
             | Self::SetNeed { .. }
             | Self::Groups {}
+            | Self::Mark { .. }
             | Self::RemovePerson { .. }
             | Self::SupplyPlan {}
             | Self::CustodyTrace { .. }
             | Self::Convoy { .. }
             | Self::Sightings { .. }
+            | Self::ShowLosses { .. }
             | Self::Census {}
             | Self::Resident { .. }
             | Self::LaneDistance {}
@@ -854,6 +888,7 @@ impl Action {
                     | Self::SetNeed { .. }
                     | Self::Convoy { .. }
                     | Self::RemovePerson { .. }
+                    | Self::Mark { .. }
             )
     }
 
@@ -947,6 +982,8 @@ pub enum Reply<'a> {
     SlotSaved(SlotReport),
     SlotLoaded(SlotReport),
     ScriptApplied(crate::Rule),
+    /// Every mark of the valley after a change.
+    Marked(crate::marks::Marks),
     Regions {
         side: i32,
         revision: i64,
@@ -999,6 +1036,7 @@ pub enum Reply<'a> {
         job: Option<traffic::Resident<'a>>,
     },
     Sightings(crate::sightings::Told),
+    Losses(super::Losses),
     LaneDistance(traffic::LaneDistance),
     Applied,
     /// `dry` says why a wheel stands without the race its kit cuts.

@@ -172,7 +172,7 @@ impl Survey {
         } else {
             ui.horizontal(|ui| {
                 let save = ui.button("Save").clicked();
-                ui.colored_label(MUTED, "Keeps layout, delivery, rule and time");
+                ui.colored_label(MUTED, "Keeps layout, delivery, rule, marks and time");
                 save
             })
             .inner

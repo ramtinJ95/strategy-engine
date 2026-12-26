@@ -8,7 +8,7 @@ use crate::{
     Kind, PersonId,
     harm::{Condition, Target},
     motion::End,
-    regions::{Action, Viewer},
+    regions::{Action, Losses, Viewer},
     script::{Ask, Broken, Known, News, ScriptOrder, Struck, Turned, Voice, Whereabouts},
     sightings::{Account, Around, Sighting},
     traffic::{
@@ -36,6 +36,9 @@ impl<'a> std::ops::Deref for Asker<'_, 'a> {
         self.valley
     }
 }
+
+/// What a voice for other kinds is never told.
+const BUILDINGS: &str = "what is written on the valley's buildings";
 
 /// Said of somebody unknown, whether or not there is anybody.
 fn nobody(id: &PersonId) -> String {
@@ -203,6 +206,15 @@ impl<'v, 'a> Asker<'v, 'a> {
         if let Action::Group { .. } = order {
             return Ok(());
         }
+        if let Action::Mark { people, sites, .. } = order {
+            if !sites.is_empty() {
+                self.of_the_valley(BUILDINGS)?;
+            }
+            return people
+                .iter()
+                .find_map(|id| self.not_own(id))
+                .map_or(Ok(()), Err);
+        }
         let people = order.told();
         if people.is_empty() {
             self.of_the_valley("what is its to order")?;
@@ -221,6 +233,34 @@ impl<'v, 'a> Asker<'v, 'a> {
             ));
         }
         Ok(())
+    }
+
+    /// The marks on one of its own people, or on a building of the valley.
+    pub fn marks(&self, id: &str) -> Result<Vec<String>, String> {
+        let marks = &self.valley.marks;
+        if let Ok(who) = id.parse::<PersonId>() {
+            return match self.not_own(&who) {
+                Some(why) => Err(why),
+                None => Ok(marks.of_person(&who).map(Into::into).collect()),
+            };
+        }
+        self.of_the_valley(BUILDINGS)?;
+        if !self.valley.nav.paths.contains_key(id) {
+            return Err(format!("no building here is {id}"));
+        }
+        Ok(marks.of_site(id).map(Into::into).collect())
+    }
+
+    /// Those of its own people who carry a mark, by id, and for the valley the
+    /// buildings that do after them.
+    pub fn marked(&self, mark: &str) -> Result<Vec<String>, String> {
+        crate::marks::named(mark)?;
+        let marks = &self.valley.marks;
+        let people = marks.people_with(mark).filter(|id| self.own(id));
+        let sites = marks.sites_with(mark).filter(|_| self.voice.told);
+        Ok((people.map(ToString::to_string))
+            .chain(sites.cloned())
+            .collect())
     }
 
     /// Why somebody does not follow its orders, if they do not.
@@ -351,6 +391,17 @@ impl Ask for Asker<'_, '_> {
         Asker::works(self).collect()
     }
 
+    fn losses(&self, since: f64) -> Result<Losses, String> {
+        self.of_the_valley("what was lost")?;
+        let mut lost = self.valley.losses(since)?;
+        // As of blows: of others it hears only whom its own people struck down.
+        lost.fallen.retain(|f| {
+            let by = (self.valley.people.get(&f.person)).and_then(|p| p.struck_by.as_ref());
+            self.own(&f.person) || by.is_some_and(|by| self.own(by))
+        });
+        Ok(lost)
+    }
+
     fn shut(&self) -> Vec<(&String, Option<String>)> {
         self.valley.shut().collect()
     }
@@ -361,6 +412,14 @@ impl Ask for Asker<'_, '_> {
 
     fn hears(&self, news: &News) -> bool {
         Asker::hears(self, news)
+    }
+
+    fn marks(&self, id: &str) -> Result<Vec<String>, String> {
+        Asker::marks(self, id)
+    }
+
+    fn marked(&self, mark: &str) -> Result<Vec<String>, String> {
+        Asker::marked(self, mark)
     }
 
     fn may_give(&self, order: &ScriptOrder) -> Result<(), String> {

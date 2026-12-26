@@ -40,6 +40,7 @@ fn valley_build() {
         "src/sight.rs",
         "src/sightings.rs",
         "src/people.rs",
+        "src/marks.rs",
         "src/showcase.rs",
         "src/slot_store.rs",
         "src/candidate.rs",
@@ -59,6 +60,7 @@ fn valley_build() {
         "assets/villagers.json",
         "assets/vehicles.json",
         "assets/finishes.json",
+        "assets/marks.json",
         "assets/starts.json",
     ];
 

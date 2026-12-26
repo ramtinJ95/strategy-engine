@@ -21,9 +21,9 @@ We build [*A siege on the river*](design.md) one slice at a time, on the engine 
 - [ ] **Defenders who fight:** People called to the gate strike the raiders they see. The player chooses who is called with the group order. Both sides can lose people.
   - *In progress.* Default valley with the **River siege** rule: whom the player sends with the group order holds there, strikes the raiders they see from dusk to dawn and walks back to their place; six at the gate drop all three raiders and lose five (`tests/traces/live-fight.jsonl`). **A siege on the river** still starts on the siege-day rule, whose levy does not fight.
 - [ ] **An outcome to read at dawn:** Raiders choose what to strike from what they see. They stop when they are beaten or when day comes, not after the first fall. At dawn the player reads who fell, what broke and which work stands still.
-  - *Not started.* The script names one part to break. Nothing tells the player how the night ended.
+  - *In progress.* Default valley: at dawn **Scenario → What was lost** lists who fell, what broke and whether its repair is ordered, and which work stands still and why. Missing: the raiders strike the one part that the script names, and stop after the first fall.
 - [ ] **A second night on the same save:** The raiders that lived come again. The settlement meets them with the people and the stock that it has left.
-  - *Not started.* A script keeps nothing from one call to the next, and nothing counts the days.
+  - *Started.* A rule remembers by marks that the player sees and sets on the cards (`assets/marks.json`), saved with the valley; `marked-levy.luau` musters whoever carries `levy`. Nothing counts the days, and the raiders that lived do not come again.
 
 **Exit check:** Start the same game twice through `--drive`. In the first run, call the miller to the gate at dusk. In the second run, let the batch finish. The two runs differ in the bread eaten, the defenders at the gate, who fell and what dawn repairs. Each difference reads at settlement zoom with roofs on. Neither trace places a person, adds a good or sets the weather.
 

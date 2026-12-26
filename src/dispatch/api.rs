@@ -6,6 +6,7 @@ use crate::{
     ClosureAction,
     harm::{Outcome, Target},
     people::{At, PersonId},
+    regions::{Broke, Stands},
     script::{
         Arrival, Ask, Known, News, Report, ScriptOrder, Struck, Tick, UnmetNeed,
         Whereabouts as Where,
@@ -15,6 +16,7 @@ use crate::{
     traffic::{
         Doing, Job, Schedule, Serves, build,
         group::{GroupOrder, Refused},
+        still::{Still, Why},
         walk::Place,
     },
 };
@@ -166,6 +168,10 @@ const ANSWERS: &[(&str, &[(&str, &str)])] = &[
     ("Cannot", Cannot::FIELDS),
     ("Broken", Broken::FIELDS),
     ("Work", Work::FIELDS),
+    ("Fell", FellThen::FIELDS),
+    ("Broke", BrokeThen::FIELDS),
+    ("Still", StillNow::FIELDS),
+    ("Losses", Lost::FIELDS),
     ("Shut", Shut::FIELDS),
     ("Passage", Passage::FIELDS),
 ];
@@ -228,6 +234,8 @@ struct Whereabouts {
     /// `player`, or a script by its name. One script runs at a time, so that
     /// is the one that asks or one that it took over from.
     told_by: Option<String>,
+    /// The number of the group they are called to now, if any.
+    group: Option<u32>,
 }
 
 /// How far it is to a place, or why nobody can go there now.
@@ -327,6 +335,47 @@ struct Work {
     told_by: Option<String>,
 }
 
+/// What was lost since a moment, as the player's command shows it.
+struct Lost {
+    /// The valley's time up to which nothing is known any more. None if that
+    /// was all before.
+    forgotten: Option<f64>,
+    fallen: Vec<FellThen>,
+    broken: Vec<Broke>,
+    still: Vec<Still>,
+}
+
+/// Somebody who fell. They keep the name of their work and home. Like a blow it
+/// names only the voice's own people.
+struct FellThen {
+    time: f64,
+    who: Option<String>,
+    kind: String,
+    work: Option<String>,
+    makes: Option<String>,
+    home: Option<String>,
+}
+
+/// A part that broke, and whether it stands by now or its site is gone. The
+/// order is the open one that puts it up again.
+struct BrokeThen {
+    time: f64,
+    site: String,
+    part: String,
+    now: Stands,
+    order: Option<String>,
+}
+
+/// Work that is asked for and does not go on now: of a maker, or with no
+/// `makes` a load that no carrier takes.
+struct StillNow {
+    site: String,
+    makes: Option<String>,
+    why: Why,
+    good: Option<String>,
+    who: Vec<PersonId>,
+}
+
 /// These two are named as the player's commands have them.
 struct WorkKind(&'static str);
 struct Phase(&'static str);
@@ -423,6 +472,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             let whereabouts = match valley.whereabouts(&id.parse()?)? {
                 Where::Now(found) => Whereabouts {
                     told_by: found.told_by,
+                    group: found.group.map(u32::from),
                     site: match found.at {
                         At::Site(site) => Some(site),
                         At::Ground(_) => None,
@@ -451,6 +501,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                     to: None,
                     fallen: None,
                     told_by: None,
+                    group: None,
                 },
             };
             Ok(whereabouts.facts())
@@ -632,6 +683,34 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             Ok(Answer::List(works.collect()))
         },
     },
+    // Since that time of the valley, as `event.time` has it. A time before the
+    // valley began asks for all of it.
+    Host {
+        name: "losses",
+        signature: "(since: number) -> Losses",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [Value::Number(since)] = *args else {
+                return Err("losses takes the time since when".into());
+            };
+            let lost = valley.losses(since)?;
+            let fallen = lost.fallen.into_iter().map(|f| FellThen {
+                time: f.at.minutes(),
+                who: valley.own(&f.person).then(|| named(&f.person)),
+                kind: f.kind.to_string(),
+                work: f.work,
+                makes: f.makes,
+                home: f.home,
+            });
+            Ok(Lost {
+                forgotten: lost.forgotten.map(|at| at.minutes()),
+                fallen: fallen.collect(),
+                broken: lost.broken,
+                still: lost.still,
+            }
+            .facts())
+        },
+    },
     Host {
         name: "shut",
         signature: "() -> {Shut}",
@@ -663,6 +742,30 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 since: turned.since,
             });
             Ok(passage.map_or(Answer::Nil, |p| p.facts()))
+        },
+    },
+    // By name. Of one of its own people, or of a building of the valley.
+    Host {
+        name: "marks",
+        signature: "(person_or_site: string) -> {string}",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [Value::Text(id)] = *args else {
+                return Err("marks takes a person or a site".into());
+            };
+            Ok(texts(valley.marks(id)?))
+        },
+    },
+    // Its own people who carry it by id, then for the valley the buildings.
+    Host {
+        name: "marked",
+        signature: "(mark: string) -> {string}",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [Value::Text(mark)] = *args else {
+                return Err("marked takes the name of a mark".into());
+            };
+            Ok(texts(valley.marked(mark)?))
         },
     },
 ];
@@ -1008,7 +1111,52 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             })
         },
     },
+    // As the player's: on all of them, or on none.
+    Host {
+        name: "mark",
+        signature: "(people_or_sites: {string}, mark: string, on: boolean) -> ()",
+        steps: |_| price::LOOK,
+        run: |args| {
+            let [Value::List(who), Value::Text(mark), Value::Flag(set)] = *args else {
+                return Err("mark takes people or sites, a mark, and true to set it".into());
+            };
+            let (mut people, mut sites) = (Vec::new(), Vec::new());
+            for one in who {
+                let Value::Text(id) = one else {
+                    return Err("mark takes a list of the ids of people or sites".into());
+                };
+                match id.parse() {
+                    Ok(person) => people.push(person),
+                    Err(_) => sites.push((*id).to_owned()),
+                }
+            }
+            Ok(ScriptOrder::Mark {
+                mark: mark.into(),
+                set,
+                people,
+                sites,
+            })
+        },
+    },
+    // Open the answer to `losses` for the player. They close it, or ask for
+    // another time.
+    Host {
+        name: "show_losses",
+        signature: "(since: number) -> ()",
+        steps: |_| price::LOOK,
+        run: |args| {
+            let [Value::Number(since)] = *args else {
+                return Err("show_losses takes the time since when".into());
+            };
+            Ok(ScriptOrder::ShowLosses { since })
+        },
+    },
 ];
+
+/// Names as a script gets them.
+fn texts(names: Vec<String>) -> Answer {
+    Answer::List(names.into_iter().map(Answer::Text).collect())
+}
 
 /// The player's order for work, with all else left to the engine.
 fn work(work: build::Job) -> ScriptOrder {
@@ -1266,6 +1414,39 @@ fact! {
     }.facts()).collect());
 }
 
+fact! {
+    Stands: "\"down\" | \"up\" | \"gone\"",
+        |now| Value::Text(match now {
+            Stands::Down => "down",
+            Stands::Up => "up",
+            Stands::Gone => "gone",
+        });
+    Why: "\"fell\" | \"nobody\" | \"called\" | \"away\" | \"lacks\"",
+        |why| Value::Text(match why {
+            Why::Fell => "fell",
+            Why::Nobody => "nobody",
+            Why::Called => "called",
+            Why::Away => "away",
+            Why::Lacks => "lacks",
+        });
+    Vec<PersonId>: "{string}", |list| Answer::List(list.iter().map(Fact::value).collect());
+    Vec<FellThen>: "{Fell}", |list| Answer::List(list.iter().map(FellThen::facts).collect());
+    Vec<Broke>: "{Broke}", |list| Answer::List(list.iter().map(|b| BrokeThen {
+        time: b.at.minutes(),
+        site: b.site.clone(),
+        part: b.part.clone(),
+        now: b.now,
+        order: b.order.clone(),
+    }.facts()).collect());
+    Vec<Still>: "{Still}", |list| Answer::List(list.iter().map(|s| StillNow {
+        site: s.site.clone(),
+        makes: s.makes.clone(),
+        why: s.why,
+        good: s.good.clone(),
+        who: s.who.clone(),
+    }.facts()).collect());
+}
+
 /// Name and type the fields of a record that a handler is given.
 macro_rules! facts {
     ($record:ty { $($field:ident: $ty:ty),* $(,)? }) => {
@@ -1347,6 +1528,7 @@ facts!(Whereabouts {
     to: Option<String>,
     fallen: Option<bool>,
     told_by: Option<String>,
+    group: Option<u32>,
 });
 facts!(Way {
     metres: Option<f64>,
@@ -1398,6 +1580,34 @@ facts!(Work {
     ordered: u64,
     over: Option<u64>,
     told_by: Option<String>,
+});
+facts!(Lost {
+    forgotten: Option<f64>,
+    fallen: Vec<FellThen>,
+    broken: Vec<Broke>,
+    still: Vec<Still>,
+});
+facts!(FellThen {
+    time: f64,
+    who: Option<String>,
+    kind: String,
+    work: Option<String>,
+    makes: Option<String>,
+    home: Option<String>,
+});
+facts!(BrokeThen {
+    time: f64,
+    site: String,
+    part: String,
+    now: Stands,
+    order: Option<String>,
+});
+facts!(StillNow {
+    site: String,
+    makes: Option<String>,
+    why: Why,
+    good: Option<String>,
+    who: Vec<PersonId>,
 });
 facts!(Shut {
     id: String,

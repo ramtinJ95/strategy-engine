@@ -295,7 +295,7 @@ impl Survey {
         (lines(near), lines(out))
     }
 
-    fn show_person(&self, who: &PersonId) -> Vec<Control> {
+    pub(super) fn show_person(&self, who: &PersonId) -> Vec<Control> {
         let id = who.clone();
         let seat = self.live.cache.delivery().and_then(|t| t.seat(who));
         vec![match seat.and_then(|seat| self.carrier_at(seat)) {
@@ -564,13 +564,15 @@ impl Survey {
         };
         // Those in one building stand side by side over it.
         let unhoused = self.cached_unhoused();
+        let flags = self.cached_flags();
         let mut indoors: BTreeMap<[u64; 2], u32> = BTreeMap::new();
         for (seat, at, out) in self.whereabouts() {
             let agent = &t.agents[seat];
             let Some(id) = &agent.person else { continue };
             let chosen = self.chosen().contains(id);
             let mark = Mark::of(t, seat, &unhoused);
-            if !chosen && mark.is_none() {
+            let flags = flags.get(id).filter(|_| agent.fallen.is_none());
+            if !chosen && mark.is_none() && flags.is_none() {
                 continue;
             }
             let mut foot = pixel(at);
@@ -585,6 +587,9 @@ impl Survey {
             if chosen {
                 let color = if refused { BLOCKED } else { Color32::WHITE };
                 ring(foot, (0.8 * metre).max(8.), color);
+            }
+            if let Some(flags) = flags {
+                super::marks::paint(p, head, flags);
             }
             let Some(mark) = mark else { continue };
             if chosen && mark.follows.comes() && aim.is_none() {
@@ -735,6 +740,10 @@ impl Survey {
             ui.colored_label(MUTED, tally(&all));
         }
         self.group_orders(ui, any_off);
+        let marked = self.mark_toggles(ui, self.chosen(), &[]);
+        if let Some(control) = marked {
+            self.control(control);
+        }
         ui.separator();
         let mut pick = None;
         for ((who, group, off, seat), (_, follows)) in rows.iter().zip(all) {

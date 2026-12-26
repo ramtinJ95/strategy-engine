@@ -9,6 +9,7 @@
 use crate::Kind;
 use crate::harm::{Blow, Condition, Outcome, Target};
 use crate::people::{At, People, Person, PersonId};
+use crate::regions::Losses;
 use crate::sightings::{Around, Book, Moment, Sighted, Sighting};
 use crate::state::Saved;
 use crate::traffic::{
@@ -81,6 +82,17 @@ pub enum ScriptOrder {
         people: Vec<PersonId>,
         order: GroupOrder,
     },
+    Mark {
+        mark: String,
+        set: bool,
+        #[serde(default)]
+        people: Vec<PersonId>,
+        #[serde(default)]
+        sites: Vec<String>,
+    },
+    ShowLosses {
+        since: f64,
+    },
 }
 
 crate::state::state!(plain ScriptOrder);
@@ -142,6 +154,7 @@ pub(crate) struct Found {
     pub to: Option<String>,
     pub fallen: bool,
     pub told_by: Option<String>,
+    pub group: Option<u16>,
 }
 
 #[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
@@ -177,8 +190,11 @@ pub(crate) trait Ask {
     fn part(&self, site: &str, part: &str) -> Result<Option<Condition>, String>;
     fn broken(&self) -> Vec<Broken>;
     fn works(&self) -> Vec<(&build::Build, Option<&PersonId>, Option<&String>)>;
+    fn losses(&self, since: f64) -> Result<Losses, String>;
     fn shut(&self) -> Vec<(&String, Option<String>)>;
     fn passage(&self, id: &str) -> Option<(bool, Turned)>;
+    fn marks(&self, id: &str) -> Result<Vec<String>, String>;
+    fn marked(&self, mark: &str) -> Result<Vec<String>, String>;
     fn hears(&self, news: &News) -> bool;
     fn may_give(&self, order: &ScriptOrder) -> Result<(), String>;
     fn told(&self, why: Denied) -> String;

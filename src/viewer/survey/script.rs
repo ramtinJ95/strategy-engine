@@ -520,6 +520,20 @@ impl Survey {
         if let Action::SetNeed { .. } | Action::Reorder { .. } = order {
             return facts(order, &self.names());
         }
+        if let Action::Mark {
+            mark,
+            set,
+            people,
+            sites,
+        } = order
+        {
+            let people = people.iter().map(|who| self.person_name(who));
+            let on: Vec<_> = people
+                .chain(sites.iter().map(|id| self.site_name(id)))
+                .collect();
+            let put = if *set { "put on" } else { "taken off" };
+            return format!("{mark} {put} {}", on.join(", "));
+        }
         let who: Vec<_> = (order.told().iter())
             .filter(|who| !loses(order, who))
             .map(|who| self.person_name(who))

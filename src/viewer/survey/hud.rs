@@ -923,6 +923,7 @@ impl Survey {
                             ui.ctx()
                                 .request_discard("the script replaces the scenario drawer");
                         }
+                        self.losses_menu(ui);
                         ui.add_enabled_ui(!self.busy(), |ui| {
                             self.save_controls(ui);
                             self.game_controls(ui);

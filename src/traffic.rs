@@ -27,6 +27,7 @@ pub(crate) mod round;
 mod sound;
 mod space;
 mod stand;
+pub mod still;
 pub mod strike;
 use stand::Member;
 mod supply;
