@@ -1,6 +1,6 @@
 # Settlement hierarchy — quiet26
 
-**Latest:** the train wall-click correction is in [wallfix/README.md](wallfix/README.md). The earlier combined review/fix round is preserved in [fix/README.md](fix/README.md); the material below preserves the first-head verification history.
+**Latest:** the moving-person/work/inspector pick-space correction is in [pickspace/README.md](pickspace/README.md). Earlier train wall-click and combined review fixes remain in [wallfix/README.md](wallfix/README.md) and [fix/README.md](fix/README.md); the material below preserves the first-head verification history.
 
 Base: exact clean `5a142fc6285aba5ed7f7b252ad1deed04546047a`, built locked in this worktree before source edits. Base binaries and SHA-256: `base/strategy-engine`, `base/dispatch-check`, `base/hashes.txt`.
 

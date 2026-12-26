@@ -1,0 +1,7 @@
+{"op": "settle"}
+{"op": "wait_for", "until": {"state": "carrying", "units": 2}, "max_frames": 800}
+{"op": "advance", "frames": 60}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "pointer", "at": [860, 288], "action": "click"}
+{"op": "advance", "frames": 1}
+{"op": "capture"}

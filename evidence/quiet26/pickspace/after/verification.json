@@ -1,0 +1,58 @@
+{
+  "head": "5439ee91aa52e6b528cc18f8e5c174fc4511bccd",
+  "carrier": "plot12.1",
+  "outline": "build#2",
+  "wall_trace_error_free_replies": 77,
+  "wall_remove_and_undo": true,
+  "physical_pin_clicks": 43,
+  "moving_person_physically_picked": true,
+  "switches": [
+    {
+      "selected": null,
+      "bread_titles": [
+        "House 5 \u00b7 needs bread",
+        "House 6 \u00b7 needs bread",
+        "House 7 \u00b7 needs bread",
+        "House 8 \u00b7 needs bread"
+      ]
+    },
+    {
+      "selected": "plot10",
+      "bread_titles": [
+        "House 7 \u00b7 needs bread",
+        "House 5 \u00b7 needs bread",
+        "House 6 \u00b7 needs bread",
+        "House 8 \u00b7 needs bread"
+      ]
+    },
+    {
+      "selected": "plot11",
+      "bread_titles": [
+        "House 8 \u00b7 needs bread",
+        "House 5 \u00b7 needs bread",
+        "House 6 \u00b7 needs bread",
+        "House 7 \u00b7 needs bread"
+      ]
+    },
+    {
+      "selected": "plot8",
+      "bread_titles": [
+        "House 5 \u00b7 needs bread",
+        "House 6 \u00b7 needs bread",
+        "House 7 \u00b7 needs bread",
+        "House 8 \u00b7 needs bread"
+      ]
+    },
+    {
+      "selected": "plot9",
+      "bread_titles": [
+        "House 6 \u00b7 needs bread",
+        "House 5 \u00b7 needs bread",
+        "House 7 \u00b7 needs bread",
+        "House 8 \u00b7 needs bread"
+      ]
+    }
+  ],
+  "live_gpu_tests": 45,
+  "prior_named_gpu_tests": 4
+}

@@ -1,0 +1,21 @@
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "wait_for", "until": {"state": "shortage"}, "max_frames": 1800}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "control", "control": "set_time", "minute": 720}
+{"op": "pointer", "at": [20, 300], "action": "hover"}
+{"op": "advance", "frames": 8}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "click", "label": "House 7 pin"}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "click", "label": "House 8 pin"}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "click", "label": "House 5 pin"}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "click", "label": "House 6 pin"}
+{"op": "inspect"}
+{"op": "capture"}

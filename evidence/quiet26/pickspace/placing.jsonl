@@ -1,0 +1,35 @@
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "click", "label": "As work"}
+{"op": "control", "control": "lay_wall", "points": [[148, -41], [148, -34], [148, -27]], "kit": "palisade"}
+{"op": "settle"}
+{"op": "control", "control": "put_person", "kind": "villager", "at": [148, -30]}
+{"op": "settle"}
+{"op": "control", "control": "put_person", "kind": "villager", "at": [125.2, 6.9]}
+{"op": "settle"}
+{"op": "click", "label": "House"}
+{"op": "world_pointer", "at": [125.2, 6.9], "action": "hover"}
+{"op": "settle"}
+{"op": "world_pointer", "at": [125.2, 6.9], "action": "click"}
+{"op": "capture"}
+{"op": "settle"}
+{"op": "key", "key": "Escape"}
+{"op": "control", "control": "remove_person", "carrier": "villager#2"}
+{"op": "settle"}
+{"op": "control", "control": "put_person", "kind": "stranger", "at": [151, -38]}
+{"op": "settle"}
+{"op": "control", "control": "aim_send", "carrier": "stranger#1", "to": {"ground": [145, -38]}}
+{"op": "settle"}
+{"op": "advance", "frames": 2}
+{"op": "capture"}
+{"op": "key", "key": "Escape"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "wait_for", "until": {"state": "work", "order": "build#1", "phase": "runs"}, "max_frames": 3600}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "advance", "frames": 1}
+{"op": "capture"}
+{"op": "world_pointer", "at": [125.2, 6.9], "action": "click"}
+{"op": "capture"}
+{"op": "advance", "frames": 1}
+{"op": "click", "label": "Call off"}
+{"op": "capture"}

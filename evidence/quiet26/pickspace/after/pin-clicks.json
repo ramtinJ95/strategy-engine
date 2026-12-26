@@ -1,0 +1,432 @@
+[
+  {
+    "profile": "opening",
+    "label": "House 1",
+    "at": [
+      534.246,
+      228.93048
+    ],
+    "expected": "plot4",
+    "selected": "plot4"
+  },
+  {
+    "profile": "opening",
+    "label": "House 2",
+    "at": [
+      516.3693,
+      270.8555
+    ],
+    "expected": "plot5",
+    "selected": "plot5"
+  },
+  {
+    "profile": "opening",
+    "label": "House 3",
+    "at": [
+      621.0425,
+      173.80945
+    ],
+    "expected": "plot6",
+    "selected": "plot6"
+  },
+  {
+    "profile": "opening",
+    "label": "House 4",
+    "at": [
+      635.4471,
+      225.48172
+    ],
+    "expected": "plot7",
+    "selected": "plot7"
+  },
+  {
+    "profile": "opening",
+    "label": "House 5",
+    "at": [
+      740.12024,
+      133.42986
+    ],
+    "expected": "plot8",
+    "selected": "plot8"
+  },
+  {
+    "profile": "opening",
+    "label": "House 6",
+    "at": [
+      754.5249,
+      181.39667
+    ],
+    "expected": "plot9",
+    "selected": "plot9"
+  },
+  {
+    "profile": "opening",
+    "label": "House 7",
+    "at": [
+      859.1981,
+      93.0
+    ],
+    "expected": "plot10",
+    "selected": "plot10"
+  },
+  {
+    "profile": "opening",
+    "label": "House 8",
+    "at": [
+      895.25,
+      141.0
+    ],
+    "expected": "plot11",
+    "selected": "plot11"
+  },
+  {
+    "profile": "opening",
+    "label": "House 9",
+    "at": [
+      978.2759,
+      93.0
+    ],
+    "expected": "plot12",
+    "selected": "plot12"
+  },
+  {
+    "profile": "opening",
+    "label": "Store",
+    "at": [
+      1069.9553,
+      145.61584
+    ],
+    "expected": "plot1",
+    "selected": "plot1"
+  },
+  {
+    "profile": "opening",
+    "label": "Watermill",
+    "at": [
+      138.56584,
+      312.29218
+    ],
+    "expected": "plot2",
+    "selected": "plot2"
+  },
+  {
+    "profile": "opening",
+    "label": "Watch gate",
+    "at": [
+      443.48364,
+      219.36588
+    ],
+    "expected": "watch-gate1",
+    "selected": "watch-gate1"
+  },
+  {
+    "profile": "minimum",
+    "label": "House 1",
+    "at": [
+      341.85526,
+      127.047455
+    ],
+    "expected": "plot4",
+    "selected": "plot4"
+  },
+  {
+    "profile": "minimum",
+    "label": "House 2",
+    "at": [
+      431.09418,
+      116.80676
+    ],
+    "expected": "plot5",
+    "selected": "plot5"
+  },
+  {
+    "profile": "minimum",
+    "label": "House 3",
+    "at": [
+      422.95132,
+      156.80676
+    ],
+    "expected": "plot6",
+    "selected": "plot6"
+  },
+  {
+    "profile": "minimum",
+    "label": "House 4",
+    "at": [
+      559.44025,
+      93.0
+    ],
+    "expected": "plot7",
+    "selected": "plot7"
+  },
+  {
+    "profile": "minimum",
+    "label": "House 5",
+    "at": [
+      543.25,
+      321.0
+    ],
+    "expected": "plot8",
+    "selected": "plot8"
+  },
+  {
+    "profile": "minimum",
+    "label": "House 6",
+    "at": [
+      639.25,
+      285.0
+    ],
+    "expected": "plot9",
+    "selected": "plot9"
+  },
+  {
+    "profile": "minimum",
+    "label": "House 7",
+    "at": [
+      671.25,
+      405.0
+    ],
+    "expected": "plot10",
+    "selected": "plot10"
+  },
+  {
+    "profile": "minimum",
+    "label": "House 8",
+    "at": [
+      255.25,
+      129.0
+    ],
+    "expected": "plot11",
+    "selected": "plot11"
+  },
+  {
+    "profile": "minimum",
+    "label": "House 9",
+    "at": [
+      741.71875,
+      261.3875
+    ],
+    "expected": "plot12",
+    "selected": "plot12"
+  },
+  {
+    "profile": "minimum",
+    "label": "Store",
+    "at": [
+      736.2868,
+      110.65213
+    ],
+    "expected": "plot1",
+    "selected": "plot1"
+  },
+  {
+    "profile": "minimum",
+    "label": "Watermill",
+    "at": [
+      94.36812,
+      224.16446
+    ],
+    "expected": "plot2",
+    "selected": "plot2"
+  },
+  {
+    "profile": "minimum",
+    "label": "Watch gate",
+    "at": [
+      302.02765,
+      179.36118
+    ],
+    "expected": "watch-gate1",
+    "selected": "watch-gate1"
+  },
+  {
+    "profile": "distance",
+    "label": "House 1",
+    "at": [
+      247.66425,
+      232.89352
+    ],
+    "expected": "plot4",
+    "selected": "plot4"
+  },
+  {
+    "profile": "distance",
+    "label": "House 4",
+    "at": [
+      380.2862,
+      153.63739
+    ],
+    "expected": "plot7",
+    "selected": "plot7"
+  },
+  {
+    "profile": "distance",
+    "label": "House 6",
+    "at": [
+      483.78455,
+      131.8393
+    ],
+    "expected": "plot9",
+    "selected": "plot9"
+  },
+  {
+    "profile": "distance",
+    "label": "House 9",
+    "at": [
+      464.28125,
+      177.0
+    ],
+    "expected": "plot12",
+    "selected": "plot12"
+  },
+  {
+    "profile": "distance",
+    "label": "Store",
+    "at": [
+      528.553,
+      206.75708
+    ],
+    "expected": "plot1",
+    "selected": "plot1"
+  },
+  {
+    "profile": "distance",
+    "label": "Watermill",
+    "at": [
+      76.006744,
+      305.24103
+    ],
+    "expected": "plot2",
+    "selected": "plot2"
+  },
+  {
+    "profile": "distance",
+    "label": "Watch gate",
+    "at": [
+      220.03973,
+      272.1481
+    ],
+    "expected": "watch-gate1",
+    "selected": "watch-gate1"
+  },
+  {
+    "profile": "shortage",
+    "label": "House 5",
+    "at": [
+      748.12024,
+      151.42986
+    ],
+    "expected": "plot8",
+    "selected": "plot8"
+  },
+  {
+    "profile": "shortage",
+    "label": "House 6",
+    "at": [
+      809.7749,
+      241.39667
+    ],
+    "expected": "plot9",
+    "selected": "plot9"
+  },
+  {
+    "profile": "shortage",
+    "label": "House 7",
+    "at": [
+      923.7031,
+      141.0
+    ],
+    "expected": "plot10",
+    "selected": "plot10"
+  },
+  {
+    "profile": "shortage",
+    "label": "House 8",
+    "at": [
+      1012.5559,
+      205.36725
+    ],
+    "expected": "plot11",
+    "selected": "plot11"
+  },
+  {
+    "profile": "min-shortage",
+    "label": "House 5",
+    "at": [
+      344.64117,
+      122.00824
+    ],
+    "expected": "plot8",
+    "selected": "plot8"
+  },
+  {
+    "profile": "min-shortage",
+    "label": "House 6",
+    "at": [
+      554.0363,
+      175.88214
+    ],
+    "expected": "plot9",
+    "selected": "plot9"
+  },
+  {
+    "profile": "min-shortage",
+    "label": "House 7",
+    "at": [
+      651.7031,
+      273.0
+    ],
+    "expected": "plot10",
+    "selected": "plot10"
+  },
+  {
+    "profile": "min-shortage",
+    "label": "House 8",
+    "at": [
+      698.2969,
+      215.88214
+    ],
+    "expected": "plot11",
+    "selected": "plot11"
+  },
+  {
+    "profile": "crowded",
+    "label": "House 5",
+    "at": [
+      344.64117,
+      122.00824
+    ],
+    "expected": "plot8",
+    "selected": "plot8"
+  },
+  {
+    "profile": "crowded",
+    "label": "House 6",
+    "at": [
+      554.0363,
+      175.88214
+    ],
+    "expected": "plot9",
+    "selected": "plot9"
+  },
+  {
+    "profile": "crowded",
+    "label": "House 7",
+    "at": [
+      651.7031,
+      273.0
+    ],
+    "expected": "plot10",
+    "selected": "plot10"
+  },
+  {
+    "profile": "crowded",
+    "label": "House 8",
+    "at": [
+      698.2969,
+      215.88214
+    ],
+    "expected": "plot11",
+    "selected": "plot11"
+  }
+]

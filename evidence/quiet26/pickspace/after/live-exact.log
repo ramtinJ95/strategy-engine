@@ -1,0 +1,52 @@
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.14s
+     Running unittests src/lib.rs (target/debug/build/strategy-engine/3380222417651fa4/out/strategy_engine-3380222417651fa4)
+
+running 45 tests
+test viewer::drive::survey::live_hud_keeps_the_view_and_delivery_while_choosing_an_action ... ok
+test viewer::drive::survey::live_crew_passage_shows_a_waiting_dependency ... ok
+test viewer::drive::survey::live_breach_opens_a_way_for_a_delivery_and_undo_mends_the_gate ... ok
+test viewer::drive::survey::live_lamps_light_the_town_and_the_bridge_by_night_only ... ok
+test viewer::drive::survey::live_actor_kinds_walk_their_own_ways_and_outlast_every_delivery ... ok
+test viewer::drive::survey::live_everybody_stands_somewhere ... ok
+test viewer::drive::survey::live_crossing_is_drawn_carries_bread_and_waits_for_its_carrier_to_be_undone ... ok
+test viewer::drive::survey::live_houses_on_natural_ground_receive_grain_after_reload ... ok
+test viewer::drive::survey::live_map_jump_ends_its_own_wheel_turn ... ok
+test viewer::drive::survey::live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved ... ok
+test viewer::drive::survey::live_harm_opens_a_wall_and_outlasts_a_load_and_a_delivery ... ok
+test viewer::drive::survey::live_crews_leave_the_road_where_it_is_shut ... ok
+test viewer::drive::survey::live_bakery_turns_to_a_slanted_lane_and_still_bakes_and_sends_bread ... ok
+test viewer::drive::survey::live_harm_opens_a_shut_gate_and_a_load_and_the_hurt_come_right ... ok
+test viewer::drive::survey::live_clock_runs_until_the_player_pauses ... ok
+test viewer::drive::survey::live_group_musters_from_work_and_goes_back_to_it ... ok
+test viewer::drive::survey::live_mill_waits_for_its_miller_and_goes_on_with_them ... ok
+test viewer::drive::survey::live_rain_wets_the_open_ground_and_a_room_only_once_its_roof_is_broken ... ok
+test viewer::drive::survey::live_layout_previews_and_applies_each_change_by_its_label ... ok
+test viewer::drive::survey::live_props_break_by_their_parts_and_a_delivery_goes_on ... ok
+test viewer::drive::survey::live_person_keeps_home_and_work_off_the_job_and_after_a_load ... ok
+test viewer::drive::survey::live_road_keeps_clicks_that_arrive_before_the_first_reply ... ok
+test viewer::drive::survey::live_buildings_join_the_work_that_runs ... ok
+test viewer::drive::survey::live_placement_tracks_the_pointer_and_commits_the_gesture ... ok
+test viewer::drive::survey::live_goods_are_brought_to_the_work_over_open_ground ... ok
+test viewer::drive::survey::live_returning_carrier_explains_the_current_crew_trip ... ok
+test viewer::drive::survey::live_repair_is_ordered_supplied_worked_on_and_closes_the_breach ... ok
+test viewer::drive::survey::live_wind_moves_the_picture_and_a_calm_leaves_only_the_smoke_of_lit_hearths ... ok
+test viewer::drive::survey::live_night_says_who_is_who_who_strikes_and_where_the_wall_is_open ... ok
+test viewer::drive::survey::live_open_ground_is_crossed_round_walls_and_through_what_opens ... ok
+test viewer::drive::survey::live_places_reach_the_whole_valley_a_named_bridge_and_home ... ok
+test viewer::drive::survey::live_undo_keeps_the_delivery_running_and_discards_blocked_points ... ok
+test viewer::drive::tests::live_roof_marker_selects_by_name_and_status_row ... ok
+test viewer::drive::survey::live_shapes_put_a_building_of_known_parts_to_work_and_in_a_save ... ok
+test viewer::drive::survey::live_wall_gate_closes_mid_delivery_and_the_line_comes_down_and_back ... ok
+test viewer::drive::survey::live_walls_step_down_a_slope_and_gate_the_ramp_during_a_delivery ... ok
+test viewer::drive::survey::live_roles_put_a_second_mill_and_a_workshop_to_work ... ok
+test viewer::drive::survey::live_sightings_wait_for_the_scout_and_come_later_past_a_closed_gate ... ok
+test viewer::drive::survey::live_walls_wait_for_what_they_are_made_of_and_say_so ... ok
+test viewer::drive::survey::live_wall_tools_say_no_before_the_click_and_build_what_they_show ... ok
+test viewer::drive::tests::narrow_live_dock_keeps_store_clear_of_overlays ... ok
+test viewer::drive::survey::live_placing_as_work_shows_an_outline_waits_for_goods_and_people_and_then_bars ... ok
+test viewer::drive::survey::live_work_is_given_to_somebody_else_and_goes_on ... ok
+test viewer::drive::tests::live_shortages_keep_named_clickable_pins_beside_notifications ... ok
+test viewer::drive::survey::live_sight_follows_a_walk_a_breach_the_night_and_a_load ... ok
+
+test result: ok. 45 passed; 0 failed; 0 ignored; 0 measured; 680 filtered out; finished in 66.67s
+

@@ -1,0 +1,11 @@
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.11s
+     Running unittests src/lib.rs (target/debug/build/strategy-engine/3380222417651fa4/out/strategy_engine-3380222417651fa4)
+
+running 4 tests
+test viewer::drive::survey::live_places_reach_the_whole_valley_a_named_bridge_and_home ... ok
+test viewer::drive::tests::live_roof_marker_selects_by_name_and_status_row ... ok
+test viewer::drive::tests::live_shortages_keep_named_clickable_pins_beside_notifications ... ok
+test viewer::drive::tests::narrow_live_dock_keeps_store_clear_of_overlays ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 721 filtered out; finished in 14.56s
+
