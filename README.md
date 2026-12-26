@@ -1,3 +1,13 @@
+# PR #499: current fix-round evidence
+
+[Waiting dependency versus grant — reproduction, checks and stills](fix-round/README.md)
+
+![Same camera and tick](fix-round/chain-before-after.png)
+
+The evidence below records the earlier presentation slice at 3ac773ee. The fix-round link above is current.
+
+---
+
 # Selected right-of-way context in the default streamed valley
 
 Presentation only, related to #422 and the distant-wait observations in #482.

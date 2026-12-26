@@ -1,0 +1,3 @@
+before-plain/after-plain: 38 frames identical for traffic, camera, roads, clock and selection
+before-chain/after-chain: 72 frames identical for traffic, camera, roads, clock and selection
+before-single/after-single: 26 frames identical for traffic, camera, roads, clock and selection

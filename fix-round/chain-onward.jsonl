@@ -1,0 +1,72 @@
+{"op": "settle"}
+{"op": "inspect"}
+{"op": "control", "control": "drawer", "panel": "scenario"}
+{"op": "advance", "frames": 2}
+{"op": "click", "label": "Restock +1"}
+{"op": "click", "label": "Order +1"}
+{"op": "control", "control": "drawer", "panel": null}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 150}
+{"op": "control", "control": "select_carrier", "id": "plot12.1"}
+{"op": "advance", "frames": 1}
+{"op": "advance", "frames": 25}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "capture"}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "capture"}
+{"op": "click", "label": "Fenna's crew \u00b7 also waits for Hanna's crew\nStore to Bakery\nAt Store \u00b7 0 m apart\nTrips share a road"}
+{"op": "settle"}
+{"op": "capture"}
+{"op": "control", "control": "select_carrier", "id": "plot4.3"}
+{"op": "capture"}
+{"op": "click", "label": "Hanna's crew \u00b7 passes first\nWatermill to Bakery\nOn road \u00b7 68 m apart\nTrips share a road"}
+{"op": "settle"}
+{"op": "capture"}
+{"op": "control", "control": "select_carrier", "id": "plot4.1"}
+{"op": "capture"}
+{"op": "control", "control": "select_carrier", "id": "plot12.1"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 1}
+{"op": "advance", "frames": 1}
+{"op": "advance", "frames": 1}
+{"op": "advance", "frames": 1}
+{"op": "advance", "frames": 1}
+{"op": "advance", "frames": 1}
+{"op": "advance", "frames": 1}
+{"op": "advance", "frames": 1}
+{"op": "advance", "frames": 1}
+{"op": "advance", "frames": 1}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "capture"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 20}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "capture"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 40}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "capture"}
