@@ -112,6 +112,11 @@ pub(super) fn never(ready: &u64) -> bool {
     *ready == 0
 }
 
+/// How long until somebody looks again who found no way so many times in a row.
+fn again(lost: u32) -> u64 {
+    (RETRY[0] << (lost - 1).min(8)).min(RETRY[1])
+}
+
 impl Strike {
     #[cfg(feature = "viewer")]
     pub(crate) fn contact(&self) -> Option<DVec3> {
@@ -510,13 +515,23 @@ impl Traffic {
         if strike.is_none_or(|s| !s.prey.stops()) {
             return false;
         }
-        let stops = match strike.and_then(|s| s.post.clone()) {
+        let post = strike.and_then(|s| s.post.clone());
+        let posted = post.is_some();
+        let stops = match post {
             Some(post) => self.send(id, post, ways).is_ok(),
             None => !self.agents[id].under_way() || self.stop_here(id, ways),
         };
         let strike = self.agents[id].strike.as_mut().expect("some");
         strike.prey.chase = !stops;
-        strike.look = self.tick + PAUSE;
+        // Whoever finds no way back or no room there stands where they are,
+        // so they look again less and less often.
+        strike.lost = if posted && !stops { strike.lost + 1 } else { 0 };
+        strike.look = self.tick
+            + if strike.lost > 0 {
+                again(strike.lost)
+            } else {
+                PAUSE
+            };
         true
     }
 
@@ -541,7 +556,7 @@ impl Traffic {
                 + match strike.lost {
                     0 if waits.is_none() => LOOK,
                     0 => RETRY[0],
-                    n => (RETRY[0] << (n - 1).min(8)).min(RETRY[1]),
+                    lost => again(lost),
                 };
         }
     }

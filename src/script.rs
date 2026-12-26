@@ -153,7 +153,7 @@ pub(crate) struct Found {
     pub off: bool,
     pub to: Option<String>,
     pub fallen: bool,
-    pub told_by: Option<String>,
+    pub told: Turned,
     pub group: Option<u16>,
     pub strikes: bool,
     pub striking: Option<Aim>,
@@ -464,11 +464,13 @@ pub struct Giver {
 
 #[derive(Default)]
 pub(crate) struct Tellers {
-    pub people: BTreeMap<PersonId, String>,
+    pub people: BTreeMap<PersonId, Turned>,
     pub works: Vec<String>,
     pub turned: BTreeMap<String, Turned>,
 }
 
+/// Who last told somebody what to do, or shut or opened a gate or a road, and
+/// the valley's time then.
 #[derive(Clone, Default)]
 #[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]
 pub(crate) struct Turned {
@@ -482,9 +484,11 @@ impl Tellers {
         told: impl IntoIterator<Item = &'a PersonId>,
         is_work: bool,
         by: &str,
+        since: Option<f64>,
     ) {
         for who in told {
-            self.people.insert(who.clone(), by.into());
+            let told_by = Some(by.into());
+            self.people.insert(who.clone(), Turned { told_by, since });
         }
         if is_work {
             self.works.push(by.into());

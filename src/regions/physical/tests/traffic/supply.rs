@@ -3183,7 +3183,8 @@ fn a_script_goes_on_without_who_fell_and_knows_who_ordered_a_strike() {
                 if event.person ~= '{scout}' or event.by or not event.left then ask.wrong() end
             end,
             voices = {{ {{ kinds = {{ 'stranger' }}, tick = function(event, ask)
-                if ask.person('{foe}').told_by ~= 'player' then ask.wrong() end
+                local foe = ask.person('{foe}')
+                if foe.told_by ~= 'player' or foe.told_at >= event.time then ask.wrong() end
             end, strike = function(event, ask, order)
                 if event.by ~= '{foe}' then ask.wrong() end
                 for _, of in {{ 'harm', 'left', 'takes' }} do
@@ -6130,6 +6131,53 @@ fn as_many_as_fit_strike_and_the_idle_make_room() {
     });
     let room = Some(crate::traffic::strike::Wait::Room);
     assert!(waits.contains(&None) && waits.contains(&room), "{waits:?}");
+}
+
+/// Whoever strikes at sight goes back to their post once whom they went for
+/// lies there. While others fill it they ask less and less often, and go once
+/// there is room.
+#[test]
+fn whoever_finds_their_post_full_asks_less_and_less_often() {
+    use crate::{harm::Target, traffic::walk::Place};
+    let pkg = river_valley();
+    let mut s = pkg.stream();
+    bread_without(&mut s, 0..6);
+    let post = [138., -13.];
+    let put = |s: &mut Stream, kind: &str, at| {
+        let kind = kind.parse().unwrap();
+        match s.execute(Action::PutPerson { kind, at }) {
+            Ok(Reply::PersonPut { resident, .. }) => Some(resident),
+            _ => None,
+        }
+    };
+    let foe = put(&mut s, "stranger", post).unwrap();
+    let (resident, to) = (foe.clone(), Place::Ground(post));
+    s.execute(Action::Send { resident, to }).unwrap();
+    let kinds = Target::Kinds(vec!["villager".parse().unwrap()]);
+    strike(&mut s, &foe, kinds).unwrap();
+    let prey = put(&mut s, "villager", [134.8, -36.]).unwrap();
+    let seat = |t: &crate::traffic::Traffic, id| t.seat(id).unwrap();
+    step_until(&mut s, |t| t.agents[seat(t, &prey)].fallen.is_some());
+    let spots = (0..289).map(|n| [n % 17, n / 17].map(|i| f64::from(i) * 1.5 - 12.));
+    let crowd: Vec<_> = spots
+        .filter_map(|[x, z]| put(&mut s, "stranger", [post[0] + x, post[1] + z]))
+        .collect();
+    s.execute(Action::Step { ticks: 1_500 }).unwrap();
+    let t = s.cache.traffic().unwrap();
+    let hunt = serde_json::to_value(&t.agents[seat(t, &foe)].strike).unwrap();
+    let asked = hunt["lost"].as_u64().unwrap();
+    assert!(
+        (2..=6).contains(&asked),
+        "{} stand there: {hunt}",
+        crowd.len()
+    );
+    for resident in crowd {
+        s.execute(Action::RemovePerson { resident }).unwrap();
+    }
+    step_until(&mut s, |t| {
+        let foe = seat(t, &foe);
+        stands(t, foe) && t.body(foe).unwrap().xz().distance(post.into()) < 3.
+    });
 }
 
 /// Whoever is to strike a kind at sight goes for the nearest they see and then

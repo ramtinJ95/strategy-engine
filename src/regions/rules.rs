@@ -385,7 +385,11 @@ impl Cache {
                 o.order.told(),
                 matches!(o.order, Action::OrderWork { .. }),
                 &named(o.by),
+                None,
             );
+        }
+        for (who, told) in &mut tellers.people {
+            told.since = self.played.as_ref().and_then(|p| p.told_at(who));
         }
         let edited = self.edits.iter().filter_map(|(edit, _)| edit.closes());
         for id in edited.chain(self.turned.keys()) {

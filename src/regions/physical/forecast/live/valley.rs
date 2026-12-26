@@ -223,7 +223,7 @@ impl<'a> Valley<'a> {
                 None => Doing::Home,
             },
             off: seat.is_some_and(|seat| t.off_work(seat)),
-            told_by: self.tellers.people.get(id).cloned(),
+            told: self.tellers.people.get(id).cloned().unwrap_or_default(),
             group: agent.and_then(|a| Some(a.called.as_ref()?.group)),
             strikes: agent.is_some_and(|a| a.strikes()),
             striking: (agent.and_then(|a| a.strike.as_ref())).and_then(|s| match s.now()? {
@@ -686,6 +686,7 @@ pub(super) fn hear(
                     order.told(),
                     matches!(order, Action::OrderWork { .. }),
                     &by.script,
+                    Some(now.minutes()),
                 );
                 if let Some(id) = order.closes() {
                     let turned = Turned {

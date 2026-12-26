@@ -78,6 +78,8 @@ fn choice(mut people: Vec<PersonId>) -> Control {
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 enum Follows {
     Strikes(Closing),
+    /// To where they were sent, to strike whom they see on the way or there.
+    ComesToStrike,
     Holds,
     Comes,
     Stopped,
@@ -90,7 +92,11 @@ impl Follows {
         let a = &t.agents[seat];
         match () {
             () if a.fallen.is_some() => Self::Fallen,
-            () if a.strikes() => Self::Strikes(t.closing(seat)),
+            () if a.strikes() => match t.closing(seat) {
+                Closing::Looks if t.no_way_there(seat) => Self::Stopped,
+                Closing::Looks if !t.holds_there(seat) => Self::ComesToStrike,
+                closing => Self::Strikes(closing),
+            },
             () if a.called.is_none() => Self::Nothing,
             () if t.no_way_there(seat) => Self::Stopped,
             () if t.holds_there(seat) => Self::Holds,
@@ -102,7 +108,7 @@ impl Follows {
         match self {
             Self::Strikes(Closing::Strikes | Closing::Looks) => false,
             Self::Strikes(_) => !self.stopped(),
-            _ => self == Self::Comes,
+            _ => matches!(self, Self::Comes | Self::ComesToStrike),
         }
     }
 
@@ -127,6 +133,7 @@ impl Follows {
             Self::Strikes(Closing::Waits(Wait::Way)) => {
                 ["finds no way to strike", "find no way to strike"]
             }
+            Self::ComesToStrike => ["on the way to strike"; 2],
             Self::Holds => ["holds", "hold"],
             Self::Comes => ["on the way"; 2],
             Self::Stopped => ["finds no way there", "find no way there"],
@@ -184,7 +191,7 @@ impl Mark {
         let crate::kit::villagers::Mark { color, corners, .. } = self.kind.mark();
         let [r, g, b] = color;
         let color = Color32::from_rgb(r, g, b);
-        if matches!(self.follows, Follows::Strikes(_)) {
+        if matches!(self.follows, Follows::Strikes(_) | Follows::ComesToStrike) {
             let blades = [-1., 1.].map(|x| egui::vec2(12. * x, -12.));
             for (width, color) in [(5.5, INK), (2.5, Color32::WHITE)] {
                 for up in blades {
@@ -788,7 +795,7 @@ impl Survey {
             .collect();
         let any_off = rows.iter().any(|r| t.stands_down(r.3));
         let all: Vec<_> = (rows.iter().map(|r| (r.0.kind, Follows::of(t, r.3)))).collect();
-        let strikes = |f| matches!(f, Follows::Strikes(_));
+        let strikes = |f| matches!(f, Follows::Strikes(_) | Follows::ComesToStrike);
         let told = !groups.is_empty() || all.iter().any(|who| strikes(who.1));
         self.card_title(ui, heading);
         if told {
