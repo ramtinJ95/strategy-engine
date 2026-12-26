@@ -1,0 +1,47 @@
+{"op":"settle"}
+{"op":"control","control":"drawer","panel":"scenario"}
+{"op":"click","label":"New game"}
+{"op":"advance","frames":10}
+{"op":"click","label":"A siege on the river"}
+{"op":"click","label":"Start new game…"}
+{"op":"capture"}
+{"op":"click","label":"Start A siege on the river"}
+{"op":"settle"}
+{"op":"control","control":"speed","rate":0}
+{"op":"control","control":"drawer","panel":null}
+{"op":"scroll","at":[640,360],"delta":-90}
+{"op":"settle"}
+{"op":"pointer","at":[20,300],"action":"hover"}
+{"op":"inspect"}
+{"op":"capture"}
+{"op":"control","control":"duty","carrier":"plot12.2","on":false}
+{"op":"settle"}
+{"op":"control","control":"send","carrier":"plot12.2","to":{"ground":[108,-34]}}
+{"op":"settle"}
+{"op":"control","control":"speed","rate":4}
+{"op":"wait_for","until":{"state":"standing","agent":"plot12.2"},"max_frames":1500}
+{"op":"control","control":"send","carrier":"plot12.2","to":{"site":"plot12"}}
+{"op":"settle"}
+{"op":"wait_for","until":{"state":"reported","person":"stranger#1"},"max_frames":1500}
+{"op":"control","control":"duty","carrier":"plot12.2","on":true}
+{"op":"settle"}
+{"op":"wait_for","until":{"state":"standing","agent":"plot4.1"},"max_frames":1500}
+{"op":"control","control":"speed","rate":0}
+{"op":"control","control":"save","slot":"slot1"}
+{"op":"settle"}
+{"op":"inspect"}
+{"op":"capture"}
+{"op":"control","control":"speed","rate":4}
+{"op":"wait_for","until":{"state":"broken","id":"watch2-b3","part":"stakes"},"max_frames":1500}
+{"op":"control","control":"speed","rate":0}
+{"op":"advance","frames":2}
+{"op":"inspect"}
+{"op":"capture"}
+{"op":"control","control":"load","slot":"slot1"}
+{"op":"settle"}
+{"op":"inspect"}
+{"op":"control","control":"speed","rate":4}
+{"op":"wait_for","until":{"state":"broken","id":"watch2-b3","part":"stakes"},"max_frames":1500}
+{"op":"control","control":"speed","rate":0}
+{"op":"advance","frames":2}
+{"op":"inspect"}

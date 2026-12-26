@@ -26,7 +26,7 @@ pub(super) enum Ask {
 
 impl Hud {
     pub(super) fn ask(&mut self, ui: &mut Ui, ask: Ask, open: &str, why: &str, yes: &str) -> bool {
-        let sure = ui.horizontal(|ui| {
+        let sure = ui.horizontal_wrapped(|ui| {
             if self.asking != Some(ask) {
                 if ui.button(open).clicked() {
                     self.asking = Some(ask);

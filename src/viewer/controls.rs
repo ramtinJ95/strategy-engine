@@ -133,9 +133,10 @@ pub enum Control {
     /// cannot be taken.
     Load { slot: String },
     /// Leave the valley that is played, and what was not saved of it, for a
-    /// new game on a published revision, or on the valley that comes with
-    /// the game with null. The rule of that revision is in force from its
-    /// start. A revision that fails a check leaves the running one as it is.
+    /// new game on a published revision, or on a start that comes with the
+    /// game by its name in `assets/starts.json`: with null its first. The
+    /// rule of that start is in force from the first tick, before which its
+    /// opening was carried out. One that fails leaves the running one as it is.
     NewGame {
         #[serde(default)]
         revision: Option<String>,

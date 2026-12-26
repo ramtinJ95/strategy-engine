@@ -16,8 +16,8 @@ We build [*A siege on the river*](design.md) one slice at a time, on the engine 
 **Where it starts.** `assets/scripts/siege-day.luau` plays the day that passed Milestone A. `tests/traces/live-day.jsonl` places the three raiders, adds fuel and sets the rain by hand. The script names the three people of the levy and the one palisade part that the raiders break. The raiders leave after the first person falls. Villagers cannot strike.
 
 **Steps, in order:**
-- [ ] **A night that starts by itself:** A new game brings its raiders, its stock and its script. The player places nobody, restocks nothing and sets no weather.
-  - *Not started.* The bundled new game starts on the built-in rule with no script. A script cannot bring a person or a good into the valley.
+- [x] **A night that starts by itself:** A new game brings its raiders, its stock and its script. The player places nobody, restocks nothing and sets no weather.
+  - *Done (#517).* Default valley: **Scenario → New game → A siege on the river** starts at 06:00 with three raiders in the hollow, and `tests/traces/live-siege.jsonl` plays it to the broken palisade at night with nothing set by hand.
 - [ ] **Defenders who fight:** People called to the gate strike the raiders they see. The player chooses who is called with the group order. Both sides can lose people.
   - *Not started.* The villager kind has no strike in `assets/villagers.json`, and the script names its levy.
 - [ ] **An outcome to read at dawn:** Raiders choose what to strike from what they see. They stop when they are beaten or when day comes, not after the first fall. At dawn the player reads who fell, what broke and which work stands still.
@@ -27,10 +27,10 @@ We build [*A siege on the river*](design.md) one slice at a time, on the engine 
 
 **Exit check:** Start the same game twice through `--drive`. In the first run, call the miller to the gate at dusk. In the second run, let the batch finish. The two runs differ in the bread eaten, the defenders at the gate, who fell and what dawn repairs. Each difference reads at settlement zoom with roofs on. Neither trace places a person, adds a good or sets the weather.
 
-**The owner still decides:**
-- How a rule remembers across nights: marks on people and sites that the player can see and set, or a store that only the script reads.
-- Who brings raiders into the valley: the data that a new game starts from, or a script voice.
-- Whether the default valley opens on this game.
+**Decided by the owner (26 December 2026):**
+- A rule remembers through marks on people and sites that the player can see and set. Marks are saved with the valley. A script keeps nothing from one call to the next.
+- Raiders come from the data that a new game starts from. A script brings nobody into the valley.
+- The viewer opens on Riverside Valley, and the game is a second start under **Scenario → New game**. The owner looks at this again when the slice passes its exit check.
 
 ---
 

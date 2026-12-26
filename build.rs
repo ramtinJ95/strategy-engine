@@ -61,6 +61,7 @@ fn valley_build() {
         "assets/vehicles.json",
         "assets/finishes.json",
         "assets/marks.json",
+        "assets/starts.json",
     ];
 
     fn excluded(path: &Path) -> bool {

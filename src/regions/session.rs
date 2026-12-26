@@ -1343,6 +1343,7 @@ impl Cache {
         }
         let mut next = S::over(next);
         saves::retake(&mut next, self.edits.iter().map(|(edit, _)| edit))?;
+        next.keep_undos(self.worker.undos)?;
         // The same valley on other ground keeps its people.
         let cache = next.as_mut();
         if cache.source.0.seed == self.source.0.seed {

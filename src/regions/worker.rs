@@ -64,6 +64,7 @@ enum Job {
     ),
     Hear(Box<Hearing>, SyncSender<Heard>),
     Publish(Box<super::physical::Closure>),
+    KeepUndos(usize),
     Save(
         Vec<Change>,
         Option<Arc<Owners>>,
@@ -343,6 +344,10 @@ impl Worker {
                                 sim.laid = closure.navigation.laid.clone();
                             }
                             closure.publish(&mut sim, &mut store);
+                        }
+                        Some(Job::KeepUndos(kept)) => {
+                            let gone = store.undo.len().saturating_sub(kept);
+                            store.undo.drain(..gone);
                         }
                         Some(Job::Load(key)) => {
                             let result = store
@@ -632,6 +637,14 @@ impl Worker {
 
     pub fn publish(&self, closure: super::physical::Closure) -> Result<(), String> {
         (self.jobs.send(Job::Publish(Box::new(closure)))).map_err(|e| e.to_string())
+    }
+
+    /// Let only the newest edits be undone, at most so many. The others stay,
+    /// as when more than the history holds were made since.
+    pub fn keep_undos(&mut self, kept: usize) -> Result<(), String> {
+        (self.jobs.send(Job::KeepUndos(kept))).map_err(|e| e.to_string())?;
+        self.undos = self.undos.min(kept);
+        Ok(())
     }
 
     fn request_setup<T>(

@@ -354,7 +354,8 @@ pub(super) struct Survey {
     saves: saves::Saves,
     scripts: script::Scripts,
     began: Option<game::Began>,
-    chosen: Option<String>,
+    /// The start picked for the next new game.
+    chosen: String,
     // Drop after Live has joined the region worker.
     lease: Option<Lease>,
     pub playback: Playback,
@@ -401,7 +402,8 @@ impl Survey {
         let saves = host.save_root()?;
         let revisions = saves.as_ref().map(|dir| dir.with_file_name("revisions"));
         let place = Place::new(host.cache_root()?, saves, revisions)?;
-        let mut survey = game::Game::new(&place, Start::bundled()?)?.open(renderer)?;
+        let mut survey = game::Game::new(&place, Start::read(Start::first(), &place.revisions)?)?
+            .open(renderer)?;
         survey.patience = host.patience();
         Ok(survey)
     }
@@ -453,7 +455,7 @@ impl Survey {
             saves: Default::default(),
             scripts: Default::default(),
             began: None,
-            chosen: None,
+            chosen: Start::first().into(),
             lease: None,
             playback: Playback::default(),
             title,
