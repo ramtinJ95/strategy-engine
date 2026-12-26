@@ -763,9 +763,10 @@ fn whom_the_player_sends_strikes_the_raiders_and_keeps_their_place() {
 }
 
 /// Raiders struck in the hollow by day strike back, and then stand in the
-/// hollow again with no order to strike: nobody else falls that day, they
-/// break in that night, and an hour after dawn they are all back. What was
-/// lost reads both sides' fallen and the breach.
+/// hollow again with no order to strike: nobody else falls that day, their
+/// voice orders nothing over the quiet hours, they break in that night, and an
+/// hour after dawn they are all back. What was lost reads both sides' fallen
+/// and the breach.
 #[cfg(feature = "viewer")]
 #[test]
 #[ignore = "live play in the viewer requires a wgpu adapter"]
@@ -781,7 +782,7 @@ fn raiders_who_struck_back_by_day_go_back_and_raid_that_night() {
         assert!(f["script"]["failed"].is_null() && f["script"]["refused"].is_null());
     }
     let seen: Vec<_> = frames.iter().filter(|f| f["people"].is_array()).collect();
-    let [fought, after, night, _, morning] = seen[..] else {
+    let [fought, after, quiet, night, _, morning] = seen[..] else {
         panic!("{} inspections", seen.len());
     };
     let fallen = |f: &Value, kind: &str| {
@@ -802,6 +803,11 @@ fn raiders_who_struck_back_by_day_go_back_and_raid_that_night() {
     let minute = |f: &Value| f["minute"].as_u64().unwrap() % 1440;
     assert!(fallen(fought, "villager") == 1 && minute(fought) < 1080);
     assert!(home(after) && minute(after) < 1080);
+    // From then until the raid their voice gives no order.
+    let since = after["traffic"]["tick"].as_u64().unwrap();
+    let orders = quiet["script"]["orders"].as_array().unwrap().iter();
+    let voiced = |o: &&Value| o["by"]["voice"].is_array() && o["tick"].as_u64().unwrap() > since;
+    assert!(orders.filter(voiced).count() == 0 && (1080..1320).contains(&minute(quiet)));
     assert!(minute(night) >= 1320 && fallen(night, "villager") == 1);
     assert!(home(morning) && (390..=480).contains(&minute(morning)));
     // What was lost since the start names the fallen of both sides and the

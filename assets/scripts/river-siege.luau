@@ -6,9 +6,9 @@
 -- At night the raiders leave the hollow, break one part of the palisade, pass
 -- the breach and strike whom they see for as long as they stand. Whenever one
 -- of them is struck they all strike back. By day they fight only while they
--- are struck: at dawn and at every look after, whoever is in the hollow holds
--- there and the others go back to it. Whoever held for the rule goes back to
--- their work at dawn.
+-- are struck: at dawn and at every look after, whoever has an order to strike
+-- goes back to the hollow. Whoever held for the rule goes back to their work
+-- at dawn.
 -- A script remembers nothing from one call to the next: it goes by the hour,
 -- by where people are and by who told them last.
 
@@ -192,24 +192,16 @@ local function through(order: Order, names: { string })
 	end
 end
 
--- Whoever stands in the hollow holds there, which ends a strike, and the others
--- go back to it, also from a chase.
+-- Whoever has an order to strike goes back to the hollow, which ends it, also
+-- from a chase. Whoever has none is home or on the way, and is told nothing.
 local function home(ask: Ask, order: Order)
-	local there = raiders(ask, HOLLOW, true)
-	local kept: { [string]: boolean } = {}
-	for _, id in there do
-		kept[id] = true
-	end
-	if #there > 0 then
-		order.group(there, "hold")
-	end
-	local away = {}
+	local roused = {}
 	for _, id in raiders(ask) do
-		if not kept[id] then
-			away[#away + 1] = id
+		if ask.person(id).strikes then
+			roused[#roused + 1] = id
 		end
 	end
-	go(order, away, HOLLOW)
+	go(order, roused, HOLLOW)
 end
 
 local raid: Voice = {
