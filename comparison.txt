@@ -1,0 +1,4 @@
+base-exact vs after-exact: 26 frames identical for traffic, camera, roads, minute, playing, carrier, selected, cutaway
+base-selected vs after-selected: 44 frames identical for traffic, camera, roads, minute, playing, carrier, selected, cutaway
+base-open vs after-open: 53 frames identical for traffic, camera, roads, minute, playing, carrier, selected, cutaway
+base-settlement vs after-settlement: 27 frames identical for traffic, camera, roads, minute, playing, carrier, selected, cutaway

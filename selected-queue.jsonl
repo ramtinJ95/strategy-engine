@@ -1,0 +1,44 @@
+{"op":"settle"}
+{"op":"control","control":"drawer","panel":"scenario"}
+{"op":"advance","frames":2}
+{"op":"click","label":"Restock +1"}
+{"op":"click","label":"Order +1"}
+{"op":"control","control":"drawer","panel":null}
+{"op":"control","control":"speed","rate":4}
+{"op":"advance","frames":150}
+{"op":"control","control":"select_carrier","id":"plot12.1"}
+{"op":"advance","frames":1}
+{"op":"click","label":"Take off the job"}
+{"op":"settle"}
+{"op":"advance","frames":25}
+{"op": "control", "control": "speed", "rate": 0}
+{"op":"capture"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op":"click","label":"Back to work"}
+{"op":"settle"}
+{"op":"advance","frames":40}
+{"op": "control", "control": "speed", "rate": 0}
+{"op":"capture"}
+{"op": "control", "control": "select_carrier", "id": "plot12.2"}
+{"op": "capture"}
+{"op": "control", "control": "select_carrier", "id": "plot12.1"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op":"advance","frames":40}
+{"op": "control", "control": "speed", "rate": 0}
+{"op":"capture"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op":"advance","frames":80}
+{"op": "control", "control": "speed", "rate": 0}
+{"op":"capture"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op":"advance","frames":280}
+{"op": "control", "control": "speed", "rate": 0}
+{"op":"capture"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op":"advance","frames":40}
+{"op": "control", "control": "speed", "rate": 0}
+{"op":"capture"}
+{"op": "control", "control": "select_carrier", "id": "plot12.1"}
+{"op": "capture"}
+{"op": "control", "control": "select_carrier", "id": "plot12.1"}
+{"op": "control", "control": "speed", "rate": 4}
