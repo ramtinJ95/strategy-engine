@@ -374,10 +374,21 @@ impl Viewer {
             // Cancel and a press on the menu win over a scene that is ready
             // in the same frame, and the key ends here.
             let pressed = ui.input(|i| i.pointer.any_down() || i.pointer.any_released());
+            // Ordinary drive frames keep a pending save, even if its worker
+            // has finished. Only an explicit completion barrier adopts it.
+            // Native and window-paced frames still publish it as it arrives.
+            let defer_load = self.mode.host().playback().display_time.is_some()
+                && self
+                    .mode
+                    .survey()
+                    .is_some_and(|s| s.loading().is_some() && s.patience.is_none());
             if ui.input(|i| hud::CANCEL.hit(i)) {
                 ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
                 self.control(Control::CancelWait {})?;
-            } else if !pressed && let Err(error) = self.poll(Duration::ZERO) {
+            } else if !pressed
+                && !defer_load
+                && let Err(error) = self.poll(Duration::ZERO)
+            {
                 self.mode.stage().report(Some(error));
             }
         }
