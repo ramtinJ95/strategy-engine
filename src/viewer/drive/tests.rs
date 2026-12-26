@@ -695,6 +695,7 @@ fn daylight_clock_matches_the_single_step_paint() {
         d.paint(vec![key(Key::F6)]).unwrap();
         // Inspect the triggering paint, before Key's release or Click's extra layout.
         if click {
+            d.sync_ui();
             let pos = d.labels.iter().find(|(s, _)| s == "+1 N").unwrap().1.into();
             d.paint(vec![Event::PointerMoved(pos), button(pos, true)])
                 .unwrap();
@@ -996,7 +997,7 @@ fn vary_one_tree_and_restore_without_rebuilding_the_range() {
 fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan() {
     // Redraw the displayed scene with the surface clock at zero, so two
     // captures compare land, buildings and solved flow, not the time.
-    fn still(driver: &mut Driver) -> String {
+    fn still(driver: &mut Driver) -> Vec<u8> {
         let v = &mut driver.viewer;
         let Mode::Edit(w) = &mut v.mode else {
             unreachable!()
@@ -1007,11 +1008,12 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
         v.renderer
             .draw(geometry, w.navigation.camera(), target, None, &w.last_frame);
         w.rendered = None;
-        v.renderer.png_base64(&target.output).unwrap()
+        v.renderer.readback(&target.output).unwrap()
     }
     let mut driver = Driver::new(Some(Path::new("scenes/river.jsonl"))).unwrap();
     let (mut scenes, mut shown, mut current) = (Vec::new(), Vec::new(), Vec::new());
     let (mut sites, mut soak, mut aimed) = (Vec::new(), Vec::new(), Vec::new());
+    let mut reopen_check = None;
     for (i, line) in include_str!("../../../tests/traces/valley-preview.jsonl")
         .lines()
         .enumerate()
@@ -1036,17 +1038,21 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
                 assert!(valley["cover"]["moved"].as_u64().unwrap() > 0);
             }
             15 => {
-                let plan = crate::viewer::Editor::map(frame.view.copied_text.unwrap()).unwrap();
-                let reopened = &plan.session.world;
-                let relief = reopened.relief.as_ref().unwrap().plan;
-                assert_eq!(relief.peak, 12.);
-                assert_eq!(
-                    reopened.hydrology.unwrap().water,
-                    crate::WaterInput::Runoff(25)
-                );
-                assert_eq!(reopened.hydrology, world.hydrology);
-                assert_eq!(reopened.cover_ids().count(), 240 + 64);
                 assert_eq!(release, 1600);
+                let copied = frame.view.copied_text.unwrap().to_owned();
+                let expected_hydrology = world.hydrology;
+                reopen_check = Some(std::thread::spawn(move || {
+                    let plan = crate::viewer::Editor::map(&copied).unwrap();
+                    let reopened = &plan.session.world;
+                    let relief = reopened.relief.as_ref().unwrap().plan;
+                    assert_eq!(relief.peak, 12.);
+                    assert_eq!(
+                        reopened.hydrology.unwrap().water,
+                        crate::WaterInput::Runoff(25)
+                    );
+                    assert_eq!(reopened.hydrology, expected_hydrology);
+                    assert_eq!(reopened.cover_ids().count(), 240 + 64);
+                }));
             }
             19 => assert_eq!(release, 1900),
             21 => assert_eq!(release, 1600),
@@ -1087,16 +1093,19 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
             aimed.push(target);
         }
         if frame.view.png_base64.is_some() {
-            let viewer = &driver.viewer;
-            shown.push(
-                viewer
-                    .renderer
-                    .png_base64(&viewer.surface.as_ref().unwrap().0.output)
-                    .unwrap(),
-            );
+            if matches!(scenes.len(), 4 | 5) {
+                let viewer = &driver.viewer;
+                shown.push(
+                    viewer
+                        .renderer
+                        .readback(&viewer.surface.as_ref().unwrap().0.output)
+                        .unwrap(),
+                );
+            }
             scenes.push(still(&mut driver));
         }
     }
+    reopen_check.unwrap().join().unwrap();
     assert_ne!(aimed[0], aimed[1]);
     // Compare the scene, not the sidebar or the preview badge.
     assert!(scenes[0] != scenes[1] && scenes[0] == scenes[2]);
@@ -1109,7 +1118,7 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
     assert!(current[0] > 0. && current[19] > current[21], "{current:?}");
     assert_eq!(current[24], current[0]);
     // Half a second later only the water has moved.
-    assert!(shown[5] != shown[4] && scenes[5] == scenes[4]);
+    assert!(shown[1] != shown[0] && scenes[5] == scenes[4]);
     assert_eq!(soak[1]["field"], "soak");
     assert!(
         soak[1]["max"].as_f64() > soak[0]["max"].as_f64(),

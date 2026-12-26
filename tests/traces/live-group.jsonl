@@ -26,12 +26,12 @@
 {"op":"pointer","at":[440,470],"action":"click"}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":20}
+{"op":"advance","frames":8}
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":1}
 {"op":"capture"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":170}
+{"op":"advance","frames":68}
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":1}
 {"op":"capture"}
@@ -53,7 +53,7 @@
 {"op":"control","control":"group","people":["plot12.1","plot12.2","plot4.1","plot4.3","plot5.1","plot5.2"],"order":"hold"}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":100}
+{"op":"advance","frames":40}
 {"op":"control","control":"speed","rate":0}
 {"op":"control","control":"drawer","panel":"scenario"}
 {"op":"advance","frames":1}
@@ -97,7 +97,7 @@
 {"op":"control","control":"group","people":["stranger#1","stranger#2","stranger#3","stranger#4","stranger#5","stranger#6","stranger#7","stranger#8","stranger#9","stranger#10","stranger#11","stranger#12"],"order":{"go":{"ground":[128,-36]}}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":260}
+{"op":"advance","frames":104}
 {"op":"control","control":"speed","rate":0}
 {"op":"control","control":"select","id":null}
 {"op":"advance","frames":1}

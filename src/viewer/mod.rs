@@ -1359,9 +1359,9 @@ impl Viewer {
         self.mode.host().owed() == Some(false)
     }
 
-    fn present(&mut self) {
+    fn present(&mut self) -> bool {
         let Some((target, _)) = &self.surface else {
-            return;
+            return false;
         };
         let drawn = self
             .mode
@@ -1378,6 +1378,9 @@ impl Viewer {
                     ..self.stats
                 }
             };
+            true
+        } else {
+            false
         }
     }
 
@@ -1453,10 +1456,9 @@ impl Viewer {
         // the minute, so its label and the light describe the same frame.
         // A sizing pass must not reset the frame's accumulated step time.
         if ui.ctx().current_pass_index() == 0 {
-            // Pass timings are taken only while F4 shows them, and read on
-            // every frame, drawn or reused.
+            // Pass timings are taken only while F4 shows them. Active frames
+            // collect them in renderer.draw(); reused frames settle below.
             self.renderer.show_passes(self.profiler.enabled());
-            self.renderer.settle_passes();
             if std::mem::take(&mut self.rebase) {
                 self.mode.host_mut().playback_mut().hold(ui);
             }
@@ -1528,6 +1530,9 @@ impl Viewer {
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         if !rect.is_positive() {
+            if ui.ctx().current_pass_index() == 0 {
+                self.renderer.settle_passes();
+            }
             self.recording.lap(|p| &mut p.update_ns);
             return Ok(rect);
         }
@@ -1559,6 +1564,7 @@ impl Viewer {
             || self.mode.host().playback().seconds(ui),
             crate::Trial::seconds,
         );
+        let mut presented = false;
         if let Some(camera) = camera {
             self.set_target(camera);
             let target = &self.surface.as_ref().unwrap().0;
@@ -1579,7 +1585,7 @@ impl Viewer {
                 }
             }
             if !self.holding {
-                self.present();
+                presented = self.present();
             }
         } else if let Mode::Survey(s) = &mut self.mode
             && ui.ctx().current_pass_index() == 0
@@ -1591,6 +1597,9 @@ impl Viewer {
                 self.surface.as_ref().map(|(t, _)| t),
                 self.stats,
             );
+        }
+        if !presented && ui.ctx().current_pass_index() == 0 {
+            self.renderer.settle_passes();
         }
         // Flowing water in view keeps moving between input events, paused
         // or not.

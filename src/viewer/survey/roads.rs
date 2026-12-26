@@ -462,7 +462,7 @@ impl Survey {
         };
         let mut undo = false;
         let pressing = self.pressing();
-        self.notice_panel(ui, "layout outcome", rect, pressing, |s, ui| {
+        self.notice_panel(ui, "layout outcome", rect, &pressing, |s, ui| {
             ui.set_opacity(fade.opacity());
             ui.horizontal(|ui| {
                 ui.set_max_width(if offer_undo { 254. } else { 360. });

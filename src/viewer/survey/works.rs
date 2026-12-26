@@ -331,10 +331,11 @@ impl Survey {
     }
 
     pub(in crate::viewer) fn kept_clear(&self) -> impl Iterator<Item = (glam::DVec3, bool)> {
+        let unhoused = self.cached_unhoused();
         let seats = (self.live.cache.delivery().into_iter())
             .flat_map(|t| (0..t.agents.len()).map(move |seat| (t, seat)));
-        let at = seats.filter_map(|(t, seat)| {
-            let marked = super::groups::Mark::of(t, seat).is_some();
+        let at = seats.filter_map(move |(t, seat)| {
+            let marked = super::groups::Mark::of(t, seat, &unhoused).is_some();
             Some((t.agents[seat].at()?, marked))
         });
         at.filter(|(at, marked)| {
