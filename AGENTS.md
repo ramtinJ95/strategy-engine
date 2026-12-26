@@ -2,8 +2,9 @@
 
 ## Priorities
 
-- Start with the [engine roadmap](docs/roadmap.md). Focus strictly on **Milestone A (Playable Riverside Valley)** until it passes and game development starts. Do not spend work on **Milestone B** (generated caves, 16k-resident stress certification, crash-recovery/regrowth hardening, hardware VRAM certification) unless explicitly asked.
+- Start with the [game roadmap](docs/game-roadmap.md). **Milestone A (Playable Riverside Valley)** passed on 26 December 2026 and game development has started. Work on the **current game slice** and run it to its exit check. The [engine roadmap](docs/roadmap.md) records what the valley already does. Do not spend work on **Milestone B** (generated caves, 16k-resident stress certification, crash-recovery/regrowth hardening, hardware VRAM certification) unless explicitly asked.
 - Read [the game direction](docs/design.md) and [engine targets](docs/engine-direction.md). Every PR should visibly or functionally move us closer to playing *A siege on the river*.
+- **The game drives the engine.** A Rust change must be a mechanism that the current game slice names. Do not start engine work that no slice asks for. The rules of the game (who musters, what a meal costs, when raiders come, what counts as lost) live in strict Luau and in data under `assets/`, never in Rust.
 - **One or two features at a time, picked by the owner.** Run each to its roadmap exit check before starting another. Do not open a new feature, or spread work across more roadmap items, without the owner's pick.
 - **The default valley is the target.** The default viewer (`--viewer` with no file) opens the streamed Live valley. A feature is done only when it works there, on the streamed landscape, composed with everything else in it. The Terrace, the resident viewer, named scenes and `--*-fixture` flags do not count as delivery; do not add new fixture flags.
 - **Build physics and building blocks, never mechanics hardcoded per thing.** This applies to every PR. A feature belongs in a general system (physical rules, materials, flow, structure, navigation, parts that compose), and each building, good, unit, road or scene is data that uses it. Do not write a code path that only works for one named thing. If a change only handles the case it was written for, generalise it before opening the PR.
@@ -13,7 +14,7 @@
 
 ## Workflow discipline
 
-- **Show the default valley change in every feature PR.** Attach before and after stills of the default valley from the same fixed camera. If the picture does not change, name the game capability the PR adds and show it used in the default valley (a `--drive` trace and its result). A PR that can do neither is not a Milestone A slice; question it before starting it.
+- **Show the default valley change in every feature PR.** Attach before and after stills of the default valley from the same fixed camera. If the picture does not change, name the game capability the PR adds and show it used in the default valley (a `--drive` trace and its result). A PR that can do neither is not a game slice; question it before starting it.
 - **Inspect what you render.** When a change is visual or interactive, exercise real controls in the offscreen viewer (`--drive`), assert the main outcome, and visually inspect captures from the changed build before opening a PR.
 - **One review round, on real defects.** Block only on a bug or broken visual that a player can reach in the default valley, or a break of a Priorities rule. Fix those in the PR before merging. Everything else found in review becomes a GitHub Issue, not a second round. Never dump mutation-test survivor lists, 1-ULP float checks, or error-wording nitpicks into PR reviews or `docs/roadmap.md`.
 - **Fast local verification:** Run `cargo fmt --check`, `cargo clippy --locked --lib --bins --tests -- -D warnings`, and `cargo test --locked` (use `cargo test --locked --lib <filter>` while iterating to avoid relinking integration binaries, plus targeted ignored capture tests when changing rendering/viewer code). Also run `cargo check --locked --no-default-features` so the headless build keeps compiling. Do not run release sweeps, `--no-default-features` tests, or multi-km stress suites unless you changed those specific subsystems.
@@ -45,6 +46,6 @@ The repository previously accumulated a 2.4x test-to-production ratio that slowe
 
 ## Keeping the roadmap clean
 
-- [docs/roadmap.md](docs/roadmap.md) holds each item, its tick and **one status line**: what works in the default valley and what is missing. It is not a progress log. Evidence and detail live in the PRs.
+- [docs/game-roadmap.md](docs/game-roadmap.md) and [docs/roadmap.md](docs/roadmap.md) hold each item, its tick and **one status line**: what works in the default valley and what is missing. Neither is a progress log. Evidence and detail live in the PRs.
 - The feature PR that changes an item's standing rewrites that item's status line, or ticks the item with the PR number and the observable evidence. Replace the line; never append to it. Do not open docs-only PRs to record progress.
-- **Never add review follow-up nitpicks, mutation-test items, or test-only checkboxes to `docs/roadmap.md`.** If a real bug is found in review, fix it in the PR or open a GitHub Issue.
+- **Never add review follow-up nitpicks, mutation-test items, or test-only checkboxes to either roadmap.** If a real bug is found in review, fix it in the PR or open a GitHub Issue.
