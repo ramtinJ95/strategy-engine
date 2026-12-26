@@ -1,0 +1,100 @@
+[
+  {
+    "name": "shown_models_share_no_faces",
+    "passed": true,
+    "seconds": 0.72,
+    "command": "LANE=trades26 bash ~/strategy-orch/lock.sh light cargo test --locked --lib shown_models_share_no_faces",
+    "log": "fix-shared-last.log"
+  },
+  {
+    "name": "every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear",
+    "passed": true,
+    "seconds": 5.41,
+    "command": "LANE=trades26 bash ~/strategy-orch/lock.sh light cargo test --locked --lib every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear",
+    "log": "fix-rubble-last.log"
+  },
+  {
+    "name": "planting_changes_only_prop_positions_and_never_rescatters_a_save",
+    "passed": true,
+    "seconds": 5.02,
+    "command": "LANE=trades26 bash ~/strategy-orch/lock.sh light cargo test --locked --lib planting_changes_only_prop_positions_and_never_rescatters_a_save",
+    "log": "fix-scatter-last.log"
+  },
+  {
+    "name": "street_entrances_and_silhouettes",
+    "passed": true,
+    "seconds": 1.35,
+    "command": "LANE=trades26 bash ~/strategy-orch/lock.sh light cargo test --locked --lib street_entrances_and_silhouettes",
+    "log": "fix-setback-last.log"
+  },
+  {
+    "name": "street_junctions_hold_wells_on_dry_open_ground",
+    "passed": true,
+    "seconds": 0.21,
+    "command": "LANE=trades26 bash ~/strategy-orch/lock.sh light cargo test --locked --lib street_junctions_hold_wells_on_dry_open_ground",
+    "log": "fix-wells-last.log"
+  },
+  {
+    "name": "readiness_graph",
+    "passed": true,
+    "seconds": 0.13,
+    "command": "LANE=trades26 bash ~/strategy-orch/lock.sh light cargo test --locked --lib readiness_graph",
+    "log": "fix-readiness-last.log"
+  },
+  {
+    "name": "surface_clock_runs_only_while_moving_water_can_be_seen",
+    "passed": true,
+    "seconds": 0.45,
+    "command": "LANE=trades26 bash ~/strategy-orch/lock.sh light cargo test --locked --lib surface_clock_runs_only_while_moving_water_can_be_seen",
+    "log": "fix-surface-clock-last.log"
+  },
+  {
+    "name": "calm_reach_distinguishes_the_bridge_footprint_from_the_spring",
+    "passed": true,
+    "seconds": 0.13,
+    "command": "LANE=trades26 bash ~/strategy-orch/lock.sh light cargo test --locked --test agents calm_reach_distinguishes_the_bridge_footprint_from_the_spring",
+    "log": "fix-calm-reach-last.log"
+  },
+  {
+    "name": "preflight_keeps_the_lodge_only_in_the_offset_square",
+    "passed": true,
+    "seconds": 0.33,
+    "command": "LANE=trades26 bash ~/strategy-orch/lock.sh light cargo test --locked --test integration preflight_keeps_the_lodge_only_in_the_offset_square",
+    "log": "fix-authored-last.log"
+  },
+  {
+    "name": "changing_only_the_page_index_list_changes_no_samples",
+    "passed": true,
+    "seconds": 0.71,
+    "command": "LANE=trades26 bash ~/strategy-orch/lock.sh heavy cargo test --locked --lib changing_only_the_page_index_list_changes_no_samples -- --ignored --nocapture",
+    "log": "fix-gpu-page-list-last.log"
+  },
+  {
+    "name": "the_water_pass_draws_each_water_face_once_and_keeps_span_cutaways",
+    "passed": true,
+    "seconds": 0.42,
+    "command": "LANE=trades26 bash ~/strategy-orch/lock.sh heavy cargo test --locked --lib the_water_pass_draws_each_water_face_once_and_keeps_span_cutaways -- --ignored --nocapture",
+    "log": "fix-gpu-water-last.log"
+  },
+  {
+    "name": "daylight_first_bread_at_night",
+    "passed": true,
+    "seconds": 7.28,
+    "command": "LANE=trades26 bash ~/strategy-orch/lock.sh heavy cargo test --locked --lib daylight_first_bread_at_night -- --ignored --nocapture",
+    "log": "fix-gpu-night-bread-last.log"
+  },
+  {
+    "name": "daylight_grain_through_dusk",
+    "passed": true,
+    "seconds": 5.86,
+    "command": "LANE=trades26 bash ~/strategy-orch/lock.sh heavy cargo test --locked --lib daylight_grain_through_dusk -- --ignored --nocapture",
+    "log": "fix-gpu-dusk-grain-last.log"
+  },
+  {
+    "name": "zoom_changes_static_submission_without_reloading_or_advancing",
+    "passed": true,
+    "seconds": 2.13,
+    "command": "LANE=trades26 bash ~/strategy-orch/lock.sh heavy cargo test --locked --lib zoom_changes_static_submission_without_reloading_or_advancing -- --ignored --nocapture",
+    "log": "fix-gpu-zoom-last.log"
+  }
+]
