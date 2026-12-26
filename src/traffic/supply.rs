@@ -836,6 +836,26 @@ impl Traffic {
         Self::with_lanes(lanes, false, Some(board))
     }
 
+    /// Which part of the building of each place of work is down, as the
+    /// layout has it now. Work there stops until it stands again.
+    pub(crate) fn parts_down<'a>(&mut self, down: impl Fn(&str) -> Option<&'a str>) {
+        let Some(board) = self.supply.as_mut() else {
+            return;
+        };
+        let mut changed = false;
+        for station in &mut board.production {
+            let now = down(&station.process.site);
+            if station.down.as_deref() != now {
+                station.down = now.map(Into::into);
+                changed = true;
+            }
+        }
+        if changed {
+            board.wake = true;
+            self.status = TrafficStatus::Running;
+        }
+    }
+
     /// `kept` means that its site is a place that keeps the good, which takes
     /// it before anything asks for it.
     pub(crate) fn restock(&mut self, item: Stock, kept: bool) -> Result<usize, String> {

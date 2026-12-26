@@ -2145,7 +2145,7 @@ return {
   only the handler's own steps: twenty that land in one tick took a script that
   looks at each of them 240. An order that is not the script's to give costs 64,
   whatever it is. Each value in an answer costs one more. A 1 MiB heap
-  and 16 KiB of text.
+  and 32 KiB of text.
 - **Events:** `arrival` is a load that came in, and `serves` says what for: a
   building's own `need`, a `batch` of a workplace, a piece of `work`, or
   `stock`, which is any other order. `unmet_need` is a good that somebody

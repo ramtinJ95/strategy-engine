@@ -250,6 +250,8 @@ struct Whereabouts {
 struct Striking {
     site: Option<String>,
     part: Option<String>,
+    /// They find no place in reach of it now, for others or for want of a way.
+    waits: bool,
 }
 
 /// How far it is to a place, or why nobody can go there now.
@@ -397,6 +399,8 @@ struct StillNow {
     why: Why,
     good: Option<String>,
     who: Vec<PersonId>,
+    /// The part of its building that is down.
+    part: Option<String>,
 }
 
 /// These two are named as the player's commands have them.
@@ -501,10 +505,12 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                         Aim::Person => Striking {
                             site: None,
                             part: None,
+                            waits: false,
                         },
-                        Aim::Part { site, part } => Striking {
+                        Aim::Part { site, part, waits } => Striking {
                             site: Some(site),
                             part: Some(part),
+                            waits,
                         },
                     }),
                     site: match found.at {
@@ -678,6 +684,19 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 takes: p.now.of,
             });
             Ok(Answer::List(parts.map(|p| p.facts()).collect()))
+        },
+    },
+    // Whether a building with a door stands at a site: not a piece of wall, a
+    // prop or the ground.
+    Host {
+        name: "building",
+        signature: "(site: string) -> boolean",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [Value::Text(site)] = *args else {
+                return Err("building takes a site".into());
+            };
+            Ok(Answer::Flag(valley.building(site)))
         },
     },
     // By site and part, so a script that takes the first always takes the
@@ -1477,8 +1496,9 @@ fact! {
             Stands::Up => "up",
             Stands::Gone => "gone",
         });
-    Why: "\"fell\" | \"nobody\" | \"called\" | \"away\" | \"lacks\"",
+    Why: "\"broken\" | \"fell\" | \"nobody\" | \"called\" | \"away\" | \"lacks\"",
         |why| Value::Text(match why {
+            Why::Broken => "broken",
             Why::Fell => "fell",
             Why::Nobody => "nobody",
             Why::Called => "called",
@@ -1501,6 +1521,7 @@ fact! {
         why: s.why,
         good: s.good.clone(),
         who: s.who.clone(),
+        part: s.part.clone(),
     }.facts()).collect());
 }
 
@@ -1592,6 +1613,7 @@ facts!(Whereabouts {
 facts!(Striking {
     site: Option<String>,
     part: Option<String>,
+    waits: bool,
 });
 facts!(Way {
     metres: Option<f64>,
@@ -1677,6 +1699,7 @@ facts!(StillNow {
     why: Why,
     good: Option<String>,
     who: Vec<PersonId>,
+    part: Option<String>,
 });
 facts!(Shut {
     id: String,

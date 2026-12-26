@@ -107,6 +107,8 @@ pub enum Cause {
     NoWay,
     /// Whoever needs it lives nowhere, so that nothing is brought for them.
     NoHome,
+    /// It would be made there, and a part of the building is down.
+    Broken,
 }
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -136,6 +138,7 @@ impl crate::fingerprint::Canonical for Cause {
             Self::NoWorker => 4,
             Self::NoWay => 5,
             Self::NoHome => 6,
+            Self::Broken => 7,
         };
         tag.feed(out);
     }
@@ -635,6 +638,7 @@ impl Supply {
             let makers = self.production.iter().filter(|p| p.output == at);
             let mut lacks = None;
             let mut waits = false;
+            let mut broken = false;
             for maker in makers {
                 match maker.does(&self.stock, people) {
                     Does::Works | Does::Starts => {
@@ -642,9 +646,14 @@ impl Supply {
                         return miss;
                     }
                     Does::WaitsForHands => waits = true,
+                    Does::Broken => broken = true,
                     Does::Lacks(input) => lacks = lacks.or(Some(input)),
                     Does::Rests => {}
                 }
+            }
+            if broken {
+                miss.cause = Cause::Broken;
+                return miss;
             }
             match lacks.filter(|_| !waits) {
                 Some(input) => (at, miss.at) = (input, Some(input)),

@@ -226,12 +226,13 @@ impl<'a> Valley<'a> {
             told_by: self.tellers.people.get(id).cloned(),
             group: agent.and_then(|a| Some(a.called.as_ref()?.group)),
             strikes: agent.is_some_and(|a| a.strikes()),
-            striking: (agent.and_then(|a| a.strike.as_ref()?.now())).map(|aim| match aim {
-                Target::Part { site, part } => Aim::Part {
+            striking: (agent.and_then(|a| a.strike.as_ref())).and_then(|s| match s.now()? {
+                Target::Part { site, part } => Some(Aim::Part {
                     site: site.clone(),
                     part: part.clone(),
-                },
-                Target::Person(_) | Target::Kinds(_) => Aim::Person,
+                    waits: s.waits.is_some(),
+                }),
+                Target::Person(_) | Target::Kinds(_) => Some(Aim::Person),
             }),
             to: match sent {
                 Some(Place::Site(site)) => Some(site.clone()),

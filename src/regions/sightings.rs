@@ -220,6 +220,11 @@ impl Cache {
                     let before = trial.tick();
                     let result = match trial {
                         Trial::Traffic(t) => {
+                            // A place of work with a part down makes nothing.
+                            if let Some(nav) = &self.worker.navigation {
+                                let down = |site: &str| nav.passages.get(site)?.broken.first();
+                                t.parts_down(|site| down(site).map(String::as_str));
+                            }
                             // What is due about harm is on its own tick.
                             let goal = before + u64::from(ticks);
                             (self.slot).advance(t, next.map_or(goal, |next| next.min(goal)))

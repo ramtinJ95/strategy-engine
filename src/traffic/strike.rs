@@ -68,7 +68,7 @@ pub struct Strike {
     pub(super) look: u64,
     pub(super) lost: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) waits: Option<Wait>,
+    pub(crate) waits: Option<Wait>,
     /// Where somebody who strikes at sight was to be when told to: they go
     /// back there once whom they went for is down or out of sight.
     #[serde(skip_serializing_if = "Option::is_none")]

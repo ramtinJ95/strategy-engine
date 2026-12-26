@@ -387,6 +387,10 @@ impl Ask for Asker<'_, '_> {
         self.valley.parts(site)
     }
 
+    fn building(&self, site: &str) -> bool {
+        self.valley.nav.stands(site)
+    }
+
     fn broken(&self) -> Vec<Broken> {
         self.valley.broken()
     }
