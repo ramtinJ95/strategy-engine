@@ -1,0 +1,792 @@
+[
+  {
+    "tick": 4291,
+    "people": [
+      {
+        "lane": 0,
+        "release": 4213,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot12.1"
+      },
+      {
+        "lane": 0,
+        "release": 4183,
+        "state": "queued",
+        "position": null,
+        "wait_ticks": 108,
+        "arrived_at": null,
+        "person": "plot12.2"
+      },
+      {
+        "lane": 1,
+        "release": 2575,
+        "state": "walking",
+        "position": [
+          136.0,
+          1.1200000071525573,
+          -41.6
+        ],
+        "wait_ticks": 1608,
+        "arrived_at": null,
+        "person": "plot4.1"
+      },
+      {
+        "lane": 1,
+        "release": 2605,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot4.2"
+      },
+      {
+        "lane": 2,
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot4.3"
+      },
+      {
+        "lane": 2,
+        "release": 30,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot4.4"
+      }
+    ],
+    "crews": [
+      {
+        "from": "plot1",
+        "to": "plot2",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 1,
+        "delivery": {
+          "request": 0
+        },
+        "yield_to": 1,
+        "held": false,
+        "manifest": {
+          "at_source": 1,
+          "carried": 0,
+          "delivered": 0
+        },
+        "trip": 1,
+        "returning": false,
+        "started_at": 4183,
+        "arrived": 0
+      },
+      {
+        "from": "plot2",
+        "to": "plot3",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 1,
+        "delivery": {
+          "request": 1
+        },
+        "held": false,
+        "manifest": {
+          "at_source": 0,
+          "carried": 1,
+          "delivered": 0
+        },
+        "trip": 1,
+        "returning": false,
+        "started_at": 2575,
+        "arrived": 0
+      },
+      {
+        "from": "plot3",
+        "to": "plot1",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 0,
+        "held": false,
+        "trip": 1,
+        "returning": false,
+        "started_at": 0,
+        "arrived": 0
+      }
+    ],
+    "stock": [
+      {
+        "site": "plot1",
+        "good": "grain",
+        "units": 2
+      },
+      {
+        "site": "plot2",
+        "good": "grain",
+        "units": 0
+      },
+      {
+        "site": "plot2",
+        "good": "flour",
+        "units": 0
+      },
+      {
+        "site": "plot3",
+        "good": "flour",
+        "units": 0
+      },
+      {
+        "site": "plot3",
+        "good": "bread",
+        "units": 0
+      },
+      {
+        "site": "plot1",
+        "good": "bread",
+        "units": 0
+      }
+    ],
+    "orders": [
+      {
+        "from": "plot1",
+        "to": "plot2",
+        "good": "grain",
+        "units": 5,
+        "unclaimed": 2,
+        "delivered": 2
+      },
+      {
+        "from": "plot2",
+        "to": "plot3",
+        "good": "flour",
+        "units": 2,
+        "unclaimed": 1,
+        "delivered": 0
+      },
+      {
+        "from": "plot3",
+        "to": "plot1",
+        "good": "bread",
+        "units": 24,
+        "unclaimed": 24,
+        "delivered": 0
+      },
+      {
+        "from": "plot1",
+        "to": "plot4",
+        "good": "bread",
+        "units": 4,
+        "unclaimed": 4,
+        "delivered": 0
+      }
+    ],
+    "labels": [
+      "At Store · Waits for the crew's current trip",
+      "Carrier Wenzel · Store to Watermill",
+      "Passage",
+      "Lets the crew of Carrier Hanna through first"
+    ]
+  },
+  {
+    "tick": 5251,
+    "people": [
+      {
+        "lane": 0,
+        "release": 4213,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot12.1"
+      },
+      {
+        "lane": 0,
+        "release": 4183,
+        "state": "queued",
+        "position": null,
+        "wait_ticks": 1068,
+        "arrived_at": null,
+        "person": "plot12.2"
+      },
+      {
+        "lane": 1,
+        "release": 2575,
+        "state": "walking",
+        "position": [
+          127.0,
+          1.6188135246375668,
+          -64.5180582527421
+        ],
+        "wait_ticks": 1608,
+        "arrived_at": null,
+        "person": "plot4.1"
+      },
+      {
+        "lane": 1,
+        "release": 2605,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot4.2"
+      },
+      {
+        "lane": 2,
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot4.3"
+      },
+      {
+        "lane": 2,
+        "release": 30,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot4.4"
+      }
+    ],
+    "crews": [
+      {
+        "from": "plot1",
+        "to": "plot2",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 1,
+        "delivery": {
+          "request": 0
+        },
+        "yield_to": 1,
+        "held": false,
+        "manifest": {
+          "at_source": 1,
+          "carried": 0,
+          "delivered": 0
+        },
+        "trip": 1,
+        "returning": false,
+        "started_at": 4183,
+        "arrived": 0
+      },
+      {
+        "from": "plot2",
+        "to": "plot3",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 1,
+        "delivery": {
+          "request": 1
+        },
+        "held": false,
+        "manifest": {
+          "at_source": 0,
+          "carried": 1,
+          "delivered": 0
+        },
+        "trip": 1,
+        "returning": false,
+        "started_at": 2575,
+        "arrived": 0
+      },
+      {
+        "from": "plot3",
+        "to": "plot1",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 0,
+        "held": false,
+        "trip": 1,
+        "returning": false,
+        "started_at": 0,
+        "arrived": 0
+      }
+    ],
+    "stock": [
+      {
+        "site": "plot1",
+        "good": "grain",
+        "units": 2
+      },
+      {
+        "site": "plot2",
+        "good": "grain",
+        "units": 0
+      },
+      {
+        "site": "plot2",
+        "good": "flour",
+        "units": 0
+      },
+      {
+        "site": "plot3",
+        "good": "flour",
+        "units": 0
+      },
+      {
+        "site": "plot3",
+        "good": "bread",
+        "units": 0
+      },
+      {
+        "site": "plot1",
+        "good": "bread",
+        "units": 0
+      }
+    ],
+    "orders": [
+      {
+        "from": "plot1",
+        "to": "plot2",
+        "good": "grain",
+        "units": 5,
+        "unclaimed": 2,
+        "delivered": 2
+      },
+      {
+        "from": "plot2",
+        "to": "plot3",
+        "good": "flour",
+        "units": 2,
+        "unclaimed": 1,
+        "delivered": 0
+      },
+      {
+        "from": "plot3",
+        "to": "plot1",
+        "good": "bread",
+        "units": 24,
+        "unclaimed": 24,
+        "delivered": 0
+      },
+      {
+        "from": "plot1",
+        "to": "plot4",
+        "good": "bread",
+        "units": 4,
+        "unclaimed": 4,
+        "delivered": 0
+      }
+    ],
+    "labels": [
+      "At Store · Waits for the crew's current trip",
+      "Carrier Wenzel · Store to Watermill",
+      "Passage",
+      "Lets the crew of Carrier Hanna through first"
+    ]
+  },
+  {
+    "tick": 10051,
+    "people": [
+      {
+        "lane": 0,
+        "release": 7941,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot12.1"
+      },
+      {
+        "lane": 0,
+        "release": 7971,
+        "state": "queued",
+        "position": null,
+        "wait_ticks": 2080,
+        "arrived_at": null,
+        "person": "plot12.2"
+      },
+      {
+        "lane": 1,
+        "release": 9476,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot4.1"
+      },
+      {
+        "lane": 1,
+        "release": 9506,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot4.2"
+      },
+      {
+        "lane": 2,
+        "release": 6198,
+        "state": "walking",
+        "position": [
+          127.0,
+          1.9830957806843712,
+          -60.87523569227406
+        ],
+        "wait_ticks": 3278,
+        "arrived_at": null,
+        "person": "plot4.3"
+      },
+      {
+        "lane": 2,
+        "release": 6228,
+        "state": "walking",
+        "position": [
+          127.0,
+          1.807305877080606,
+          -62.63313472831171
+        ],
+        "wait_ticks": 3301,
+        "arrived_at": null,
+        "person": "plot4.4"
+      }
+    ],
+    "crews": [
+      {
+        "from": "plot1",
+        "to": "plot2",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 1,
+        "delivery": {
+          "request": 0
+        },
+        "yield_to": 2,
+        "held": false,
+        "manifest": {
+          "at_source": 0,
+          "carried": 0,
+          "delivered": 1
+        },
+        "trip": 1,
+        "returning": true,
+        "started_at": 7941,
+        "arrived": 0
+      },
+      {
+        "from": "plot2",
+        "to": "plot3",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 0,
+        "held": false,
+        "trip": 1,
+        "returning": false,
+        "started_at": 9476,
+        "arrived": 0
+      },
+      {
+        "from": "plot3",
+        "to": "plot1",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 2,
+        "delivery": {
+          "request": 2
+        },
+        "held": false,
+        "manifest": {
+          "at_source": 0,
+          "carried": 2,
+          "delivered": 0
+        },
+        "trip": 1,
+        "returning": false,
+        "started_at": 6198,
+        "arrived": 0
+      }
+    ],
+    "stock": [
+      {
+        "site": "plot1",
+        "good": "grain",
+        "units": 2
+      },
+      {
+        "site": "plot2",
+        "good": "grain",
+        "units": 1
+      },
+      {
+        "site": "plot2",
+        "good": "flour",
+        "units": 0
+      },
+      {
+        "site": "plot3",
+        "good": "flour",
+        "units": 0
+      },
+      {
+        "site": "plot3",
+        "good": "bread",
+        "units": 0
+      },
+      {
+        "site": "plot1",
+        "good": "bread",
+        "units": 0
+      }
+    ],
+    "orders": [
+      {
+        "from": "plot1",
+        "to": "plot2",
+        "good": "grain",
+        "units": 6,
+        "unclaimed": 3,
+        "delivered": 3
+      },
+      {
+        "from": "plot2",
+        "to": "plot3",
+        "good": "flour",
+        "units": 3,
+        "unclaimed": 2,
+        "delivered": 1
+      },
+      {
+        "from": "plot3",
+        "to": "plot1",
+        "good": "bread",
+        "units": 24,
+        "unclaimed": 22,
+        "delivered": 0
+      },
+      {
+        "from": "plot1",
+        "to": "plot4",
+        "good": "bread",
+        "units": 4,
+        "unclaimed": 4,
+        "delivered": 0
+      }
+    ],
+    "labels": [
+      "At Store · Waits for the crew's current trip",
+      "Carrier Wenzel · Watermill to Store",
+      "Passage",
+      "Lets the crew of Carrier Fenna through first"
+    ]
+  },
+  {
+    "tick": 15811,
+    "people": [
+      {
+        "lane": 0,
+        "release": 14972,
+        "state": "queued",
+        "position": null,
+        "wait_ticks": 839,
+        "arrived_at": null,
+        "person": "plot12.1"
+      },
+      {
+        "lane": 0,
+        "release": 15002,
+        "state": "queued",
+        "position": null,
+        "wait_ticks": 809,
+        "arrived_at": null,
+        "person": "plot12.2"
+      },
+      {
+        "lane": 1,
+        "release": 9476,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot4.1"
+      },
+      {
+        "lane": 1,
+        "release": 9506,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot4.2"
+      },
+      {
+        "lane": 2,
+        "release": 13105,
+        "state": "walking",
+        "position": [
+          136.0,
+          1.8799999976158142,
+          -9.966666666666665
+        ],
+        "wait_ticks": 1867,
+        "arrived_at": null,
+        "person": "plot4.3"
+      },
+      {
+        "lane": 2,
+        "release": 13135,
+        "state": "walking",
+        "position": [
+          136.0,
+          1.8799999976158142,
+          -8.600000000000001
+        ],
+        "wait_ticks": 1878,
+        "arrived_at": null,
+        "person": "plot4.4"
+      }
+    ],
+    "crews": [
+      {
+        "from": "plot1",
+        "to": "plot4",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 2,
+        "delivery": {
+          "request": 3
+        },
+        "yield_to": 2,
+        "held": false,
+        "manifest": {
+          "at_source": 2,
+          "carried": 0,
+          "delivered": 0
+        },
+        "trip": 1,
+        "returning": false,
+        "started_at": 14972,
+        "arrived": 0
+      },
+      {
+        "from": "plot2",
+        "to": "plot3",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 0,
+        "held": false,
+        "trip": 1,
+        "returning": false,
+        "started_at": 9476,
+        "arrived": 0
+      },
+      {
+        "from": "plot3",
+        "to": "plot1",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 2,
+        "delivery": {
+          "request": 2
+        },
+        "held": false,
+        "manifest": {
+          "at_source": 0,
+          "carried": 0,
+          "delivered": 2
+        },
+        "trip": 1,
+        "returning": true,
+        "started_at": 13105,
+        "arrived": 0
+      }
+    ],
+    "stock": [
+      {
+        "site": "plot1",
+        "good": "grain",
+        "units": 2
+      },
+      {
+        "site": "plot2",
+        "good": "grain",
+        "units": 1
+      },
+      {
+        "site": "plot2",
+        "good": "flour",
+        "units": 0
+      },
+      {
+        "site": "plot3",
+        "good": "flour",
+        "units": 0
+      },
+      {
+        "site": "plot3",
+        "good": "bread",
+        "units": 0
+      },
+      {
+        "site": "plot1",
+        "good": "bread",
+        "units": 0
+      }
+    ],
+    "orders": [
+      {
+        "from": "plot1",
+        "to": "plot2",
+        "good": "grain",
+        "units": 6,
+        "unclaimed": 3,
+        "delivered": 3
+      },
+      {
+        "from": "plot2",
+        "to": "plot3",
+        "good": "flour",
+        "units": 3,
+        "unclaimed": 2,
+        "delivered": 1
+      },
+      {
+        "from": "plot3",
+        "to": "plot1",
+        "good": "bread",
+        "units": 24,
+        "unclaimed": 22,
+        "delivered": 2
+      },
+      {
+        "from": "plot1",
+        "to": "plot4",
+        "good": "bread",
+        "units": 4,
+        "unclaimed": 2,
+        "delivered": 0
+      }
+    ],
+    "labels": [
+      "Lets the crew of Carrier Fenna through first",
+      "Nothing yet · 1 bread is set aside"
+    ]
+  }
+]

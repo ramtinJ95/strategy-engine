@@ -1,0 +1,38 @@
+{"op": "settle"}
+{"op": "inspect"}
+{"op": "control", "control": "drawer", "panel": "scenario"}
+{"op": "advance", "frames": 2}
+{"op": "click", "label": "Restock +1"}
+{"op": "click", "label": "Order +1"}
+{"op": "control", "control": "drawer", "panel": null}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "advance", "frames": 150}
+{"op": "control", "control": "select_carrier", "id": "plot12.1"}
+{"op": "advance", "frames": 1}
+{"op": "advance", "frames": 25}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "advance", "frames": 40}
+{"op": "inspect"}
+{"op": "capture"}

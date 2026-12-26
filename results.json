@@ -1,0 +1,255 @@
+{
+  "matched_frames": 26,
+  "simulation_identical": true,
+  "fixed_camera_identical": true,
+  "captures": [
+    {
+      "tick": 4267,
+      "agent": {
+        "lane": 0,
+        "release": 4213,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "person": "plot12.1"
+      },
+      "crew": {
+        "from": "plot1",
+        "to": "plot2",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 1,
+        "delivery": {
+          "request": 0
+        },
+        "yield_to": 1,
+        "held": false,
+        "manifest": {
+          "at_source": 1,
+          "carried": 0,
+          "delivered": 0
+        },
+        "trip": 1,
+        "returning": false,
+        "started_at": 4183,
+        "arrived": 0
+      },
+      "says": [
+        "Carrier Aylmer",
+        "Carrier Aylmer",
+        "At Store \u00b7 Off the job"
+      ]
+    },
+    {
+      "tick": 5251,
+      "agent": {
+        "lane": 0,
+        "release": 4213,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot12.1"
+      },
+      "crew": {
+        "from": "plot1",
+        "to": "plot2",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 1,
+        "delivery": {
+          "request": 0
+        },
+        "yield_to": 1,
+        "held": false,
+        "manifest": {
+          "at_source": 1,
+          "carried": 0,
+          "delivered": 0
+        },
+        "trip": 1,
+        "returning": false,
+        "started_at": 4183,
+        "arrived": 0
+      },
+      "says": [
+        "Carrier Aylmer",
+        "Carrier Aylmer",
+        "At Store \u00b7 Waits for the crew's current trip",
+        "Carrier Wenzel \u00b7 Store to Watermill",
+        "Passage",
+        "Lets the crew of Carrier Hanna through first"
+      ]
+    },
+    {
+      "tick": 6211,
+      "agent": {
+        "lane": 0,
+        "release": 4213,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot12.1"
+      },
+      "crew": {
+        "from": "plot1",
+        "to": "plot2",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 1,
+        "delivery": {
+          "request": 0
+        },
+        "held": false,
+        "manifest": {
+          "at_source": 0,
+          "carried": 1,
+          "delivered": 0
+        },
+        "trip": 1,
+        "returning": false,
+        "started_at": 4183,
+        "arrived": 0
+      },
+      "says": [
+        "Carrier Aylmer",
+        "Carrier Aylmer",
+        "At Store \u00b7 Waits for the crew's current trip",
+        "Carrier Wenzel \u00b7 Store to Watermill"
+      ]
+    },
+    {
+      "tick": 8131,
+      "agent": {
+        "lane": 0,
+        "release": 7941,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot12.1"
+      },
+      "crew": {
+        "from": "plot1",
+        "to": "plot2",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 1,
+        "delivery": {
+          "request": 0
+        },
+        "yield_to": 1,
+        "held": false,
+        "manifest": {
+          "at_source": 0,
+          "carried": 0,
+          "delivered": 1
+        },
+        "trip": 1,
+        "returning": true,
+        "started_at": 7941,
+        "arrived": 0
+      },
+      "says": [
+        "Carrier Aylmer",
+        "Carrier Aylmer",
+        "At Store \u00b7 Waits for the crew's current trip",
+        "Carrier Wenzel \u00b7 Watermill to Store",
+        "Passage",
+        "Lets the crew of Carrier Hanna through first"
+      ]
+    },
+    {
+      "tick": 14851,
+      "agent": {
+        "lane": 0,
+        "release": 7941,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot12.1"
+      },
+      "crew": {
+        "from": "plot1",
+        "to": "plot2",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 1,
+        "delivery": {
+          "request": 0
+        },
+        "held": false,
+        "manifest": {
+          "at_source": 0,
+          "carried": 0,
+          "delivered": 1
+        },
+        "trip": 1,
+        "returning": true,
+        "started_at": 7941,
+        "arrived": 0
+      },
+      "says": [
+        "Carrier Aylmer",
+        "Carrier Aylmer",
+        "At Store \u00b7 Waits for the crew's current trip",
+        "Carrier Wenzel \u00b7 Watermill to Store"
+      ]
+    },
+    {
+      "tick": 15811,
+      "agent": {
+        "lane": 0,
+        "release": 14972,
+        "state": "queued",
+        "position": null,
+        "wait_ticks": 839,
+        "arrived_at": null,
+        "person": "plot12.1"
+      },
+      "crew": {
+        "from": "plot1",
+        "to": "plot4",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "active": 2,
+        "delivery": {
+          "request": 3
+        },
+        "yield_to": 2,
+        "held": false,
+        "manifest": {
+          "at_source": 2,
+          "carried": 0,
+          "delivered": 0
+        },
+        "trip": 1,
+        "returning": false,
+        "started_at": 14972,
+        "arrived": 0
+      },
+      "says": [
+        "Carrier Aylmer",
+        "Carrier Aylmer",
+        "Lets the crew of Carrier Fenna through first",
+        "Nothing yet \u00b7 1 bread is set aside"
+      ]
+    }
+  ]
+}

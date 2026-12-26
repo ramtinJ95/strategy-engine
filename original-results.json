@@ -1,0 +1,30 @@
+[
+  {
+    "trace": "main-off",
+    "frames": 42,
+    "simulation_identical": true,
+    "camera_identical": true,
+    "script": "built_in"
+  },
+  {
+    "trace": "off-only",
+    "frames": 42,
+    "simulation_identical": true,
+    "camera_identical": true,
+    "script": "built_in"
+  },
+  {
+    "trace": "script-off",
+    "frames": 46,
+    "simulation_identical": true,
+    "camera_identical": true,
+    "script": "keep_stocked"
+  },
+  {
+    "trace": "plain",
+    "frames": 38,
+    "simulation_identical": true,
+    "camera_identical": true,
+    "script": "built_in"
+  }
+]
