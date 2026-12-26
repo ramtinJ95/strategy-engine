@@ -2,6 +2,34 @@ use super::*;
 use crate::environment::hour;
 
 #[test]
+#[ignore = "integrated live roof pins; requires a wgpu adapter"]
+fn live_roof_marker_selects_by_name_and_status_row() {
+    let mut driver = Driver::with_size(Source::Valley, 4, false, [1160, 740]).unwrap();
+    driver.frame(Action::Settle {}).unwrap();
+    driver.frame(tap("P")).unwrap();
+    for (name, id) in [("House 1 pin", "plot4"), ("Store pin", "plot1")] {
+        let frame = driver.frame(Action::Click { label: name.into() }).unwrap();
+        assert_eq!(frame.view.selected, Some(id));
+        assert!(frame.view.editor_error.is_none());
+        driver.frame(tap("Escape")).unwrap();
+        // The aligned roof row is part of the same target, not a second chip
+        // intercepting the pin or the building below it.
+        let target = driver
+            .controls
+            .iter()
+            .find(|w| w.names.iter().any(|n| n == name))
+            .unwrap();
+        let at = egui::pos2(target.rect.center().x, target.rect.bottom() - 6.);
+        click_at(&mut driver, at);
+        let frame = driver.frame(Action::Capture {}).unwrap();
+        assert_eq!(frame.view.selected, Some(id));
+        assert!(frame.view.png_base64.is_some());
+        let frame = driver.frame(tap("Escape")).unwrap();
+        assert!(frame.view.selected.is_none());
+    }
+}
+
+#[test]
 #[ignore = "minimum-size live HUD pointer input; requires a wgpu adapter"]
 fn narrow_live_dock_keeps_store_clear_of_overlays() {
     use crate::regions::view::SiteTool;

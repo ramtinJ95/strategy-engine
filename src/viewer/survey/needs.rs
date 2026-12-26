@@ -1,5 +1,6 @@
-use super::{GOLD, INK, MUTED, Survey, Ui, controls::Control, controls::Stage, egui};
+use super::{GOLD, MUTED, Survey, Ui, controls::Control, controls::Stage, egui};
 use crate::viewer::format::cause;
+use crate::viewer::hud::{PARCHMENT, QUIET, RULE, SMALL};
 use crate::{
     TICK_HZ,
     traffic::{
@@ -16,7 +17,7 @@ const FIRST: Schedule = Schedule {
     ticks: 1800,
 };
 const PIPS: u32 = 5;
-const PIP: f32 = 4.;
+const PIP: f32 = 3.;
 const HELD: Color32 = Color32::from_rgb(232, 206, 158);
 
 pub(super) fn time(ticks: u64) -> String {
@@ -42,28 +43,40 @@ pub(super) struct Larder {
 
 impl Roof {
     pub fn size(self) -> Vec2 {
-        let people = self.people.min(PIPS) as f32 * 2.5 * PIP;
-        let larder = self.larder.map_or(PIP + 4., |l| l.size().x);
-        Vec2::new(people + larder, 2. * PIP + 8.)
+        let people = if self.people > 0 { 28. } else { 0. };
+        let larder = self.larder.map_or(0., |l| l.size().x);
+        let gap = if people > 0. && larder > 0. { 8. } else { 0. };
+        Vec2::new(people + gap + larder, 14.)
     }
 
     pub fn paint(self, p: &egui::Painter, plate: Rect) {
-        let larder = self.larder.map_or(0., |l| l.size().x);
-        p.rect_filled(plate, plate.height() * 0.5, INK);
         if let Some(larder) = self.larder {
             let size = Vec2::new(larder.size().x, plate.height());
             let at = Rect::from_min_size(plate.right_top() - Vec2::new(size.x, 0.), size);
-            larder.paint(p, at);
+            larder.content(p, at);
+            if self.people > 0 {
+                let x = at.left() - 4.;
+                p.line_segment(
+                    [
+                        egui::pos2(x, plate.top() + 3.),
+                        egui::pos2(x, plate.bottom() - 3.),
+                    ],
+                    Stroke::new(1., RULE),
+                );
+            }
         }
-        let n = self.people.min(PIPS);
-        let middle = plate.center() - Vec2::new(0.5 * larder, 0.);
-        for i in 0..n {
-            let x = (i as f32 - 0.5 * (n - 1) as f32) * 2.5 * PIP;
-            let at: Pos2 = middle + Vec2::new(x, 0.);
-            let body =
-                Rect::from_center_size(at + Vec2::new(0., 0.6 * PIP), Vec2::new(1.5, 1.4) * PIP);
-            p.rect_filled(body, 0.5 * PIP, Color32::WHITE);
-            p.circle_filled(at - Vec2::new(0., 0.8 * PIP), 0.6 * PIP, Color32::WHITE);
+        if self.people > 0 {
+            let at = egui::pos2(plate.left() + 4., plate.center().y);
+            let body = Rect::from_center_size(at + Vec2::new(0., 2.5), Vec2::new(5., 5.));
+            p.rect_filled(body, 1.5, QUIET);
+            p.circle_filled(at - Vec2::new(0., 3.), 2., QUIET);
+            p.text(
+                at + Vec2::new(8., 0.),
+                egui::Align2::LEFT_CENTER,
+                self.people.to_string(),
+                egui::FontId::monospace(SMALL),
+                PARCHMENT,
+            );
         }
     }
 }
@@ -74,11 +87,12 @@ impl Larder {
         Vec2::new(n * 2.5 * PIP + PIP + 4., 2. * PIP + 8.)
     }
 
-    pub fn paint(self, p: &egui::Painter, plate: Rect) {
-        p.rect_filled(plate, plate.height() * 0.5, INK);
+    fn content(self, p: &egui::Painter, plate: Rect) {
         if self.short {
-            let edge = Stroke::new(2., GOLD);
-            p.rect_stroke(plate, plate.height() * 0.5, edge, egui::StrokeKind::Outside);
+            p.line_segment(
+                [plate.left_bottom(), plate.right_bottom()],
+                Stroke::new(2., GOLD),
+            );
         }
         let n = self.units.clamp(1, PIPS);
         for i in 0..n {
