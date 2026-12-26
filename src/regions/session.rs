@@ -395,11 +395,13 @@ impl Cache {
     }
 
     #[cfg(feature = "viewer")]
-    pub(crate) fn whereabouts(&self) -> impl Iterator<Item = At> {
+    pub(crate) fn whereabouts(&self) -> impl Iterator<Item = (&PersonId, At)> {
         let t = self.walked();
         (self.people.iter()).filter_map(move |(id, person)| {
             let seat = t.and_then(|t| Some((t, t.seat(id)?)));
-            Self::listed(id, person, seat).ok().map(|listed| listed.at)
+            Self::listed(id, person, seat)
+                .ok()
+                .map(|listed| (id, listed.at))
         })
     }
 

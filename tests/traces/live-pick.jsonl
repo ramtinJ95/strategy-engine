@@ -12,6 +12,7 @@
 {"op":"drag","from":[560,250],"to":[760,450]}
 {"op":"capture"}
 {"op":"world_pointer","id":"plot6","action":"shift_click"}
+{"op":"world_pointer","at":[128,-13],"action":"shift_click"}
 {"op":"world_pointer","id":"plot7","action":"shift_click"}
 {"op":"world_pointer","id":"plot8","action":"click"}
 {"op":"shift_click","label":"Mathilda · No work · At home"}
@@ -29,4 +30,6 @@
 {"op":"advance","frames":120}
 {"op":"click","label":"Pause  Space"}
 {"op":"capture"}
+{"op":"inspect"}
+{"op":"world_pointer","id":"plot2","action":"shift_click"}
 {"op":"inspect"}

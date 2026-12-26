@@ -356,9 +356,10 @@ impl Survey {
         let fewer = chosen.iter().all(|id| self.chosen().contains(id));
         let refused = std::mem::take(&mut self.group.refused);
         self.set_selected(None);
-        if !chosen.is_empty() {
-            self.selection = super::Selection::Group(chosen);
-        }
+        self.selection = match chosen.is_empty() {
+            true => super::Selection::Nothing,
+            false => super::Selection::Group(chosen),
+        };
         if fewer {
             self.group.refused = refused;
         }
@@ -374,17 +375,16 @@ impl Survey {
     }
 
     /// Take everyone inside a building into those chosen so far, or take
-    /// them out if all of them are in already. Nobody inside is refused.
+    /// them out if all of them are in already. Inside is where the census
+    /// and the building's pin say, also for a maker drawn by the door.
+    /// Nobody inside is refused.
     pub(super) fn choose_inside(&mut self, site: &str) -> Result<(), String> {
-        let t = self.live.cache.delivery().ok_or("no delivery is running")?;
         if self.live.cache.loaded_site(site).is_none() {
             return Err(format!("no building {site} is loaded"));
         }
-        let out: BTreeSet<usize> = t.figures().map(|(seat, ..)| seat).collect();
-        let inside: Vec<PersonId> = (t.agents.iter().enumerate())
-            .filter(|(seat, a)| a.fallen.is_none() && !out.contains(seat))
-            .filter(|(seat, _)| t.inside(*seat).is_ok_and(|at| at == site))
-            .filter_map(|(_, a)| a.person.clone())
+        let here = crate::people::At::Site(site.to_owned());
+        let inside: Vec<PersonId> = (self.live.cache.whereabouts())
+            .filter_map(|(id, at)| (at == here).then(|| id.clone()))
             .collect();
         if inside.is_empty() {
             return Err(format!("Nobody is inside {}", self.site_name(site)));

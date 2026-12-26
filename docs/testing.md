@@ -1108,10 +1108,11 @@ jq -c 'select(.png_base64) | [.traffic.tick, .valley.harm, [.traffic.agents[]? |
 
 Drag a box over the ground to choose everyone out in it, and the crews indoors
 under it. Shift-click adds or drops one, and Shift-drag adds a box. Shift-click
-a building, or its pin, to add everyone inside it, or to drop them if all are
-in already. A box or a building with nobody to take says so and leaves the
-choice as it was. A building's card opened over a choice keeps it, so
-Shift-clicked names there add to it. Their card has
+a building, or its pin, to add everyone its pin counts inside, or to drop them
+if all are in already. A box or a building with nobody to take says so; a
+Shift-click on anything else keeps the choice. A building's card opened over a
+choice keeps it, so Shift-clicked names there add to it, and **Esc** goes back
+to them. Their card has
 **Send**, **Hold** and **Stand down**, and lists the work each left and what
 waits for it. Before the click, every way is drawn with the spot at its end.
 A hollow mark over someone means on the way, a filled one that they hold, and a

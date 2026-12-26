@@ -445,17 +445,18 @@ impl Survey {
             pin.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &action));
             if enabled && pin.clicked() {
                 self.navigation.wheel.drop();
-                // Shift-click on a building's pin is one on the building.
+                // Shift-click on a pin is one on what it names.
+                let adds = ui.input(|i| i.modifiers.contains(REPEAT.1));
                 let control = match control {
-                    Control::Select { id: Some(site) }
-                        if ui.input(|i| i.modifiers.contains(REPEAT.1))
-                            && self.site(&site).is_some() =>
-                    {
-                        Control::ChooseInside { site }
+                    Control::Select { id: Some(site) } if adds && self.holds_people(&site) => {
+                        Some(Control::ChooseInside { site })
                     }
-                    control => control,
+                    _ if adds && !self.chosen_so_far().is_empty() => None,
+                    control => Some(control),
                 };
-                self.control(control);
+                if let Some(control) = control {
+                    self.control(control);
+                }
                 ui.ctx().request_repaint();
             }
             pin.on_hover_cursor(egui::CursorIcon::PointingHand);

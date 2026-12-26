@@ -631,6 +631,18 @@ impl Survey {
         }
     }
 
+    /// Close the card. A building's card opened over a choice goes back to it.
+    fn dismiss(&self) -> controls::Control {
+        match &self.selection {
+            Selection::Site { chosen, .. } if !chosen.is_empty() => {
+                controls::Control::ChoosePeople {
+                    people: chosen.clone(),
+                }
+            }
+            _ => controls::Control::Select { id: None },
+        }
+    }
+
     /// The chosen, also while a building's card is open over them.
     fn kept(&self) -> &[PersonId] {
         match &self.selection {

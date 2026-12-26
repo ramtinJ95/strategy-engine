@@ -357,7 +357,7 @@ impl Survey {
                     .on_hover_text(format!("{} or right-click", CANCEL.name()))
                     .clicked()
                 {
-                    self.control(Control::Select { id: None });
+                    self.control(self.dismiss());
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     let title = egui::RichText::new(title).heading();
@@ -660,7 +660,7 @@ impl Survey {
                 || self.carrier().is_some()
                 || !self.chosen().is_empty()
             {
-                self.control(super::controls::Control::Select { id: None });
+                self.control(self.dismiss());
             }
             response.ctx.request_repaint();
             return;
@@ -1005,9 +1005,13 @@ impl Survey {
                 self.group.start_box(pos, adds);
                 return;
             }
-            if adds && let Some(site) = id {
+            if adds && let Some(site) = id.clone().filter(|id| self.holds_people(id)) {
                 self.control(Control::ChooseInside { site });
                 response.ctx.request_repaint();
+                return;
+            }
+            // Shift on what holds nobody keeps the choice and says nothing.
+            if adds && !self.chosen_so_far().is_empty() {
                 return;
             }
             self.control(super::controls::Control::Select { id: id.clone() });

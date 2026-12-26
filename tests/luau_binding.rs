@@ -1721,7 +1721,9 @@ fn a_new_game_opens_on_what_its_start_brings() {
 
 /// Six who are at home in three houses are chosen with the mouse alone, two
 /// of them by name, and hold where they were sent by the watch gate. A box
-/// over the roofs takes nobody indoors and says so.
+/// over the roofs takes nobody indoors and says so, and a Shift-click on the
+/// ground keeps the choice. A Shift-click on the mill takes all its pin
+/// counts, the miller too.
 #[cfg(feature = "viewer")]
 #[test]
 #[ignore = "people at home chosen with the mouse in the default valley require a wgpu adapter"]
@@ -1729,10 +1731,13 @@ fn six_at_home_in_three_houses_are_chosen_with_the_mouse_and_hold_by_the_gate() 
     let trace = include_str!("traces/live-pick.jsonl");
     let frames = play(trace);
     let nobody = |f: &Value| (f["refusal"].as_str()).is_some_and(|r| r.starts_with("Nobody out"));
+    let chosen = |f: &Value| f["chosen"].as_array().cloned().unwrap_or_default();
     for (line, f) in trace.lines().zip(&frames) {
         assert!(f["editor_error"].is_null() || nobody(f), "{line}: {f}");
+        if line.contains("\"at\":[128,-13]") {
+            assert_eq!(chosen(f).len(), 2, "{line}");
+        }
     }
-    let chosen = |f: &Value| f["chosen"].as_array().cloned().unwrap_or_default();
     let shots: Vec<_> = frames
         .iter()
         .filter(|f| f["png_base64"].is_string())
@@ -1763,6 +1768,12 @@ fn six_at_home_in_three_houses_are_chosen_with_the_mouse_and_hold_by_the_gate() 
         let off = (at[0].as_f64().unwrap() - 136.).hypot(at[1].as_f64().unwrap() + 20.);
         assert!(p["holds"] == true && off < 8., "{p} at {at}");
     }
+    let mill = (looks[2]["people"].as_array().unwrap().iter())
+        .filter(|p| p["at"]["site"] == "plot2")
+        .collect::<Vec<_>>();
+    assert!(mill.iter().any(|p| p["makes"] == "flour"));
+    let all = chosen(looks[2]);
+    assert!(all.len() == 6 + mill.len() && mill.iter().all(|p| all.contains(&p["id"])));
 }
 
 /// Two nights of the game that the player picks, with nothing done until dusk
