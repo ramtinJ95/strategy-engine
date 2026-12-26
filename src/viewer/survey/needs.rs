@@ -43,7 +43,7 @@ pub(super) struct Larder {
 
 impl Roof {
     pub fn size(self) -> Vec2 {
-        let people = if self.people > 0 { 22. } else { 0. };
+        let people = 22.;
         let larder = self.larder.map_or(0., |l| l.size().x);
         let gap = if people > 0. && larder > 0. { 6. } else { 0. };
         Vec2::new(people + gap + larder, 14.)
@@ -51,10 +51,8 @@ impl Roof {
 
     // Keep the combined target from the first UI pass while trimming its ink.
     pub fn target_size(self) -> Vec2 {
-        let people = if self.people > 0 { 28. } else { 0. };
-        let larder = self
-            .larder
-            .map_or(0., |l| l.units.clamp(1, PIPS) as f32 * 7.5 + 7.);
+        let people = 28.;
+        let larder = self.larder.map_or(0., |_| PIPS as f32 * 7.5 + 7.);
         let gap = if people > 0. && larder > 0. { 8. } else { 0. };
         Vec2::new(people + gap + larder, 14.)
     }
@@ -64,7 +62,7 @@ impl Roof {
             let size = Vec2::new(larder.size().x, plate.height());
             let at = Rect::from_min_size(plate.right_top() - Vec2::new(size.x, 0.), size);
             larder.content(p, at);
-            if self.people > 0 {
+            {
                 let x = at.left() - 3.;
                 p.line_segment(
                     [
@@ -75,7 +73,7 @@ impl Roof {
                 );
             }
         }
-        if self.people > 0 {
+        {
             let at = egui::pos2(plate.left() + 4., plate.center().y);
             let body = Rect::from_center_size(at + Vec2::new(0., 2.5), Vec2::new(5., 5.));
             p.rect_filled(body, 1.5, QUIET);
@@ -93,7 +91,7 @@ impl Roof {
 
 impl Larder {
     pub fn size(self) -> Vec2 {
-        let n = self.units.clamp(1, PIPS) as f32;
+        let n = PIPS as f32;
         Vec2::new(n * 2.5 * PIP + PIP + 4., 2. * PIP + 8.)
     }
 
@@ -155,7 +153,10 @@ impl Survey {
     pub(super) fn roof(&self, id: &str, indoors: &BTreeMap<String, u32>) -> Option<Roof> {
         let people = indoors.get(id).copied().unwrap_or(0);
         let larder = self.larder(id);
-        (people > 0 || larder.is_some()).then_some(Roof { people, larder })
+        let building = self
+            .site(id)
+            .is_some_and(|s| s.door.is_some() && s.barrier.is_none());
+        (building || people > 0 || larder.is_some()).then_some(Roof { people, larder })
     }
 
     fn larder(&self, id: &str) -> Option<Larder> {

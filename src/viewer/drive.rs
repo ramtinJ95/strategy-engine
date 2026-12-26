@@ -622,6 +622,7 @@ pub struct Driver {
     holding: bool,
     held: Option<Laid>,
     pending_accesskit: Option<egui::accesskit::TreeUpdate>,
+    pending_labels: Vec<(std::sync::Arc<egui::Galley>, [f32; 2])>,
     ui_dirty: bool,
     freed: Vec<egui::TextureId>,
 }
@@ -759,6 +760,7 @@ impl Driver {
             holding: false,
             held: None,
             pending_accesskit: None,
+            pending_labels: Vec::new(),
             ui_dirty: false,
             freed: Vec::new(),
         };
@@ -791,6 +793,7 @@ impl Driver {
             driver.holding = false;
             driver.paint(vec![])?;
         }
+        driver.sync_ui();
         Ok(driver)
     }
 
@@ -1417,6 +1420,14 @@ impl Driver {
         self.controls = controls(&self.ctx, self.pending_accesskit.take());
         if let Some(Laid::Pending { shapes, screen }) = &self.held {
             extract_labels(shapes, screen.pixels_per_point, &mut self.labels);
+            self.pending_labels.clear();
+        } else {
+            self.labels.clear();
+            self.labels.extend(
+                self.pending_labels
+                    .drain(..)
+                    .map(|(galley, pos)| (galley.text().to_owned(), pos)),
+            );
         }
     }
 
@@ -1518,6 +1529,7 @@ impl Driver {
         drop(registry);
         let gpu = if self.viewer.holding {
             self.pending_accesskit = accesskit;
+            self.pending_labels.clear();
             self.ui_dirty = true;
             self.held = Some(Laid::Pending {
                 shapes: out.shapes,
@@ -1541,10 +1553,9 @@ impl Driver {
             }
             None
         } else {
-            self.pending_accesskit = None;
-            self.ui_dirty = false;
-            self.controls = controls(&self.ctx, accesskit);
-            extract_labels(&out.shapes, out.pixels_per_point, &mut self.labels);
+            self.pending_accesskit = accesskit;
+            self.ui_dirty = true;
+            stash_labels(&out.shapes, out.pixels_per_point, &mut self.pending_labels);
             let jobs = self.ctx.tessellate(out.shapes, out.pixels_per_point);
             #[cfg(test)]
             uploads::supplied(&jobs, pixels);
@@ -1626,6 +1637,25 @@ impl Driver {
         self.in_flight.push(submitted);
         self.drawn += 1;
         gpu
+    }
+}
+
+fn stash_labels(
+    shapes: &[egui::epaint::ClippedShape],
+    pixels_per_point: f32,
+    out: &mut Vec<(std::sync::Arc<egui::Galley>, [f32; 2])>,
+) {
+    out.clear();
+    for clipped in shapes {
+        if let egui::Shape::Text(t) = &clipped.shape {
+            let center = t.pos + t.galley.size() * 0.5;
+            if clipped.clip_rect.contains(center) {
+                out.push((
+                    std::sync::Arc::clone(&t.galley),
+                    (center * pixels_per_point).into(),
+                ));
+            }
+        }
     }
 }
 

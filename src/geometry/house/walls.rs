@@ -5,6 +5,63 @@ use crate::kit::Fixture;
 use glam::Vec3;
 
 impl Model {
+    /// Equipment stays on its actual wall. A joined wing suppresses only
+    /// the fittings it covers, exactly as it suppresses the wall's bays.
+    pub(in crate::geometry) fn wall_fittings(
+        &mut self,
+        kit: &crate::kit::BuildingKit,
+        site: &Site,
+        n: Vec3,
+        [length, depth]: [f32; 2],
+        joins: &[[f32; 2]],
+        fittings: &[crate::kit::WallFitting],
+    ) {
+        if fittings.is_empty() {
+            return;
+        }
+        let t = UP.cross(n);
+        let wall = super::on_side(crate::kit::WALLS, site.jamb().0, n);
+        let construction = site.construction.expect("fittings need a fitted facade");
+        let craft = kit.building(construction.archetype).roof_craft.as_ref();
+        // Lowest actual roof rim/soffit or dressed fascia. Use the steepest
+        // body slope, so the same mounting fits a small or steep refit too.
+        let pitch = (site.rise() - 0.09) / (site.size.min_element() as f32 * 0.5);
+        let roof_bottom = site.wall_height.unwrap() + 0.09
+            - pitch * kit.eaves(construction)
+            - craft.map_or(0.14, |c| c.edge.max(0.14));
+        for mount in fittings {
+            if !mount.walls.iter().any(|w| w == wall) {
+                continue;
+            }
+            let fitting = &mount.fitting;
+            let half = Vec3::from(fitting.size) * 0.5;
+            let library = crate::kit::parts::parts();
+            let part = library.id(&fitting.part);
+            let [low, high] = library.bounds(part, half);
+            let y = site.wall_height.unwrap() + fitting.at[1];
+            if y + low.y < 0. || y + high.y > roof_bottom {
+                continue;
+            }
+            let count = if mount.repeat { bays(length) } else { 1 };
+            for i in 0..count {
+                let x = fitting.at[0] + length * ((i as f32 + 0.5) / count as f32 - 0.5);
+                let [lo, hi] = [x + low.x, x + high.x];
+                if lo < -length * 0.5
+                    || hi > length * 0.5
+                    || joins.iter().any(|&[a, b]| a < hi + 0.08 && b > lo - 0.08)
+                {
+                    continue;
+                }
+                let center = t * x + UP * y + n * (depth * 0.5 + fitting.at[2]);
+                let paints = mount.paints.each_ref().map(|p| {
+                    p.paint(crate::finish_code)
+                        .expect("validated wall fitting paint")
+                });
+                self.place(kit, part, (center, [t, UP, n], half), paints);
+            }
+        }
+    }
+
     pub(in crate::geometry) fn stone_plinth(
         &mut self,
         n: Vec3,

@@ -9,14 +9,14 @@
 {"op":"control","control":"order_work","work":{"kind":"wall","id":"wall3","kit":"palisade","points":[[98,-74],[98,-68],[98,-62]]}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":364}
+{"op":"advance","frames":182}
 {"op":"control","control":"speed","rate":0}
 {"op":"control","control":"gate","id":"wall1-gate1","action":"close"}
 {"op":"settle"}
 {"op":"inspect"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":1200}
-{"op":"advance","frames":320}
+{"op":"advance","frames":600}
+{"op":"advance","frames":160}
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":2}
 {"op":"click_map","at":[127,-62]}
@@ -45,7 +45,7 @@
 {"op":"control","control":"gate","id":"wall1-gate1","action":"open"}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":700}
+{"op":"advance","frames":350}
 {"op":"control","control":"speed","rate":0}
 {"op":"settle"}
 {"op":"capture"}

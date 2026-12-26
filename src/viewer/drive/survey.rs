@@ -93,12 +93,12 @@ fn all_brought(t: &crate::traffic::Traffic, good: &str) -> bool {
 
 // Scene switches park the simulation, not presentation time. Check the
 // actual texture at its own clock, then compare both visits at phase zero.
-fn still(driver: &mut Driver) -> String {
+fn still(driver: &mut Driver) -> Vec<u8> {
     use crate::viewer::controls::Stage;
     let v = &mut driver.viewer;
     let actual = v
         .renderer
-        .png_base64(&v.surface.as_ref().unwrap().0.output)
+        .readback(&v.surface.as_ref().unwrap().0.output)
         .unwrap();
     let s = match &v.mode {
         super::Mode::Survey(s) => s,
@@ -113,7 +113,7 @@ fn still(driver: &mut Driver) -> String {
                 &w.last_frame,
             );
             assert!(
-                actual == v.renderer.png_base64(&target.output).unwrap(),
+                actual == v.renderer.readback(&target.output).unwrap(),
                 "resident scene differs from redraw"
             );
             return actual;
@@ -128,7 +128,7 @@ fn still(driver: &mut Driver) -> String {
         frame.seconds = seconds;
         v.renderer
             .draw(s.live.cache.scene(), camera, &target, s.cutaway(), &frame);
-        v.renderer.png_base64(&target.output).unwrap()
+        v.renderer.readback(&target.output).unwrap()
     };
     assert!(
         actual == draw(s.surface_seconds()),
@@ -751,7 +751,7 @@ fn kit_comparisons_name_every_kit_take_no_edit_and_return_to_the_same_tick() {
 #[ignore = "built-in live valley and parked terrace; requires a wgpu adapter"]
 fn clock_and_roof_controls_drive_the_valley_and_the_terrace_alike() {
     use crate::viewer::BuiltinScene::{Terrace, Valley};
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     let mut shots = Vec::new();
     let mut focused = std::collections::HashMap::new();
     let mut environment = None;
@@ -1140,7 +1140,7 @@ fn streamed_terrace_sends_the_cart_round_and_walkers_up_the_steps() {
 #[test]
 #[ignore = "a bakery turned to a slanted lane; requires a wgpu adapter"]
 fn live_bakery_turns_to_a_slanted_lane_and_still_bakes_and_sends_bread() {
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     let mut shot = 0;
     for line in include_str!("../../../tests/traces/live-turned.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -2021,7 +2021,7 @@ fn live_clock_runs_until_the_player_pauses() {
 #[test]
 #[ignore = "one person over open ground, a breach and shut gates; requires a wgpu adapter"]
 fn live_open_ground_is_crossed_round_walls_and_through_what_opens() {
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     let (mut shot, mut lengths) = (0, Vec::new());
     for line in include_str!("../../../tests/traces/live-open-ground.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -2141,7 +2141,7 @@ fn live_crews_leave_the_road_where_it_is_shut() {
 #[ignore = "timber over open ground to a wall and a breach, and a raid; requires a wgpu adapter"]
 fn live_goods_are_brought_to_the_work_over_open_ground() {
     use glam::Vec3Swizzles;
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     let (mut shot, mut half, mut passed) = (0, None, false);
     for line in include_str!("../../../tests/traces/live-goods-to-work.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -2205,7 +2205,7 @@ fn live_goods_are_brought_to_the_work_over_open_ground() {
 #[ignore = "one order for a crew and for twelve on the ground; requires a wgpu adapter"]
 fn live_group_musters_from_work_and_goes_back_to_it() {
     use crate::traffic::TrafficStatus;
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     let (mut shot, mut jobs) = (0, Vec::new());
     for line in include_str!("../../../tests/traces/live-group.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -2275,7 +2275,7 @@ fn live_group_musters_from_work_and_goes_back_to_it() {
 #[test]
 #[ignore = "a night with a breach, by its marks and lines; requires a wgpu adapter"]
 fn live_night_says_who_is_who_who_strikes_and_where_the_wall_is_open() {
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     let mut shot = 0;
     for line in include_str!("../../../tests/traces/live-night.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -2405,7 +2405,7 @@ fn live_actor_kinds_walk_their_own_ways_and_outlast_every_delivery() {
 #[test]
 #[ignore = "strikes on a wall and on a carrier; requires a wgpu adapter"]
 fn live_harm_opens_a_wall_and_outlasts_a_load_and_a_delivery() {
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 5).unwrap();
     let (mut shots, mut left, mut ways) = (Vec::new(), Vec::new(), Vec::new());
     let (mut census, mut lost, mut last) = (Vec::new(), false, None);
     for line in include_str!("../../../tests/traces/live-harm.jsonl").lines() {
@@ -2455,7 +2455,7 @@ fn live_harm_opens_a_wall_and_outlasts_a_load_and_a_delivery() {
 #[ignore = "a gate struck open, a load taken up and somebody healed; requires a wgpu adapter"]
 fn live_harm_opens_a_shut_gate_and_a_load_and_the_hurt_come_right() {
     use crate::traffic::haul::Now;
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 5).unwrap();
     let (mut shut, mut struck, mut ways) = (Vec::new(), Vec::new(), Vec::new());
     let (mut loads, mut hurt, mut through) = (Vec::new(), Vec::new(), None);
     let mut refusals = 0;
@@ -2529,7 +2529,7 @@ fn live_harm_opens_a_shut_gate_and_a_load_and_the_hurt_come_right() {
 #[test]
 #[ignore = "what a carrier and a tower see, laid on the valley; requires a wgpu adapter"]
 fn live_sight_follows_a_walk_a_breach_the_night_and_a_load() {
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     let (mut views, mut points, mut undo) = (Vec::new(), Vec::new(), false);
     for line in include_str!("../../../tests/traces/live-sight.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -3001,7 +3001,7 @@ fn live_wall_tools_say_no_before_the_click_and_build_what_they_show() {
 #[ignore = "roles, links, widths and a bent street by label; requires a wgpu adapter"]
 fn live_layout_previews_and_applies_each_change_by_its_label() {
     use crate::regions::view::LinkChange;
-    let mut driver = Driver::at_rate(None, 10).unwrap();
+    let mut driver = Driver::at_rate(None, 4).unwrap();
     let mut street = None;
     let mut shot = 0;
     for line in include_str!("../../../tests/traces/live-layout.jsonl").lines() {

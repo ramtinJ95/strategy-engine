@@ -4,6 +4,8 @@
 use super::*;
 use crate::{Prop, render::pick};
 use glam::Vec2;
+use rayon::prelude::*;
+use std::sync::Arc;
 
 fn silhouette(base: &Geometry) -> TestScene<'_> {
     TestScene::filtered(base, |p| matches!(p.kind, buffers::Kind::Trees { .. }))
@@ -90,20 +92,42 @@ fn tree_pixels_do_not_depend_on_page_neighbours() {
     }
 }
 
-fn check(r: &mut Renderer, world: &World, g: &TestScene<'_>, cam: Camera) -> [u32; 2] {
-    let target = r.target(cam.size);
-    let stats = r.draw(g, cam, &target, None, &Frame::default());
+fn render_drawn(
+    r: &mut Renderer,
+    target: &Target,
+    g: &TestScene<'_>,
+    cam: Camera,
+) -> (Vec<bool>, [u32; 2]) {
+    let stats = r.draw(g, cam, target, None, &Frame::default());
     let rgba = r.readback(&target.output).unwrap();
-    let [w, h] = cam.size.map(|v| v as usize);
-    let drawn: Vec<_> = rgba
+    let drawn = rgba
         .as_chunks::<4>()
         .0
         .iter()
         .map(|p| p[..3] != [0; 3])
         .collect();
+    (drawn, [stats.last_static.camera, stats.last_static.shadow])
+}
+
+fn verify_drawn(
+    world: &World,
+    cam: Camera,
+    samples: &[[i8; 2]],
+    drawn: &[bool],
+    parallel_pixels: bool,
+) {
+    let [w, h] = cam.size.map(|v| v as usize);
+    let bounds = world.height_bounds();
     let at = |x: usize, y: usize| Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-    let hit = |p: Vec2| pick(world, cam.ray(p.as_dvec2(), world.height_bounds()), None).is_some();
-    let picked: Vec<_> = (0..w * h).map(|i| hit(at(i % w, i / w))).collect();
+    let hit = |p: Vec2| pick(world, cam.ray(p.as_dvec2(), bounds), None).is_some();
+    let picked: Vec<_> = if parallel_pixels {
+        (0..w * h)
+            .into_par_iter()
+            .map(|i| hit(at(i % w, i / w)))
+            .collect()
+    } else {
+        (0..w * h).map(|i| hit(at(i % w, i / w))).collect()
+    };
     let site = &world.sites["tree"].plan;
     assert!(
         picked.contains(&true) && drawn.contains(&true),
@@ -113,13 +137,12 @@ fn check(r: &mut Renderer, world: &World, g: &TestScene<'_>, cam: Camera) -> [u3
     // or an immediate neighbour. Check the reverse too. A thin tip can
     // hit an MSAA subsample but miss every centre: query the samples the
     // device runs inside its pixel.
-    let samples = crate::render::multisample::positions(r.msaa.samples);
     for i in 0..w * h {
         if drawn[i] == picked[i] {
             continue;
         }
         let (x, y) = (i % w, i / w);
-        let other = if drawn[i] { &picked } else { &drawn };
+        let other: &[bool] = if drawn[i] { &picked } else { drawn };
         if (y.saturating_sub(1)..=(y + 1).min(h - 1))
             .any(|v| (x.saturating_sub(1)..=(x + 1).min(w - 1)).any(|u| other[v * w + u]))
         {
@@ -137,7 +160,19 @@ fn check(r: &mut Renderer, world: &World, g: &TestScene<'_>, cam: Camera) -> [u3
             drawn[i], picked[i]
         );
     }
-    [stats.last_static.camera, stats.last_static.shadow]
+}
+
+fn check(
+    r: &mut Renderer,
+    target: &Target,
+    world: &World,
+    g: &TestScene<'_>,
+    cam: Camera,
+) -> [u32; 2] {
+    let (drawn, counts) = render_drawn(r, target, g, cam);
+    let samples = crate::render::multisample::positions(r.msaa.samples);
+    verify_drawn(world, cam, samples, &drawn, true);
+    counts
 }
 
 #[test]
@@ -145,6 +180,7 @@ fn check(r: &mut Renderer, world: &World, g: &TestScene<'_>, cam: Camera) -> [u3
 fn coarse_trees_on_decks_and_terraces_match_picks() {
     use crate::Part;
     let mut r = Renderer::new().unwrap();
+    let target = r.target(Camera::default().size);
     let terrace = World {
         terrace: Some(crate::Terrace {
             edge_z: -3.,
@@ -177,7 +213,7 @@ fn coarse_trees_on_decks_and_terraces_match_picks() {
                     ..camera(at.map(|v| v as f32), span, 15., 30.)
                 };
                 assert_eq!(
-                    check(&mut r, &world, &g, cam),
+                    check(&mut r, &target, &world, &g, cam),
                     [triangles; 2],
                     "{part:?} {prop:?} at {span}"
                 );
@@ -186,7 +222,6 @@ fn coarse_trees_on_decks_and_terraces_match_picks() {
                     pick(&world, ray, None),
                     Some(("tree".into(), Part::Foliage))
                 );
-                let target = r.target(cam.size);
                 let mut pixel = |geometry: &Geometry| {
                     r.draw(geometry, cam, &target, None, &Frame::default());
                     r.readback(&target.output).unwrap().as_chunks::<4>().0[300 * 960 + 480]
@@ -201,6 +236,10 @@ fn coarse_trees_on_decks_and_terraces_match_picks() {
 #[ignore = "shipped tree passes against pixel picks; requires a wgpu adapter"]
 fn drawn_tree_coverage_matches_pick() {
     let mut r = Renderer::new().unwrap();
+    let tall = r.target([80, 128]);
+    let square = r.target([64, 64]);
+    let samples = crate::render::multisample::positions(r.msaa.samples);
+    let mut cases: Vec<(Arc<World>, Camera, Vec<bool>)> = Vec::with_capacity(900);
     for (x, width, seed, rise) in [
         (0., 4., 17, 0.),
         (1500., 3.25, 4, 1.25),
@@ -210,7 +249,14 @@ fn drawn_tree_coverage_matches_pick() {
     ] {
         for prop in [Prop::Oak, Prop::Fir] {
             for high in [false, true] {
-                let world = single(prop, x, width, high, seed, if high { rise } else { 0. });
+                let world = Arc::new(single(
+                    prop,
+                    x,
+                    width,
+                    high,
+                    seed,
+                    if high { rise } else { 0. },
+                ));
                 let geo = r.upload(&world, None).unwrap();
                 let g = silhouette(&geo);
                 let y = (world.sites["tree"].model.bounds[1].y as f32 * 0.5).min(16.);
@@ -220,7 +266,8 @@ fn drawn_tree_coverage_matches_pick() {
                         target_y: y,
                         ..camera([x, -x], (1.35 * width).max(4.), yaw, tilt)
                     };
-                    check(&mut r, &world, &g, cam);
+                    let (drawn, _) = render_drawn(&mut r, &tall, &g, cam);
+                    cases.push((Arc::clone(&world), cam, drawn));
                 }
             }
         }
@@ -234,7 +281,7 @@ fn drawn_tree_coverage_matches_pick() {
         (-9900., 6., true),
     ] {
         for prop in [Prop::Oak, Prop::Fir] {
-            let world = single(prop, x, width, high, 17, 0.5);
+            let world = Arc::new(single(prop, x, width, high, 17, 0.5));
             let geo = r.upload(&world, None).unwrap();
             let g = silhouette(&geo);
             let radius = world.sites["tree"]
@@ -278,18 +325,18 @@ fn drawn_tree_coverage_matches_pick() {
                     2. * radius
                 };
                 for (yaw, tilt) in [(0., 30.), (40., 50.), (75., 80.)] {
-                    check(
-                        &mut r,
-                        &world,
-                        &g,
-                        Camera {
-                            size: [64, 64],
-                            target_y: 3.,
-                            ..camera([x, -x], diameter * 64. / px, yaw, tilt)
-                        },
-                    );
+                    let cam = Camera {
+                        size: [64, 64],
+                        target_y: 3.,
+                        ..camera([x, -x], diameter * 64. / px, yaw, tilt)
+                    };
+                    let (drawn, _) = render_drawn(&mut r, &square, &g, cam);
+                    cases.push((Arc::clone(&world), cam, drawn));
                 }
             }
         }
     }
+    cases
+        .par_iter()
+        .for_each(|(world, cam, drawn)| verify_drawn(world, *cam, samples, drawn, false));
 }

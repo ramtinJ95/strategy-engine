@@ -82,7 +82,7 @@ fn play(lines: &str) -> Vec<Value> {
 #[ignore = "stranded crews and saved shortages in the default valley require a wgpu adapter"]
 fn a_shortage_traces_carriers_stranded_on_another_good() {
     let frames = show(
-        Viewer::open(None, 10),
+        Viewer::open(None, 5),
         include_str!("traces/live-stranded-carriers.jsonl"),
     );
     assert!(frames.iter().all(|f| f["editor_error"].is_null()));
@@ -130,6 +130,70 @@ fn a_shortage_traces_carriers_stranded_on_another_good() {
     assert!(timber(open)["shut_by"].is_null());
     assert_eq!(timber(blocked), timber(loaded));
     assert!(timber(resumed)["delivered"].as_u64() > timber(blocked)["delivered"].as_u64());
+}
+
+#[cfg(feature = "viewer")]
+fn send_lines(viewer: &mut Viewer, lines: &[&str]) -> Vec<Value> {
+    lines
+        .iter()
+        .map(|line| viewer.send(serde_json::from_str(line).unwrap()))
+        .collect()
+}
+
+/// Run a trace up through its `save slot1` + `settle`, then execute its primary
+/// continuation and every subsequent `load slot1` branch in parallel subprocesses
+/// using isolated copies of `slot1.sqlite`.
+#[cfg(feature = "viewer")]
+fn play_branched(trace: &str) -> Vec<Value> {
+    let lines: Vec<_> = trace.lines().collect();
+    let save = lines
+        .iter()
+        .position(|line| line.contains(r#""control":"save""#))
+        .unwrap();
+    let loads: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.contains("\"load\""))
+        .map(|(n, _)| n)
+        .collect();
+    let cache = seeded_cache("luau-drive");
+    let mut viewer = Viewer::with(None, 4, |engine| {
+        engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
+    });
+    let mut frames = send_lines(&mut viewer, &lines[..save + 2]);
+    let branches: Vec<_> = loads
+        .iter()
+        .enumerate()
+        .map(|(i, &start)| {
+            let end = loads.get(i + 1).copied().unwrap_or(lines.len());
+            let branch_cache = seeded_cache_with_slot("luau-drive-branch", &cache.0, "slot1");
+            (branch_cache, &lines[start..end])
+        })
+        .collect();
+    let (main_branch, tail_branches) = std::thread::scope(|s| {
+        let handles: Vec<_> = branches
+            .into_iter()
+            .map(|(branch_cache, branch_lines)| {
+                s.spawn(move || {
+                    let mut v = Viewer::with(None, 4, |engine| {
+                        engine.env("STRATEGY_DRIVE_CACHE", &branch_cache.0);
+                    });
+                    let out = send_lines(&mut v, branch_lines);
+                    drop(v);
+                    drop(branch_cache);
+                    out
+                })
+            })
+            .collect();
+        let main_branch = send_lines(&mut viewer, &lines[save + 2..loads[0]]);
+        let tail_branches: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        (main_branch, tail_branches)
+    });
+    frames.extend(main_branch);
+    for branch in tail_branches {
+        frames.extend(branch);
+    }
+    frames
 }
 
 #[cfg(feature = "viewer")]
@@ -285,7 +349,7 @@ fn a_script_stands_to_when_a_scout_has_told_of_strangers() {
 #[ignore = "live play in the viewer requires a wgpu adapter"]
 fn scripts_muster_a_group_and_send_a_raid_through_the_breach() {
     let trace = include_str!("traces/live-raid.jsonl");
-    let frames = play(trace);
+    let frames = play_branched(trace);
     for f in &frames {
         assert!(f["editor_error"].is_null(), "{}", f["editor_error"]);
         assert!(f["script"]["failed"].is_null() && f["script"]["refused"].is_null());
@@ -436,14 +500,35 @@ fn live_contact_reaches_a_door_but_not_across_a_shut_gate() {
 #[ignore = "live play in the viewer requires a wgpu adapter"]
 fn one_script_runs_a_siege_day_from_the_report_to_the_repair() {
     let cache = seeded_cache("siege-day");
-    let drive = |lines: &str| {
-        let viewer = Viewer::with(None, 4, |engine| {
-            engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
-        });
-        show(viewer, lines)
-    };
     let trace = include_str!("traces/live-day.jsonl");
-    let frames = drive(trace);
+    let lines: Vec<_> = trace.lines().collect();
+    let at = |what: &str| lines.iter().position(|line| line.contains(what)).unwrap();
+    let (save, load) = (at(r#""control":"save""#), at(r#""control":"load""#));
+    let another = at(r#""named":"muster""#);
+    let mut viewer = Viewer::with(None, 4, |engine| {
+        engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
+    });
+    let mut frames = send_lines(&mut viewer, &lines[..save + 2]);
+    let again_cache = seeded_cache_with_slot("siege-day-again", &cache.0, "slot1");
+    let again_lines: Vec<_> = [lines[load], r#"{"op":"settle"}"#]
+        .into_iter()
+        .chain(lines[save + 2..another].iter().copied())
+        .collect();
+    let (rest_frames, again) = std::thread::scope(|s| {
+        let again = s.spawn(|| {
+            let mut v = Viewer::with(None, 4, |engine| {
+                engine.env("STRATEGY_DRIVE_CACHE", &again_cache.0);
+            });
+            let out = send_lines(&mut v, &again_lines);
+            drop(v);
+            out
+        });
+        let rest_frames = send_lines(&mut viewer, &lines[save + 2..]);
+        (rest_frames, again.join().unwrap())
+    });
+    drop(viewer);
+    drop(again_cache);
+    frames.extend(rest_frames);
     for (line, f) in trace.lines().zip(&frames) {
         let script = &f["script"];
         let wrong = [&f["editor_error"], &script["order_refused"]];
@@ -573,15 +658,6 @@ fn one_script_runs_a_siege_day_from_the_report_to_the_repair() {
     );
 
     // The save while it ran, here after another rule and in a new process.
-    let at = |what: &str| trace.lines().position(|line| line.contains(what)).unwrap();
-    let (save, load) = (at(r#""control":"save""#), at(r#""control":"load""#));
-    let another = at(r#""named":"muster""#);
-    let rest: Vec<_> = trace.lines().take(another).skip(save + 2).collect();
-    let again = drive(&format!(
-        "{}\n{{\"op\":\"settle\"}}\n{}",
-        trace.lines().nth(load).unwrap(),
-        rest.join("\n")
-    ));
     let rule = |f: &Value| f["script"]["running"].clone();
     let saved = &frames[save];
     assert_eq!(rule(saved)["name"], "siege_day");
@@ -633,7 +709,7 @@ fn a_siege_day_is_the_same_with_every_frame_drawn() {
 #[ignore = "live play in the viewer requires a wgpu adapter"]
 fn a_script_orders_a_repair_and_keeps_a_gate() {
     let trace = include_str!("traces/live-gatekeeper.jsonl");
-    let frames = play(trace);
+    let frames = play_branched(trace);
     for f in &frames {
         assert!(f["editor_error"].is_null(), "{}", f["editor_error"]);
         assert!(f["script"]["failed"].is_null() && f["script"]["refused"].is_null());
@@ -827,16 +903,30 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
         (f["traffic"]["tick"].clone(), delivered.collect::<Vec<_>>())
     };
     let shortage = r#"{"op":"wait_for","until":{"state":"shortage"},"max_frames":3600}"#;
-    let built_in = play(shortage);
     let named = |name: &str| {
         let script = json!({"op":"control","control":"apply_script","script":{"named":name}});
         play(&format!("{script}\n{shortage}"))
     };
-    let full = named("full_loads");
+    // Prime the shared baked valley once before fanning out the 5 subprocesses.
+    let _ = valley_cache();
+    let (built_in, full, script_frames, rules_frames, needs_frames) = std::thread::scope(|s| {
+        let full = s.spawn(|| named("full_loads"));
+        let script_frames = s.spawn(|| play(include_str!("traces/live-script.jsonl")));
+        let rules_frames = s.spawn(|| play(include_str!("traces/live-rules.jsonl")));
+        let needs_frames = s.spawn(|| play(include_str!("traces/live-needs.jsonl")));
+        let built_in = play(shortage);
+        (
+            built_in,
+            full.join().unwrap(),
+            script_frames.join().unwrap(),
+            rules_frames.join().unwrap(),
+            needs_frames.join().unwrap(),
+        )
+    });
     assert_eq!(full[0]["script"]["running"]["name"], "full_loads");
     assert_eq!(end(&full[1]), end(&built_in[0]));
 
-    let frames = play(include_str!("traces/live-script.jsonl"));
+    let frames = script_frames;
     let ran = |f: &Value| f["script"]["running"]["name"].clone();
     let refused = frames
         .iter()
@@ -859,7 +949,7 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
 
     // An arrival leads to an order, a wrong type is refused with its line,
     // and a loop that never ends gives way to the script before it.
-    let frames = play(include_str!("traces/live-rules.jsonl"));
+    let frames = rules_frames;
     let refused = |f: &Value| f["script"]["refused"]["reason"].as_str().map(str::to_owned);
     let refused = frames.iter().find_map(refused).unwrap();
     assert!(refused.starts_with("line 3: "), "{refused}");
@@ -877,7 +967,7 @@ fn scripts_take_over_during_live_play_and_a_broken_one_does_not() {
 
     // A house goes short while the carriers are off the job, and is fed once
     // they are back. What it lacks is on order by itself.
-    let frames = play(include_str!("traces/live-needs.jsonl"));
+    let frames = needs_frames;
     assert!(frames.iter().all(|f| f["editor_error"].is_null()));
     // Every house misses the same meal, each for want of a carrier on its order.
     let short = |f: &&Value| f["unmet"]["latest"].is_array();
@@ -1235,6 +1325,7 @@ fn a_new_game_starts_on_the_rule_of_its_revision() {
         }
         let mut engine = Command::new(ENGINE)
             .env_remove("STRATEGY_DISPATCH_CHECK")
+            .env("STRATEGY_DISPATCH_CACHE", dispatch_cache())
             .arg("--scenario")
             .arg(&root)
             .stdin(Stdio::piped())
@@ -1321,6 +1412,14 @@ fn a_new_game_starts_on_the_rule_of_its_revision() {
     assert!(own["source"].as_str().unwrap().contains("return 1"));
 }
 
+/// Shared disk cache for `dispatch-check` outcomes across subprocesses in this
+/// test binary (independent of `valley_cache()` so initializing the base valley
+/// never recurses).
+fn dispatch_cache() -> &'static Path {
+    static DIR: std::sync::OnceLock<TempDir> = std::sync::OnceLock::new();
+    &DIR.get_or_init(|| TempDir::new("luau-dispatch-cache")).0
+}
+
 /// One baked default valley shared by every drive test in this binary, copied
 /// (via hard link) into isolated per-test directories so saves and revisions
 /// never collide across parallel tests.
@@ -1364,6 +1463,17 @@ fn seeded_cache(prefix: &str) -> TempDir {
     dir
 }
 
+#[cfg(feature = "viewer")]
+fn seeded_cache_with_slot(prefix: &str, from_cache: &Path, slot: &str) -> TempDir {
+    let dir = seeded_cache(prefix);
+    let file = format!("{slot}.sqlite");
+    let src = from_cache.join("strategy-engine/saves").join(&file);
+    let dst_dir = dir.0.join("strategy-engine/saves");
+    fs::create_dir_all(&dst_dir).unwrap();
+    fs::copy(&src, dst_dir.join(&file)).unwrap();
+    dir
+}
+
 /// The built viewer, offscreen.
 #[cfg(feature = "viewer")]
 struct Viewer {
@@ -1389,7 +1499,10 @@ impl Viewer {
 
     fn with(file: Option<&Path>, hz: u32, set: impl FnOnce(&mut Command)) -> Self {
         let mut engine = Command::new(ENGINE);
-        set(engine.env_remove("STRATEGY_DISPATCH_CHECK"));
+        engine
+            .env_remove("STRATEGY_DISPATCH_CHECK")
+            .env("STRATEGY_DISPATCH_CACHE", dispatch_cache());
+        set(&mut engine);
         let mut child = engine
             .env("STRATEGY_DRIVE_HZ", hz.to_string())
             .arg("--drive")
@@ -1426,6 +1539,7 @@ impl Drop for Viewer {
 fn draft(path: &Path) -> Command {
     let mut cmd = Command::new(ENGINE);
     cmd.env_remove("STRATEGY_DISPATCH_CHECK")
+        .env("STRATEGY_DISPATCH_CACHE", dispatch_cache())
         .arg("--apply-dispatch")
         .arg(path);
     cmd

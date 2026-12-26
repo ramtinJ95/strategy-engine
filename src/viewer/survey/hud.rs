@@ -56,6 +56,7 @@ pub(super) struct Hud {
     pub(super) marks: Vec<super::map::Mark>,
     pub(super) map: Option<(glam::Vec2, f32)>,
     pub(super) pins: Vec<super::pins::Pin>,
+    pub(super) roof_points: Option<super::pins::RoofPoints>,
     pub(super) hidden: bool,
     pub(super) looked: std::collections::BTreeSet<String>,
     pub(super) hint_start: Option<f64>,
@@ -166,17 +167,30 @@ pub(super) fn notice(ui: &Ui, id: egui::Id, rect: Rect, panels: &[Rect]) -> egui
         .fade_in(false)
 }
 
-struct Waits {
+#[derive(Clone)]
+pub(super) struct Waits {
     text: String,
     color: egui::Color32,
     missing: Vec<(String, String, crate::PersonId)>,
 }
 
 impl Survey {
-    pub(super) fn pressing(&self) -> Vec<Pressing> {
+    pub(super) fn pressing(&self) -> std::sync::Arc<Vec<Pressing>> {
+        let places_key = self.places_key();
+        if let Some(((cached_places, cached_looked), lines)) = &self.derived.borrow().pressing
+            && *cached_places == places_key
+            && *cached_looked == self.hud.looked
+        {
+            return std::sync::Arc::clone(lines);
+        }
         let (mut lines, shut_out) = self.strikes();
         lines.extend(self.unseen_breaches());
         lines.extend(shut_out);
+        let lines = std::sync::Arc::new(lines);
+        self.derived.borrow_mut().pressing = Some((
+            (places_key, self.hud.looked.clone()),
+            std::sync::Arc::clone(&lines),
+        ));
         lines
     }
 
@@ -202,7 +216,7 @@ impl Survey {
         ui: &Ui,
         id: &str,
         rect: Rect,
-        lines: Vec<Pressing>,
+        lines: &[Pressing],
         rest: impl FnOnce(&mut Self, &mut Ui),
     ) {
         let area = notice(ui, egui::Id::unique(id), rect, &self.hud.panels);
@@ -225,7 +239,27 @@ impl Survey {
         self.hud.panels.push(shown);
     }
 
-    fn waits(&self) -> Option<Waits> {
+    fn waits(&self) -> Option<std::sync::Arc<Waits>> {
+        let places_key = self.places_key();
+        let rule = self.live.cache.rule();
+        let identity = rule.identity.as_deref();
+        if let Some(((cached_places, cached_seen, cached_id), cached)) =
+            &self.derived.borrow().waits
+            && *cached_places == places_key
+            && *cached_seen == self.result_seen
+            && cached_id.as_deref() == identity
+        {
+            return cached.as_ref().map(std::sync::Arc::clone);
+        }
+        let built = self.build_waits().map(std::sync::Arc::new);
+        self.derived.borrow_mut().waits = Some((
+            (places_key, self.result_seen, identity.map(str::to_owned)),
+            built.as_ref().map(std::sync::Arc::clone),
+        ));
+        built
+    }
+
+    fn build_waits(&self) -> Option<Waits> {
         use crate::traffic::TrafficStatus;
         let t = self.live.cache.delivery()?;
         let mut missing = Vec::new();
@@ -355,22 +389,22 @@ impl Survey {
         if pressing.is_empty() && waits.is_none() {
             return;
         }
-        self.notice_panel(ui, "delivery status", rect, pressing, |s, ui| {
+        self.notice_panel(ui, "delivery status", rect, &pressing, |s, ui| {
             ui.set_max_width(rect.width() - CARD_WIDTH - 3. * MARGIN - 20.);
             let Some(waits) = waits else { return };
             if !waits.text.is_empty() {
                 ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(waits.color, waits.text);
+                    ui.colored_label(waits.color, &waits.text);
                     if ui.button("Orders").clicked() {
                         s.toggle(Drawer::Scenario);
                     }
                 });
             }
-            for (site, name, id) in waits.missing {
+            for (site, name, id) in &waits.missing {
                 ui.horizontal(|ui| {
                     ui.colored_label(GOLD, site);
                     if ui.button(name).clicked() {
-                        s.control(Control::SelectCarrier { id });
+                        s.control(Control::SelectCarrier { id: id.clone() });
                     }
                 });
             }
@@ -458,39 +492,30 @@ impl Survey {
                     }
                     let units: u32 = kept.map(|b| b.units).sum();
                     // Keep each good with its count when the stock strip wraps.
-                    let width = ui.fonts_mut(|fonts| {
-                        fonts
-                            .layout_no_wrap(
+                    let strong = ui.visuals().strong_text_color();
+                    let (name_galley, count_galley) = ui.fonts_mut(|fonts| {
+                        (
+                            fonts.layout_no_wrap(
                                 good.name.clone(),
                                 egui::FontId::proportional(hud::BODY),
                                 MUTED,
-                            )
-                            .size()
-                            .x
-                            + fonts
-                                .layout_no_wrap(
-                                    units.to_string(),
-                                    egui::FontId::monospace(hud::BODY),
-                                    MUTED,
-                                )
-                                .size()
-                                .x
-                    }) + ui.spacing().item_spacing.x;
+                            ),
+                            fonts.layout_no_wrap(
+                                units.to_string(),
+                                egui::FontId::monospace(hud::BODY),
+                                strong,
+                            ),
+                        )
+                    });
+                    let width =
+                        name_galley.size().x + count_galley.size().x + ui.spacing().item_spacing.x;
                     ui.allocate_ui_with_layout(
                         egui::vec2(width, height),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(&good.name).color(MUTED))
-                                    .extend(),
-                            );
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(units.to_string()).strong().monospace(),
-                                )
-                                .extend(),
-                            )
-                            .on_hover_text(format!("{units} {} in storage", good.id));
+                            ui.add(egui::Label::new(name_galley).extend());
+                            ui.add(egui::Label::new(count_galley).extend())
+                                .on_hover_text(format!("{units} {} in storage", good.id));
                         },
                     );
                     ui.add_space(6.);

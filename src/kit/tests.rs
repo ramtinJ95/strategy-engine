@@ -25,6 +25,85 @@ fn street(seed: u32) -> Session {
 }
 
 #[test]
+fn wall_fittings_are_shared_attached_parts_not_roofs_or_stock() {
+    use crate::geometry::Model;
+    let kit = kit().unwrap();
+    for (kind, part, size) in [
+        ("bakery", "carved loaf bracket", [6.; 2]),
+        ("store", "loading hood", [6.; 2]),
+        ("store", "loading hood", [4.; 2]),
+    ] {
+        let mut site = Site::new([0.; 2], size, Some(Side::South));
+        kit.roll_fitted(&mut site, shape(kind), 73);
+        site.landmark = kit.building(shape(kind)).landmark;
+        site.door_angle = Some(90.);
+        let intact = Model::build("equipment", &site, 0., 0.);
+        let limit = site.size * 0.5 + glam::DVec2::splat(0.75);
+        let part = parts::parts().id(part);
+        let fittings: Vec<_> = intact
+            .placements
+            .iter()
+            .filter(|p| p.part == part)
+            .collect();
+        assert!(fittings.len() >= 2, "{kind} needs opposite-face cues");
+        for fitting in fittings {
+            let [lo, hi] = parts::parts().bounds(part, fitting.half);
+            for x in [lo.x, hi.x] {
+                for z in [lo.z, hi.z] {
+                    let p = fitting.center + fitting.units[0] * x + fitting.units[2] * z;
+                    assert!(
+                        glam::DVec2::new(p.x.abs().into(), p.z.abs().into())
+                            .cmple(limit)
+                            .all()
+                    );
+                }
+            }
+            assert!(intact.spans.iter().any(|s| {
+                WALLS.contains(&s.name)
+                    && s.range.start <= fitting.pieces.start
+                    && s.range.end >= fitting.pieces.end
+            }));
+            assert!(intact.sections.iter().any(|s| {
+                s.part == Part::Wall
+                    && s.range.start <= fitting.pieces.start
+                    && s.range.end >= fitting.pieces.end
+            }));
+        }
+        site.broken = WALLS.iter().map(|s| (*s).into()).collect();
+        let broken = Model::build("equipment", &site, 0., 0.);
+        assert!(!broken.placements.iter().any(|p| p.part == part));
+        site.broken.clear();
+        assert_eq!(intact, Model::build("equipment", &site, 0., 0.));
+        let mut world = World::default();
+        world.place("equipment".into(), site).unwrap();
+        assert!(world.doorway("equipment", 0.6, 1.8).unwrap().hit.is_none());
+    }
+}
+
+#[test]
+fn wall_fittings_leave_joined_wing_choices_unchanged() {
+    let kit = kit().unwrap();
+    let mut data: Value =
+        serde_json::from_str(include_str!("../../assets/buildings.json")).unwrap();
+    for building in data["shapes"].as_array_mut().unwrap() {
+        building.as_object_mut().unwrap().remove("wall_fittings");
+    }
+    let plain = BuildingKit::load(&data.to_string()).unwrap();
+    let mut site = Site::new([0.; 2], [6.; 2], Some(Side::South));
+    kit.roll_fitted(&mut site, shape("store"), 73);
+    site.landmark = Some(Landmark::Lantern);
+    let candidates = kit.grown(&site, 16., &mut Stream::new(73, 0));
+    assert!(!candidates.is_empty());
+    for candidate in candidates {
+        let c = candidate.construction.unwrap();
+        assert_eq!(
+            kit.validate(&candidate, Side::South, c).is_ok(),
+            plain.validate(&candidate, Side::South, c).is_ok(),
+        );
+    }
+}
+
+#[test]
 fn roof_craft_keeps_resolved_plans_and_real_part_ownership() {
     use crate::geometry::Model;
     let kit = kit().unwrap();

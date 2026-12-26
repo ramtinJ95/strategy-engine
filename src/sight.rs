@@ -747,9 +747,14 @@ impl Stands {
 
     /// All the ground an eye may see, cell by cell.
     pub fn view(&self, eye: &Eye, air: &Seeing) -> View {
+        use rayon::prelude::*;
         let c = eye.at.xz();
         let reach = tune::REACH + eye.step.max_element();
-        let mut lamps: Option<Vec<(&Lamp, f64)>> = None;
+        let lamps = if air.light < tune::DAYLIGHT {
+            self.lamps(c, reach, air)
+        } else {
+            Vec::new()
+        };
         let (min, half) = ((c - reach).floor().as_ivec2(), self.half);
         let max = (c + reach).floor().as_ivec2();
         let [min, max] = [
@@ -757,37 +762,55 @@ impl Stands {
             max.min(IVec2::splat(half - 1)),
         ];
         let across = (max.x - min.x + 1) as usize;
+        let reach2 = reach * reach;
+        let rows: Vec<_> = (min.y..=max.y)
+            .into_par_iter()
+            .map(|z| {
+                let mut row_looks = Vec::with_capacity(across);
+                let mut row_floors = Vec::with_capacity(across);
+                let mut local_hiding: BTreeMap<&Arc<str>, (Bounds, u32)> = BTreeMap::new();
+                for x in min.x..=max.x {
+                    let cell = IVec2::new(x, z);
+                    let at = cell.as_dvec2() + 0.5;
+                    let found = self.cell(cell);
+                    let floor = found.map_or(0., |(t, i)| t.floor[i]);
+                    row_floors.push(floor);
+                    let look = if at.distance_squared(c) > reach2 {
+                        Look::Far
+                    } else if let Some((tile, i)) = found {
+                        let y = f64::from(tile.floor[i]) + tune::BODY;
+                        let to = DVec3::new(at.x, y, at.y);
+                        let (look, met, _) =
+                            self.look_with(eye, to, air, || self.lamplight(to, &lamps));
+                        if let Some(m) = met {
+                            local_hiding
+                                .entry(&m.owner.id)
+                                .or_insert((m.owner.plan, 0))
+                                .1 += 1;
+                        }
+                        look
+                    } else {
+                        Look::Unknown
+                    };
+                    row_looks.push(look);
+                }
+                (row_looks, row_floors, local_hiding)
+            })
+            .collect();
+        let total = across * (max.y - min.y + 1) as usize;
         let mut view = View {
             min,
             across,
-            looks: Vec::with_capacity(across * (max.y - min.y + 1) as usize),
-            floors: Vec::with_capacity(across * (max.y - min.y + 1) as usize),
+            looks: Vec::with_capacity(total),
+            floors: Vec::with_capacity(total),
             blockers: Vec::new(),
         };
         let mut hiding: BTreeMap<&Arc<str>, (Bounds, u32)> = BTreeMap::new();
-        for z in min.y..=max.y {
-            for x in min.x..=max.x {
-                let cell = IVec2::new(x, z);
-                let at = cell.as_dvec2() + 0.5;
-                let floor = self.cell(cell).map_or(0., |(t, i)| t.floor[i]);
-                view.floors.push(floor);
-                let look = if at.distance_squared(c) > reach * reach {
-                    Look::Far
-                } else if let Some((tile, i)) = self.cell(cell) {
-                    let y = f64::from(tile.floor[i]) + tune::BODY;
-                    let to = DVec3::new(at.x, y, at.y);
-                    let (look, met, _) = self.look_with(eye, to, air, || {
-                        let list = lamps.get_or_insert_with(|| self.lamps(c, reach, air));
-                        self.lamplight(to, list)
-                    });
-                    if let Some(m) = met {
-                        hiding.entry(&m.owner.id).or_insert((m.owner.plan, 0)).1 += 1;
-                    }
-                    look
-                } else {
-                    Look::Unknown
-                };
-                view.looks.push(look);
+        for (row_looks, row_floors, local_hiding) in rows {
+            view.looks.extend(row_looks);
+            view.floors.extend(row_floors);
+            for (id, (plan, count)) in local_hiding {
+                hiding.entry(id).or_insert((plan, 0)).1 += count;
             }
         }
         view.blockers = hiding

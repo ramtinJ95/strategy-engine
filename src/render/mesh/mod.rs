@@ -286,6 +286,9 @@ const PATH: Paint = [225, 185, 124, finish::DIRT];
 // Each corner names three offsets from the centre, in evaluation
 // order, in [x, y, z, -x, -y, -z]. The tree template carries those
 // same three indices, not another implementation of the face layout.
+// Keep corner order [a, b, c, d] stable so moving door quads preserve
+// their vertex-index UV basis; `BLOCK_FACE_FLIP` reverses the index
+// winding of faces 1, 2, 4 so every face is outward CCW.
 pub(crate) const BLOCK_FACES: [[[usize; 3]; 4]; 6] = {
     const fn face(axis: usize, u: usize, v: usize) -> [[usize; 3]; 4] {
         [
@@ -305,10 +308,19 @@ pub(crate) const BLOCK_FACES: [[[usize; 3]; 4]; 6] = {
     ]
 };
 
+pub(super) const BLOCK_FACE_FLIP: [bool; 6] = [false, true, true, false, true, false];
+
 // Bits 0,1,2 select the positive X,Y,Z side respectively.
 pub(super) static CUBE: std::sync::LazyLock<[[u32; 6]; 6]> = std::sync::LazyLock::new(|| {
-    BLOCK_FACES
-        .map(|face| quad_indices(face.map(|axes| axes.map(|i| [1, 2, 4, 0, 0, 0][i]).iter().sum())))
+    std::array::from_fn(|i| {
+        let [a, b, c, d] =
+            BLOCK_FACES[i].map(|axes| axes.map(|a| [1, 2, 4, 0, 0, 0][a]).iter().sum());
+        quad_indices(if BLOCK_FACE_FLIP[i] {
+            [a, d, c, b]
+        } else {
+            [a, b, c, d]
+        })
+    })
 });
 
 // Outward counter-clockwise faces for a right-handed unit cube (bits 0,1,2 = +X,+Y,+Z).
@@ -717,11 +729,10 @@ impl<'a> Mesh<'a> {
 
     fn block_faces(&mut self, center: Vec3, x: Vec3, y: Vec3, z: Vec3, paint: Paint) {
         let axes = [x, y, z, -x, -y, -z];
-        for face in BLOCK_FACES {
-            self.quad(
-                face.map(|[a, b, c]| center + axes[a] + axes[b] + axes[c]),
-                paint,
-            );
+        for (face, flip) in BLOCK_FACES.into_iter().zip(BLOCK_FACE_FLIP) {
+            let [a, b, c, d] =
+                face.map(|[i, j, k]| self.vertex(center + axes[i] + axes[j] + axes[k], paint));
+            self.face(if flip { [a, d, c, b] } else { [a, b, c, d] });
         }
     }
 

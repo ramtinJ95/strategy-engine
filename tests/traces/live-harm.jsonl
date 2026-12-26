@@ -15,7 +15,7 @@
 {"op":"settle"}
 {"op":"control","control":"speed","rate":1}
 {"op":"wait_for","until":{"state":"harmed","id":"watch2-b3"},"max_frames":300}
-{"op":"advance","frames":24}
+{"op":"advance","frames":12}
 {"op":"control","control":"speed","rate":0}
 {"op":"capture"}
 {"op":"control","control":"select","id":"watch2-b3"}

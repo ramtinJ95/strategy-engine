@@ -29,30 +29,56 @@ fn crew(t: &crate::traffic::Traffic) -> Vec<crate::PersonId> {
 /// Leave the meals that a crew missed out of a trace.
 fn without_meals(reply: &mut Reply, crews: &[crate::PersonId]) {
     if let Reply::CustodyTrace(trace) = reply {
-        let theirs = |p: &crate::PersonId| crews.contains(p);
-        trace.unmet.retain(|m| !m.person.is_some_and(theirs));
+        let crew_set: std::collections::HashSet<&crate::PersonId> = crews.iter().collect();
+        trace
+            .unmet
+            .retain(|m| !m.person.as_ref().is_some_and(|p| crew_set.contains(p)));
         if trace.unmet.is_empty() {
             trace.unmet_dropped = 0;
         }
     }
 }
 
-fn anonymous(mut reply: String, crews: &[crate::PersonId]) -> String {
-    for key in [",\"person\":\"", ",\"name\":\""] {
-        while let Some(from) = reply.find(key) {
-            let text = from + key.len();
-            let to = text + reply[text..].find('"').expect("a closed string") + 1;
-            reply.replace_range(from..to, "");
+fn anonymous(reply: String, crews: &[crate::PersonId]) -> String {
+    // Strip ,"person":"..." and ,"name":"..." in a single pass.
+    let mut out = String::with_capacity(reply.len());
+    let mut i = 0;
+    while let Some(rel) = reply[i..].find(',') {
+        let pos = i + rel;
+        let tail = &reply[pos..];
+        if let Some(key) = [",\"person\":\"", ",\"name\":\""]
+            .into_iter()
+            .find(|k| tail.starts_with(k))
+        {
+            out.push_str(&reply[i..pos]);
+            let text = pos + key.len();
+            let end = reply[text..].find('"').expect("a closed string");
+            i = text + end + 1;
+        } else {
+            out.push_str(&reply[i..pos + 1]);
+            i = pos + 1;
         }
     }
+    out.push_str(&reply[i..]);
+    let mut reply = out;
     // What the crews eat is in one only.
     let key = ",\"eaters\":[{";
     if let Some(from) = reply.find(key) {
         let to = from + reply[from..].find("}]").expect("a closed list");
+        let crew_eaters: std::collections::HashSet<String> = crews
+            .iter()
+            .map(|p| format!("\"person\":{}", json!(p)))
+            .collect();
         let all = reply[from + key.len()..to].split("},{");
         let theirs = |e: &&str| {
-            let of = |p| e.starts_with(&format!("\"person\":{}", json!(p)));
-            crews.iter().any(of)
+            const PREFIX: &str = "\"person\":\"";
+            let Some(rest) = e.strip_prefix(PREFIX) else {
+                return false;
+            };
+            let Some(end) = rest.find('"') else {
+                return false;
+            };
+            crew_eaters.contains(&e[..PREFIX.len() + end + 1])
         };
         let own: Vec<_> = all.filter(|e| !theirs(e)).collect();
         let own = match own.is_empty() {
@@ -62,13 +88,23 @@ fn anonymous(mut reply: String, crews: &[crate::PersonId]) -> String {
         reply.replace_range(from..to + 2, &own);
     }
     // Whoever is on no crew comes after the crews.
-    while let Some(from) = reply.find(",{\"release\":") {
-        let mut deep = 0;
-        let end = reply[from + 1..].find(|c| {
-            deep += i32::from(c == '{') - i32::from(c == '}');
-            deep == 0
-        });
-        reply.replace_range(from..from + 2 + end.expect("a closed row"), "");
+    if reply.contains(",{\"release\":") {
+        let mut stripped = String::with_capacity(reply.len());
+        let mut i = 0;
+        while let Some(rel) = reply[i..].find(",{\"release\":") {
+            let from = i + rel;
+            stripped.push_str(&reply[i..from]);
+            let mut deep = 0;
+            let end = reply[from + 1..]
+                .find(|c| {
+                    deep += i32::from(c == '{') - i32::from(c == '}');
+                    deep == 0
+                })
+                .expect("a closed row");
+            i = from + 2 + end;
+        }
+        stripped.push_str(&reply[i..]);
+        reply = stripped;
     }
     reply
 }

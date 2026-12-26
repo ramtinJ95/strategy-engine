@@ -56,14 +56,100 @@ fn live_shortages_keep_named_clickable_pins_beside_notifications() {
             "hidden need for {name}"
         );
     }
-    for (id, name) in hungry {
-        let frame = driver
-            .frame(Action::Click {
-                label: format!("{name} pin"),
-            })
-            .unwrap();
+    // Keep the inspector open throughout the crowded sequence. Use the real
+    // target margin as well as its centre, not a direct selection command.
+    for (step, name) in ["House 7", "House 8", "House 5", "House 6"]
+        .into_iter()
+        .enumerate()
+    {
+        let (id, _) = hungry.iter().find(|(_, n)| n == name).unwrap();
+        let target = driver
+            .controls
+            .iter()
+            .find(|w| w.shown() && w.names.contains(&format!("{name} pin")))
+            .unwrap()
+            .rect;
+        let at = if step % 2 == 0 {
+            target.center()
+        } else {
+            egui::pos2(target.center().x, target.bottom() - 2.)
+        };
+        click_at(&mut driver, at);
+        driver.frame(Action::Advance { frames: 8 }).unwrap();
+        let frame = driver.frame(Action::Inspect {}).unwrap();
         assert_eq!(frame.view.selected, Some(id.as_str()));
-        driver.frame(tap("Escape")).unwrap();
+        for (_, name) in &hungry {
+            assert!(
+                frame
+                    .view
+                    .labels
+                    .iter()
+                    .any(|(s, _)| s.starts_with(&format!("{name} · needs"))),
+                "hidden need for {name}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "default opening pin proximity; requires a wgpu adapter"]
+fn live_names_stay_in_their_roof_neighbourhood() {
+    use crate::viewer::{controls::Stage, geometry::ViewportProjector};
+    for size in [[1160, 740], [790, 590]] {
+        let mut driver = Driver::with_size(Source::Valley, 10, false, size).unwrap();
+        driver.frame(Action::Settle {}).unwrap();
+        driver
+            .frame(
+                serde_json::from_value(serde_json::json!({
+                    "op":"control", "control":"speed", "rate":0
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        let Mode::Survey(survey) = &driver.viewer.mode else {
+            unreachable!()
+        };
+        let projector = ViewportProjector::new(survey.displayed.unwrap(), driver.viewport);
+        for (id, at) in survey.live.buildings() {
+            let Some(model) = survey.live.cache.visible_model(id) else {
+                continue;
+            };
+            let mut roof = egui::Rect::NOTHING;
+            let [low, high] = model.bounds;
+            if !driver
+                .viewport
+                .contains(projector.at_d(glam::dvec3(at.x, high.y, at.y)))
+            {
+                continue;
+            }
+            for x in [low.x, high.x] {
+                for z in [low.z, high.z] {
+                    for y in [low.y + 0.65 * (high.y - low.y), high.y] {
+                        roof.extend_with(projector.at_d(glam::dvec3(x, y, z)));
+                    }
+                }
+            }
+            let name = survey.site_name(id);
+            assert!(
+                driver
+                    .labels
+                    .iter()
+                    .any(|(s, _)| s == &name || s.starts_with(&format!("{name} ·"))),
+                "missing title {name} at {size:?}"
+            );
+            let target = driver
+                .controls
+                .iter()
+                .find(|w| w.shown() && w.names.contains(&format!("{name} pin")))
+                .unwrap_or_else(|| panic!("missing {name} at {size:?}"));
+            let from = roof.clamp(target.rect.center());
+            let gap = from.distance(target.rect.clamp(from));
+            assert!(gap < 85., "{name} displaced {gap:.1}px at {size:?}");
+        }
+        let before = driver.labels.clone();
+        driver.frame(Action::Advance { frames: 8 }).unwrap();
+        // Paused carrier poses and pointer-free frames must not shuffle names.
+        assert_eq!(before, driver.labels);
     }
 }
 
@@ -695,6 +781,7 @@ fn daylight_clock_matches_the_single_step_paint() {
         d.paint(vec![key(Key::F6)]).unwrap();
         // Inspect the triggering paint, before Key's release or Click's extra layout.
         if click {
+            d.sync_ui();
             let pos = d.labels.iter().find(|(s, _)| s == "+1 N").unwrap().1.into();
             d.paint(vec![Event::PointerMoved(pos), button(pos, true)])
                 .unwrap();
@@ -996,7 +1083,7 @@ fn vary_one_tree_and_restore_without_rebuilding_the_range() {
 fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan() {
     // Redraw the displayed scene with the surface clock at zero, so two
     // captures compare land, buildings and solved flow, not the time.
-    fn still(driver: &mut Driver) -> String {
+    fn still(driver: &mut Driver) -> Vec<u8> {
         let v = &mut driver.viewer;
         let Mode::Edit(w) = &mut v.mode else {
             unreachable!()
@@ -1007,11 +1094,12 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
         v.renderer
             .draw(geometry, w.navigation.camera(), target, None, &w.last_frame);
         w.rendered = None;
-        v.renderer.png_base64(&target.output).unwrap()
+        v.renderer.readback(&target.output).unwrap()
     }
     let mut driver = Driver::new(Some(Path::new("scenes/river.jsonl"))).unwrap();
     let (mut scenes, mut shown, mut current) = (Vec::new(), Vec::new(), Vec::new());
     let (mut sites, mut soak, mut aimed) = (Vec::new(), Vec::new(), Vec::new());
+    let mut reopen_check = None;
     for (i, line) in include_str!("../../../tests/traces/valley-preview.jsonl")
         .lines()
         .enumerate()
@@ -1036,17 +1124,21 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
                 assert!(valley["cover"]["moved"].as_u64().unwrap() > 0);
             }
             15 => {
-                let plan = crate::viewer::Editor::map(frame.view.copied_text.unwrap()).unwrap();
-                let reopened = &plan.session.world;
-                let relief = reopened.relief.as_ref().unwrap().plan;
-                assert_eq!(relief.peak, 12.);
-                assert_eq!(
-                    reopened.hydrology.unwrap().water,
-                    crate::WaterInput::Runoff(25)
-                );
-                assert_eq!(reopened.hydrology, world.hydrology);
-                assert_eq!(reopened.cover_ids().count(), 240 + 64);
                 assert_eq!(release, 1600);
+                let copied = frame.view.copied_text.unwrap().to_owned();
+                let expected_hydrology = world.hydrology;
+                reopen_check = Some(std::thread::spawn(move || {
+                    let plan = crate::viewer::Editor::map(&copied).unwrap();
+                    let reopened = &plan.session.world;
+                    let relief = reopened.relief.as_ref().unwrap().plan;
+                    assert_eq!(relief.peak, 12.);
+                    assert_eq!(
+                        reopened.hydrology.unwrap().water,
+                        crate::WaterInput::Runoff(25)
+                    );
+                    assert_eq!(reopened.hydrology, expected_hydrology);
+                    assert_eq!(reopened.cover_ids().count(), 240 + 64);
+                }));
             }
             19 => assert_eq!(release, 1900),
             21 => assert_eq!(release, 1600),
@@ -1087,16 +1179,19 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
             aimed.push(target);
         }
         if frame.view.png_base64.is_some() {
-            let viewer = &driver.viewer;
-            shown.push(
-                viewer
-                    .renderer
-                    .png_base64(&viewer.surface.as_ref().unwrap().0.output)
-                    .unwrap(),
-            );
+            if matches!(scenes.len(), 4 | 5) {
+                let viewer = &driver.viewer;
+                shown.push(
+                    viewer
+                        .renderer
+                        .readback(&viewer.surface.as_ref().unwrap().0.output)
+                        .unwrap(),
+                );
+            }
             scenes.push(still(&mut driver));
         }
     }
+    reopen_check.unwrap().join().unwrap();
     assert_ne!(aimed[0], aimed[1]);
     // Compare the scene, not the sidebar or the preview badge.
     assert!(scenes[0] != scenes[1] && scenes[0] == scenes[2]);
@@ -1109,7 +1204,7 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
     assert!(current[0] > 0. && current[19] > current[21], "{current:?}");
     assert_eq!(current[24], current[0]);
     // Half a second later only the water has moved.
-    assert!(shown[5] != shown[4] && scenes[5] == scenes[4]);
+    assert!(shown[1] != shown[0] && scenes[5] == scenes[4]);
     assert_eq!(soak[1]["field"], "soak");
     assert!(
         soak[1]["max"].as_f64() > soak[0]["max"].as_f64(),
