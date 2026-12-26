@@ -134,6 +134,7 @@ impl Content {
 #[derive(Default)]
 pub(super) struct SkyKey {
     valid: bool,
+    generation: u64,
     square: [u32; 16],
     origin: [u32; 2],
     limb_scale: u32,
@@ -144,6 +145,10 @@ impl SkyKey {
     #[cfg(test)]
     pub(super) fn clear(&mut self) {
         self.valid = false;
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Update the key in-place without allocating on cache hits. Returns true if changed.
@@ -170,12 +175,130 @@ impl SkyKey {
             return false;
         }
         self.valid = true;
+        self.generation = self.generation.wrapping_add(1);
         self.square = square;
         self.origin = origin;
         self.limb_scale = limb_scale;
         self.pages.clear();
         self.pages.extend(scene.pages().map(|p| p.serial));
         true
+    }
+}
+
+/// Everything the moving-objects layer of `sky_map` depends on; when unchanged
+/// after `sky_still` stayed cached, skip both the texture copy and the pass.
+#[derive(Default)]
+pub(super) struct SkyMoversKey {
+    valid: bool,
+    sky_gen: u64,
+    walkers: Vec<Walker>,
+    counts: Vec<usize>,
+    carts: Vec<Rigid>,
+    cart_counts: Vec<usize>,
+    has_rotors: bool,
+    seconds: u32,
+    #[cfg(test)]
+    template: Option<gpu::Buffer>,
+}
+
+impl SkyMoversKey {
+    pub(super) fn clear(&mut self) {
+        self.valid = false;
+    }
+
+    fn update(
+        &mut self,
+        sky_gen: u64,
+        frame: &Frame,
+        has_rotors: bool,
+        seconds: f32,
+        #[cfg(test)] template: &gpu::Buffer,
+    ) -> bool {
+        let seconds = seconds.to_bits();
+        let same = self.valid
+            && self.sky_gen == sky_gen
+            && self.has_rotors == has_rotors
+            && (!has_rotors || self.seconds == seconds)
+            && self.walkers == frame.walkers
+            && self.counts == frame.counts
+            && self.carts == frame.carts
+            && self.cart_counts == frame.cart_counts;
+        #[cfg(test)]
+        let same = same && self.template.as_ref() == Some(template);
+        if same {
+            return false;
+        }
+        self.valid = true;
+        self.sky_gen = sky_gen;
+        self.has_rotors = has_rotors;
+        self.seconds = seconds;
+        self.walkers.clear();
+        self.walkers.extend_from_slice(&frame.walkers);
+        self.counts.clear();
+        self.counts.extend_from_slice(&frame.counts);
+        self.carts.clear();
+        self.carts.extend_from_slice(&frame.carts);
+        self.cart_counts.clear();
+        self.cart_counts.extend_from_slice(&frame.cart_counts);
+        #[cfg(test)]
+        {
+            self.template = Some(template.clone());
+        }
+        true
+    }
+}
+
+/// Cached count of uploaded static triangles, keyed by resident page serials.
+#[derive(Default)]
+pub(super) struct UploadedTrianglesCache {
+    valid: bool,
+    pages: Vec<u64>,
+    #[cfg(test)]
+    tree_near: [u32; 2],
+    total: u32,
+}
+
+impl UploadedTrianglesCache {
+    fn get(
+        &mut self,
+        geometry: &impl Scene,
+        parts: &SharedParts,
+        trees: &[trees::Template; 2],
+    ) -> u32 {
+        #[cfg(test)]
+        let tree_near = [trees[0].near, trees[1].near];
+        let hit = self.valid
+            && self
+                .pages
+                .iter()
+                .copied()
+                .eq(geometry.pages().map(|p| p.serial));
+        #[cfg(test)]
+        let hit = hit && self.tree_near == tree_near;
+        if hit {
+            return self.total;
+        }
+        self.valid = true;
+        self.pages.clear();
+        let mut total = 0u32;
+        for p in geometry.pages() {
+            self.pages.push(p.serial);
+            total += match p.kind {
+                buffers::Kind::Indexed { .. } => {
+                    p.count / 3
+                        + p.blocks.as_ref().map_or(0, |b| {
+                            12 * b.count + b.parts.as_ref().map_or(0, |p| parts.uploaded(p))
+                        })
+                }
+                buffers::Kind::Trees { fir, .. } => p.count * trees[usize::from(fir)].near / 3,
+            };
+        }
+        #[cfg(test)]
+        {
+            self.tree_near = tree_near;
+        }
+        self.total = total;
+        total
     }
 }
 
@@ -697,7 +820,9 @@ impl Renderer {
             },
         })];
         let mut submitted = StaticTriangles {
-            uploaded: self.uploaded_triangles(geometry),
+            uploaded: self
+                .uploaded_triangles
+                .get(geometry, &self.parts, &self.trees),
             ..Default::default()
         };
         let room_sun = frame.light.direction;
@@ -709,10 +834,38 @@ impl Renderer {
         if self.uncached_sky {
             self.sky_key.clear();
         }
+        #[cfg(test)]
+        let no_cull = geometry.disable_culling();
+        #[cfg(not(test))]
+        let no_cull = false;
         let still = sky_on
             && self
                 .sky_key
                 .update(plan.sky, plan.origin, data.limb_scale, geometry);
+        let sky_world = plan.sky * plan.shift;
+        let sky_frustum = sky_on.then(|| visibility::Frustum::new(sky_world));
+        let sky_movers_redraw = if let Some(frustum) = sky_frustum {
+            let has_rotors = geometry.pages().any(|p| {
+                p.blocks
+                    .as_ref()
+                    .and_then(|b| b.parts.as_ref())
+                    .is_some_and(|parts| {
+                        !parts.moving.is_empty()
+                            && (no_cull || parts.bounds.is_none_or(|b| !frustum.outside_bounds(b)))
+                    })
+            });
+            self.sky_movers_key.update(
+                self.sky_key.generation(),
+                frame,
+                has_rotors,
+                data.seconds,
+                #[cfg(test)]
+                &self.template,
+            )
+        } else {
+            self.sky_movers_key.clear();
+            false
+        };
         let rains = plan.mapped
             && plan.damp()
             && self
@@ -725,13 +878,18 @@ impl Renderer {
             stats.dynamic_upload_bytes += self.rain_frame.size();
         }
         let shadow_on = frame.shadow_direction().is_some() && plan.drawn.on(Effect::Shadows);
-        let shadow_redraw = if shadow_on {
+        let light_frustum = shadow_on.then(|| visibility::Frustum::new(light));
+        let shadow_redraw = if let Some(frustum) = light_frustum {
             let shadow_animated = plan.wind.velocity != glam::Vec2::ZERO
                 || geometry.pages().any(|p| {
                     p.blocks
                         .as_ref()
                         .and_then(|b| b.parts.as_ref())
-                        .is_some_and(|parts| !parts.moving.is_empty())
+                        .is_some_and(|parts| {
+                            !parts.moving.is_empty()
+                                && (no_cull
+                                    || parts.bounds.is_none_or(|b| !frustum.outside_bounds(b)))
+                        })
                 });
             self.shadow_key.update(
                 light,
@@ -784,7 +942,7 @@ impl Renderer {
                 &self.sky_still,
                 gpu::StoreOp::Store,
                 &[][..],
-                still.then_some(plan.sky * shift),
+                still.then_some(sky_world),
                 // Rooms open to the zenith. As for the sun, a cutaway is a
                 // view of the room under its roof: it never changes the
                 // light, inside or next door.
@@ -807,7 +965,7 @@ impl Renderer {
                 &self.sky_map,
                 gpu::StoreOp::Store,
                 &[][..],
-                sky_on.then_some(plan.sky * shift),
+                sky_movers_redraw.then_some(sky_world),
                 visibility::View::Sun(Vec3::Y),
                 None,
             ),
@@ -855,10 +1013,11 @@ impl Renderer {
             } else {
                 gpu::LoadOp::Clear(1.)
             };
-            let frustum = if matches!(role, ScenePass::Camera) {
-                view_frustum
-            } else {
-                visibility::Frustum::new(matrix)
+            let frustum = match role {
+                ScenePass::Camera => view_frustum,
+                ScenePass::Shadow => light_frustum.expect("shadow frustum"),
+                ScenePass::SkyStill | ScenePass::SkyMovers => sky_frustum.expect("sky frustum"),
+                _ => visibility::Frustum::new(matrix),
             };
             let spec = ScenePlan {
                 role,
@@ -941,22 +1100,6 @@ impl Renderer {
         stats.last_static = submitted;
         self.queue.submit([encoder.finish()]);
         stats
-    }
-
-    /// Static triangles resident on the GPU.
-    fn uploaded_triangles(&self, geometry: &impl Scene) -> u32 {
-        geometry
-            .pages()
-            .map(|p| match p.kind {
-                buffers::Kind::Indexed { .. } => {
-                    p.count / 3
-                        + p.blocks.as_ref().map_or(0, |b| {
-                            12 * b.count + b.parts.as_ref().map_or(0, |p| self.parts.uploaded(p))
-                        })
-                }
-                buffers::Kind::Trees { fir, .. } => p.count * self.trees[usize::from(fir)].near / 3,
-            })
-            .sum()
     }
 }
 

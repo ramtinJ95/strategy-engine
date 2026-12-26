@@ -41,6 +41,7 @@ impl Renderer {
         self.lamplight.forget();
         self.flues.forget();
         self.shadow_key.clear();
+        self.sky_movers_key.clear();
         let stats = self.draw(geometry, camera, &target, cutaway.as_deref(), frame);
         Ok(Capture {
             camera,
