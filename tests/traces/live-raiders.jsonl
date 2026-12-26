@@ -1,7 +1,5 @@
 {"op":"control","control":"new_game","revision":"A siege on the river"}
 {"op":"settle"}
-{"op":"control","control":"apply_script","script":{"named":"river_siege"}}
-{"op":"settle"}
 {"op":"control","control":"set_time","minute":720}
 {"op":"settle"}
 {"op":"control","control":"save","slot":"slot1"}

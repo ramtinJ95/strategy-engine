@@ -11,6 +11,9 @@
 -- Whenever one of them is struck they all strike back. By day they fight only
 -- while they are struck. Whoever held for the rule goes back to their work at
 -- dawn.
+-- Nobody repairs at night: what is not done by dusk is called off, and what is
+-- broken is ordered at dawn. A repair that the player orders after dusk goes on
+-- until a villager falls.
 -- A script remembers nothing from one call to the next: it goes by the hour,
 -- by where people are and by who told them last.
 
@@ -84,6 +87,24 @@ local function one_of(kinds: { string }, kind: string): boolean
 		end
 	end
 	return false
+end
+
+-- The houses where somebody is left to eat. Elsewhere no meal can be ended, and
+-- that one refused order would drop those of all the others.
+local function eating(ask: Ask): { House }
+	local left: { [string]: boolean } = {}
+	for _, one in ask.people() do
+		if one.home and not one.fallen then
+			left[one.home] = true
+		end
+	end
+	local houses = {}
+	for _, house in EATS do
+		if left[house.site] then
+			houses[#houses + 1] = house
+		end
+	end
+	return houses
 end
 
 -- Only a meal that is set can be ended, so it is set first.
@@ -166,6 +187,16 @@ local function watch(ask: Ask, order: Order, minute: number, time: number)
 	local began = (minute - (if day then DAWN else DUSK)) % 1440
 	if gate.told_by ~= "player" or time - (gate.since or 0) > began then
 		order.gate(WATCH, day)
+	end
+end
+
+-- The work of a builder who falls goes to the next one, who would walk to the
+-- same raiders. So it is called off, at dusk and whenever a villager falls.
+local function leave(ask: Ask, order: Order)
+	for _, work in ask.works() do
+		if work.kind == "repair" and not work.over then
+			order.call_off(work.id)
+		end
 	end
 end
 
@@ -360,13 +391,18 @@ return {
 	strike = function(event, ask, order)
 		if not by_day(event.minute) then
 			stand_to(ask, order)
+			if event.outcome == "falls" and not ours(ask, event.person) then
+				leave(ask, order)
+			end
 		end
 	end,
 	tick = function(event, ask, order)
 		if event.minute == DAWN or event.minute == DUSK - LAST then
-			for _, house in EATS do
+			for _, house in eating(ask) do
 				feed(order, house, if event.minute == DAWN then house.units else 0)
 			end
+		elseif event.minute == DUSK then
+			leave(ask, order)
 		elseif event.minute == DAWN + 2 then
 			for _, one in ask.broken() do
 				if one.order == nil then
