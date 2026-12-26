@@ -1,0 +1,684 @@
+[
+  {
+    "trace": "views",
+    "shot": 0,
+    "camera": {
+      "target": [
+        138.0,
+        -13.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-views-00.png",
+      "sha256": "dcb823e943658c143f53f38628ab564d0120f89bf2855c7c8640e28fefb028b4"
+    },
+    "after": {
+      "file": "after-views-00.png",
+      "sha256": "24d78939b447f5fefc2d96de59fa6cf007c1d3625c109ca188a7f00954c5c3ec"
+    }
+  },
+  {
+    "trace": "views",
+    "shot": 1,
+    "camera": {
+      "target": [
+        138.0,
+        -13.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-views-01.png",
+      "sha256": "0933359eef66e5c7e48d8798ad5565af72fe316559c82859e02bbfabc5adfd63"
+    },
+    "after": {
+      "file": "after-views-01.png",
+      "sha256": "a680b388607344f4040c1131090e94b2f5adbe78f06ff999d6561a9b4b8833ea"
+    }
+  },
+  {
+    "trace": "views",
+    "shot": 2,
+    "camera": {
+      "target": [
+        138.0,
+        -13.0
+      ],
+      "target_y": 0.76,
+      "yaw": 338.70016,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-views-02.png",
+      "sha256": "c927619236d2d6933d014888ef2d040b59023e02c71f7e74ce8eacef29f97301"
+    },
+    "after": {
+      "file": "after-views-02.png",
+      "sha256": "2e4f914b25e8d390b20a8adcc57439f4db46aceb4df2ccaceb8ccc872c7d37d2"
+    }
+  },
+  {
+    "trace": "views",
+    "shot": 3,
+    "camera": {
+      "target": [
+        138.0,
+        -13.0
+      ],
+      "target_y": 0.76,
+      "yaw": 69.90036,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-views-03.png",
+      "sha256": "002727f7da72ad1623785d98391572484ec2110ac5735b9a75aa08414e826a50"
+    },
+    "after": {
+      "file": "after-views-03.png",
+      "sha256": "21e73737a2fe2624908941bb8de6e5bc5ef1c06e0931592ac17fc349acbcbad6"
+    }
+  },
+  {
+    "trace": "views",
+    "shot": 4,
+    "camera": {
+      "target": [
+        138.0,
+        -13.0
+      ],
+      "target_y": 0.76,
+      "yaw": 161.10052,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-views-04.png",
+      "sha256": "ae45d6f2d51d4d078f1fde41e134b830817adddc0d4dcfebf5a8db3899798944"
+    },
+    "after": {
+      "file": "after-views-04.png",
+      "sha256": "0c65f76c20d3eceec59f838ff53a440b363825ed0d18dc0fd2cfb954b58823a3"
+    }
+  },
+  {
+    "trace": "views",
+    "shot": 5,
+    "camera": {
+      "target": [
+        132.0,
+        -77.0
+      ],
+      "target_y": 0.0,
+      "yaw": 161.10052,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-views-05.png",
+      "sha256": "236f51e1635f2c6b4d751c3a1af915c426875ad01addeaeaee979214a6a73d80"
+    },
+    "after": {
+      "file": "after-views-05.png",
+      "sha256": "9d14ea4f0e1195f43bd19080d5715536aaceea552440c2711b66da9265d81596"
+    }
+  },
+  {
+    "trace": "views",
+    "shot": 6,
+    "camera": {
+      "target": [
+        132.0,
+        -77.0
+      ],
+      "target_y": 0.0,
+      "yaw": 161.10052,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 1140,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-views-06.png",
+      "sha256": "51722a487094c17e29779a2702c77cd89a45f60a49806b11f710484b34773722"
+    },
+    "after": {
+      "file": "after-views-06.png",
+      "sha256": "3525b73f8a4ea89414c83cf683756a5548fc6c640fe3aa31e09493378ccc3e94"
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 0,
+    "camera": {
+      "target": [
+        130.0,
+        14.999993
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 55.961617,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-detail-00.png",
+      "sha256": "50eaebb27806054a183312600260e2304de96669e872601585245701c5c9092e"
+    },
+    "after": {
+      "file": "after-detail-00.png",
+      "sha256": "673496cac2796f80883462b63f5511a72a76193f39d03ad3bcffa12da3b5666d"
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 1,
+    "camera": {
+      "target": [
+        130.0,
+        14.999993
+      ],
+      "target_y": 0.76,
+      "yaw": 338.70016,
+      "span": 55.961617,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-detail-01.png",
+      "sha256": "f0ef1de5d68b583086727008543760b1049906f32050d353ff93754a7c1111be"
+    },
+    "after": {
+      "file": "after-detail-01.png",
+      "sha256": "d539a59529443868d9a2b58c9cc038230cfe0a3c5f5baa72d664c3f0cfa79122"
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 2,
+    "camera": {
+      "target": [
+        130.0,
+        14.999993
+      ],
+      "target_y": 0.76,
+      "yaw": 69.90036,
+      "span": 55.961617,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-detail-02.png",
+      "sha256": "98186e5f366a072552741c326362b6fe514dedb90609af1328c58c721c84b1c8"
+    },
+    "after": {
+      "file": "after-detail-02.png",
+      "sha256": "c975292c071251e70ddd9a9ec354c42c0a35547c470c86e7fb6ef666079aefb5"
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 3,
+    "camera": {
+      "target": [
+        130.0,
+        14.999993
+      ],
+      "target_y": 0.76,
+      "yaw": 161.10052,
+      "span": 55.961617,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-detail-03.png",
+      "sha256": "d565f9d60e0a3564d5582c63937002485f30cbdcfe80ca97fa59647ecf5de5be"
+    },
+    "after": {
+      "file": "after-detail-03.png",
+      "sha256": "ec2b7533cf6720082e1a5a1cbf01f8b792501f54b32fed5e8fc321e7dfc76d42"
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 4,
+    "camera": {
+      "target": [
+        132.0,
+        -77.0
+      ],
+      "target_y": 0.0,
+      "yaw": 161.10052,
+      "span": 55.961617,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-detail-04.png",
+      "sha256": "e7697cfb024e9807f87d550681c9691bc84049c085b7fde3b742de33fa191c99"
+    },
+    "after": {
+      "file": "after-detail-04.png",
+      "sha256": "65f7b0cb5bba0b803c8df415931a95d3adc27dce18c22b12c6f935d74ed9822b"
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 5,
+    "camera": {
+      "target": [
+        132.0,
+        -77.0
+      ],
+      "target_y": 0.0,
+      "yaw": 252.30072,
+      "span": 55.961617,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-detail-05.png",
+      "sha256": "07aa812a1f9dc25e53594ffaaf64a3b8ea5136fd290f5e36b35872923708af70"
+    },
+    "after": {
+      "file": "after-detail-05.png",
+      "sha256": "865e8e467373f19bae99afeb62a57afdbbcd05fcc814a8fed34115802b89ee96"
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 6,
+    "camera": {
+      "target": [
+        132.0,
+        -77.0
+      ],
+      "target_y": 0.0,
+      "yaw": 343.50092,
+      "span": 55.961617,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-detail-06.png",
+      "sha256": "839395b6bf1d916a54573f7dafedd3c17d6d2152cb90c79256cc21f1251dce7f"
+    },
+    "after": {
+      "file": "after-detail-06.png",
+      "sha256": "b9d2893631bc827dce9e5fdb8732d875770cf393126155d385337329512c8d96"
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 7,
+    "camera": {
+      "target": [
+        132.0,
+        -77.0
+      ],
+      "target_y": 0.0,
+      "yaw": 74.70111,
+      "span": 55.961617,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-detail-07.png",
+      "sha256": "edc47cc58630e68e6c44f86febf67060ef65a6642bff323fbe6acecd6b44438c"
+    },
+    "after": {
+      "file": "after-detail-07.png",
+      "sha256": "1a4d3b05de15e6931b64b8aece8d50921bce7e23af6dff01fa3b75d67bd3dc91"
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 8,
+    "camera": {
+      "target": [
+        132.0,
+        -77.0
+      ],
+      "target_y": 0.0,
+      "yaw": 74.70111,
+      "span": 55.961617,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 1140,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-detail-08.png",
+      "sha256": "0ad9b04200463b491d4d986d49a89c09e4a78e6779bd7aa9165d6a822f45677e"
+    },
+    "after": {
+      "file": "after-detail-08.png",
+      "sha256": "adac226dd80a48abb0c075ec806b43c67a26c7c41826eca0569a5d4ef93d95d9"
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 9,
+    "camera": {
+      "target": [
+        130.0,
+        15.0
+      ],
+      "target_y": 0.76,
+      "yaw": 74.70111,
+      "span": 55.961617,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 1140,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-detail-09.png",
+      "sha256": "e35ad2465df5186ca4094ee63bba784fee429839c7a0432b3dbf898a818447e1"
+    },
+    "after": {
+      "file": "after-detail-09.png",
+      "sha256": "4ca475c8df2302a29ff31739508b6e99207ef6ac4252573bc2ca011a55cbec93"
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 10,
+    "camera": {
+      "target": [
+        142.0,
+        -41.0
+      ],
+      "target_y": 0.0,
+      "yaw": 74.70111,
+      "span": 55.961617,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 1140,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-detail-10.png",
+      "sha256": "dc3c1432f73252b8463a33ef29abed50219b5ea3f80aab55824c10e810480a71"
+    },
+    "after": {
+      "file": "after-detail-10.png",
+      "sha256": "37f56c47907cc7cce50d8adf1114634cca6f39a56bce17e2b6437e46d95dfee7"
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 11,
+    "camera": {
+      "target": [
+        142.0,
+        -41.0
+      ],
+      "target_y": 0.0,
+      "yaw": 74.70111,
+      "span": 55.961617,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-detail-11.png",
+      "sha256": "778fe16d24b2e5966d7252a7ed21c7f7498f0de5b6b33d72f694be62355f1673"
+    },
+    "after": {
+      "file": "after-detail-11.png",
+      "sha256": "fbea2c7eb8244045f8747799577417ea8718b50adec00b36c4653badf8bde45b"
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 12,
+    "camera": {
+      "target": [
+        142.0,
+        -41.0
+      ],
+      "target_y": 0.0,
+      "yaw": 165.9013,
+      "span": 55.961617,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-detail-12.png",
+      "sha256": "2856f63f609fa1f5e6e5502568c18428f38071a905aa678a3670dfc7ed79eb8e"
+    },
+    "after": {
+      "file": "after-detail-12.png",
+      "sha256": "7df9188804f77bfb95ee0ae7fe7ce34f5183c9222a143c3417bded41a9f24bd3"
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 13,
+    "camera": {
+      "target": [
+        142.0,
+        -41.0
+      ],
+      "target_y": 0.0,
+      "yaw": 257.1015,
+      "span": 55.961617,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-detail-13.png",
+      "sha256": "ab890502db744cb7e97e8b193be8cf5fd5dff086f5c19eff0e3debea16f936c0"
+    },
+    "after": {
+      "file": "after-detail-13.png",
+      "sha256": "b40b5e15c2d751df0ad74796b0197395f591ca373a39a0dffd444a921d219672"
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 14,
+    "camera": {
+      "target": [
+        142.0,
+        -41.0
+      ],
+      "target_y": 0.0,
+      "yaw": 348.30127,
+      "span": 55.961617,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720,
+    "size": [
+      1160,
+      740
+    ],
+    "base": {
+      "file": "base-detail-14.png",
+      "sha256": "632a8729d60cd7863d583a1e1697349839073888610cf373b3009f5ec4b826a8"
+    },
+    "after": {
+      "file": "after-detail-14.png",
+      "sha256": "b677040902471972fd353d0d9fd0296fbe7867842c195da24ea07d06eedf4744"
+    }
+  }
+]

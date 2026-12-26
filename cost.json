@@ -1,0 +1,398 @@
+[
+  {
+    "trace": "views",
+    "shot": 0,
+    "base": {
+      "draw_calls": 135,
+      "triangles": 195201,
+      "scene_vertex_bytes": 1040516,
+      "scene_index_bytes": 946212,
+      "estimated_renderer_bytes": 80913860
+    },
+    "after": {
+      "draw_calls": 137,
+      "triangles": 197881,
+      "scene_vertex_bytes": 1066216,
+      "scene_index_bytes": 957900,
+      "estimated_renderer_bytes": 80955136
+    }
+  },
+  {
+    "trace": "views",
+    "shot": 1,
+    "base": {
+      "draw_calls": 135,
+      "triangles": 201348,
+      "scene_vertex_bytes": 1040516,
+      "scene_index_bytes": 946212,
+      "estimated_renderer_bytes": 91799300
+    },
+    "after": {
+      "draw_calls": 137,
+      "triangles": 204028,
+      "scene_vertex_bytes": 1066216,
+      "scene_index_bytes": 957900,
+      "estimated_renderer_bytes": 91840576
+    }
+  },
+  {
+    "trace": "views",
+    "shot": 2,
+    "base": {
+      "draw_calls": 133,
+      "triangles": 197679,
+      "scene_vertex_bytes": 1040516,
+      "scene_index_bytes": 946212,
+      "estimated_renderer_bytes": 91799300
+    },
+    "after": {
+      "draw_calls": 135,
+      "triangles": 200359,
+      "scene_vertex_bytes": 1066216,
+      "scene_index_bytes": 957900,
+      "estimated_renderer_bytes": 91840576
+    }
+  },
+  {
+    "trace": "views",
+    "shot": 3,
+    "base": {
+      "draw_calls": 135,
+      "triangles": 202359,
+      "scene_vertex_bytes": 1040516,
+      "scene_index_bytes": 946212,
+      "estimated_renderer_bytes": 91799300
+    },
+    "after": {
+      "draw_calls": 137,
+      "triangles": 205039,
+      "scene_vertex_bytes": 1066216,
+      "scene_index_bytes": 957900,
+      "estimated_renderer_bytes": 91840576
+    }
+  },
+  {
+    "trace": "views",
+    "shot": 4,
+    "base": {
+      "draw_calls": 131,
+      "triangles": 197723,
+      "scene_vertex_bytes": 1040516,
+      "scene_index_bytes": 946212,
+      "estimated_renderer_bytes": 91799300
+    },
+    "after": {
+      "draw_calls": 133,
+      "triangles": 200403,
+      "scene_vertex_bytes": 1066216,
+      "scene_index_bytes": 957900,
+      "estimated_renderer_bytes": 91840576
+    }
+  },
+  {
+    "trace": "views",
+    "shot": 5,
+    "base": {
+      "draw_calls": 83,
+      "triangles": 126689,
+      "scene_vertex_bytes": 1155956,
+      "scene_index_bytes": 1108800,
+      "estimated_renderer_bytes": 92077328
+    },
+    "after": {
+      "draw_calls": 83,
+      "triangles": 127793,
+      "scene_vertex_bytes": 1181656,
+      "scene_index_bytes": 1120488,
+      "estimated_renderer_bytes": 92118604
+    }
+  },
+  {
+    "trace": "views",
+    "shot": 6,
+    "base": {
+      "draw_calls": 101,
+      "triangles": 127327,
+      "scene_vertex_bytes": 1283812,
+      "scene_index_bytes": 1281180,
+      "estimated_renderer_bytes": 92377564
+    },
+    "after": {
+      "draw_calls": 101,
+      "triangles": 128431,
+      "scene_vertex_bytes": 1309512,
+      "scene_index_bytes": 1292868,
+      "estimated_renderer_bytes": 92418840
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 0,
+    "base": {
+      "draw_calls": 105,
+      "triangles": 160666,
+      "scene_vertex_bytes": 1040516,
+      "scene_index_bytes": 946212,
+      "estimated_renderer_bytes": 91799300
+    },
+    "after": {
+      "draw_calls": 108,
+      "triangles": 162024,
+      "scene_vertex_bytes": 1066216,
+      "scene_index_bytes": 957900,
+      "estimated_renderer_bytes": 91840576
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 1,
+    "base": {
+      "draw_calls": 102,
+      "triangles": 149300,
+      "scene_vertex_bytes": 1040516,
+      "scene_index_bytes": 946212,
+      "estimated_renderer_bytes": 91799300
+    },
+    "after": {
+      "draw_calls": 104,
+      "triangles": 151428,
+      "scene_vertex_bytes": 1066216,
+      "scene_index_bytes": 957900,
+      "estimated_renderer_bytes": 91840576
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 2,
+    "base": {
+      "draw_calls": 102,
+      "triangles": 161350,
+      "scene_vertex_bytes": 1040516,
+      "scene_index_bytes": 946212,
+      "estimated_renderer_bytes": 91799300
+    },
+    "after": {
+      "draw_calls": 105,
+      "triangles": 162708,
+      "scene_vertex_bytes": 1066216,
+      "scene_index_bytes": 957900,
+      "estimated_renderer_bytes": 91840576
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 3,
+    "base": {
+      "draw_calls": 103,
+      "triangles": 154768,
+      "scene_vertex_bytes": 1040516,
+      "scene_index_bytes": 946212,
+      "estimated_renderer_bytes": 91799300
+    },
+    "after": {
+      "draw_calls": 105,
+      "triangles": 156980,
+      "scene_vertex_bytes": 1066216,
+      "scene_index_bytes": 957900,
+      "estimated_renderer_bytes": 91840576
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 4,
+    "base": {
+      "draw_calls": 74,
+      "triangles": 106899,
+      "scene_vertex_bytes": 1037540,
+      "scene_index_bytes": 945480,
+      "estimated_renderer_bytes": 91795592
+    },
+    "after": {
+      "draw_calls": 75,
+      "triangles": 105619,
+      "scene_vertex_bytes": 1063240,
+      "scene_index_bytes": 957168,
+      "estimated_renderer_bytes": 91836868
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 5,
+    "base": {
+      "draw_calls": 82,
+      "triangles": 114126,
+      "scene_vertex_bytes": 1037540,
+      "scene_index_bytes": 945480,
+      "estimated_renderer_bytes": 91795592
+    },
+    "after": {
+      "draw_calls": 83,
+      "triangles": 112942,
+      "scene_vertex_bytes": 1063240,
+      "scene_index_bytes": 957168,
+      "estimated_renderer_bytes": 91836868
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 6,
+    "base": {
+      "draw_calls": 74,
+      "triangles": 107821,
+      "scene_vertex_bytes": 1037540,
+      "scene_index_bytes": 945480,
+      "estimated_renderer_bytes": 91795592
+    },
+    "after": {
+      "draw_calls": 75,
+      "triangles": 106541,
+      "scene_vertex_bytes": 1063240,
+      "scene_index_bytes": 957168,
+      "estimated_renderer_bytes": 91836868
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 7,
+    "base": {
+      "draw_calls": 82,
+      "triangles": 113358,
+      "scene_vertex_bytes": 1037540,
+      "scene_index_bytes": 945480,
+      "estimated_renderer_bytes": 91795592
+    },
+    "after": {
+      "draw_calls": 83,
+      "triangles": 112174,
+      "scene_vertex_bytes": 1063240,
+      "scene_index_bytes": 957168,
+      "estimated_renderer_bytes": 91836868
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 8,
+    "base": {
+      "draw_calls": 89,
+      "triangles": 121471,
+      "scene_vertex_bytes": 1155956,
+      "scene_index_bytes": 1108800,
+      "estimated_renderer_bytes": 92077328
+    },
+    "after": {
+      "draw_calls": 89,
+      "triangles": 122575,
+      "scene_vertex_bytes": 1181656,
+      "scene_index_bytes": 1120488,
+      "estimated_renderer_bytes": 92118604
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 9,
+    "base": {
+      "draw_calls": 110,
+      "triangles": 174452,
+      "scene_vertex_bytes": 1173716,
+      "scene_index_bytes": 1124976,
+      "estimated_renderer_bytes": 92111264
+    },
+    "after": {
+      "draw_calls": 112,
+      "triangles": 176796,
+      "scene_vertex_bytes": 1199416,
+      "scene_index_bytes": 1136664,
+      "estimated_renderer_bytes": 92152540
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 10,
+    "base": {
+      "draw_calls": 104,
+      "triangles": 161968,
+      "scene_vertex_bytes": 1288004,
+      "scene_index_bytes": 1289244,
+      "estimated_renderer_bytes": 92389820
+    },
+    "after": {
+      "draw_calls": 105,
+      "triangles": 163794,
+      "scene_vertex_bytes": 1313704,
+      "scene_index_bytes": 1300932,
+      "estimated_renderer_bytes": 92431096
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 11,
+    "base": {
+      "draw_calls": 105,
+      "triangles": 156860,
+      "scene_vertex_bytes": 1288004,
+      "scene_index_bytes": 1289244,
+      "estimated_renderer_bytes": 92389820
+    },
+    "after": {
+      "draw_calls": 106,
+      "triangles": 158686,
+      "scene_vertex_bytes": 1313704,
+      "scene_index_bytes": 1300932,
+      "estimated_renderer_bytes": 92431096
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 12,
+    "base": {
+      "draw_calls": 104,
+      "triangles": 141545,
+      "scene_vertex_bytes": 1288004,
+      "scene_index_bytes": 1289244,
+      "estimated_renderer_bytes": 92389820
+    },
+    "after": {
+      "draw_calls": 105,
+      "triangles": 143155,
+      "scene_vertex_bytes": 1313704,
+      "scene_index_bytes": 1300932,
+      "estimated_renderer_bytes": 92431096
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 13,
+    "base": {
+      "draw_calls": 105,
+      "triangles": 151937,
+      "scene_vertex_bytes": 1288004,
+      "scene_index_bytes": 1289244,
+      "estimated_renderer_bytes": 92389820
+    },
+    "after": {
+      "draw_calls": 106,
+      "triangles": 153679,
+      "scene_vertex_bytes": 1313704,
+      "scene_index_bytes": 1300932,
+      "estimated_renderer_bytes": 92431096
+    }
+  },
+  {
+    "trace": "detail",
+    "shot": 14,
+    "base": {
+      "draw_calls": 104,
+      "triangles": 145022,
+      "scene_vertex_bytes": 1288004,
+      "scene_index_bytes": 1289244,
+      "estimated_renderer_bytes": 92389820
+    },
+    "after": {
+      "draw_calls": 105,
+      "triangles": 146764,
+      "scene_vertex_bytes": 1313704,
+      "scene_index_bytes": 1300932,
+      "estimated_renderer_bytes": 92431096
+    }
+  }
+]

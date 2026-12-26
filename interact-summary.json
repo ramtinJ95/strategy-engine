@@ -1,0 +1,47 @@
+[
+  {
+    "cutaway": null,
+    "undone": null,
+    "undo_depth": 0
+  },
+  {
+    "cutaway": "plot2",
+    "undone": null,
+    "undo_depth": 0
+  },
+  {
+    "cutaway": null,
+    "undone": null,
+    "undo_depth": 0
+  },
+  {
+    "cutaway": null,
+    "undone": null,
+    "undo_depth": 1
+  },
+  {
+    "cutaway": null,
+    "undone": "plot2",
+    "undo_depth": 0
+  },
+  {
+    "cutaway": null,
+    "undone": null,
+    "undo_depth": 1
+  },
+  {
+    "cutaway": null,
+    "undone": "plot3",
+    "undo_depth": 0
+  },
+  {
+    "cutaway": null,
+    "undone": null,
+    "undo_depth": 1
+  },
+  {
+    "cutaway": null,
+    "undone": "plot1",
+    "undo_depth": 0
+  }
+]
