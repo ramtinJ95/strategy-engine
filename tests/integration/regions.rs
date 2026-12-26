@@ -1,18 +1,14 @@
-mod common;
-#[path = "common/session.rs"]
-mod helpers;
-
-#[path = "regions/authored.rs"]
+#[path = "../regions/authored.rs"]
 mod authored;
-#[path = "regions/cross_region_routes.rs"]
+#[path = "../regions/cross_region_routes.rs"]
 mod cross_region_routes;
-#[path = "regions/crossing.rs"]
+#[path = "../regions/crossing.rs"]
 mod crossing;
-#[path = "regions/crossing_import.rs"]
+#[path = "../regions/crossing_import.rs"]
 mod crossing_import;
-#[path = "regions/dispatch.rs"]
+#[path = "../regions/dispatch.rs"]
 mod dispatch;
-#[path = "regions/scenario_bake.rs"]
+#[path = "../regions/scenario_bake.rs"]
 mod scenario_bake;
 
 use glam::DVec2;
@@ -52,7 +48,7 @@ impl Drop for Package {
 
 fn range() -> Recipe {
     let Command::Generate { recipe } =
-        serde_json::from_str(include_str!("../scenes/range.jsonl")).unwrap()
+        serde_json::from_str(include_str!("../../scenes/range.jsonl")).unwrap()
     else {
         unreachable!()
     };
@@ -81,7 +77,7 @@ fn focus(stream: &mut Stream, at: [f64; 2]) -> Value {
 
 fn river() -> Recipe {
     let Command::Generate { recipe } =
-        serde_json::from_str(include_str!("../tests/fixtures/river-pass.jsonl")).unwrap()
+        serde_json::from_str(include_str!("../fixtures/river-pass.jsonl")).unwrap()
     else {
         unreachable!()
     };
@@ -99,7 +95,7 @@ fn both_releases_match_resident_on_a_seam_and_at_a_wet_four_way_corner() {
         let mut stream = pkg.open();
         assert!(reject(&mut stream, json!({"op":"water","at":[96,-76]})).contains("not resident"));
         let mut replies = Vec::new();
-        for line in include_str!("traces/river-regions.jsonl").lines() {
+        for line in include_str!("../traces/river-regions.jsonl").lines() {
             let request: Value = serde_json::from_str(line).unwrap();
             let mut reply = send(&mut stream, request.clone());
             if request["op"] != "water" {
@@ -570,7 +566,7 @@ fn compare_captures(recipe: Recipe) {
     let mut all = Session::default();
     all.execute(Command::Generate { recipe }).unwrap();
     let mut images = Vec::new();
-    for line in include_str!("traces/regions.jsonl").lines() {
+    for line in include_str!("../traces/regions.jsonl").lines() {
         let action: regions::Action = serde_json::from_str(line).unwrap();
         if matches!(action, regions::Action::Save { .. }) {
             all.execute(Command::Remove {

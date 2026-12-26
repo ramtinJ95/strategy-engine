@@ -1,10 +1,8 @@
-#[path = "common/session.rs"]
-mod helpers;
-#[path = "relief/landing.rs"]
+#[path = "../relief/landing.rs"]
 mod landing;
 
+use crate::helpers::send;
 use glam::DVec2;
-use helpers::send;
 use serde_json::{Value, json};
 use strategy_engine::{Command, Landscape, Part, Recipe, Relief, Session};
 
@@ -27,11 +25,11 @@ fn height(s: &Session, x: f64, z: f64) -> f64 {
     s.world.surface(DVec2::new(x, z)).0
 }
 
-const HILL: &str = include_str!("../scenes/hill-road.jsonl");
+const HILL: &str = include_str!("../../scenes/hill-road.jsonl");
 
-const CART: &str = include_str!("../scenes/cart-road.jsonl");
+const CART: &str = include_str!("../../scenes/cart-road.jsonl");
 
-const RIVERSIDE: &str = include_str!("../scenes/riverside-cart-road.jsonl");
+const RIVERSIDE: &str = include_str!("../../scenes/riverside-cart-road.jsonl");
 
 #[test]
 fn a_road_bed_is_cut_from_the_base_land_whatever_the_build_order() {
@@ -302,7 +300,7 @@ fn native_road_itinerary_forecast_and_lane() {
 #[test]
 fn native_road_walks_both_ridges_on_a_single_diagonal() {
     let mut s = Session::default();
-    let mut commands = include_str!("../scenes/diagonal-hill-road.jsonl")
+    let mut commands = include_str!("../../scenes/diagonal-hill-road.jsonl")
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap());
     let [_, route, forecast, start, west] =

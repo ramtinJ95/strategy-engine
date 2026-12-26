@@ -435,7 +435,7 @@ fn live_contact_reaches_a_door_but_not_across_a_shut_gate() {
 #[test]
 #[ignore = "live play in the viewer requires a wgpu adapter"]
 fn one_script_runs_a_siege_day_from_the_report_to_the_repair() {
-    let cache = TempDir::new("siege-day");
+    let cache = seeded_cache("siege-day");
     let drive = |lines: &str| {
         let viewer = Viewer::with(None, 4, |engine| {
             engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
@@ -604,7 +604,7 @@ fn one_script_runs_a_siege_day_from_the_report_to_the_repair() {
 fn a_siege_day_is_the_same_with_every_frame_drawn() {
     let trace = include_str!("traces/live-day.jsonl");
     let day = |draw: &str| {
-        let cache = TempDir::new(&format!("siege-day-{draw}"));
+        let cache = seeded_cache(&format!("siege-day-{draw}"));
         let viewer = Viewer::with(None, 4, |engine| {
             engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
             engine.env("STRATEGY_DRIVE_DRAW", draw);
@@ -1032,7 +1032,7 @@ fn a_second_day_is_fed_and_work_waits_only_for_what_lacks() {
 #[test]
 #[ignore = "live play in the viewer requires a wgpu adapter"]
 fn a_save_brings_back_its_rule_and_plays_on_to_the_same_stock() {
-    let cache = TempDir::new("rule-save");
+    let cache = seeded_cache("rule-save");
     let drive = |lines: &str| {
         let viewer = Viewer::with(None, 4, |engine| {
             engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
@@ -1145,7 +1145,7 @@ fn a_save_brings_back_its_rule_and_plays_on_to_the_same_stock() {
 #[test]
 #[ignore = "live play in the viewer requires a wgpu adapter"]
 fn a_town_stands_in_another_process_as_it_was_saved() {
-    let cache = TempDir::new("town-save");
+    let cache = seeded_cache("town-save");
     let drive = |lines: &[&str]| {
         let viewer = Viewer::with(None, 10, |engine| {
             engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
@@ -1201,7 +1201,7 @@ fn a_town_stands_in_another_process_as_it_was_saved() {
 #[test]
 #[ignore = "live play in the viewer requires a wgpu adapter"]
 fn a_new_game_starts_on_the_rule_of_its_revision() {
-    let cache = TempDir::new("revisions");
+    let cache = seeded_cache("revisions");
     let root = cache.0.join("strategy-engine/revisions");
     let describe = |name: &str, script: Option<&str>| {
         let dir = root.join(name);
@@ -1302,17 +1302,70 @@ fn a_new_game_starts_on_the_rule_of_its_revision() {
     assert!(own["source"].as_str().unwrap().contains("return 1"));
 }
 
+/// One baked default valley shared by every drive test in this binary, copied
+/// (via hard link) into isolated per-test directories so saves and revisions
+/// never collide across parallel tests.
+#[cfg(feature = "viewer")]
+fn valley_cache() -> &'static Path {
+    static BASE: std::sync::OnceLock<TempDir> = std::sync::OnceLock::new();
+    &BASE
+        .get_or_init(|| {
+            let dir = TempDir::new("luau-valley-base");
+            let mut viewer = Viewer::with(None, 4, |engine| {
+                engine.env("STRATEGY_DRIVE_CACHE", &dir.0);
+            });
+            viewer.send(json!({"op":"gpu_status"}));
+            drop(viewer);
+            dir
+        })
+        .0
+}
+
+#[cfg(feature = "viewer")]
+fn seeded_cache(prefix: &str) -> TempDir {
+    let base = valley_cache().join("strategy-engine");
+    let dir = TempDir::new(prefix);
+    let dst_root = dir.0.join("strategy-engine");
+    for entry in fs::read_dir(&base).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("river-") || !entry.file_type().unwrap().is_dir() {
+            continue;
+        }
+        let dst = dst_root.join(&name);
+        fs::create_dir_all(&dst).unwrap();
+        for file in ["regions.sqlite", "seal"] {
+            let from = entry.path().join(file);
+            let to = dst.join(file);
+            if fs::hard_link(&from, &to).is_err() {
+                fs::copy(&from, &to).unwrap();
+            }
+        }
+    }
+    dir
+}
+
 /// The built viewer, offscreen.
 #[cfg(feature = "viewer")]
 struct Viewer {
     child: std::process::Child,
     replies: std::io::Lines<BufReader<std::process::ChildStdout>>,
+    _cache: Option<TempDir>,
 }
 
 #[cfg(feature = "viewer")]
 impl Viewer {
     fn open(file: Option<&Path>, hz: u32) -> Self {
-        Self::with(file, hz, |_| ())
+        if file.is_none() {
+            let cache = seeded_cache("luau-drive");
+            let mut viewer = Self::with(None, hz, |engine| {
+                engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
+            });
+            viewer._cache = Some(cache);
+            viewer
+        } else {
+            Self::with(file, hz, |_| ())
+        }
     }
 
     fn with(file: Option<&Path>, hz: u32, set: impl FnOnce(&mut Command)) -> Self {
@@ -1327,7 +1380,11 @@ impl Viewer {
             .spawn()
             .unwrap();
         let replies = BufReader::new(child.stdout.take().unwrap()).lines();
-        Self { child, replies }
+        Self {
+            child,
+            replies,
+            _cache: None,
+        }
     }
 
     fn send(&mut self, action: Value) -> Value {

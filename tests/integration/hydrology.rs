@@ -1,13 +1,9 @@
-mod common;
-#[path = "common/session.rs"]
-mod helpers;
-
-use helpers::{reject_err as reject, send};
+use crate::helpers::{reject_err as reject, send};
 use serde_json::{Value, json};
 use strategy_engine::{Command, Session};
 
-const RIVER: &str = include_str!("../scenes/river.jsonl");
-const TRACE: &str = include_str!("traces/river.jsonl");
+const RIVER: &str = include_str!("../../scenes/river.jsonl");
+const TRACE: &str = include_str!("../traces/river.jsonl");
 
 fn river() -> Session {
     let mut s = Session::default();
@@ -127,9 +123,9 @@ fn outlet_four_metres_from_the_frame_keeps_its_basin() {
 #[test]
 fn the_inlet_and_outlet_bracket_one_level_lake() {
     let mut s = Session::default();
-    s.execute(serde_json::from_str(include_str!("../scenes/river-lake.jsonl")).unwrap())
+    s.execute(serde_json::from_str(include_str!("../../scenes/river-lake.jsonl")).unwrap())
         .unwrap();
-    let trace = include_str!("traces/river-lake.jsonl");
+    let trace = include_str!("../traces/river-lake.jsonl");
     let mut replies = trace
         .lines()
         .take(4)
@@ -186,7 +182,7 @@ fn release_reaches_the_other_bank_and_leaves_other_catchments_alone() {
 #[test]
 fn rejected_changes_keep_world_and_trial() {
     let mut s = Session::default();
-    s.execute(serde_json::from_str(include_str!("fixtures/river-pass.jsonl")).unwrap())
+    s.execute(serde_json::from_str(include_str!("../fixtures/river-pass.jsonl")).unwrap())
         .unwrap();
     // Varying a generated rock makes it authored; land must now fit it.
     send(&mut s, json!({"op":"vary","id":"rock2","seed":1}));
@@ -321,7 +317,7 @@ fn rejected_crest_cuts_keep_the_old_relief_and_live_walk() {
 fn the_footprint_not_just_the_centre_must_stay_on_dry_land() {
     let mut s = Session::default();
     let Command::Generate { mut recipe } =
-        serde_json::from_str(include_str!("fixtures/river-pass.jsonl")).unwrap()
+        serde_json::from_str(include_str!("../fixtures/river-pass.jsonl")).unwrap()
     else {
         unreachable!()
     };
@@ -364,7 +360,7 @@ fn the_footprint_not_just_the_centre_must_stay_on_dry_land() {
 
 #[test]
 fn wet_and_dry_pass_and_flat_border_have_no_obstacle_or_cover() {
-    for scene in [RIVER, include_str!("../scenes/range.jsonl")] {
+    for scene in [RIVER, include_str!("../../scenes/range.jsonl")] {
         let mut s = Session::default();
         s.execute(serde_json::from_str(scene).unwrap()).unwrap();
         for [x, z] in [[0, 0], [192, -89]] {
@@ -410,7 +406,7 @@ fn walker_follows_dry_bank_below_zero() {
 
 #[test]
 fn baker_rejects_invalid_spillways_before_creating_a_file_and_writes_valid_water_in_v2() {
-    let temp = common::TempDir::new("cli-river");
+    let temp = crate::common::TempDir::new("cli-river");
     let dest = temp.0.join("river.sqlite");
     assert_eq!(dest.parent(), Some(temp.0.as_path()));
     let bake = |scene: &std::path::Path| {
@@ -490,7 +486,7 @@ fn signed_bed_matches_surface_pick_and_sweep_and_water_is_not_solid() {
 // above calm water that runs east just south of it.
 fn riverside() -> Session {
     let mut s = Session::default();
-    let generate = include_str!("../scenes/riverside-cart-road.jsonl")
+    let generate = include_str!("../../scenes/riverside-cart-road.jsonl")
         .lines()
         .next();
     s.execute(serde_json::from_str(generate.unwrap()).unwrap())
