@@ -1,0 +1,509 @@
+[
+  {
+    "clip": "environment-00.wav",
+    "line": 5,
+    "seconds": 6.0,
+    "rms_dbfs": -32.37,
+    "last_second_dbfs": -31.77,
+    "peak": 0.2471,
+    "faults": 0,
+    "levels_db": {
+      "day": -43.837708,
+      "night": null,
+      "rain": null,
+      "river": -27.013054,
+      "roof": null,
+      "wind": null
+    },
+    "triggers": {
+      "break": 0,
+      "impact": 0,
+      "step": 12,
+      "work": 0
+    },
+    "camera": {
+      "target": [
+        138.0,
+        -13.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 367,
+    "playing": true
+  },
+  {
+    "clip": "environment-01.wav",
+    "line": 9,
+    "seconds": 24.0,
+    "rms_dbfs": -26.98,
+    "last_second_dbfs": -25.79,
+    "peak": 0.39407,
+    "faults": 0,
+    "levels_db": {
+      "day": -56.89953,
+      "night": null,
+      "rain": null,
+      "river": -23.87859,
+      "roof": null,
+      "wind": null
+    },
+    "triggers": {
+      "break": 0,
+      "impact": 0,
+      "step": 12,
+      "work": 0
+    },
+    "camera": {
+      "target": [
+        127.0,
+        -57.862057
+      ],
+      "target_y": -1.0726051,
+      "yaw": 247.5,
+      "span": 46.7365,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 367,
+    "playing": false
+  },
+  {
+    "clip": "environment-02.wav",
+    "line": 11,
+    "seconds": 3.0,
+    "rms_dbfs": -26.4,
+    "last_second_dbfs": -26.04,
+    "peak": 0.28171,
+    "faults": 0,
+    "levels_db": {
+      "day": -56.89953,
+      "night": null,
+      "rain": null,
+      "river": -23.87859,
+      "roof": null,
+      "wind": null
+    },
+    "triggers": {
+      "break": 0,
+      "impact": 0,
+      "step": 12,
+      "work": 0
+    },
+    "camera": {
+      "target": [
+        127.0,
+        -57.862057
+      ],
+      "target_y": -1.0726051,
+      "yaw": 247.5,
+      "span": 46.7365,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "tick": 367,
+    "playing": false
+  },
+  {
+    "clip": "environment-03.wav",
+    "line": 17,
+    "seconds": 4.0,
+    "rms_dbfs": -30.19,
+    "last_second_dbfs": -30.11,
+    "peak": 0.38681,
+    "faults": 0,
+    "levels_db": {
+      "day": null,
+      "night": null,
+      "rain": -28.115307,
+      "river": null,
+      "roof": null,
+      "wind": null
+    },
+    "triggers": {
+      "break": 0,
+      "impact": 0,
+      "step": 12,
+      "work": 0
+    },
+    "camera": {
+      "target": [
+        138.0,
+        -13.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 367,
+    "playing": false
+  },
+  {
+    "clip": "environment-04.wav",
+    "line": 20,
+    "seconds": 4.0,
+    "rms_dbfs": -39.5,
+    "last_second_dbfs": -38.44,
+    "peak": 0.1026,
+    "faults": 0,
+    "levels_db": {
+      "day": null,
+      "night": null,
+      "rain": -42.094707,
+      "river": null,
+      "roof": -38.84016,
+      "wind": null
+    },
+    "triggers": {
+      "break": 0,
+      "impact": 0,
+      "step": 12,
+      "work": 0
+    },
+    "camera": {
+      "target": [
+        130.0,
+        15.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 367,
+    "playing": false
+  },
+  {
+    "clip": "environment-05.wav",
+    "line": 22,
+    "seconds": 4.0,
+    "rms_dbfs": -39.19,
+    "last_second_dbfs": -39.09,
+    "peak": 0.09985,
+    "faults": 0,
+    "levels_db": {
+      "day": null,
+      "night": null,
+      "rain": -42.094707,
+      "river": null,
+      "roof": -38.84016,
+      "wind": null
+    },
+    "triggers": {
+      "break": 0,
+      "impact": 0,
+      "step": 12,
+      "work": 0
+    },
+    "camera": {
+      "target": [
+        130.0,
+        15.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 367,
+    "playing": false
+  },
+  {
+    "clip": "environment-06.wav",
+    "line": 28,
+    "seconds": 4.0,
+    "rms_dbfs": -38.47,
+    "last_second_dbfs": -38.29,
+    "peak": 0.05713,
+    "faults": 0,
+    "levels_db": {
+      "day": -49.858307,
+      "night": null,
+      "rain": null,
+      "river": null,
+      "roof": null,
+      "wind": -37.817112
+    },
+    "triggers": {
+      "break": 0,
+      "impact": 0,
+      "step": 12,
+      "work": 0
+    },
+    "camera": {
+      "target": [
+        138.0,
+        -13.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 367,
+    "playing": false
+  },
+  {
+    "clip": "environment-07.wav",
+    "line": 31,
+    "seconds": 12.0,
+    "rms_dbfs": -60.63,
+    "last_second_dbfs": -60.59,
+    "peak": 0.03308,
+    "faults": 0,
+    "levels_db": {
+      "day": -47.359535,
+      "night": -59.400734,
+      "rain": null,
+      "river": null,
+      "roof": null,
+      "wind": null
+    },
+    "triggers": {
+      "break": 0,
+      "impact": 0,
+      "step": 12,
+      "work": 0
+    },
+    "camera": {
+      "target": [
+        138.0,
+        -13.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 367,
+    "playing": false
+  },
+  {
+    "clip": "environment-08.wav",
+    "line": 33,
+    "seconds": 20.0,
+    "rms_dbfs": -52.23,
+    "last_second_dbfs": -54.91,
+    "peak": 0.01788,
+    "faults": 0,
+    "levels_db": {
+      "day": null,
+      "night": -49.858315,
+      "rain": null,
+      "river": null,
+      "roof": null,
+      "wind": null
+    },
+    "triggers": {
+      "break": 0,
+      "impact": 0,
+      "step": 12,
+      "work": 0
+    },
+    "camera": {
+      "target": [
+        138.0,
+        -13.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 367,
+    "playing": false
+  },
+  {
+    "clip": "environment-09.wav",
+    "line": 35,
+    "seconds": 3.0,
+    "rms_dbfs": -58.46,
+    "last_second_dbfs": null,
+    "peak": 0.01328,
+    "faults": 0,
+    "levels_db": {
+      "day": null,
+      "night": -49.858315,
+      "rain": null,
+      "river": null,
+      "roof": null,
+      "wind": null
+    },
+    "triggers": {
+      "break": 0,
+      "impact": 0,
+      "step": 12,
+      "work": 0
+    },
+    "camera": {
+      "target": [
+        138.0,
+        -13.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 367,
+    "playing": false
+  },
+  {
+    "clip": "environment-10.wav",
+    "line": 38,
+    "seconds": 3.0,
+    "rms_dbfs": -57.77,
+    "last_second_dbfs": -56.43,
+    "peak": 0.00894,
+    "faults": 0,
+    "levels_db": {
+      "day": null,
+      "night": -49.858315,
+      "rain": null,
+      "river": null,
+      "roof": null,
+      "wind": null
+    },
+    "triggers": {
+      "break": 0,
+      "impact": 0,
+      "step": 12,
+      "work": 0
+    },
+    "camera": {
+      "target": [
+        138.0,
+        -13.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 367,
+    "playing": false
+  },
+  {
+    "clip": "environment-11.wav",
+    "line": 42,
+    "seconds": 3.0,
+    "rms_dbfs": -46.43,
+    "last_second_dbfs": -46.07,
+    "peak": 0.02588,
+    "faults": 0,
+    "levels_db": {
+      "day": null,
+      "night": -49.858315,
+      "rain": null,
+      "river": -38.317135,
+      "roof": null,
+      "wind": null
+    },
+    "triggers": {
+      "break": 0,
+      "impact": 0,
+      "step": 12,
+      "work": 0
+    },
+    "camera": {
+      "target": [
+        -150.0,
+        150.0
+      ],
+      "target_y": 6.185959,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 367,
+    "playing": false
+  },
+  {
+    "clip": "environment-12.wav",
+    "line": 45,
+    "seconds": 3.0,
+    "rms_dbfs": -43.04,
+    "last_second_dbfs": -43.75,
+    "peak": 0.04599,
+    "faults": 0,
+    "levels_db": {
+      "day": null,
+      "night": -57.151333,
+      "rain": null,
+      "river": -34.84504,
+      "roof": null,
+      "wind": null
+    },
+    "triggers": {
+      "break": 0,
+      "impact": 0,
+      "step": 12,
+      "work": 0
+    },
+    "camera": {
+      "target": [
+        111.0,
+        -34.0
+      ],
+      "target_y": 0.24373443,
+      "yaw": 247.5,
+      "span": 403.51428,
+      "tilt": 74.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 367,
+    "playing": false
+  }
+]

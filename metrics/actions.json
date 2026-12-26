@@ -1,0 +1,236 @@
+[
+  {
+    "clip": "actions-00.wav",
+    "line": 13,
+    "seconds": 8.0,
+    "rms_dbfs": -45.28,
+    "last_second_dbfs": -52.19,
+    "peak": 0.08752,
+    "faults": 0,
+    "levels_db": {
+      "day": -57.817112,
+      "night": null,
+      "rain": null,
+      "river": null,
+      "roof": null,
+      "wind": null
+    },
+    "triggers": {
+      "break": 1,
+      "impact": 3,
+      "step": 16,
+      "work": 0
+    },
+    "camera": {
+      "target": [
+        136.0,
+        -23.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 487,
+    "playing": true
+  },
+  {
+    "clip": "actions-01.wav",
+    "line": 15,
+    "seconds": 3.0,
+    "rms_dbfs": -91.59,
+    "last_second_dbfs": null,
+    "peak": 0.00266,
+    "faults": 0,
+    "levels_db": {
+      "day": -57.817112,
+      "night": null,
+      "rain": null,
+      "river": null,
+      "roof": null,
+      "wind": null
+    },
+    "triggers": {
+      "break": 1,
+      "impact": 3,
+      "step": 16,
+      "work": 0
+    },
+    "camera": {
+      "target": [
+        136.0,
+        -23.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 487,
+    "playing": false
+  },
+  {
+    "clip": "actions-02.wav",
+    "line": 21,
+    "seconds": 8.0,
+    "rms_dbfs": null,
+    "last_second_dbfs": null,
+    "peak": 0.0,
+    "faults": 0,
+    "levels_db": {
+      "day": -43.837708,
+      "night": null,
+      "rain": null,
+      "river": null,
+      "roof": null,
+      "wind": null
+    },
+    "triggers": {
+      "break": 1,
+      "impact": 3,
+      "step": 16,
+      "work": 0
+    },
+    "camera": {
+      "target": [
+        -150.0,
+        150.0
+      ],
+      "target_y": 6.185959,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 967,
+    "playing": true
+  },
+  {
+    "clip": "actions-03.wav",
+    "line": 30,
+    "seconds": 8.0,
+    "rms_dbfs": -48.7,
+    "last_second_dbfs": -47.98,
+    "peak": 0.08368,
+    "faults": 0,
+    "levels_db": {
+      "day": -57.817112,
+      "night": null,
+      "rain": null,
+      "river": null,
+      "roof": null,
+      "wind": null
+    },
+    "triggers": {
+      "break": 1,
+      "impact": 3,
+      "step": 85,
+      "work": 4
+    },
+    "camera": {
+      "target": [
+        136.0,
+        -23.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 6439,
+    "playing": true
+  },
+  {
+    "clip": "actions-04.wav",
+    "line": 32,
+    "seconds": 3.0,
+    "rms_dbfs": -99.1,
+    "last_second_dbfs": null,
+    "peak": 0.00046,
+    "faults": 0,
+    "levels_db": {
+      "day": -57.817112,
+      "night": null,
+      "rain": null,
+      "river": null,
+      "roof": null,
+      "wind": null
+    },
+    "triggers": {
+      "break": 1,
+      "impact": 3,
+      "step": 85,
+      "work": 4
+    },
+    "camera": {
+      "target": [
+        136.0,
+        -23.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 6439,
+    "playing": false
+  },
+  {
+    "clip": "actions-05.wav",
+    "line": 36,
+    "seconds": 8.0,
+    "rms_dbfs": -37.76,
+    "last_second_dbfs": -36.37,
+    "peak": 0.38998,
+    "faults": 0,
+    "levels_db": {
+      "day": -55.940174,
+      "night": null,
+      "rain": null,
+      "river": null,
+      "roof": null,
+      "wind": null
+    },
+    "triggers": {
+      "break": 1,
+      "impact": 3,
+      "step": 102,
+      "work": 5
+    },
+    "camera": {
+      "target": [
+        136.0,
+        -22.999998
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 23.026968,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "tick": 6919,
+    "playing": true
+  }
+]

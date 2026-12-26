@@ -1,0 +1,1138 @@
+   Compiling strategy-engine v0.1.0 (/home/ramtinj/personal/strategy-engine-wt/wall-gate-tools)
+    Finished `test` profile [optimized + debuginfo] target(s) in 1m 35s
+     Running unittests src/lib.rs (target/debug/build/strategy-engine/f4543475df1956fc/out/strategy_engine-f4543475df1956fc)
+
+running 730 tests
+test cli_tests::navigation_refuses_resident_candidate_routes ... ok
+test cli_tests::oversized_authored_record_does_not_buffer_the_tail ... ok
+test dispatch::vm::tests::failed_grow_keeps_the_old_block_and_exact_charge ... ok
+test dispatch::vm::tests::a_panic_of_the_engine_fails_the_call_and_not_the_process ... ok
+test environment::atmosphere::daylight_stays_inside_the_measured_arc ... ok
+test environment::atmosphere::daylight_snapshot_matches_authored_keys_and_midpoint ... ok
+test environment::atmosphere::daylight_mist_burns_off_by_mid_morning_and_returns_at_dusk ... ok
+test dispatch::vm::tests::failing_each_allocation_is_an_error_and_releases_the_entire_heap ... ok
+test environment::a_held_quantity_stays_while_the_clock_moves_the_others ... ok
+test environment::a_held_wind_blows_as_named_and_dry_ground_keeps_the_slant_of_its_last_rain ... ok
+test environment::atmosphere::the_light_falls_into_the_night_and_turns_one_way_round ... ok
+test environment::progression::progression_rejects_invalid_rates_and_subminute_phases ... ok
+test dispatch::a_module_states_its_version_and_only_known_handlers ... ok
+test environment::progression::progression_fingerprint_tags_the_environment_before_rate_remainder_and_minute ... ok
+test fingerprint::tests::fingerprint_frames_variable_length_values ... ok
+test fingerprint::tests::fingerprint_tags_absent_fields ... ok
+test candidate::tests::candidate_refusals_reject_invalid_targets ... ok
+test fingerprint::tests::fingerprint_v2_encoding_vector ... ok
+test candidate::tests::candidate_route_evaluates_diversion_without_mutating_world ... ok
+test environment::progression::progression_counts_only_accepted_ticks_through_midnight_and_replacement ... ok
+test dressing::tests::short_props_stand_under_eaves_they_clear ... ok
+test environment::the_light_moves_evenly_between_whole_minutes ... ok
+test environment::rain_soaks_the_ground_and_it_dries_however_the_clock_gets_there ... ok
+test environment::progression::progression_leaves_fixed_plans_unchanged_after_a_full_minute ... ok
+test dressing::tests::every_workshop_yard_keeps_doors_and_worn_paths_clear ... ok
+test dispatch::vm::tests::a_failed_call_is_an_error_and_the_next_one_starts_afresh ... ok
+test generate::forest::only_the_trunk_diverts_a_footpath ... ok
+test candidate::tests::impact_evaluates_lanes_across_avoid_filters_and_closures ... ok
+test generate::forest::planting_reserves_room_for_a_future_sail ... ok
+test dressing::tests::a_stall_keeps_the_rain_off_until_a_post_goes ... ok
+test environment::progression::progression_matches_whole_replies_across_batches ... ok
+test generate::forest::street_verges_clear_kit_rerolls_and_loaded_approaches ... ok
+test generate::cover::tests::replanted_cover_uses_the_authored_ground_rules_and_reopens ... ok
+test geometry::assembly::assembly_sweep ... ignored, complete roof, landmark, footprint and hinge matrix; run in release
+test geometry::assembly::closed_boards_share_an_exact_seam_off_origin ... ok
+test generate::forest::slopes_keep_cargo_clear_after_refitting_the_terrain ... ok
+test geometry::assembly::glass_jamb_regressions ... ok
+test geometry::assembly::grazing_rain_stops_at_the_near_leaf ... ok
+test generate::forest::plans_replay_without_scatter_and_adding_trees_preserves_slots ... ok
+test geometry::assembly::rain_cannot_slip_behind_closed_jamb ... ok
+test generate::forest::maximum_verges_and_rocks_leave_roads_open ... ok
+test geometry::assembly::stops_share_the_closed_plane ... ok
+test geometry::assembly::town::planted_wards ... ignored, all poses, both loads and every joint in 100 forest towns; run in release mode
+test geometry::assembly::translated_assemblies ... ignored, the same SAT on fractional plots; run in release mode
+test geometry::assembly::translated_opening_limits_fit ... ignored, all accepted opening limits at translated placements; run in release mode
+test geometry::assembly::translated_openings_stop_rain_before_it_leaves_the_wall ... ignored, full public shelter sweep; run in release mode
+test geometry::gatehouse::drawn::every_bundled_barrier_kit_draws_what_it_names ... ok
+test generate::forest::all_crown_variations_fit_the_same_plan ... ok
+test dressing::tests::street_junctions_hold_wells_on_dry_open_ground ... ok
+test geometry::rubble::every_kit_drops_what_it_carried_and_leaves_the_way_its_rubble_says ... ok
+test geometry::rubble::every_part_of_a_prop_comes_to_lie_in_its_room_and_in_nothing_that_stands ... ok
+test journal::compact::tests::compact_journal_budget_covers_the_widest_json_fields ... ok
+test journal::compact::tests::crossing_the_last_journal_stop_does_not_allocate_or_capture_a_checkpoint ... ok
+test geometry::assembly::all_wall_joints_have_a_margin ... ok
+test kit::parts::tests::every_kit_part_loads_and_bad_recipes_fail ... ok
+test generate::cover::tests::a_candidate_preview_answers_what_the_commit_does ... ok
+test kit::tests::cutaway_and_physical_edit_on_both_roofs ... ok
+test kit::tests::each_resolved_choice_edits_geometry_without_rerolling_the_street ... ok
+test kit::tests::hip_ridge_carries_the_full_shaft_and_sails_clear_the_eave ... ok
+test kit::tests::invalid_kit_and_site_edits_are_rejected_without_disturbing_session ... ok
+test kit::tests::joined_wings_stand_outside_the_body_under_its_eaves ... ok
+test kit::tests::landmarks_never_select_an_archetype ... ok
+test journal::restore_validates_the_last_command_and_target_even_with_a_matching_head ... ok
+test kit::tests::loaded_walker_reaches_the_store_under_the_canopy_but_roads_clear_its_posts ... ok
+test kit::tests::loaded_walker_reaches_the_watermill_across_its_landing ... ok
+test kit::tests::minimum_plot_preserves_the_hinge_and_opt_out ... ok
+test kit::tests::model_clearance_rechecks_eaves_and_new_attachments_against_existing_crowns ... ok
+test kit::tests::only_the_resolved_lip_controls_door_clearance ... ok
+test kit::tests::open_hall_omits_only_the_roof_section_at_each_orientation ... ok
+test kit::tests::populated_short_streets_still_deliver ... ok
+test kit::tests::roll_filters_are_not_save_constraints ... ok
+test kit::tests::roof_craft_keeps_resolved_plans_and_real_part_ownership ... ok
+test kit::tests::round_wings_close_the_back_in_a_half_circle_under_the_body ... ok
+test geometry::assembly::envelope::wall_and_trim_stay_under_the_tile_skin ... ok
+test kit::tests::shared_setback_turns_clear_both_open_leaves ... ok
+test kit::tests::separate_building_copies ... ok
+test kit::tests::street_haul_delivers_every_crate ... ok
+test kit::tests::street_replays_and_reloads_without_a_random_stream ... ok
+test kit::tests::street_sweep ... ignored, extended street variation and doorway sweep
+test kit::tests::vehicle_measures_match_the_drawn_body ... ok
+test kit::tests::walker_reaches_home_past_the_waterwheel ... ok
+test kit::villagers::whoever_is_hurt_gets_better_as_fast_as_their_entry_says ... ok
+test network::long_roads_share_junctions_without_losing_the_projection_between_two_cuts ... ok
+test network::mixed_segment_only_accepts_each_landing_on_its_own_level ... ok
+test kit::tests::loaded_entrances_fit_all_roofs_and_landmarks ... ok
+test network::preflight::tests::fan_counts_coincident_crossings_individually_before_allocating ... ok
+test network::preflight::tests::sparse_base_charge_and_overlap_ceiling_precede_graph_storage ... ok
+test network::preflight::tests::zero_length_terrace_still_has_two_endpoints ... ok
+test people::tests::a_crew_is_filled_by_the_way_to_work_and_then_from_outside ... ok
+test people::tests::a_free_place_goes_to_the_homeless_first_and_undo_gives_it_back ... ok
+test people::tests::nobody_shares_a_name_and_a_new_neighbour_renames_nobody ... ok
+test regions::decode::tests::every_advertised_op_decodes ... ok
+test regions::decode::tests::route_decode_accepts_valid_actions_and_rejects_oversized_routes ... ok
+test network::preflight::tests::readiness_graph ... ok
+test regions::large::long_basin_course ... ignored, measure full course and sector budget of the 3072 m survey
+test geometry::assembly::opening_limits_fit ... ok
+test generate::cover::tests::land_that_floods_an_authored_site_is_refused_with_cover_untouched ... ok
+test generate::cover::tests::walls_are_authored_and_cover_gives_way_to_them ... ok
+test regions::large::wide_forest_assemblies_clear_the_pass_and_share_seams ... ok
+test regions::navigation::inputs::detached_landings_still_connect_only_the_declared_owners ... ok
+test regions::navigation::inputs::duplicate_consecutive_point_adds_no_segment ... ok
+test regions::navigation::inputs::equal_forks_overlap_opt_out_and_avoidance ... ok
+test regions::large::inundated_seam_matches_resident_and_reopened_lake ... ok
+test regions::navigation::inputs::north_grade_precedes_south ... ok
+test regions::navigation::inputs::pinned_generated_terrace_then_span ... ok
+test regions::navigation::inputs::skew_road_joins_the_north_grade_only_at_its_end ... ok
+test regions::navigation::inputs::measured_raw_nodes_and_directed_arcs ... ok
+test regions::navigation::inputs::start_path_keeps_its_own_level_before_the_stairs ... ok
+test regions::navigation::inputs::span_endpoints_and_landing_routes_match ... ok
+test regions::navigation::tests::global_budget_charges_lines_and_owner_cover_together ... ok
+test regions::navigation::tests::two_pinned_roads_keep_ids_order_and_f64_bits ... ok
+test regions::navigation::tests::writer_refuses_each_unsupported_link_before_creating_tables ... ok
+test regions::physical::crossing::package::failed_sync_never_publishes ... ok
+test regions::physical::crossing::package::failed_write_never_publishes_or_masks_the_original_error ... ok
+test regions::physical::crossing::package::malformed_page_directories_are_rejected_at_open ... ok
+test regions::physical::crossing::package::non_eof_read_errors_are_preserved ... ok
+test regions::physical::crossing::tests::cold_crossing_sites_block_but_ticks_need_no_pages_or_allocations ... ok
+test regions::physical::crossing::tests::last_contact_keeps_the_deck_level_and_the_next_is_refused ... ok
+test regions::physical::crossing::tests::page_budget_counts_hits_as_well_as_misses ... ok
+test geometry::assembly::assembled_buildings ... ok
+test geometry::assembly::shown_models_share_no_faces ... ok
+test regions::navigation::tests::reopened_graph_matches_resident_endpoint_pairs ... ok
+test regions::navigation::inputs::dense_input_still_rejects_a_million_and_one_overlaps ... ok
+test generate::forest::forest_entrances ... ok
+test generate::forest::planting_changes_only_prop_positions_and_never_rescatters_a_save ... ok
+test generate::cover::tests::a_refused_command_leaves_the_whole_session_as_it_was ... ok
+test generate::forest::wet_forest_follows_a_release_without_moving_roots_into_water ... ok
+test regions::physical::tests::a_bridge_is_seen_at_night_by_its_lamps ... ok
+test regions::physical::tests::a_streamed_road_is_refused_on_ground_a_baked_bed_moved ... ok
+test regions::physical::tests::a_palisade_hides_the_ground_behind_it_until_it_is_breached ... ok
+test regions::physical::tests::assembled_overflow_is_not_cached_or_published ... ok
+test regions::physical::tests::canopy_feet_on_a_slope_reach_the_ground_beside_the_stairs ... ok
+test regions::physical::tests::a_streamed_wall_lays_fits_and_comes_down_as_one_undoable_edit ... ok
+test regions::physical::tests::disabled_and_oversize_reads_are_visible_errors ... ok
+test regions::physical::tests::a_house_turned_to_a_slanted_lane_takes_a_delivery_and_turns_back_on_undo ... ok
+test geometry::rubble::nothing_of_a_building_hangs_in_the_air_once_a_part_broke ... ok
+test regions::physical::tests::forecast_finds_cold_overhang_and_observes_save_revision ... ok
+test regions::physical::tests::a_broken_building_still_takes_its_delivery_and_is_moved_only_once_mended ... ok
+test regions::physical::tests::a_drawn_crossing_over_a_seam_carries_flour_while_its_regions_come_and_go ... ok
+test kit::tests::both_roofs_cover_the_room_and_the_full_perimeter ... ok
+test regions::physical::tests::excess_contacts_refuse_the_whole_sweep ... ok
+test regions::physical::tests::moved_roof_is_found_from_across_the_seam_but_not_at_its_old_address ... ok
+test regions::physical::tests::forecast_crosses_seams_and_revisits_cold_pages ... ok
+test regions::physical::tests::forecast_limits_refuse_instead_of_truncating ... ok
+test regions::physical::tests::links_and_roads_change_alone_and_an_unpinned_street_bends_round_a_house ... ok
+test regions::physical::tests::overhanging_owner_and_blocked_prefix_follow_saves ... ok
+test regions::physical::tests::replacing_an_evicted_page_charges_the_whole_payload_again ... ok
+test regions::physical::tests::revisits_pin_cache_and_work ... ok
+test regions::physical::tests::saves_invalidate_unpublished_reads_and_partial_casts ... ok
+test regions::physical::tests::forecast_ties_at_seam_and_corner_use_site_order ... ok
+test regions::physical::tests::streamed_door_approach_goes_round_the_abutment ... ok
+test regions::physical::tests::simulation_never_changes_the_presentation_lane ... ok
+test kit::tests::street_entrances_and_silhouettes ... ok
+test regions::physical::tests::a_gate_on_the_streamed_cart_ramp_turns_a_delivery_up_the_stairs ... ok
+test generate::cover::tests::cover_follows_every_earlier_layer_and_returns_with_it ... ok
+test regions::physical::tests::traffic::independent_streamed_lanes_match_parallel_fingerprints ... ok
+test regions::large::strip_carving_matches_every_resident_sample_and_halo ... ok
+test regions::physical::tests::traffic::profiles_are_shared_and_rejection_is_atomic ... ok
+test regions::physical::tests::excess_owners_refuse_before_the_first_load ... ok
+test regions::physical::tests::a_sign_falls_with_the_wall_it_hangs_on_and_a_stall_loses_what_a_post_held ... ok
+test regions::physical::tests::neighbouring_regions_agree_on_slope_and_water_along_their_seam ... ok
+test regions::physical::tests::traffic::second_lane_guards_saves_until_replaced_or_cleared ... ok
+test regions::physical::tests::traffic::opposing_flows_match_at_every_tick_and_turn ... ok
+test regions::physical::tests::traffic::supply::a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved ... ignored, every stage of a busy valley: 3 minutes in a debug build, 11 on a slow machine; the gate names it
+test regions::physical::tests::traffic::supply::a_busy_door_keeps_its_inverse_until_the_load_is_safe ... ok
+test regions::physical::tests::a_delivery_takes_the_way_through_a_breach_and_undo_closes_it ... ok
+test regions::physical::tests::traffic::supply::a_builder_under_way_in_the_open_can_be_stopped_and_sent_on ... ok
+test regions::large::wide_package_round_trips_halos_and_keeps_plots_off_the_channel ... ok
+test regions::physical::tests::a_road_that_a_wreck_buries_carries_nobody_until_that_is_undone ... ok
+test regions::physical::tests::traffic::supply::a_batch_waits_for_its_worker_and_the_same_person_goes_on_with_it ... ok
+test regions::physical::tests::traffic::supply::a_carrier_taken_off_at_any_point_of_a_trip_brings_back_only_what_they_hold ... ok
+test regions::physical::tests::traffic::supply::a_carrier_taken_off_anywhere_on_the_way_never_stops_the_delivery ... ok
+test regions::physical::tests::riverside_buildings_fit_beyond_the_bench_but_roads_still_need_a_grade ... ok
+test regions::physical::tests::traffic::supply::a_group_order_loses_no_look_and_its_people_tell_their_news_on_arrival ... ok
+test regions::physical::tests::the_river_is_heard_less_from_afar_and_more_where_it_runs_faster ... ok
+test regions::physical::tests::traffic::supply::a_group_goes_on_without_who_fell_and_its_orders_end_a_strike ... ok
+test regions::physical::tests::traffic::supply::a_good_is_ordered_for_a_place_that_nothing_served_or_the_order_says_what_lacks ... ok
+test regions::physical::tests::traffic::supply::a_lack_names_the_order_that_failed_and_a_save_keeps_it ... ok
+test regions::physical::tests::traffic::supply::a_load_undoes_as_many_edits_as_before_the_save ... ok
+test regions::physical::tests::traffic::supply::a_last_blow_ends_the_search_that_is_due_on_its_tick ... ok
+test regions::physical::tests::traffic::supply::a_carrier_struck_down_lies_beside_their_load_through_a_save_and_the_next_delivery ... ok
+test regions::physical::tests::traffic::supply::a_new_approach_must_keep_the_active_load_connected ... ok
+test regions::physical::tests::traffic::supply::a_package_whose_road_ids_differ_from_its_source_is_refused ... ok
+test regions::physical::tests::streamed_yards_match_the_resident_valley_and_survive_a_reload ... ok
+test regions::physical::tests::traffic::supply::a_preview_rolls_back_and_commit_checks_the_door_again ... ok
+test regions::physical::tests::traffic::supply::a_group_under_way_gets_there_when_the_delivery_changes_meanwhile ... ok
+test regions::physical::tests::traffic::supply::a_load_whose_order_got_another_goes_back_to_where_it_came_from ... ok
+test regions::physical::tests::traffic::supply::a_new_house_cannot_take_an_island_or_an_occupied_plot ... ok
+test regions::physical::tests::generated_wings_keep_their_doors_and_stream_like_resident ... ok
+test regions::physical::tests::traffic::supply::a_group_whose_way_is_walled_off_says_so_indoors_too_and_goes_on_once_it_opens ... ok
+test regions::physical::tests::traffic::supply::a_refit_reserves_the_new_wheel_before_publishing_the_door ... ok
+test regions::physical::tests::traffic::supply::a_person_is_the_same_one_when_their_house_is_rebuilt_and_after_a_load ... ok
+test regions::physical::tests::traffic::supply::a_need_goes_with_the_person_and_a_house_asks_for_who_lives_there ... ok
+test regions::physical::tests::traffic::supply::a_closed_gate_cuts_only_the_road_under_its_leaves ... ok
+test regions::physical::tests::traffic::supply::a_script_cannot_tell_who_was_not_told_of_from_nobody ... ok
+test regions::physical::tests::traffic::supply::a_script_gives_work_on_and_has_new_things_built ... ok
+test regions::physical::tests::traffic::supply::a_script_goes_on_without_who_fell_and_knows_who_ordered_a_strike ... ok
+test regions::physical::tests::traffic::supply::a_baked_cart_road_streams_like_the_resident_road ... ok
+test regions::physical::tests::traffic::supply::a_script_hears_a_breach_goes_through_it_and_learns_who_cannot ... ok
+test regions::physical::tests::traffic::supply::a_group_without_work_holds_through_a_delivery_and_goes_back_where_it_stood ... ok
+test regions::physical::tests::traffic::supply::a_store_refit_reserves_the_canopy_in_front_of_the_door ... ok
+test regions::physical::tests::traffic::supply::a_repair_stands_by_the_clock_and_a_load_and_an_undo_agree_on_it ... ok
+test regions::physical::tests::traffic::supply::an_aim_dropped_while_a_rule_is_heard_does_not_come_back ... ok
+test regions::physical::tests::traffic::supply::a_save_kept_from_the_first_engine_that_saved_state_still_loads ... ok
+test regions::physical::tests::traffic::supply::a_script_hears_of_a_sighting_when_it_is_told_and_sees_what_a_player_sees ... ok
+test regions::physical::tests::traffic::supply::an_order_for_later_changes_nothing_about_who_carries_a_load_home ... ok
+test regions::physical::tests::traffic::supply::a_voice_has_its_own_strike_at_sight_and_learns_nothing_of_whom ... ok
+test regions::physical::tests::traffic::supply::a_script_orders_on_an_arrival_and_one_that_fails_does_not_stop_play ... ok
+test regions::physical::tests::traffic::supply::a_script_takes_over_between_ticks_and_a_refused_one_changes_nothing ... ok
+test regions::physical::tests::traffic::supply::a_refused_load_leaves_the_running_valley_as_it_is ... ok
+test regions::physical::tests::traffic::supply::a_script_sends_someone_once_by_the_way_the_player_would_see ... ok
+test regions::physical::tests::traffic::supply::cargo_and_grants_survive_eviction_and_reload ... ok
+test regions::physical::tests::traffic::supply::an_ordered_house_keeps_its_exact_place_and_a_slot_in_the_town ... ok
+test regions::physical::tests::traffic::supply::detached_spur_cannot_take_an_idle_door ... ok
+test regions::physical::tests::traffic::supply::everyone_on_the_march_gets_there_whenever_an_edit_cuts_their_way ... ignored, an edit every 2 s of four marches; two minutes in a release build
+test regions::physical::tests::traffic::supply::a_script_finds_a_way_again_once_a_gate_opens ... ok
+test regions::physical::tests::traffic::supply::a_wall_goes_up_where_someone_set_out_who_now_waits_elsewhere ... ok
+test regions::physical::tests::traffic::supply::as_many_as_fit_strike_and_the_idle_make_room ... ok
+test regions::physical::tests::traffic::supply::live_delivery_stops_at_a_saved_closed_door ... ok
+test regions::physical::tests::traffic::supply::a_building_that_comes_to_stand_joins_the_delivery_that_runs ... ok
+test regions::physical::tests::traffic::supply::contact_still_needs_an_open_approach_and_somebody_outdoors ... ok
+test geometry::rubble::every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear ... ok
+test regions::physical::tests::traffic::supply::baked_openings_are_a_typed_fact_and_bake_open ... ok
+test regions::physical::tests::traffic::supply::news_is_known_on_arrival_and_a_save_keeps_it_with_whoever_carries_it ... ok
+test regions::physical::tests::new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing ... ok
+test regions::physical::tests::traffic::supply::a_wall_and_a_house_ordered_as_work_hold_their_place_and_stand_by_the_clock ... ok
+test regions::physical::tests::traffic::supply::one_blow_breaks_a_part_and_a_new_order_brings_none_sooner ... ok
+test regions::physical::tests::traffic::supply::a_busy_valley_plays_on_from_one_save ... ok
+test regions::physical::tests::traffic::supply::moving_an_idle_door_keeps_the_load_and_rolls_back_an_island ... ok
+test regions::physical::tests::traffic::supply::overlays_on_a_raised_road_sit_on_its_painted_ground ... ok
+test regions::physical::tests::traffic::supply::live_pass_edits_match_resident_admission_and_custody ... ok
+test regions::physical::tests::traffic::supply::everyone_sent_at_once_gets_there_about_as_fast_as_alone ... ok
+test regions::physical::tests::traffic::supply::repeated_dispatch_and_production_do_not_allocate_or_read_pages ... ok
+test regions::physical::tests::traffic::supply::an_edit_far_from_a_group_under_way_is_taken_and_changes_nothing_for_them ... ok
+test regions::physical::tests::traffic::supply::nobody_stands_where_a_crew_has_to_set_down_its_goods ... ok
+test regions::physical::tests::traffic::supply::refused_plans_leave_claims_and_custody_intact ... ok
+test regions::physical::tests::traffic::supply::an_undo_gives_a_house_back_its_goods_order_and_need ... ok
+test regions::physical::tests::traffic::supply::people_called_to_one_place_from_all_sides_all_get_there ... ok
+test regions::physical::tests::traffic::supply::opposing_crews_credit_only_at_the_far_door ... ok
+test regions::physical::tests::traffic::supply::station_across_the_seam_is_read_from_its_centre_page ... ok
+test regions::physical::tests::traffic::supply::someone_off_the_job_walks_where_they_are_sent_waits_there_and_comes_back ... ok
+test regions::physical::tests::traffic::supply::someone_of_a_kind_that_carries_nothing_stays_out_whatever_is_delivered ... ok
+test regions::physical::tests::traffic::supply::someone_crosses_open_ground_and_a_breach_in_the_palisade_shortens_their_way ... ok
+test regions::physical::tests::traffic::supply::station_owner_is_guarded_even_off_the_haul_route ... ok
+test regions::physical::tests::traffic::supply::a_breach_comes_back_from_a_save_with_its_rubble_and_the_roads_it_cut ... ok
+test regions::physical::tests::traffic::supply::one_order_calls_people_from_work_or_nobody_and_they_go_back_to_it ... ok
+test regions::physical::tests::traffic::supply::only_an_edit_that_sets_a_prop_on_a_carriers_way_waits_for_them ... ok
+test regions::physical::tests::traffic::supply::someone_whose_way_is_cut_stops_and_goes_on_once_it_opens ... ok
+test regions::physical::tests::traffic::supply::two_strike_a_panel_until_it_breaks_and_a_load_between_blows_ends_the_same ... ok
+test regions::physical::tests::traffic::supply::the_last_of_a_good_goes_to_the_older_of_two_repairs ... ok
+test regions::physical::tests::traffic::supply::whoever_stands_in_a_crowd_can_leave_it_and_a_blocked_way_names_who_blocks_it ... ok
+test regions::physical::tests::traffic::supply::the_streamed_grain_route_descends_the_cart_approach ... ok
+test regions::physical::tests::traffic::supply::somebody_outside_a_door_can_be_reached_from_the_street ... ok
+test regions::physical::tests::traffic::supply::someone_sent_anywhere_at_any_time_is_in_nobodys_way ... ok
+test regions::physical::tests::traffic::supply::work_is_paid_in_each_good_its_parts_are_made_of ... ok
+test regions::physical::tests::traffic::supply::work_goes_on_with_another_builder_once_the_first_has_fallen ... ok
+test regions::physical::tests::traffic::supply::people_sent_against_a_working_crew_never_block_it ... ok
+test regions::physical::tests::traffic::three_thousand_ticks_need_no_reads_or_allocations ... ok
+test regions::physical::tests::traffic::supply::work_that_somebody_leaves_goes_to_another_and_everyone_has_theirs_the_next_day ... ok
+test regions::physical::tests::traffic::supply::whoever_is_free_walks_from_where_they_are_and_holds_up_no_edit ... ok
+test regions::physical::tests::walk::active_owners_reject_the_whole_save_even_after_eviction ... ok
+test regions::physical::tests::walk::blocked_and_stalled_bodies_keep_the_raw_contact ... ok
+test regions::physical::tests::traffic::supply::whoever_is_out_for_work_stays_through_a_call_off_and_the_undo_of_their_house ... ok
+test regions::physical::tests::walk::budget_and_revision_refusals_never_replace_a_live_walk ... ok
+test regions::physical::tests::traffic::traffic_and_presentation_are_independent ... ok
+test regions::physical::tests::walk::exact_seams_and_fractional_positions_survive_churn ... ok
+test regions::physical::tests::walk::missing_or_corrupt_pages_never_replace_a_live_walk ... ok
+test regions::physical::tests::walk::one_tick_can_consume_the_whole_profile_without_allocating_or_reading ... ok
+test regions::physical::tests::undoing_the_road_a_crew_jammed_on_lets_its_delivery_finish ... ok
+test regions::storage::identity::tests::identity_covers_scene_road_names ... ok
+test regions::storage::identity::valley::another_build_cannot_supply_the_valley_even_if_renamed ... ok
+test render::atlas::tests::finish_codes_are_stable_and_invalid_definitions_fail ... ok
+test render::atlas::tests::linear_tint_filters_the_stored_base ... ok
+test render::atlas::tests::wrapped_dabs_have_no_bias ... ok
+test render::buffers::dense_pages_finish_one_culling_chunk_before_starting_the_next ... ok
+test render::buffers::underpass_door_key_and_ribbon_use_the_lower_street ... ok
+test render::camera::tests::both_passes_cover_the_visible_height_slab ... ok
+test render::camera::tests::orbit_keeps_target_centered_and_north_up_at_zero ... ok
+test render::camera::tests::pick_validates_the_full_aim_before_casting ... ok
+test render::camera::tests::pixel_rays_clip_rock_triangles_even_when_the_box_reaches_the_hill ... ok
+test render::camera::tests::pixel_rays_distinguish_terrace_and_deck_across_edges ... ok
+test render::camera::tests::pixel_rays_graze_a_rounded_basin_corner_far_from_the_origin ... ok
+test render::camera::tests::pixel_rays_match_hand_computed_near_and_far ... ok
+test render::camera::tests::pixel_rays_stop_at_the_deck_until_the_cap_is_lifted ... ok
+test render::camera::tests::shadow_fit_blends_from_exact_noon_to_the_padded_receiver_box ... ok
+test render::camera::tests::shadow_fit_stays_inside_the_padded_square_and_keeps_its_depth ... ok
+test render::camera::tests::survey_prefetch_covers_receivers_and_casters_in_two_rings ... ok
+test render::camera::tests::traffic_visibility_follows_the_floor_below_zero ... ok
+test render::camera::tests::unit_depth_is_not_permission_to_pick_through_a_riser ... ok
+test render::atlas::tests::every_mip_is_cell_local_and_palette_preserving ... ok
+test render::effects::every_row_has_a_distinct_flag_and_a_shader_switch ... ok
+test render::camera::tests::unit_depth_picks_report_closed_rim_surface ... ok
+test render::lamps::a_light_whose_walls_find_no_place_is_left_out_of_the_count ... ok
+test render::lamps::a_view_draws_its_nearest_burning_lamps_within_the_budget ... ok
+test render::mesh::tests::diagonal_heading_and_foot_match_the_shader_layout ... ok
+test render::mesh::tests::disconnected_bases_keep_daylight_between_drawn_triangles ... ok
+test render::mesh::tests::foot_words_round_then_saturate_each_axis ... ok
+test render::mesh::tests::indexed_site_stream_preserves_every_corner_and_paint ... ok
+test render::mesh::tests::invalid_finish_cannot_enter_vertex_buffer - should panic ... ok
+test render::mesh::tests::only_deck_paint_over_the_opening_lifts_with_the_cap ... ok
+test render::mesh::tests::ridge_casts_match_drawn_rock_faces ... ok
+test render::mesh::tests::terrain_shares_every_lattice_corner_across_tile_seams ... ok
+test render::mesh::tests::turned_paint_splits_along_z_and_both_mouths_fit_the_chunk ... ok
+test regions::physical::tests::walk::every_plot_pair_matches_every_resident_tick ... ok
+test render::mesh::villager::tests::a_load_recipe_without_geometry_is_refused ... ok
+test render::mesh::villager::tests::packs_fit_the_loaded_door_clearance_even_while_turning ... ok
+test render::mesh::tests::clipped_picker_matches_exhaustive_site_triangles ... ok
+test render::tests::an_invisible_house_can_still_shadow_the_view ... ignored, offscreen shadow caster; requires a wgpu adapter
+test render::tests::brush_crosses_the_repeat_edge_continuously_at_every_scale ... ignored, pan over a roof through the production shader; requires a wgpu adapter
+test render::tests::buildings::bakery_instances_keep_the_silhouette_and_cutaway_shadow ... ignored, instanced bakery and expanded assembly in both passes; requires a wgpu adapter
+test render::shaders::validate_shader_without_an_adapter ... ok
+test render::tests::buildings::building_visibility_culls_sealed_interiors_and_matches_reference ... ignored, building culling parity, cutaways and doorway controls; requires a wgpu adapter
+test render::tests::buildings::building_visibility_daylight_and_underpass_match_all_casters ... ignored, daylight culling, east/west sun rooms and underpass parity; requires a wgpu adapter
+test render::tests::buildings::building_visibility_streamed_and_mixed_orientations ... ignored, mixed-orientation and streamed building visibility; requires a wgpu adapter
+test regions::physical::tests::traffic::supply::whenever_the_gate_shuts_on_a_march_everyone_gets_there_the_way_round ... ok
+test render::tests::buildings::roof_loss_keeps_the_exposed_room_and_releases_the_shadow ... ignored, physical roof loss versus camera cutaway; requires a wgpu adapter
+test render::tests::buildings::store_instances_keep_the_silhouette_and_cutaway_shadow ... ignored, instanced store and expanded assembly in both passes; requires a wgpu adapter
+test regions::physical::tests::walk::view_traces_do_not_notice_a_walk_or_change_its_ticks ... ok
+test render::tests::buildings::watermill_instances_keep_the_silhouette_and_cutaway_shadow ... ignored, instanced mill and expanded assembly in both passes; requires a wgpu adapter
+test regions::physical::tests::traffic::supply::whoever_turns_round_first_lets_those_behind_them_by ... ok
+test render::tests::daylight::daylight_basin_rim_casts_a_sharper_shadow_than_the_high_spout ... ignored, contact hardening and highlight roll-off; requires a wgpu adapter
+test render::tests::daylight::daylight_contacts_match_the_finer_map_at_the_fixed_stops ... ignored, 2048 vs 4096 daylight contacts; requires a wgpu adapter
+test render::tests::daylight::daylight_eave_contacts_agree_with_the_physical_roof ... ignored, physical eave contacts against shadow depth; requires a wgpu adapter
+test render::tests::daylight::daylight_edge_receivers_keep_the_unfitted_shadows ... ignored, image edge against an unfitted all-caster shadow map; requires a wgpu adapter
+test render::tests::daylight::daylight_ground_shadows_follow_the_authored_rays ... ignored, physical ground shadow directions; requires a wgpu adapter
+test render::tests::daylight::daylight_lit_walls_follow_the_authored_rays ... ignored, read back direct light on two wall normals; requires a wgpu adapter
+test render::tests::daylight::daylight_low_sun_contacts ... ignored, physical low-sun roof, foot and closed door; requires a wgpu adapter
+test render::tests::daylight::daylight_traffic_reaches_a_receiver_below_zero ... ok
+test render::tests::daylight::edges_crawl_within_budget_under_film_speed_motion ... ignored, edge coverage under film-speed motion; requires a wgpu adapter with 8x MSAA
+test render::tests::daylight::materials_keep_their_identity_through_sun_shade_and_mist ... ignored, read back clay, slate and pale plaster in sun, shade and mist; requires a wgpu adapter
+test render::tests::daylight::painted_surfaces_hold_still_under_sub_pixel_pan_and_zoom ... ignored, painted ground and walls under quarter-pixel pan and zoom; requires a wgpu adapter
+test render::tests::daylight::sky_pass_dims_the_foot_of_a_wall_and_leaves_the_open_alone ... ignored, read back sky light at a wall foot and in the open; requires a wgpu adapter
+test render::tests::daylight::traffic_retains_an_invisible_walker_whose_shadow_enters_the_image ... ignored, offscreen traffic caster; requires a wgpu adapter
+test render::tests::distant_spans_cull_without_losing_visible_landings_or_cutaway_shadows ... ignored, span chunk culling; requires a wgpu adapter
+test render::tests::door_quads_carry_paint_through_rotation_and_distant_orbit ... ignored, read the moving panel, both braces and knob; requires a wgpu adapter
+test render::tests::edited_pages_match_fresh_pixels_after_moves_deletion_and_reset ... ignored, incremental versus fresh scene; requires a wgpu adapter
+test render::tests::forest_mesh_cost_per_tree ... ok
+test render::tests::high_focus_keeps_the_picked_door_visible ... ignored, close camera clipping regression; requires a wgpu adapter
+test render::tests::native::native_road_clipped_paint_and_every_step_match_planes ... ok
+test render::tests::native::native_road_culling_matches_full_draw ... ignored, requires a wgpu adapter
+test regions::physical::tests::walk::a_baked_deck_carries_streamed_walkers_like_the_resident_deck ... ok
+test render::tests::native::retained_fill_rebuilds_both_terrain_and_road ... ignored, requires a wgpu adapter
+test render::tests::night::daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo ... ok
+test render::tests::night::daylight_ambient_only_keeps_the_stair_boot_at_the_top_edge ... ignored, solo boot against a full shadow pass; requires a wgpu adapter
+test render::tests::night::daylight_ambient_only_skips_casters_but_matches_the_full_pass ... ignored, ambient queue versus a full shadow pass; requires a wgpu adapter
+test render::tests::night::daylight_ambient_only_submits_the_large_solo_on_stairs ... ok
+test render::tests::night::daylight_moon_contrast ... ignored, night queue and crossing contrast; requires a wgpu adapter
+test render::tests::painted_metres_stay_put_during_orbit ... ignored, read atlas coordinates from real wall and roof fragments; requires a wgpu adapter
+test render::tests::partial_door_pixels_never_use_world_mapping ... ignored, grazing door coverage under 4x MSAA; requires a wgpu adapter
+test regions::physical::tests::traffic::supply::no_goods_come_with_a_building_that_joins ... ok
+test render::tests::native::retained_fill_has_both_walls_and_clipped_road ... ok
+test render::tests::stacked_prop_culling_cutaway_and_level_edit ... ignored, requires a wgpu adapter
+test render::tests::stacked_rock_triangles_fit_at_exact_clearance ... ok
+test render::tests::buildings::turned_store_keeps_its_loading_canopy_when_the_roof_is_lifted ... ok
+test render::tests::tree_edits_never_upload_water_but_a_release_does ... ignored, resident river edits; requires a wgpu adapter
+test render::tests::turned_span_culling_keeps_both_landing_tips_and_cutaway_shadows ... ignored, turned span landing culling; requires a wgpu adapter
+test render::tests::vary_one_tree_in_a_dense_stand ... ignored, dense stand edit; requires a wgpu adapter
+test render::tests::vegetation::coverage::coarse_trees_on_decks_and_terraces_match_picks ... ignored, coarse tree picks on raised surfaces; requires a wgpu adapter
+test render::tests::vegetation::coverage::drawn_tree_coverage_matches_pick ... ignored, shipped tree passes against pixel picks; requires a wgpu adapter
+test render::tests::vegetation::coverage::tree_pixels_do_not_depend_on_page_neighbours ... ignored, same pixels across tree page boundaries; requires a wgpu adapter
+test render::tests::vegetation::distant::both_passes_follow_the_same_overrides_and_offscreen_casters ... ignored, independent colour and sun submissions; requires a wgpu adapter
+test render::tests::vegetation::distant::changing_only_the_page_index_list_changes_no_samples ... ignored, check the actual index switch on a forest; requires a wgpu adapter
+test render::tests::vegetation::distant::projected_crown_size_alone_selects_the_page_template ... ok
+test render::tests::vegetation::large_oaks_retain_their_limbs_at_low_tilt ... ignored, large visible limbs at regional spans; requires a wgpu adapter
+test render::tests::vegetation::shared_tree_budget ... ignored, tree bytes, submitted faces and near detail; requires a wgpu adapter
+test render::tests::vegetation::streamed::streamed_tree_pages_match_at_both_levels_and_through_the_morph ... ignored, compare region-worker and resident tree submissions; requires a wgpu adapter
+test render::tests::vegetation::tree_edits_leave_the_village_background_intact ... ignored, small map page composition; requires a wgpu adapter
+test render::tests::vegetation::vertices::packed_light_preserves_orthographic_w_and_every_light_bit ... ignored, read back WGSL light and both clip positions; requires a wgpu adapter
+test render::tests::vegetation::vertices::rotated_tree_clips_match_separate_copies ... ignored, rotated close-up clips; requires a wgpu adapter
+test render::tests::vegetation::vertices::tree_vertices_match_full_precision_picks ... ignored, read back tree vertices; requires a wgpu adapter
+test render::tests::visibility_matches_the_full_mesh_during_orbit_and_cutaway ... ignored, offscreen colour and shadow comparison; requires a wgpu adapter
+test render::tests::buildings::bakery_stacks_turn_with_the_door_and_lift_with_the_roof ... ok
+test render::tests::buildings::part_instances_draw_the_pieces_their_placements_expand_to ... ok
+test render::mesh::tests::turning_wheels_keep_their_phase_read_local_water_and_pick_as_drawn ... ok
+test render::tests::walkers::haul_attachments_follow_the_turn_and_blocked_door_in_colour_and_shadow ... ignored, read back attachment colour and shadow; requires a wgpu adapter
+test render::tests::walkers::attachments_leave_with_the_manifest_before_the_empty_return ... ok
+test render::tests::walkers::missing_page_preserves_the_other_residents_outfits ... ok
+test render::tests::walkers::walker_budget_and_visible_order ... ignored, draw both variants and avenues; requires a wgpu adapter
+test render::tests::walkers::walker_soles_follow_pose_in_both_passes ... ignored, read back colour and depth; requires a wgpu adapter
+test render::tests::water::neighbouring_water_faces_agree_along_their_shared_edge ... ignored, read back WGSL water shading; requires a wgpu adapter
+test render::tests::water::still_water_ignores_the_surface_clock ... ignored, read back WGSL water shading; requires a wgpu adapter
+test render::tests::water::the_bed_shows_through_as_much_as_the_water_depth_lets_it ... ignored, offscreen water depth; requires a wgpu adapter
+test render::tests::water::the_water_pass_draws_each_water_face_once_and_keeps_span_cutaways ... ignored, offscreen water pass; requires a wgpu adapter
+test render::tests::walkers::haul_attachments_follow_the_turn_and_blocked_door ... ok
+test render::timestamps::tests::basic_timestamps_suffice_and_an_empty_mask_is_unsupported ... ok
+test render::timestamps::tests::failed_range_retires_without_unmapping ... ignored, exercise a real idle read buffer; requires timestamp queries
+test render::timestamps::tests::full_ring_skips_without_waiting_or_resolving ... ok
+test render::timestamps::tests::one_poll_joins_both_the_oldest_and_a_newer_sample ... ok
+test render::timestamps::tests::only_nonzero_increasing_pairs_are_valid ... ok
+test render::timestamps::tests::probes_require_explicit_opt_in ... ok
+test render::timestamps::tests::profile_read_omits_gpu_only_when_disabled ... ok
+test render::timestamps::tests::scripted_profile_joins_only_retained_paints_without_allocating ... ok
+test render::timestamps::tests::writes_and_maps_retire_out_of_order_without_allocating ... ok
+test roles::tests::a_book_that_names_an_unknown_good_or_shape_is_refused ... ok
+test render::tests::buildings::watermill_moves_with_its_door_and_keeps_the_wheel_when_the_roof_falls ... ok
+test routes::tests::local_detours_match_a_full_corner_search ... ok
+test routes::tests::rim_retries_share_the_unchanged_road_set ... ok
+test routes::tests::rim_retry_guard_counts_the_upper_crossing_between_its_portals ... ok
+test routes::tests::rim_retry_junction_at_a_shared_end_depends_on_direction ... ok
+test routes::tests::round_bends_filters_the_same_projection_by_owner ... ok
+test routes::tests::local_and_shared_detours_connect_all_entrances ... ok
+test render::tests::walkers::street_loads_follow_pickup_and_handoff ... ok
+test scenario::slots::tests::failed_commit_is_not_acknowledged ... ok
+test scenario::slots::tests::detached_view_steps_through_the_turn_without_recording_or_allocating ... ok
+test scenario::slots::tests::recovery_rejects_a_sealed_replay_only_generation ... ok
+test scenario::slots::tests::legacy_journal_from_main_opens_without_rewriting_either_slot ... ok
+test script::tests::every_script_in_the_folder_is_shipped ... ok
+test scenario::slots::tests::v1_slot_keeps_its_journal_until_an_explicit_save ... ok
+test sightings::tests::a_place_seen_empty_since_is_so_whoever_tells_first ... ok
+test sightings::tests::news_is_known_once_told_and_older_news_changes_nothing ... ok
+test slot_store::growth_after_stat_reads_only_one_extra_byte ... ok
+test sound::rain_and_countryside_follow_weather_cover_and_distance ... ok
+test scenario::start::a_revision_starts_on_its_script_or_not_at_all ... ok
+test terrain::calm_reach::tests::dry_corners_leave_one_diagonal ... ok
+test terrain::calm_reach::tests::exact_limit_is_not_over ... ok
+test terrain::calm_reach::tests::first_contact_is_not_the_steepest ... ok
+test terrain::calm_reach::tests::scan_reads_each_vertex_in_the_window_once_and_nothing_else ... ok
+test terrain::hydrology::bank::final_throat_bonus_is_capped_before_trying_smaller_cones ... ok
+test terrain::hydrology::survey::an_endpoint_pool_is_not_a_free_release_edit ... ok
+test render::tests::surface_clock_runs_only_while_moving_water_can_be_seen ... ok
+test render::tests::rotors_turn_with_the_current_under_their_buckets ... ok
+test regions::physical::tests::traffic::supply::what_is_remembered_of_a_way_that_someone_closes_changes_no_answer ... ok
+test showcase::tests::every_kit_in_a_registry_stands_in_its_comparison_with_room_round_it ... ok
+test regions::physical::tests::traffic::supply::work_that_stands_is_in_the_way_of_neither_its_builder_nor_its_goods ... ok
+test terrain::hydrology::survey::final_throat_measures_the_bonus_and_its_reach_on_the_finished_bed ... ok
+test terrain::hydrology::survey::final_throat_opposed_transport_has_no_retry_site ... ok
+test terrain::hydrology::survey::final_throat_does_not_replace_an_earlier_success_or_retry_an_edit ... ok
+test terrain::hydrology::survey::keep_the_chute_not_the_tilted_hollow ... ok
+test render::tests::walkers::a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road ... ok
+test terrain::hydrology::survey::long_course_work ... ignored, work census: longest courses on both flanks, including narrow passes
+test regions::physical::tests::traffic::supply::goods_are_brought_to_the_work_wherever_it_stands ... ok
+test terrain::hydrology::survey::final_throat_refits_share_one_profile_and_leave_room_for_the_edit ... ok
+test render::tests::water_vertices_carry_the_solved_current ... ok
+test regions::physical::tests::traffic::supply::one_more_is_carried_to_a_house_from_where_the_good_lies ... ok
+test terrain::hydrology::survey::nearby_springs_feed_the_same_basin ... ok
+test terrain::hydrology::survey::outer_stations_leave_room_for_the_entire_rim_stencil ... ok
+test terrain::hydrology::survey::outlet_disk_includes_the_frame_and_stops_at_five_metres ... ok
+test sound::samples_fade_resample_and_pass_without_replaying_muted_events ... ok
+test terrain::hydrology::survey::profile_reset_does_not_replenish_the_solve_budget ... ok
+test terrain::hydrology::survey::passing_a_bend_never_reverses_or_clamps_the_current ... ok
+test terrain::hydrology::survey::release_matrix ... ignored, paired direct and release edits across all accepted sources
+test terrain::hydrology::survey::river_lengths ... ignored, paired length, discharge, timing and divide survey
+test terrain::hydrology::survey::stress_spills ... ignored, 1620 cold solves including rejected courses
+test render::tests::races_carry_the_river_under_their_rotors_and_go_with_them ... ok
+test terrain::hydrology::survey::release_change_cannot_drain_a_lake ... ok
+test terrain::hydrology::tests::bank_replaces_even_a_flowing_grid_cell ... ok
+test terrain::hydrology::tests::bank_survey ... ignored, release sweep over every adjacent pair on varied relief
+test terrain::hydrology::survey::complete_reaches_and_actual_basin_floors ... ok
+test terrain::hydrology::survey::final_throat_low_flow_uses_the_width_of_the_actual_bed ... ok
+test terrain::hydrology::tests::lattice_height_checks_both_axes_before_sampling ... ok
+test terrain::hydrology::tests::local_grit_does_not_disqualify_a_descending_spillway ... ok
+test terrain::hydrology::tests::no_cycles_and_each_confluence_and_outlet_conserves_runoff ... ok
+test terrain::hydrology::survey::near_limit_flanks_keep_their_full_work_and_diagnosis ... ok
+test terrain::hydrology::survey::outer_flank_fits_only_sample_the_dry_lattice ... ok
+test terrain::hydrology::tests::reject_a_spring_that_would_have_to_run_uphill ... ok
+test terrain::hydrology::tests::rain_soaks_into_old_soil_and_legacy_runoff_is_unchanged ... ok
+test terrain::hydrology::tests::shoreline_facets_never_climb_towards_a_dry_corner ... ok
+test terrain::hydrology::tests::spillway_survey ... ignored, release sweep of well-inset high ground
+test terrain::hydrology::survey::widening_a_short_spring_reports_capacity_not_work_exhaustion ... ok
+test terrain::hydrology::survey::winding_cannot_cost_a_proven_lake_its_high_release ... ok
+test terrain::hydrology::tests::painted_rain_and_soak_scale_the_river_and_survive_the_wire ... ok
+test terrain::hydrology::tests::carve_support_fades_on_varied_shores ... ok
+test terrain::hydrology::tests::fitted_profile_conserves_release_and_water_stays_above_the_cut ... ok
+test terrain::hydrology::survey::discharge_sizes_channels_not_lake_levels ... ok
+test terrain::relief::fill::retained_fill_walk_does_not_allocate_on_tick ... ok
+test terrain::relief::tests::a_short_road_uses_every_clip_vertex_or_refuses_the_cut ... ok
+test terrain::relief::age::creep_rounds_crests_and_softens_ledges_with_age ... ok
+test terrain::relief::tests::clipped_queries_match_exhaustive_relief_triangles ... ok
+test terrain::relief::tests::native_road_long_diagonals_paint_the_whole_footprint ... ok
+test terrain::relief::tests::native_road_reversal_preserves_rows_at_the_padding_boundary ... ok
+test terrain::relief::tests::native_road_rows_match_a_separating_axis_over_the_entire_box ... ok
+test terrain::hydrology::survey::level_bays_and_low_outfalls_or_a_specific_rejection ... ok
+test terrain::relief::tests::nearly_collinear_and_tangent_roads_fit_the_clip_budget ... ok
+test terrain::relief::tests::parallel_bake_preserves_every_sample ... ok
+test terrain::hydrology::tests::tree_edits_share_the_exact_grid_and_preserve_the_pass ... ok
+test terrain::relief::tests::water_on_level_ground_is_not_culled_with_the_base ... ok
+test terrain::span::decimal_terrace_rim_is_resolved_only_for_the_current_plan ... ok
+test terrain::span::half_metre_clearance_is_independent_of_span_ids ... ok
+test terrain::span::stairs_require_their_own_pair_of_levels ... ok
+test terrain::span::terrace_rim_grades_run_north_then_south ... ok
+test terrain::span::unattached_east_west_span_does_not_inherit_the_terrace_edge ... ok
+test terrain::stair_treads_partition_every_flight_up_to_the_toe ... ok
+test traffic::allocations::cloned_crew_can_switch_to_a_longer_destination ... ok
+test traffic::allocations::cloned_stair_delivery_reuses_level_buffers ... ok
+test terrain::relief::deck::tests::rails_open_where_legs_meet_a_deck_and_bents_found_on_the_bed ... ok
+test traffic::checkpoint::tests::checkpoint_detour_allocates_nothing_after_release ... ok
+test traffic::checkpoint::tests::checkpoint_keeps_the_exact_position_before_a_detour_fork ... ok
+test traffic::checkpoint::tests::checkpoint_repartitions_without_relying_on_saved_districts ... ok
+test traffic::checkpoint::tests::checkpoint_shuttle_turn_reuses_buffers_after_resume ... ok
+test traffic::checkpoint::tests::checkpoint_budget_covers_the_widest_json_fields ... ok
+test traffic::checkpoint::tests::restored_walk_keeps_the_queue_and_allocates_nothing_through_stairs ... ok
+test traffic::checkpoint::tests::supply_checkpoint_reuses_routes_and_buffers_through_reassignment ... ok
+test traffic::checkpoint::tests::walking_checkpoint_matches_private_avenues_state_and_suffix ... ignored, 8,192 walkers through 7,728 ticks; run with STRATEGY_WORKERS=1 and 4
+test traffic::custody::tests::active_tickets_follow_residents_not_request_numbers ... ok
+test traffic::custody::tests::fingerprint_includes_the_previous_holder_after_delivery ... ok
+test traffic::custody::tests::full_roster_retries_use_the_preallocated_ticket_slots ... ok
+test traffic::custody::tests::holes_and_rollover_preserve_active_slots_without_allocation ... ok
+test traffic::custody::tests::reassign_before_pickup_keeps_the_carrier_and_delivers_both_orders ... ok
+test traffic::custody::tests::reassign_refuses_cargo_and_busy_crew_splits_before_releasing ... ok
+test traffic::custody::tests::reassign_to_idle_releases_once_and_only_travelers_return ... ok
+test traffic::custody::tests::simultaneous_pickups_match_on_one_and_four_workers ... ok
+test traffic::custody::tests::street_tickets_balance_every_tick ... ok
+test terrain::hydrology::survey::lower_releases_can_reuse_a_proven_section ... ok
+test traffic::distance::blocked_walker_keeps_the_contact_tick_while_the_queue_moves ... ok
+test traffic::distance::diversion_cannot_reassign_a_walked_prefix ... ok
+test traffic::checkpoint::tests::direct_resume_does_only_the_initializers_movement_work ... ok
+test traffic::distance::lane_distance_refuses_overflow_within_one_live_lane ... ok
+test traffic::distance::refused_migration_preserves_even_private_dispatch_and_distance_state ... ok
+test traffic::priority::shared_road_requires_more_than_a_crossing_or_touch ... ok
+test traffic::distance::reassignment_retires_partial_crews_without_allocating_and_hashes_counts ... ok
+test traffic::custody::tests::trace_matches_street_and_leaves_every_other_reply_unchanged ... ok
+test traffic::recall::a_crew_gets_on_where_a_way_round_comes_back_to_the_road ... ok
+test traffic::round::files_off_the_road_give_way_unless_they_only_cross ... ok
+test terrain::hydrology::survey::bound_profile_peaks_and_whole_solve_including_rejected_spills ... ok
+test traffic::scale::disjoint_updates_match_one_serial_grid ... ok
+test traffic::scale::fingerprint_avenues_hands_all_districts_to_the_pool ... ok
+test terrain::relief::tests::a_river_is_bridged_on_arches_that_leave_it_room ... ok
+test terrain::relief::tests::signed_ground_has_tight_tiles_and_no_level_relief_faces ... ok
+test terrain::relief::tests::a_terrace_leaves_the_ground_beside_its_decks_and_past_its_wall_ordinary ... ok
+test traffic::space::grid_matches_full_scan_through_cell_edges_and_removals ... ok
+test traffic::space::lowest_span_separates_even_the_tallest_body_but_stair_feet_still_interact ... ok
+test traffic::scale::replay_includes_hidden_clocks_and_dispatch_state ... ok
+test terrain::hydrology::tests::riverside_faces_the_wheel_toward_moving_calm_water_without_recutting_it ... ok
+test traffic::recall::whoever_lets_others_by_leaves_them_room_where_the_way_turns_back ... ok
+test traffic::space::regroup::regroup_matches_reference_on_avenues_and_deliveries ... ok
+test traffic::space::regroup::regroup_shared_streets_preserves_priority_and_population ... ok
+test traffic::supply::fingerprint_tests::fingerprint_detects_invisible_movement_credit_and_dispatch_changes ... ok
+test traffic::supply::fingerprint_tests::fingerprint_excludes_scratch_and_spare_capacity ... ok
+test traffic::supply::fingerprint_tests::fingerprint_ignores_leg_ownership_and_recycled_level_names ... ok
+test traffic::supply::fingerprint_tests::fingerprint_keeps_the_initial_order_when_current_ledgers_converge ... ok
+test traffic::supply::fingerprint_tests::fingerprint_separates_work_and_production_clocks ... ok
+test traffic::supply::plan::tests::both_mills_on_the_road_grind_and_nothing_is_asked_of_the_one_off_it ... ok
+test traffic::supply::plan::tests::every_order_is_from_a_place_that_has_or_is_sent_the_good ... ok
+test traffic::scale::movement_work_budget_on_busy_avenues ... ok
+test traffic::supply::fingerprint_tests::fingerprint_tracks_daylight_without_changing_later_deliveries ... ok
+test traffic::supply::retry::refused_due_tick_twice_preserves_accepted_prefix ... ok
+test traffic::supply::retry::refused_tick_before_due_keeps_wake_and_deadline ... ok
+test traffic::supply::retry::refused_due_tick_retries_once_on_one_and_four_workers ... ok
+test traffic::supply::retry::progression_counts_the_accepted_prefix_and_due_retry_once ... ok
+test traffic::supply::tests::invalid_load_never_reserves_or_assigns ... ok
+test traffic::supply::tests::refused_dispatch_is_atomic_with_production_due ... ok
+test traffic::space::regroup::regroup_disjoint_lanes_has_bounded_work_and_no_tick_allocations ... ok
+test traffic::supply::tests::skip_first_and_take_a_partial_load ... ok
+test traffic::supply::tests::refused_reload_leaves_the_returning_tail_home ... ok
+test traffic::walk::a_crew_that_turned_back_comes_at_whoever_walks_behind_it ... ok
+test traffic::walk::whoever_is_all_the_way_aside_steps_no_further ... ok
+test traffic::survey::waiting_goods_only_cite_a_gate_that_strands_all_their_working_carriers ... ok
+test traffic::scale::ridge_crossing_in_one_grid_matches_parallel_districts ... ok
+test viewer::drive::custody::delivery_panel_distinguishes_evicted_active_tickets ... ignored, offscreen delivery panel; requires a wgpu adapter
+test viewer::drive::custody::delivery_panel_matches_session_across_pickup_and_credit ... ignored, offscreen delivery panel; requires a wgpu adapter
+test viewer::drive::effects::effects_change_the_picture_but_not_the_street ... ignored, offscreen effects; requires a wgpu adapter
+test viewer::drive::night::daylight_first_bread_at_night ... ignored, 16,384 residents and two offscreen display rates; requires a wgpu adapter
+test viewer::drive::night::daylight_grain_through_dusk ... ignored, 16,384 residents and two offscreen display rates; requires a wgpu adapter
+test viewer::drive::profile::profile_preserves_frames_captures_and_fingerprints ... ignored, offscreen CPU recording; requires a wgpu adapter
+test viewer::drive::streaming::profile_streaming_preserves_survey_frames_and_captures ... ignored, offscreen held and covered captures; requires a wgpu adapter
+test traffic::supply::retry::scripted::scripted_errors_and_budget_preserve_the_prefix ... ok
+test viewer::drive::survey::a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled ... ignored, built-in live valley and a save; requires a wgpu adapter
+test viewer::drive::survey::bread_keeps_working_off_camera_even_with_every_carrier_home ... ignored, streamed production, fuel restock and cross-seam delivery; requires a wgpu adapter
+test viewer::drive::survey::clock_and_roof_controls_drive_the_valley_and_the_terrace_alike ... ignored, built-in live valley and parked terrace; requires a wgpu adapter
+test viewer::drive::survey::daylight_sets_the_clock_of_a_package_without_navigation ... ignored, survey daylight control; requires a wgpu adapter
+test viewer::drive::survey::default_valley_finishes_the_bread_order_with_the_camera_away ... ignored, default launch, streamed production while the camera is away; requires a wgpu adapter
+test viewer::drive::survey::dusk_shadows_do_not_depend_on_where_the_camera_has_been ... ignored, low-sun streamed shadows; requires a wgpu adapter
+test viewer::drive::survey::kit_comparisons_name_every_kit_take_no_edit_and_return_to_the_same_tick ... ignored, built-in live valley and kit comparisons; requires a wgpu adapter
+test viewer::drive::survey::live_actor_kinds_walk_their_own_ways_and_outlast_every_delivery ... ignored, a second kind beside the carriers, with and without them; requires a wgpu adapter
+test viewer::drive::survey::live_bakery_turns_to_a_slanted_lane_and_still_bakes_and_sends_bread ... ignored, a bakery turned to a slanted lane; requires a wgpu adapter
+test viewer::drive::survey::live_breach_opens_a_way_for_a_delivery_and_undo_mends_the_gate ... ignored, a delivery through a breached wall; requires a wgpu adapter
+test viewer::drive::survey::live_buildings_join_the_work_that_runs ... ignored, buildings that join the work under way in the default valley; requires a wgpu adapter
+test viewer::drive::survey::live_carrier_is_picked_by_a_click_and_followed_until_the_view_is_moved ... ignored, a carrier picked and followed at speed; requires a wgpu adapter
+test viewer::drive::survey::live_clock_runs_until_the_player_pauses ... ignored, the clock with and without a delivery; requires a wgpu adapter
+test viewer::drive::survey::live_crew_passage_shows_a_waiting_dependency ... ignored, a direct dependency is not necessarily a grant; requires a wgpu adapter
+test viewer::drive::survey::live_crews_leave_the_road_where_it_is_shut ... ignored, loads round a shut gate, a closed bridge and a mended breach; requires a wgpu adapter
+test viewer::drive::survey::live_crossing_is_drawn_carries_bread_and_waits_for_its_carrier_to_be_undone ... ignored, stone and timber crossings over a seam; requires a wgpu adapter
+test viewer::drive::survey::live_everybody_stands_somewhere ... ignored, people without work in the default valley; requires a wgpu adapter
+test viewer::drive::survey::live_goods_are_brought_to_the_work_over_open_ground ... ignored, timber over open ground to a wall and a breach, and a raid; requires a wgpu adapter
+test viewer::drive::survey::live_group_musters_from_work_and_goes_back_to_it ... ignored, one order for a crew and for twelve on the ground; requires a wgpu adapter
+test viewer::drive::survey::live_harm_opens_a_shut_gate_and_a_load_and_the_hurt_come_right ... ignored, a gate struck open, a load taken up and somebody healed; requires a wgpu adapter
+test viewer::drive::survey::live_harm_opens_a_wall_and_outlasts_a_load_and_a_delivery ... ignored, strikes on a wall and on a carrier; requires a wgpu adapter
+test viewer::drive::survey::live_houses_on_natural_ground_receive_grain_after_reload ... ignored, new houses, streaming and loaded stair travel; requires a wgpu adapter
+test viewer::drive::survey::live_hud_keeps_the_view_and_delivery_while_choosing_an_action ... ignored, real live HUD, window input and streaming; requires a wgpu adapter
+test viewer::drive::survey::live_lamps_light_the_town_and_the_bridge_by_night_only ... ignored, lamplight in the live valley; requires a wgpu adapter
+test viewer::drive::survey::live_layout_previews_and_applies_each_change_by_its_label ... ignored, roles, links, widths and a bent street by label; requires a wgpu adapter
+test viewer::drive::survey::live_map_jump_ends_its_own_wheel_turn ... ignored, map jump and a subsequent wheel turn; requires a wgpu adapter
+test viewer::drive::survey::live_mill_waits_for_its_miller_and_goes_on_with_them ... ignored, the mill of the default valley without its miller; requires a wgpu adapter
+test viewer::drive::survey::live_night_says_who_is_who_who_strikes_and_where_the_wall_is_open ... ignored, a night with a breach, by its marks and lines; requires a wgpu adapter
+test viewer::drive::survey::live_open_ground_is_crossed_round_walls_and_through_what_opens ... ignored, one person over open ground, a breach and shut gates; requires a wgpu adapter
+test viewer::drive::survey::live_person_keeps_home_and_work_off_the_job_and_after_a_load ... ignored, one person through jobs, a save and a load; requires a wgpu adapter
+test viewer::drive::survey::live_placement_tracks_the_pointer_and_commits_the_gesture ... ignored, direct placement in the built-in valley; requires a wgpu adapter
+test viewer::drive::survey::live_places_reach_the_whole_valley_a_named_bridge_and_home ... ignored, whole-valley camera and places in the live valley; requires a wgpu adapter
+test viewer::drive::survey::live_placing_as_work_shows_an_outline_waits_for_goods_and_people_and_then_bars ... ignored, a wall and a house ordered as work, beside a delivery; requires a wgpu adapter
+test viewer::drive::survey::live_props_break_by_their_parts_and_a_delivery_goes_on ... ignored, props broken by their menus beside a delivery; requires a wgpu adapter
+test viewer::drive::survey::live_rain_wets_the_open_ground_and_a_room_only_once_its_roof_is_broken ... ignored, rain in the live valley; requires a wgpu adapter
+test viewer::drive::survey::live_repair_is_ordered_supplied_worked_on_and_closes_the_breach ... ignored, a repair ordered as work, beside a delivery; requires a wgpu adapter
+test viewer::drive::survey::live_returning_carrier_explains_the_current_crew_trip ... ignored, returning to a crew's current trip; requires a wgpu adapter
+test viewer::drive::survey::live_road_keeps_clicks_that_arrive_before_the_first_reply ... ignored, live preview worker; requires a wgpu adapter
+test viewer::drive::survey::live_roles_put_a_second_mill_and_a_workshop_to_work ... ignored, a second mill and a workshop from data in the default valley; requires a wgpu adapter
+test viewer::drive::survey::live_shapes_put_a_building_of_known_parts_to_work_and_in_a_save ... ignored, a shape from data in the default valley; requires a wgpu adapter
+test viewer::drive::survey::live_sight_follows_a_walk_a_breach_the_night_and_a_load ... ignored, what a carrier and a tower see, laid on the valley; requires a wgpu adapter
+test viewer::drive::survey::live_sightings_wait_for_the_scout_and_come_later_past_a_closed_gate ... ignored, a scout's report over a longer way home; requires a wgpu adapter
+test viewer::drive::survey::live_undo_keeps_the_delivery_running_and_discards_blocked_points ... ignored, layout undo and stroke gestures on a running delivery; requires a wgpu adapter
+test viewer::drive::survey::live_wall_gate_closes_mid_delivery_and_the_line_comes_down_and_back ... ignored, streamed wall edits during a delivery; requires a wgpu adapter
+test viewer::drive::survey::live_wall_tools_say_no_before_the_click_and_build_what_they_show ... ignored, wall and gate tools by their dock labels; requires a wgpu adapter
+test viewer::drive::survey::live_walls_step_down_a_slope_and_gate_the_ramp_during_a_delivery ... ignored, walls on slopes and gates on fitted roads; requires a wgpu adapter
+test viewer::drive::survey::live_walls_wait_for_what_they_are_made_of_and_say_so ... ignored, walls and repairs in stone and in timber; requires a wgpu adapter
+test viewer::drive::survey::live_wind_moves_the_picture_and_a_calm_leaves_only_the_smoke_of_lit_hearths ... ignored, wind in the live valley; requires a wgpu adapter
+test viewer::drive::survey::live_work_is_given_to_somebody_else_and_goes_on ... ignored, the mill and the bakery of the default valley change hands; requires a wgpu adapter
+test viewer::drive::survey::scene_switch_parks_the_delivery_and_restores_the_same_valley ... ignored, built-in live valley and parked terrace; requires a wgpu adapter
+test viewer::drive::survey::streamed_bakery_receives_flour_at_the_moved_door ... ignored, live building move and reloaded door path; requires a wgpu adapter
+test viewer::drive::survey::streamed_bridge_carries_flour_and_lets_whoever_is_on_it_over ... ignored, streamed deck, feet and live closure; requires a wgpu adapter
+test viewer::drive::survey::streamed_closure_reroutes_grain_and_reopens_across_the_seam ... ignored, live road edits and reloaded pass; requires a wgpu adapter
+test viewer::drive::survey::streamed_curtain_matches_the_same_line_in_the_resident_scene ... ignored, streamed curtain colour and shadows; requires a wgpu adapter
+test viewer::drive::survey::streamed_delivery_crosses_the_seam_while_the_camera_is_away ... ignored, streamed delivery and rendered carriers; requires a wgpu adapter
+test viewer::drive::survey::streamed_refit_keeps_the_bread_order_at_the_new_door ... ignored, streamed refit and loaded arrival; requires a wgpu adapter
+test viewer::drive::survey::streamed_terrace_sends_the_cart_round_and_walkers_up_the_steps ... ignored, streamed terrace, cart and feet; requires a wgpu adapter
+test viewer::drive::survey::streamed_vacancy_becomes_a_working_store ... ignored, streamed vacancy and delivery to a new store; requires a wgpu adapter
+test viewer::drive::survey::streamed_valley_previews_commits_and_undoes_new_land ... ignored, built-in live valley; requires a wgpu adapter
+test viewer::drive::survey::survey_holds_last_image_until_the_new_camera_is_covered ... ignored, streamed viewer and full-map oracle; requires a wgpu adapter
+test viewer::drive::survey::survey_river_matches_resident_at_spring_seam_corner_and_pass ... ignored, streamed water and resident oracle; requires a wgpu adapter
+test viewer::drive::survey::the_cached_sky_map_matches_a_redrawn_one_capture_for_capture ... ignored, cached sky map against a redrawn one through every edit; requires a wgpu adapter
+test viewer::drive::tests::daylight_changes_the_paused_image_once ... ignored, paused daylight controls; requires a wgpu adapter
+test viewer::drive::tests::daylight_clock_matches_the_single_step_paint ... ignored, requires a wgpu adapter
+test viewer::drive::tests::daylight_clock_step_time_survives_relayout_once ... ignored, requires a wgpu adapter
+test viewer::drive::tests::daylight_progression_follows_accepted_ticks_not_paints ... ignored, resident progression at two virtual display rates; requires a wgpu adapter
+test viewer::drive::tests::daylight_progression_redraws_only_the_changed_light_between_departures ... ignored, advancing light with no walkers; requires a wgpu adapter
+test viewer::drive::profile::profile_times_only_accepted_batches_across_ui_passes ... ok
+test viewer::drive::tests::display_time_keeps_whole_ticks_at_large_frame_numbers ... ok
+test viewer::drive::tests::display_time_pauses_only_beyond_fifteen_due_ticks ... ignored, offscreen playback stalls; requires a wgpu adapter
+test viewer::drive::tests::display_time_keeps_fractional_ticks_over_a_long_run ... ok
+test viewer::drive::tests::drag_levelled_sites_across_the_visible_deck_outline ... ignored, offscreen site drags; requires a wgpu adapter
+test viewer::drive::tests::frame_zoom_replace_and_restore_a_range ... ignored, offscreen terrain scale trace; requires a wgpu adapter
+test viewer::drive::tests::gpu_probe_paint_allocations ... ignored, offscreen allocation probe; requires a wgpu adapter
+test viewer::drive::tests::live_roof_marker_selects_by_name_and_status_row ... ignored, integrated live roof pins; requires a wgpu adapter
+test viewer::drive::tests::live_shortages_keep_named_clickable_pins_beside_notifications ... ignored, busy minimum-window alerts; requires a wgpu adapter
+test viewer::drive::tests::narrow_live_dock_keeps_store_clear_of_overlays ... ignored, minimum-size live HUD pointer input; requires a wgpu adapter
+test traffic::work::tests::one_shared_flight_preserves_order_across_task_workers ... ok
+test viewer::drive::tests::replace_and_restore_a_town_shift ... ignored, town recipe replay; requires a wgpu adapter
+test viewer::drive::tests::resident_cart_delivery_survives_the_relief_controls ... ignored, offscreen cart delivery; requires a wgpu adapter
+test viewer::drive::tests::resident_river_opens_at_the_spillway_and_frames_the_patch ... ignored, offscreen river viewer; requires a wgpu adapter
+test viewer::drive::tests::resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan ... ignored, offscreen valley edits; requires a wgpu adapter
+test viewer::drive::tests::the_wings_slider_regenerates_through_the_generate_command ... ignored, offscreen map settings; requires a wgpu adapter
+test viewer::drive::tests::vary_one_tree_and_restore_the_forest ... ignored, forest planting and edit trace; requires a wgpu adapter
+test viewer::drive::tests::vary_one_tree_and_restore_without_rebuilding_the_range ... ignored, offscreen tree edit; requires a wgpu adapter
+test viewer::drive::tests::zoom_changes_static_submission_without_reloading_or_advancing ... ignored, offscreen town visibility trace; requires a wgpu adapter
+test viewer::drive::tests::view_without_a_slot_omits_saved ... ok
+test viewer::drive::tests::only_focusable_widgets_are_controls ... ok
+test traffic::supply::retry::scripted::scripted_invalid_results_preserve_the_prefix ... ok
+test viewer::editor::tests::deck_and_unlevelled_sites_can_drag_across_a_visible_span ... ok
+test viewer::editor::tests::drag_plane_is_the_explicit_support_not_the_visible_surface ... ok
+test viewer::editor::tests::focus_looks_at_the_site_and_refuses_an_unknown_one ... ok
+test viewer::editor::tests::ground_drag_can_drop_on_a_raised_bank ... ok
+test viewer::editor::tests::ground_drag_crosses_the_bank_and_returns_in_one_stroke ... ok
+test viewer::editor::tests::ground_drag_follows_the_bank_face_to_the_floor ... ok
+test viewer::editor::tests::ground_drag_on_the_bank_top_uses_the_pixel_aim_at_unit_depth ... ok
+test viewer::editor::tests::ground_drag_refuses_hidden_floor_under_cap_and_behind_shoulder ... ok
+test viewer::editor::tests::ground_drag_refuses_the_floor_behind_span_stairs ... ok
+test viewer::editor::tests::ground_drag_uses_the_nearer_of_two_bank_tops ... ok
+test viewer::editor::tests::hidden_floor_keeps_the_last_good_preview_and_clears_on_return ... ok
+test viewer::editor::tests::open_hall_refuses_a_lift_without_changing_the_cutaway ... ok
+test viewer::editor::tests::refused_ground_release_restores_the_underpass_trial ... ok
+test viewer::editor::tests::shared_cutaway_lifts_the_tower_but_refuses_curtains_and_the_gate ... ok
+test viewer::editor::tests::unlevelled_drag_tracks_relief_from_crest_to_pass ... ok
+test viewer::editor::tests::wide_view_selects_the_same_roof_and_deck_point ... ok
+test traffic::scale::one_cross_town_route_keeps_unrelated_wards_parallel ... ok
+test viewer::navigation::tests::a_wheel_turn_acts_only_on_what_it_began_over ... ok
+test viewer::navigation::tests::cursor_anchor_survives_zoom_and_auto_tilt ... ok
+test viewer::navigation::tests::damping_does_not_depend_on_frame_rate ... ok
+test viewer::playback::a_stall_and_a_lost_focus_pause_without_playing_the_gap ... ok
+test viewer::playback::custody::holder_labels_match_protocol_names ... ok
+test viewer::playback::custody::unmet_explanations_wrap_and_latest_record_fits ... ok
+test traffic::space::regroup::regroup_staggered_streets_uses_the_separating_axis ... ok
+test viewer::playback::dispatch_refusal_pauses_at_the_accepted_prefix_and_shows_the_error ... ok
+test terrain::hydrology::tests::winding_channels_leave_the_drainage_grid ... ok
+test viewer::probe::cached_probe_tracks_edit_resize_reset_and_cutaway ... ok
+test viewer::profiler::tests::f4_only_samples_focused_updates_and_resets_history ... ok
+test viewer::profiler::tests::slow_frames_count_and_cached_scene_keeps_last_visibility ... ok
+test viewer::recording::streaming::tests::streams_across_ring_wrap_without_allocating_and_restarts_cold ... ok
+test viewer::recording::tests::scripted_profile_wraps_without_allocating ... ok
+test viewer::recording::tests::upload_payloads_accumulate_without_allocating_or_surviving_stop ... ok
+test viewer::speaker::a_lost_device_is_said_and_looked_for_again ... ok
+test viewer::survey::groups::tests::many_orders_for_one_good_wait_on_one_line_for_what_lies_there ... ok
+test viewer::survey::hud::tests::card_moves_only_when_the_selection_is_under_it ... ok
+test viewer::survey::listening::activity_consumes_only_new_contiguous_ticks ... ok
+test viewer::survey::pins::tests::edge_arrow_points_from_the_edge_and_clears_the_panels ... ok
+test viewer::survey::works::tests::pile_marks_keep_partial_goods_visible_without_claiming_completion ... ok
+test viewer::tests::cancelling_a_stair_drag_restores_the_route_and_live_midflight_trial ... ok
+test viewer::tests::daylight_reset_restores_the_saved_minute_and_trial ... ok
+test viewer::tests::drag_onto_the_upper_level_uses_the_shelf_not_the_plane_beneath_it ... ok
+test viewer::tests::dragging_the_fountain_reconnects_the_bakery_before_release ... ok
+test viewer::tests::drawn_wall_fits_a_gate_where_it_crosses_a_road ... ok
+test viewer::tests::egui_walk_clock_respects_pause_focus_step_and_terminal_state ... ok
+test viewer::tests::escape_invalid_release_and_leaving_the_view_restore_the_original_layout ... ok
+test viewer::tests::hip_resize_crosses_square_once_on_release ... ok
+test viewer::tests::inspector_edits_match_replay_and_survive_rotation_and_export ... ok
+test viewer::tests::inspector_trial_cannot_reuse_a_span_id ... ok
+test viewer::tests::keyboard_rotation_updates_footprint_and_the_actual_route_start ... ok
+test viewer::tests::lifting_a_roof_is_not_a_layout_edit_or_a_geometry_upload ... ok
+test viewer::tests::releasing_an_occupied_mill_restores_the_original_crew ... ok
+test viewer::tests::replay_keeps_the_trial_on_cancel_and_restores_it_on_reset ... ok
+test viewer::tests::replay_reports_rejected_edits_and_resets_to_the_loaded_world ... ok
+test viewer::tests::replay_skips_candidate_impact_even_before_traffic_or_with_a_bad_edit ... ok
+test viewer::tests::replay_skips_candidate_routes_even_with_invalid_arguments ... ok
+test viewer::tests::replay_skips_custody_trace_even_with_invalid_limit ... ok
+test viewer::tests::replay_skips_distance_queries_but_keeps_tracking ... ok
+test viewer::tests::road_closure_reset_restores_the_overlay_with_the_original_trial ... ok
+test viewer::tests::selection_rejection_and_rollback_keep_the_live_crew_allocation ... ok
+test viewer::tests::walk_buttons_start_a_trial_then_clear_it_without_a_layout_edit ... ok
+test viewer::tests::wasd_orbit_and_pinch_change_view_not_layout ... ok
+test viewer::playback::slot::slot_open_and_reload_match_recorded_play_before_and_after_the_turn ... ok
+test wall::curtain_blocks_crossings_and_turns_the_loaded_walk_around_its_end ... ok
+test wall::curtain_may_join_another_but_not_seal_off_a_house ... ok
+test viewer::playback::slot::failed_reload_click_preserves_playback ... ok
+test wall::defended_layouts_are_admitted_by_state_not_edit_order ... ok
+test viewer::drive::uploads::profile_uploads_count_a_page_while_the_previous_image_is_held ... ok
+test wall::gate_reroutes_a_crate_but_cannot_shut_on_a_committed_carrier ... ok
+test wall::the_kit_check_refuses_what_a_wall_command_could_not_lay ... ok
+test wall::fit_opening_relays_a_laid_line_and_keeps_its_gates ... ok
+test world::relief_wins_an_initial_overlap_with_rock1 ... ok
+test wall::the_palisade_kit_lays_closes_and_fits_from_its_own_data ... ok
+test viewer::drive::uploads::profile_uploads_survive_a_second_layout_pass ... ok
+test viewer::drive::streaming::profile_streaming_replays_staged_corner_jumps ... ok
+test viewer::heatmap::every_field_reads_the_solved_land_and_changes_nothing ... ok
+test viewer::drive::uploads::profile_uploads_separate_initial_geometry_and_cached_ui ... ok
+test viewer::valley::undo_refuses_to_flood_a_planting_made_after_commit ... ok
+test regions::physical::tests::traffic::supply::work_that_finds_nobody_free_gets_whoever_is_free_next ... ok
+test terrain::relief::tests::water_and_bed_match_on_repeat_inline_and_four_workers ... ok
+test traffic::round::a_crew_with_no_way_left_stops_and_goes_on_once_one_opens ... ok
+test terrain::hydrology::tests::wet_footprint_is_connected_level_and_contained_to_the_last_bank ... ok
+test regions::physical::tests::traffic::supply::supply_sections_and_custody_match_at_one_and_four_workers ... ok
+test terrain::hydrology::survey::long_flank_profiles_keep_their_water_or_diagnosis ... ok
+test regions::physical::tests::traffic::supply::an_undo_never_takes_what_was_brought_to_a_house_that_joined ... ok
+test regions::physical::tests::traffic::supply::custody_wrap_after_restock_or_reorder_needs_no_allocations_or_page_reads ... ok
+
+test result: ok. 568 passed; 0 failed; 162 ignored; 0 measured; 0 filtered out; finished in 31.31s
+
+     Running tests/agents.rs (target/debug/build/strategy-engine/e6a090d582f5129e/out/agents-e6a090d582f5129e)
+
+running 104 tests
+test capture_follows_rerouting_and_orbit_without_changing_the_world ... ignored, requires a wgpu adapter; run explicitly on a graphics host
+test captures_show_a_continuous_grade_ribbon_even_with_the_cap_lifted ... ignored, requires a wgpu adapter; run explicitly on a graphics host
+test captures_show_daylight_without_changing_traffic_or_fingerprints ... ignored, resident traffic replay; requires a wgpu adapter
+test captures_show_progression_without_consuming_ticks ... ignored, resident progression replay; requires a wgpu adapter
+test captures_show_replayable_daylight_without_advancing_a_trial ... ignored, resident daylight replay; requires a wgpu adapter
+test captures_show_the_walker_at_the_current_tick_and_clear_its_shadow ... ignored, requires a wgpu adapter; run explicitly on a graphics host
+test cutaway_keeps_the_roof_shadow_but_opening_the_door_admits_sun ... ignored, requires a wgpu adapter; run explicitly on a graphics host
+test drive::a_wider_mill_admits_the_same_crates ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::capture_follows_kit_inspector_limits_and_map_replacement ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::captures_show_both_walkers_when_only_the_tunnel_cap_is_lifted ... ignored, offscreen ridge cutaway; requires a wgpu adapter
+test drive::captures_show_road_levels_without_changing_the_id_sent_to_avoid ... ignored, offscreen road controls; requires a wgpu adapter
+test drive::captures_show_selection_brackets_on_the_selected_support ... ignored, offscreen selection brackets; requires a wgpu adapter
+test drive::captures_show_the_walker_switching_to_the_named_span ... ignored, offscreen stair ascent; requires a wgpu adapter
+test drive::compact_viewer_frames_follow_display_rate_not_paint_count ... ignored, offscreen display rates; requires a wgpu adapter
+test drive::compact_viewer_frames_keep_controls_and_inspect_the_same_tick ... ignored, offscreen compact and full inspections; requires a wgpu adapter
+test drive::compact_viewer_frames_stop_on_the_first_of_two_due_ticks ... ignored, offscreen terminal playback; requires a wgpu adapter
+test drive::cutaway_keeps_the_varied_street_mill_in_the_shadow_pass ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::dragging_the_fountain_in_the_viewport_shortens_the_walk ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::drive_size_controls_layout_input_and_capture ... ignored, offscreen display size; requires a wgpu adapter
+test drive::edit_a_generated_asset_replace_the_map_and_dispatch_walkers ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::fifty_walkers_share_two_draws_and_leave_no_stale_instances ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::gpu_status_is_opt_in_and_does_not_change_frames_or_pixels ... ignored, offscreen GPU probes; requires a wgpu adapter
+test drive::hillside_walker_is_visible_on_the_flight_before_focus_moves_uphill ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::hold_then_choose_the_ridge_without_restarting_the_clock ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::pinned_trip_recomputes_after_edits_without_advancing_the_clock ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::playback_keeps_running_after_the_last_worker_arrives ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::profile_read_joins_the_submitting_paint_and_matches_gpu_status ... ignored, offscreen delayed UI probe; requires a wgpu adapter
+test drive::refill_the_mill_and_finish_the_missing_delivery ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::reframe_rebake_and_restore_the_same_highland_plots ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::replay_the_complete_viewer_and_check_composited_pixels ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::return_leg_removes_packs_from_the_render_batch ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::roof_kits_change_the_silhouette_and_restore_the_exact_scene ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::shifting_the_crossing_reroutes_the_pin_and_the_next_walker ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::the_bakery_needs_fuel_before_the_last_two_loaves ... ignored, requires a wgpu adapter; no window or desktop input
+test drive::the_viewer_shows_the_right_of_way_handoff ... ignored, requires a wgpu adapter; no window or desktop input
+test fingerprint_is_unsupported_without_resident_traffic ... ok
+test candidate_impact::at_the_fork_is_not_past_it_and_a_lane_can_straddle_it ... ok
+test closure::accepted_edits_end_delivery_and_queries_describe_a_new_trip ... ok
+test closure::only_the_diverted_lane_takes_the_ridge ... ok
+test closure::live::missing_route_refuses_closure_without_stranding_cargo ... ok
+test closure::road_closure_delivery_uses_the_bypass_both_ways_then_reopens ... ok
+test cutaways_are_validated_and_apply_to_one_view_only ... ok
+test off_camera::off_camera_avenues ... ignored, offscreen 8,192-resident replay; requires a wgpu adapter
+test off_camera::off_camera_street ... ignored, offscreen supply replay; requires a wgpu adapter
+test open_hall::captures_show_the_open_hall_cannot_be_lifted ... ignored, offscreen open roof inspector; requires a wgpu adapter
+test candidate_route::candidate_route_works_across_two_levels ... ok
+test off_camera::off_camera_scenes_have_independent_lifetimes ... ok
+test closure::live::reopen_during_a_split_keeps_the_two_committed_paths ... ok
+test fingerprint_plan::fingerprint_tracks_plan_changes_off_the_delivery_route ... ok
+test closure::live::split_preserves_tickets_and_measures_both_routes_through_return ... ok
+test candidate_impact::interleaved_diversions_keep_lane_and_split_cohort_order ... ok
+test invalid_command_fails_batch_but_next_command_still_observes_original_state ... ok
+test picking_uses_the_nearest_visible_site_not_the_ground_footprint ... ok
+test readiness::profile::profile_delivery_from_town_and_the_lodge_road ... ignored, offscreen 16,384-resident delivery and convoy; run in release with a wgpu adapter
+test daylight_string_minutes_leave_a_running_trial_and_plan_intact ... ok
+test closure::occupied_destination_move_waits_for_the_last_crew_member_at_home ... ok
+test saved_daylight_is_validated_and_reset_restores_noon ... ok
+test pick_follows_the_hinge_through_the_actual_opening_on_all_four_sides ... ok
+test stacked::deck_door_approach_passes_directly_above_a_ground_rock ... ok
+test stacked::pick_ground_rock_in_front_of_the_opening_wall ... ok
+test daylight_edits_keep_the_trial_routes_and_rain_probes ... ok
+test stacked::through_roads_reserve_only_their_own_level ... ok
+test open_hall::open_hall_admits_vertical_rain_and_exposes_floor ... ok
+test rain::reversing_wind_moves_the_bakery_rain_shadow_but_not_explicit_shelter_rays ... ok
+test stacked::road_and_rock_share_a_setback_only_on_the_same_surface ... ok
+test working_street::contact_sheet ... ignored, manual recognition check; requires a wgpu adapter
+test rain::rain_follows_the_sloping_roof_until_physical_removal ... ok
+test working_street::fingerprint_includes_a_verge_edit_invisible_to_traffic ... ok
+test windmill_hub_has_one_location_for_picking_shelter_and_collision ... ok
+test scene_preview_uses_inspected_paths_and_edits_reconnect ... ok
+test stacked_boulders_pick_walk_restore_and_reject_atomically ... ok
+test rejected_cameras_leave_the_layout_available_without_a_gpu ... ok
+test weather::preset_changes_only_the_plan_and_keeps_delivery_and_clock ... ok
+test working_street::forecasts_match_unopposed_travel ... ok
+test parallel_sessions_have_no_shared_world_and_replay_exactly ... ok
+test forest_generation_replays_identically_across_worker_counts ... ok
+test fingerprint_plan::fingerprint_matches_wet_map_and_independent_hydrology_edit ... ok
+test travel_replays_in_isolation_and_follows_the_inspected_path ... ok
+test working_street::scenario::scenario_requires_a_directory_at_startup ... ok
+test working_street::deliveries_stop_for_fuel_and_resume_from_the_same_stock ... ok
+test candidate_route::candidate_route_matches_committed_trips_and_refusals ... ok
+test working_street::fingerprint_matches_fresh_replay_and_leaves_future_steps_unchanged ... ok
+test progression_is_independent_of_the_avenue_worker_count ... ok
+test fingerprint_matches_across_worker_counts_on_parallel_avenues ... ok
+test weather::rain_drift_replays_at_the_delivery_tick ... ok
+test working_street::journal::journal_records_daylight_and_rejects_tampered_history ... ok
+test working_street::scenario::slots::viewer::compact_viewer_frames_resume_slot_on_the_working_street ... ignored, requires a wgpu adapter
+test working_street::journal::a_fitted_opening_ends_the_trial_like_any_layout_edit_and_replays ... ok
+test working_street::journal::journal_restore_keeps_daylight_and_continues_from_its_order ... ok
+test working_street::settlement_view_picks_the_three_workplaces ... ok
+test readiness::calm_reach_distinguishes_the_bridge_footprint_from_the_spring ... ok
+test working_street::journal::journal_checks_the_uninterrupted_street_including_both_shortage_cursors ... ok
+test working_street::journal::restores_over_another_trip_and_continues_through_both_fuel_cursors ... ok
+test working_street::scenario::scenario_opens_only_the_named_validated_street ... ok
+test working_street::rejected_commands_leave_the_delivery_unchanged ... ok
+test working_street::scenario::slots::slot_checkpoint_restarts_a_queue_then_switches_back_to_order_replay ... ok
+test working_street::scenario::slots::recovery::recovery_create_commit_and_resume_round_trip ... ok
+test working_street::scenario::slots::compact_checkpoint_folds_orders_and_matches_an_unrecorded_process ... ok
+test working_street::scenario::slots::slot_reopens_in_fresh_processes_between_orders_and_after_fuel ... ok
+test working_street::scenario::slots::viewer::slot_viewer_hosts_refuse_bad_generations_before_opening_a_display ... ok
+test working_street::scenario::slots::recovery::recovery_requires_flush_before_switch_and_consent_to_replace ... ok
+test working_street::scenario::slots::checkpoint_forks_resume_a_held_supply_detour_and_a_diverted_return ... ok
+test working_street::scenario::slots::recovery::invalid_recovery_requests_are_rejected ... ok
+test working_street::scenario::slots::supply_checkpoint_forks_match_uninterrupted_delivery ... ok
+
+test result: ok. 63 passed; 0 failed; 41 ignored; 0 measured; 0 filtered out; finished in 1.59s
+
+     Running tests/integration.rs (target/debug/build/strategy-engine/dc9ff312b5c4683b/out/integration-dc9ff312b5c4683b)
+
+running 239 tests
+test hydrology::calm_reach_reads_only_the_requested_outlet_contacts ... ok
+test hydrology::bank_bed_is_the_same_ground_on_both_sides_of_the_relief_frame ... ok
+test hydrology::outlet_four_metres_from_the_frame_keeps_its_basin ... ok
+test hydrology::rejected_crest_cuts_keep_the_old_relief_and_live_walk ... ok
+test regions::cross_region_routes::a_shared_corner_on_two_levels_is_not_a_transfer ... ok
+test regions::cross_region_routes::both_crates_are_in_transit_at_the_corner_then_delivered ... ok
+test regions::authored::readiness_descriptor_and_authored_digest ... ok
+test regions::cross_region_routes::a_prop_can_hit_a_body_in_the_neighbouring_unloaded_cell ... ok
+test regions::cross_region_routes::the_pass_connects_both_doors_across_the_four_region_corner ... ok
+test regions::cross_region_routes::eviction_and_reopen_preserve_the_baked_route_inputs ... ok
+test regions::crossing::a_held_leader_keeps_its_grant_and_no_queued_load_leaves_early ... ok
+test regions::crossing::held_yielding_crew_can_be_released_even_after_the_leader_blocks ... ok
+test regions::crossing::a_new_destination_still_uses_the_same_stair ... ok
+test regions::crossing::repeated_requests_do_not_starve_the_other_direction ... ok
+test regions::crossing::raw_traffic_jams_but_a_reserved_stair_alternates_and_keeps_cargo ... ok
+test regions::crossing_import::imported_crossing_routes_around_closed_leaves ... ok
+test regions::crossing_import::no_stair_no_transfer_and_no_live_edits ... ok
+test regions::dispatch::crews_claim_in_order_from_the_remaining_grain ... ok
+test regions::crossing_import::crossing_replay_matches_resident_and_pinned_landings ... ok
+test regions::dispatch::working_street_matches_native_stdout ... ok
+test regions::edge_plots_are_not_lost_on_the_smallest_range ... ok
+test hydrology::the_inlet_and_outlet_bracket_one_level_lake ... ok
+test regions::legacy_packages_stay_dry_and_keep_their_saves_without_migration ... ok
+test regions::cross_region_routes::cold_route_replies_match_resident_json_with_one_or_four_workers ... ok
+test regions::malformed_building_and_ambiguous_revision_are_rejected ... ok
+test regions::missing_region_never_publishes_fake_ground ... ok
+test regions::rapid_refocus_budget_pins_and_hysteresis ... ok
+test regions::region_captures_match_whole_map_before_and_after_eviction ... ignored, real streamed frames compared against the full map; requires a wgpu adapter
+test regions::regions_rejects_resident_only_queries ... ok
+test regions::missing_or_malformed_water_never_publishes_as_dry_terrain ... ok
+test regions::save_is_atomic_and_wins_against_loading_eviction_and_reopen ... ok
+test regions::final_throat_matches_the_baked_channel_across_the_reopened_seam ... ok
+test regions::authored::preflight_keeps_the_lodge_only_in_the_offset_square ... ok
+test hydrology::a_crossing_kit_refuses_what_it_cannot_carry ... ok
+test regions::streamed_protocols_reject_resident_daylight ... ok
+test regions::scenario_bake::scenario_verifies_keyed_navigation_before_activating_a_resident_map ... ok
+test regions::the_widest_survey_must_fit_the_package_at_open ... ok
+test regions::seams_match_the_source_field_even_from_a_single_pinned_chunk ... ok
+test relief::a_bed_face_runs_at_its_slope_until_it_meets_the_ground ... ok
+test hydrology::the_footprint_not_just_the_centre_must_stay_on_dry_land ... ok
+test relief::a_bed_is_refused_under_what_needs_its_ground_whichever_came_first ... ok
+test relief::a_level_shortcut_over_the_crest_is_too_steep_for_a_cart ... ok
+test hydrology::baker_rejects_invalid_spillways_before_creating_a_file_and_writes_valid_water_in_v2 ... ok
+test regions::high_crowns_can_share_a_sector_seam_but_trunks_cannot ... ok
+test relief::landing::a_flush_rim_is_visible_from_the_east_but_not_through_a_hill ... ok
+test relief::landing::a_nearer_landing_still_hides_the_aimed_rim ... ok
+test relief::distant_ridges_support_picks_collision_and_travel_after_reload ... ok
+test relief::landing::fill_cannot_cut_an_interior_vertex ... ok
+test relief::landing::a_zero_height_lip_ties_the_native_bed_at_the_pixel_not_the_camera_target ... ok
+test hydrology::rejected_changes_keep_world_and_trial ... ok
+test relief::landing::fill_refusal_names_the_first_failure_in_authored_order ... ok
+test relief::landing::fill_cannot_raise_an_interior_vertex_over_two_metres ... ok
+test relief::landing::lip_wall_and_native_toe_share_the_rendered_faces ... ok
+test relief::landing::full_width_to_the_lip_and_back ... ok
+test relief::landing::the_contact_envelope_includes_the_rounded_lip_above_the_native_peak ... ok
+test hydrology::final_throats_preserve_the_live_map_and_walk_on_refusal ... ok
+test relief::dense_recipes_are_repeatable_and_keep_approaches_clear ... ok
+test relief::landing::the_flat_lip_owns_the_exact_aim_on_its_three_closed_edges ... ok
+test relief::native_road_compares_close_cuts_to_the_last_retained_waypoint ... ok
+test relief::loaded_carrier_follows_cart_bends_to_the_forecast_arrival ... ok
+test relief::native_road_itinerary_forecast_and_lane ... ok
+test relief::landing::the_opposite_toe_also_ties_into_native_ground ... ok
+test relief::native_road_paints_exactly_4096_triangles_but_not_4097 ... ok
+test relief::native_road_rejects_a_bank_without_touching_the_walk ... ok
+test relief::native_road_refuses_width_and_regrade_without_replacing_trial ... ok
+test relief::native_road_survives_chained_junctions_in_both_directions ... ok
+test relief::native_road_walks_both_ridges_on_a_single_diagonal ... ok
+test relief::native_roads_keep_separate_ids_and_replace_in_place ... ok
+test relief::reject_clipping_edits_and_route_around_ungraded_ground ... ok
+test relief::landing::the_contact_margin_of_a_rising_taper_does_not_hide_its_join ... ok
+test relief::reseating_changes_only_elevation_and_reloads_exactly ... ok
+test hydrology::walker_follows_dry_bank_below_zero ... ok
+test relief::native_road_profile_counts_both_inside_points ... ok
+test hydrology::wet_and_dry_pass_and_flat_border_have_no_obstacle_or_cover ... ok
+test relief::shared_facets_agree_at_interiors_seams_and_the_peak ... ok
+test terrain::authored_opening_passes_the_largest_body_and_rejects_bad_geometry ... ok
+test relief::native_road_window_counts_only_the_swept_rows_before_paint ... ok
+test terrain::both_directions_use_the_landings_and_a_closed_upper_door_still_blocks_entry ... ok
+test terrain::crest::follow_the_crest_but_stop_on_the_steeper_flank ... ok
+test terrain::ascent_and_descent_pay_for_every_riser_even_with_a_wide_body ... ok
+test relief::traverse_each_facet_instead_of_joining_waypoints_in_the_air ... ok
+test terrain::crest::crest_and_flat_control_meet_only_with_the_explicit_waypoint ... ok
+test terrain::distinct_spans_share_neither_identity_nor_cutaway_even_at_equal_height ... ok
+test terrain::crest::narrow_road_survives_reload_and_refused_widening ... ok
+test terrain::edits_and_shortcuts_cannot_cut_the_cliff_or_erase_a_live_trial ... ok
+test terrain::crest::refused_regrade_preserves_the_road_and_live_walk ... ok
+test terrain::generation::foliage_trunks_and_rocks_have_physical_geometry ... ok
+test terrain::custom_routes_cannot_use_tread_edges_or_overhang_the_rim ... ok
+test terrain::generation::generation_is_repeatable_and_the_result_is_a_normal_editable_plan ... ok
+test terrain::generation::invalid_generation_preserves_the_world_and_live_trial ... ok
+test relief::relief_profile_counts_the_final_grid_cut_with_and_without_spans ... ok
+test terrain::generation::village_sweep ... ignored, release stress and timing probe
+test terrain::grade::a_closed_link_leaves_ground_intact_but_disconnects_the_delivery ... ok
+test terrain::grade::off_centre_pairs_join_only_their_own_roads ... ok
+test terrain::grade::support_and_mixed_walks_agree_on_equal_height_owners ... ok
+test terrain::grade::the_crate_changes_surface_at_each_rim_without_climbing_or_waiting ... ok
+test terrain::ground_approaches_cannot_touch_or_look_joined_without_a_road ... ok
+test terrain::lower_ground_walks_stop_at_the_terrace_wall_and_tall_stair_sides ... ok
+test terrain::maps::a_closed_leaf_stops_departure_or_arrival_but_does_not_change_the_route ... ok
+test terrain::maps::courtyard_walk_uses_every_sample_and_tracks_a_moved_fountain ... ok
+test terrain::maps::disconnected_networks_and_bad_endpoints_leave_the_previous_trial_intact ... ok
+test terrain::maps::facing_doors_share_a_short_lane_instead_of_losing_both_connections ... ok
+test terrain::maps::failed_entrances_retry_after_the_gate_builds_a_road_into_the_yard ... ok
+test terrain::maps::generated_roads_detour_clear_and_return_without_changing_the_plan ... ok
+test hydrology::signed_bed_matches_surface_pick_and_sweep_and_water_is_not_solid ... ok
+test terrain::generation::village_destinations ... ok
+test terrain::maps::junctions_split_at_projections_crossings_and_collinear_overlaps ... ok
+test terrain::maps::pinned_roads_seed_the_network_and_rejected_edits_are_atomic ... ok
+test terrain::maps::opting_out_removes_only_the_demand_not_the_obstacle ... ok
+test terrain::maps::landmarks_are_plan_data_not_site_names_and_do_not_reroute_walkers ... ok
+test terrain::placement::nearest_point_is_inside_the_road_segment_and_not_a_vertex ... ok
+test terrain::placement::all_door_sides_detour_without_cutting_through_either_footprint ... ok
+test terrain::placement::no_overlap_even_when_the_road_is_placed_first ... ok
+test terrain::mixed_waypoints_can_revisit_the_same_point_only_by_taking_the_stairs ... ok
+test terrain::pose::idle_feet_stay_home_while_the_active_crew_turns_back ... ok
+test terrain::pose::pose_caps_the_stride_of_a_crate_carrier ... ok
+test terrain::pose::pose_counts_only_accepted_ticks_after_a_hold ... ok
+test terrain::pose::pose_distinguishes_a_rounded_boundary_from_a_real_swing ... ok
+test terrain::pose::pose_clamps_to_the_walkable_leg_and_settles_at_rest ... ok
+test terrain::pose::pose_never_drops_between_fractional_treads ... ok
+test terrain::pose::pose_plants_both_feet_at_planar_step_boundaries ... ok
+test terrain::pose::pose_scales_the_stride_of_a_narrow_walker ... ok
+test terrain::pose::pose_samples_each_boot_on_its_own_relief_facet ... ok
+test terrain::pose::pose_stops_at_a_mid_leg_collision ... ok
+test terrain::pose::pose_stays_at_home_while_queued_for_right_of_way ... ok
+test terrain::pose::pose_uses_the_walk_surface_at_exact_non_dyadic_risers ... ok
+test terrain::pose::pose_uses_the_walkers_level_and_distance_even_during_a_hold ... ok
+test terrain::pose::pose_anchors_both_boot_ends_on_ridge_treads_in_both_directions ... ok
+test terrain::probes::a_gap_can_admit_driven_rain_before_it_admits_a_body ... ok
+test terrain::pose::pose_top_tread_matches_the_exact_deck_height ... ok
+test terrain::probes::furniture_is_a_real_obstruction_beyond_the_open_door ... ok
+test terrain::probes::plan_replacement_and_physical_geometry_change_together ... ok
+test terrain::probes::sweeps_report_first_contact_in_either_direction_and_initial_overlap ... ok
+test relief::unrelated_native_road_does_not_limit_a_flat_trip ... ok
+test terrain::ridge_and_tunnel_share_xz_at_tick_360_but_not_right_of_way ... ok
+test terrain::ridge_rejects_ambiguous_points_false_junctions_and_illegal_edits_atomically ... ok
+test terrain::probes::a_cutaway_only_hides_the_roof_and_a_break_lets_the_rain_and_a_body_in ... ok
+test terrain::roads::a_door_path_can_join_a_road_inside_the_overlap ... ok
+test terrain::ridge_support_walk_pick_sweep_and_rain_agree_through_a_cutaway ... ok
+test terrain::roads::ground_ribbons_can_touch_but_not_clip_shoulders_or_stairs ... ok
+test terrain::roads::legacy_roads_resolve_once_and_save_their_level ... ok
+test terrain::roads::road_and_map_reject_bad_surface_edits_atomically ... ok
+test terrain::roads::ore_passes_the_same_vertex_below_and_above_via_the_stairs ... ok
+test terrain::roads::the_same_road_vertex_is_not_a_junction_between_floors ... ok
+test terrain::sliding_the_flight_revalidates_the_plan_and_moves_every_support ... ok
+test terrain::span_validation_matches_the_road_bands_and_validates_the_terrace_first ... ok
+test terrain::spans_keep_existing_ground_and_require_flat_footings_and_landings ... ok
+test terrain::probes::cover_follows_the_sloped_panel_and_its_overhang_without_seam_holes ... ok
+test terrain::support::a_basin_cannot_make_a_low_tread_into_support_at_spawn ... ok
+test terrain::support::a_relief_hit_cannot_support_a_cleared_span_shoulder ... ok
+test terrain::support::contact_is_not_penetration_even_at_spawn_or_a_toe_corner ... ok
+test terrain::stairs_are_the_only_link_for_deliveries_and_single_walkers ... ok
+test terrain::support::grazing_a_corner_stops_before_the_unchecked_tail ... ok
+test terrain::support::low_tread_edge_is_unsupported_at_spawn_stop_and_free_endpoint ... ok
+test terrain::support::opening_a_door_makes_an_unsupported_later_leg_reachable ... ok
+test terrain::support::oracle_distinguishes_spawn_contact_and_the_last_millimetres_before_a_stop ... ok
+test relief::landing::fill_height_is_relative_and_each_refusal_keeps_the_delivery ... ok
+test regions::wide_bake_keeps_site_identity_after_a_distant_save ... ok
+test terrain::support::simultaneous_faces_keep_the_original_tick_zero_hit ... ok
+test regions::wide_bake_has_continuous_halos_clear_plots_and_one_peak_scale ... ok
+test terrain::roads::tagged_routes_keep_the_point_limit_including_door_approaches ... ok
+test terrain::surface_camera_and_solid_probes_agree_on_treads_and_shelf ... ok
+test terrain::support::stop_at_the_tall_side_even_when_the_continuation_would_overhang ... ok
+test terrain::the_foot_belongs_to_ground_and_the_top_landing_to_the_shelf ... ok
+test terrain::support::the_body_can_clear_a_second_tread_from_the_slope ... ok
+test terrain::terrace_only_stair_profiles_have_the_same_point_limit ... ok
+test terrain::turn::blocked_off_centre_exit_stays_on_deck ... ok
+test terrain::turn::terrace_rim_auto_roads_try_the_stairs_after_a_forbidden_shortcut ... ok
+test terrain::turn::terrace_rim_retry_joins_the_authored_spur ... ok
+test terrain::turn::turning_the_graph_preserves_both_trips_without_adding_a_junction ... ok
+test terrain::underpass::a_boulder_beyond_the_apron_blocks_the_saved_approach_until_removed ... ok
+test terrain::underpass::a_closer_deck_spur_outside_the_setback_is_not_a_ground_exit ... ok
+test terrain::underpass::an_open_leaf_must_clear_the_reserved_ground_crossing ... ok
+test terrain::underpass::blocked_dispatch_depends_on_either_endpoint_having_an_explicit_level ... ok
+test terrain::underpass::door_aprons_and_leaf_clearance_are_not_just_the_parcel ... ok
+test terrain::underpass::invalid_edits_preserve_the_world_and_loaded_trial ... ok
+test terrain::underpass::only_dry_openings_accept_ground_doors ... ok
+test terrain::underpass::roof_and_body_have_strict_independent_underside_bounds ... ok
+test terrain::underpass::the_loaded_round_trip_and_overhead_walker_use_separate_streets ... ok
+test traffic::blockages_are_physical_and_invalid_commands_preserve_all_agents ... ok
+test traffic::diversion::can_still_take_the_turn_at_the_fork ... ok
+test traffic::diversion::detour_merges_new_conflicts_but_does_not_hold_unrelated_workers ... ok
+test traffic::diversion::disjoint_crews_run_together_and_a_detour_cannot_take_a_reserved_road ... ok
+test traffic::diversion::loaded_walkers_wait_without_losing_time_or_stock_and_keep_their_ids ... ok
+test traffic::diversion::one_detour_expires_before_the_empty_return ... ok
+test traffic::diversion::rejecting_an_order_is_atomic_even_one_tick_past_the_fork ... ok
+test traffic::freight_is_conserved_in_queues_at_the_door_and_on_arrival ... ok
+test terrain::support::seeded_exact_corners_check_every_face_at_spawn_and_after_approach ... ok
+test traffic::lane_distance_keeps_the_prefix_after_refusal_and_diversion ... ok
+test traffic::lane_distance_refuses_missing_or_resettable_legs ... ok
+test traffic::lane_distance_requires_tracking_if_only_the_second_lane_returns ... ok
+test traffic::lane_distance_stops_at_the_closed_door ... ok
+test traffic::lane_distance_uses_accepted_arcs_and_counts_the_final_fraction_once ... ok
+test traffic::loaded_and_empty_walkers_share_clearance_but_not_deliveries ... ok
+test traffic::motion::a_single_tick_tests_every_leg_and_includes_distance_before_the_turn ... ok
+test traffic::motion::batching_does_not_change_cornering_or_finish_time ... ok
+test terrain::town::exact_axis_turns_clear_the_follower_at_every_market ... ok
+test traffic::motion::one_fast_tick_cannot_tunnel_through_a_closed_door ... ok
+test traffic::motion::only_successful_changes_replace_or_discard_motion ... ok
+test traffic::motion::forecast_is_read_only_and_matches_stepping_on_static_layouts ... ok
+test traffic::production::completions_publish_before_ordered_claims_and_cannot_double_spend ... ok
+test regions::scenario_bake::bake_only_survey_checks_overview_and_rejects_writes ... ok
+test traffic::production::grain_is_consumed_only_on_site_and_bread_waits_for_both_inputs ... ok
+test traffic::production::invalid_production_never_replaces_existing_traffic ... ok
+test traffic::production::idle_plan_carries_what_is_still_asked_but_never_exports_an_active_machine ... ok
+test traffic::shuttle::a_blocked_convoy_keeps_future_stock_and_invalid_replacements_are_atomic ... ok
+test terrain::generation::a_dry_pass_keeps_its_settlement_and_leaves_out_walls_its_ground_refuses ... ok
+test traffic::shuttle::maximum_stock_is_not_a_sixteen_bit_counter ... ok
+test traffic::shuttle::a_run_without_work_can_turn_and_does_not_wait_for_other_lanes ... ok
+test traffic::production::what_is_ordered_follows_the_goods_among_those_who_bring_them ... ok
+test traffic::stairs_follow_the_solo_forecast_and_opposing_flows_do_not_pass_through_each_other ... ok
+test traffic::supply::a_new_request_does_not_preempt_held_cargo_or_take_it_twice ... ok
+test traffic::supply::invalid_supply_changes_are_atomic_and_export_never_loses_a_claim ... ok
+test traffic::supply::delivered_inventory_can_fund_another_depot ... ok
+test traffic::supply::simultaneous_claims_cannot_double_book_goods_or_demand ... ok
+test traffic::shuttle::the_same_four_carriers_deliver_twelve_and_never_haul_on_the_way_home ... ok
+test traffic::surface_distance::grade_uses_the_declared_rim_not_height_or_landing ... ok
+test traffic::surface_distance::seam_and_layer_owners_are_exclusive ... ok
+test traffic::surface_distance::shuttle_retires_each_switchback_once ... ok
+test traffic::supply::one_crew_switches_goods_and_destinations_then_waits_for_stock ... ok
+test traffic::surface_distance::detour_keeps_prefix_and_retires_before_restoration ... ok
+test traffic::work::a_blocked_crate_never_produces_and_other_lanes_finish ... ok
+test traffic::work::invalid_orders_and_queries_do_not_replace_live_work ... ok
+test traffic::production::a_need_keeps_the_chain_at_work_and_a_restock_starts_it_again ... ok
+test terrain::support::full_segment_contacts_survive_steps_at_seeded_grazing_angles ... ok
+test traffic::work::preparation_gates_the_queue_and_arrival_starts_personal_work ... ok
+test traffic::switchback_queues_preserve_clearance_and_account_for_every_lost_tick ... ok
+test traffic::surface_distance::tracking_is_explicit_bounded_and_atomic ... ok
+test terrain::town::the_town_is_connected_and_scenery_does_not_move_doorsteps ... ok
+test terrain::support::refusal_matches_public_surface_samples_up_to_the_raw_sweep_stop ... ok
+test hydrology::release_reaches_the_other_bank_and_leaves_other_catchments_alone ... ok
+test hydrology::a_deck_carries_what_rides_it_over_the_river_and_nothing_under_or_beside_it ... ok
+test terrain::generation::riverside_plan_reopens_with_a_working_grain_route ... ok
+test traffic::lane_distance_avenues_rounds_each_prefix_and_freezes_only_the_held_lane ... ok
+test terrain::generation::a_high_step_becomes_a_terrace_that_walkers_climb_and_loads_go_round ... ok
+test regions::both_releases_match_resident_on_a_seam_and_at_a_wet_four_way_corner ... ok
+test relief::a_road_bed_is_cut_from_the_base_land_whatever_the_build_order ... ok
+test regions::scenario_bake::water_checksum_distinguishes_dry_from_dropped ... ok
+test terrain::randomized_walks_have_support_at_the_centre_shoulders_and_four_corners ... ok
+
+test result: ok. 237 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 7.32s
+
+     Running tests/luau_binding.rs (target/debug/build/strategy-engine/c532e4e82cb0eff9/out/luau_binding-c532e4e82cb0eff9)
+
+running 25 tests
+test a_house_asks_for_its_people_and_whoever_has_none_goes_short_by_name ... ignored, live play in the viewer requires a wgpu adapter
+test a_new_game_starts_on_the_rule_of_its_revision ... ignored, live play in the viewer requires a wgpu adapter
+test a_save_brings_back_its_rule_and_plays_on_to_the_same_stock ... ignored, live play in the viewer requires a wgpu adapter
+test a_script_gives_the_place_of_the_fallen_to_somebody_else ... ignored, live play in the viewer requires a wgpu adapter
+test a_script_has_a_wall_and_a_workshop_built ... ignored, live play in the viewer requires a wgpu adapter
+test a_script_knows_strangers_from_when_a_scout_is_home ... ignored, live play in the viewer requires a wgpu adapter
+test a_script_orders_a_repair_and_keeps_a_gate ... ignored, live play in the viewer requires a wgpu adapter
+test a_script_posts_a_lookout_where_there_is_a_way ... ignored, live play in the viewer requires a wgpu adapter
+test a_script_stands_to_when_a_scout_has_told_of_strangers ... ignored, live play in the viewer requires a wgpu adapter
+test a_script_that_thinks_holds_the_clock_and_not_the_view ... ignored, live play in the viewer requires a wgpu adapter
+test a_second_day_is_fed_and_work_waits_only_for_what_lacks ... ignored, live play in the viewer requires a wgpu adapter
+test a_shortage_traces_carriers_stranded_on_another_good ... ignored, stranded crews and saved shortages in the default valley require a wgpu adapter
+test a_siege_day_is_the_same_with_every_frame_drawn ... ignored, live play in the viewer requires a wgpu adapter
+test a_town_stands_in_another_process_as_it_was_saved ... ignored, live play in the viewer requires a wgpu adapter
+test applying_a_draft_uses_the_same_refusal_in_the_viewer ... ignored, offscreen draft controls require a wgpu adapter
+test live_contact_reaches_a_door_but_not_across_a_shut_gate ... ignored, door approaches in the default valley require a wgpu adapter
+test one_script_runs_a_siege_day_from_the_report_to_the_repair ... ignored, live play in the viewer requires a wgpu adapter
+test scripts_muster_a_group_and_send_a_raid_through_the_breach ... ignored, live play in the viewer requires a wgpu adapter
+test scripts_take_over_during_live_play_and_a_broken_one_does_not ... ignored, live play in the viewer requires a wgpu adapter
+test reported_luau_version_requires_the_compared_checker_sources ... ok
+test typed_row_names_the_candidate_not_the_original_plan ... ok
+test only_the_expected_healthy_checker_passes ... ok
+test scripted_working_street_matches_every_native_byte ... ok
+test selecting_a_draft_never_runs_the_compiled_rule_on_failure ... ok
+test apply_replaces_only_a_checked_rule_between_ticks ... ok
+
+test result: ok. 6 passed; 0 failed; 19 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/traffic_allocations.rs (target/debug/build/strategy-engine/af308249edc8dfdc/out/traffic_allocations-af308249edc8dfdc)
+
+running 1 test
+test deliveries_do_not_allocate_on_tick_or_leg_changes ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+   Doc-tests strategy_engine
+
+running 1 test
+test src/journal.rs - journal::Session::prepare_restore (line 737) - compile fail ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+

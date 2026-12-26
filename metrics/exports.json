@@ -1,0 +1,83 @@
+[
+  {
+    "clip": "environment-01.wav",
+    "rate": 24000,
+    "seconds": 24.0,
+    "rms_dbfs": -26.98,
+    "peak": 0.39395,
+    "original_sha256": "0b3b4dc36005eb48a7ed80751daad7c16230647c02bd4a61e1c24c2f1962b38a",
+    "export_sha256": "558875448e5e5870edd2ea68e4590abd445cbb58760cea024c7a69e7022feb57"
+  },
+  {
+    "clip": "environment-03.wav",
+    "rate": 24000,
+    "seconds": 4.0,
+    "rms_dbfs": -30.25,
+    "peak": 0.35916,
+    "original_sha256": "26e86f345d6dbfab5ac661eca6864334dceb70152f0aac0de5399ea7bb0e62d1",
+    "export_sha256": "9f667560cac3ca344c884d63a0f12d76f16e459a5547b802b055b939739410e1"
+  },
+  {
+    "clip": "environment-04.wav",
+    "rate": 24000,
+    "seconds": 4.0,
+    "rms_dbfs": -39.53,
+    "peak": 0.099,
+    "original_sha256": "cc1116bf84594086687e3d6a9a6723d5cda2ea2f1db308983ba9cfeabea86e38",
+    "export_sha256": "0fdf748fad8255a0aff42fba1647c6b167212eb8b8cf5d93911a2d06aab3a244"
+  },
+  {
+    "clip": "environment-05.wav",
+    "rate": 24000,
+    "seconds": 4.0,
+    "rms_dbfs": -39.22,
+    "peak": 0.09897,
+    "original_sha256": "9e93c86cecebfbf3e2d41b1f02694e533776e97aaf5b033723d76305927d6208",
+    "export_sha256": "96ffc3f00915478aa8de11f4700cf8d1cc6ebfa6098ee6a10c948f9ae73b2366"
+  },
+  {
+    "clip": "environment-06.wav",
+    "rate": 24000,
+    "seconds": 4.0,
+    "rms_dbfs": -38.48,
+    "peak": 0.05453,
+    "original_sha256": "05b655950996f672938709fed27a677ee78229e94757a452ba96d85ae5be9d42",
+    "export_sha256": "8329a1ed072bff701f33d462eea9b322039bce2c97913df25eb87bfb24c24ee0"
+  },
+  {
+    "clip": "environment-08.wav",
+    "rate": 24000,
+    "seconds": 20.0,
+    "rms_dbfs": -52.24,
+    "peak": 0.01678,
+    "original_sha256": "765d2540bc492f32f43a2dfa749920176feaf437edf04a31409d48e2dc4e2696",
+    "export_sha256": "f53deb5239b551e9aa0451bf85a445cd358bbe9d7d9401d6deb76886c9eccaab"
+  },
+  {
+    "clip": "actions-00.wav",
+    "rate": 24000,
+    "seconds": 8.0,
+    "rms_dbfs": -45.29,
+    "peak": 0.08731,
+    "original_sha256": "521f5a56e66f50e7872a184f833d8d6456e650ae7c99300155fee66e464afef1",
+    "export_sha256": "9b02051dbce15f6ead3c33609e544473151507d75155718d71f3bf32e5e7b3ec"
+  },
+  {
+    "clip": "actions-03.wav",
+    "rate": 24000,
+    "seconds": 8.0,
+    "rms_dbfs": -48.7,
+    "peak": 0.0817,
+    "original_sha256": "722f3221a19be71485d6cfc79cc187c06fd79122b5726fa68d05cf1c0a85ac2f",
+    "export_sha256": "8ff26ff6e530b552dd8d478da6adc3ea1a490b5b0c1ccaa4b9a7059331e6f5a7"
+  },
+  {
+    "clip": "actions-05.wav",
+    "rate": 24000,
+    "seconds": 8.0,
+    "rms_dbfs": -37.76,
+    "peak": 0.38727,
+    "original_sha256": "6fc8e29fa1fce861bee7b3d4bc09f9c9c11ca65d4f11ab1eacc2b91edf58e24a",
+    "export_sha256": "3d0ea2bdd92e01c411229df50e529c2796f05a280a9d51edd7fcf8fcc0e39ccc"
+  }
+]
