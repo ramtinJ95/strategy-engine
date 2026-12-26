@@ -6,7 +6,7 @@ use crate::{
     ClosureAction,
     harm::{Outcome, Target},
     people::{At, PersonId},
-    regions::{Broke, Fell, Stands},
+    regions::{Broke, Stands},
     script::{
         Arrival, Ask, Known, News, Report, ScriptOrder, Struck, Tick, UnmetNeed,
         Whereabouts as Where,
@@ -338,16 +338,16 @@ struct Lost {
     /// The valley's time up to which nothing is known any more. None if that
     /// was all before.
     forgotten: Option<f64>,
-    fallen: Vec<Fell>,
+    fallen: Vec<FellThen>,
     broken: Vec<Broke>,
     still: Vec<Still>,
 }
 
-/// One of the valley's own who fell. They keep the name of their work and
-/// home.
+/// Somebody who fell. They keep the name of their work and home. Like a blow it
+/// names only the voice's own people.
 struct FellThen {
     time: f64,
-    who: String,
+    who: Option<String>,
     kind: String,
     work: Option<String>,
     makes: Option<String>,
@@ -690,9 +690,17 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 return Err("losses takes the time since when".into());
             };
             let lost = valley.losses(since)?;
+            let fallen = lost.fallen.into_iter().map(|f| FellThen {
+                time: f.at.minutes(),
+                who: valley.own(&f.person).then(|| named(&f.person)),
+                kind: f.kind.to_string(),
+                work: f.work,
+                makes: f.makes,
+                home: f.home,
+            });
             Ok(Lost {
                 forgotten: lost.forgotten.map(|at| at.minutes()),
-                fallen: lost.fallen,
+                fallen: fallen.collect(),
                 broken: lost.broken,
                 still: lost.still,
             }
@@ -1362,14 +1370,7 @@ fact! {
             Why::Lacks => "lacks",
         });
     Vec<PersonId>: "{string}", |list| Answer::List(list.iter().map(Fact::value).collect());
-    Vec<Fell>: "{Fell}", |list| Answer::List(list.iter().map(|f| FellThen {
-        time: f.at.minutes(),
-        who: named(&f.person),
-        kind: f.kind.to_string(),
-        work: f.work.clone(),
-        makes: f.makes.clone(),
-        home: f.home.clone(),
-    }.facts()).collect());
+    Vec<FellThen>: "{Fell}", |list| Answer::List(list.iter().map(FellThen::facts).collect());
     Vec<Broke>: "{Broke}", |list| Answer::List(list.iter().map(|b| BrokeThen {
         time: b.at.minutes(),
         site: b.site.clone(),
@@ -1521,13 +1522,13 @@ facts!(Work {
 });
 facts!(Lost {
     forgotten: Option<f64>,
-    fallen: Vec<Fell>,
+    fallen: Vec<FellThen>,
     broken: Vec<Broke>,
     still: Vec<Still>,
 });
 facts!(FellThen {
     time: f64,
-    who: String,
+    who: Option<String>,
     kind: String,
     work: Option<String>,
     makes: Option<String>,

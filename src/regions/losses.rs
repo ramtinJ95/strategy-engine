@@ -25,11 +25,12 @@ pub struct Losses {
     /// In minutes of the valley's time.
     pub since: f64,
     pub now: Moment,
-    /// Whoever fell and whatever broke up to here is not known any more. None
-    /// if that was all before `since`.
+    /// Whoever fell and whatever broke up to here is not known: it is too old
+    /// to be kept, or from before anything was. None if that was all before
+    /// `since`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forgotten: Option<Moment>,
-    /// Of the valley's own, the latest last.
+    /// Everybody, of any kind, the latest last.
     pub fallen: Vec<Fell>,
     /// One for each part, as it broke last, the latest last.
     pub broken: Vec<Broke>,
@@ -81,6 +82,7 @@ pub enum Stands {
 #[derive(Clone, Default)]
 pub(super) struct Record {
     kept: VecDeque<Lost>,
+    /// Up to when nothing is known.
     dropped: Option<Moment>,
     /// The `Moment::lived` that the open answer reaches back to.
     shown: Option<u64>,
@@ -134,6 +136,11 @@ impl Record {
             self.dropped = self.kept.pop_front().map(|old| old.at);
         }
         self.kept.push_back(Lost { at, what });
+    }
+
+    /// Nothing was kept up to now.
+    pub fn starts(&mut self, now: Moment) {
+        self.dropped = Some(now);
     }
 
     pub fn fell(&mut self, at: Moment, who: &PersonId) {
@@ -207,7 +214,7 @@ impl Record {
             match what {
                 What::Fell(id) => {
                     // Whoever was taken out of the valley was never here.
-                    let Some(p) = people.get(id).filter(|p| p.kind.tells()) else {
+                    let Some(p) = people.get(id) else {
                         continue;
                     };
                     fallen.push(Fell {

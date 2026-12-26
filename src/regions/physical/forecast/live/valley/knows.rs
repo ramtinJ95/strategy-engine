@@ -353,7 +353,13 @@ impl Ask for Asker<'_, '_> {
 
     fn losses(&self, since: f64) -> Result<Losses, String> {
         self.of_the_valley("what was lost")?;
-        self.valley.losses(since)
+        let mut lost = self.valley.losses(since)?;
+        // As of blows: of others it hears only whom its own people struck down.
+        lost.fallen.retain(|f| {
+            let by = (self.valley.people.get(&f.person)).and_then(|p| p.struck_by.as_ref());
+            self.own(&f.person) || by.is_some_and(|by| self.own(by))
+        });
+        Ok(lost)
     }
 
     fn shut(&self) -> Vec<(&String, Option<String>)> {
