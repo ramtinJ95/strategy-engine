@@ -557,7 +557,7 @@ impl Survey {
             ui.colored_label(MUTED, hint);
         }
         ui.separator();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for &(name, text) in script::LIBRARY {
                 let shown = self.scripts.text == text;
                 if ui.selectable_label(shown, label(name)).clicked() {
