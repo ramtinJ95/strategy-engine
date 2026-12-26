@@ -698,6 +698,36 @@ fn a_loading_save_holds_the_valley_until_it_lands_or_is_cancelled() {
 }
 
 #[test]
+#[ignore = "a loaded save's streamed picture; requires a wgpu adapter"]
+fn capture_waits_for_a_loading_saves_streamed_picture() {
+    let mut driver = Driver::at_rate(None, 4).unwrap();
+    for line in [
+        r#"{"op":"control","control":"set_day_length","minutes":null}"#,
+        r#"{"op":"control","control":"set_time","minute":720}"#,
+        r#"{"op":"control","control":"save","slot":"slot1"}"#,
+        r#"{"op":"control","control":"set_time","minute":1320}"#,
+        r#"{"op":"control","control":"load","slot":"slot1"}"#,
+    ] {
+        driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    // At the same tick, an off-tick repaint cannot hide a stale night picture.
+    let f = driver.frame(Action::Capture {}).unwrap();
+    assert!(f.view.editor_error.is_none() && !f.view.playing);
+    assert_eq!(f.view.minute, 720);
+    assert!(f.view.regions.unwrap().ready);
+    let picture = |driver: &Driver| {
+        let v = &driver.viewer;
+        v.renderer
+            .readback(&v.surface.as_ref().unwrap().0.output)
+            .unwrap()
+    };
+    let loaded = picture(&driver);
+    driver.frame(Action::Settle {}).unwrap();
+    driver.frame(Action::Capture {}).unwrap();
+    assert!(loaded == picture(&driver), "capture kept the old scene");
+}
+
+#[test]
 #[ignore = "built-in live valley and kit comparisons; requires a wgpu adapter"]
 fn kit_comparisons_name_every_kit_take_no_edit_and_return_to_the_same_tick() {
     use crate::viewer::BuiltinScene::{Barriers, Buildings, Crossings, Valley};

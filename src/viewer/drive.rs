@@ -809,6 +809,51 @@ impl Driver {
         }
     }
 
+    fn settle(&mut self) -> Result<(), String> {
+        self.finish_waiting()?;
+        // New streamed land bakes off the frame thread; take it first.
+        if let Mode::Survey(s) = &mut self.viewer.mode {
+            let wait = std::time::Duration::from_secs(120);
+            s.poll_valley(&self.viewer.renderer, wait);
+        }
+        self.finish_script();
+        let deadline = std::time::Instant::now() + SETTLE;
+        loop {
+            if let Mode::Edit(w) = &mut self.viewer.mode
+                && w.editor.valley.is_some()
+            {
+                w.poll_valley(SETTLE)?;
+                self.advance(1)?;
+                break;
+            }
+            let Mode::Survey(s) = &mut self.viewer.mode else {
+                return Err("settle requires a survey or resident river plan".into());
+            };
+            s.stage(deadline)?;
+            // A wheel event at the current virtual timestamp can
+            // have zero delta until egui sees a positive timestep.
+            self.advance(1)?;
+            if self.viewer.mode.survey().is_some_and(Survey::ready) {
+                // The sidebar and pointer see newly published pages
+                // on the next paint. A held tool can start a fresh
+                // preview there (e.g. after Shift-click).
+                if self.viewer.scene().is_some() {
+                    self.paint(vec![])?;
+                }
+                if self.viewer.mode.survey().is_some_and(Survey::ready) {
+                    break;
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "survey did not settle within {} seconds",
+                    SETTLE.as_secs()
+                ));
+            }
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     fn frame(&mut self, action: Action) -> Result<Frame<'_>, String> {
         let Reply::Frame(frame) = self.execute(action)? else {
@@ -906,50 +951,17 @@ impl Driver {
             }
             Action::GpuStatus {} => gpu = true,
             Action::ReplayState {} => replay_state = true,
-            Action::Settle {} => {
-                self.finish_waiting()?;
-                // New streamed land bakes off the frame thread; take it first.
-                if let Mode::Survey(s) = &mut self.viewer.mode {
-                    let wait = std::time::Duration::from_secs(120);
-                    s.poll_valley(&self.viewer.renderer, wait);
-                }
-                self.finish_script();
-                let deadline = std::time::Instant::now() + SETTLE;
-                loop {
-                    if let Mode::Edit(w) = &mut self.viewer.mode
-                        && w.editor.valley.is_some()
-                    {
-                        w.poll_valley(SETTLE)?;
-                        self.advance(1)?;
-                        break;
-                    }
-                    let Mode::Survey(s) = &mut self.viewer.mode else {
-                        return Err("settle requires a survey or resident river plan".into());
-                    };
-                    s.stage(deadline)?;
-                    // A wheel event at the current virtual timestamp can
-                    // have zero delta until egui sees a positive timestep.
-                    self.advance(1)?;
-                    if self.viewer.mode.survey().is_some_and(Survey::ready) {
-                        // The sidebar and pointer see newly published pages
-                        // on the next paint. A held tool can start a fresh
-                        // preview there (e.g. after Shift-click).
-                        if self.viewer.scene().is_some() {
-                            self.paint(vec![])?;
-                        }
-                        if self.viewer.mode.survey().is_some_and(Survey::ready) {
-                            break;
-                        }
-                    }
-                    if std::time::Instant::now() >= deadline {
-                        return Err(format!(
-                            "survey did not settle within {} seconds",
-                            SETTLE.as_secs()
-                        ));
-                    }
-                }
-            }
+            Action::Settle {} => self.settle()?,
             Action::Capture {} => {
+                if self
+                    .viewer
+                    .mode
+                    .survey()
+                    .is_some_and(|s| s.loading().is_some())
+                {
+                    // The save and its streamed picture must both be there.
+                    self.settle()?;
+                }
                 if self.viewer.off_tick() {
                     self.viewer.at_tick = true;
                     self.viewer.recording.aside = true;
