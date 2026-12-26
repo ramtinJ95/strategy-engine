@@ -195,6 +195,7 @@ pub(super) struct ShadowKey {
     animated: bool,
     seconds: u32,
     wind: [u32; 4],
+    static_triangles: u32,
     #[cfg(test)]
     disable_culling: bool,
     #[cfg(test)]
@@ -882,6 +883,11 @@ impl Renderer {
                 _ => {}
             }
             stats.add(pass, !matches!(role, ScenePass::Shadow | ScenePass::Camera));
+        }
+        if shadow_redraw {
+            self.shadow_key.static_triangles = submitted.shadow;
+        } else if shadow_on {
+            submitted.shadow = self.shadow_key.static_triangles;
         }
         #[cfg(test)]
         {

@@ -302,11 +302,15 @@ impl Cast {
                 for (shape, _) in pieces {
                     let bounds = match shape {
                         Shape::Block { center, axes } => {
-                            let r = axes[0].abs() + axes[1].abs() + axes[2].abs();
-                            [(center - r).as_dvec3(), (center + r).as_dvec3()]
+                            let c = center.as_dvec3();
+                            let r = axes[0].as_dvec3().abs()
+                                + axes[1].as_dvec3().abs()
+                                + axes[2].as_dvec3().abs();
+                            [c - r, c + r]
                         }
                         Shape::Triangle([a, b, c]) => {
-                            [a.min(b).min(c).as_dvec3(), a.max(b).max(c).as_dvec3()]
+                            let [a, b, c] = [a.as_dvec3(), b.as_dvec3(), c.as_dvec3()];
+                            [a.min(b).min(c), a.max(b).max(c)]
                         }
                     };
                     for ((cast, broad), best) in casts.iter().zip(&reach).zip(&mut nearest) {
