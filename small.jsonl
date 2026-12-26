@@ -1,0 +1,43 @@
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "capture"}
+{"op": "pointer", "at": [141.09375, 554.0], "action": "click"}
+{"op": "pointer", "at": [434.50000000000006, 324.5], "action": "hover"}
+{"op": "capture"}
+{"op": "key", "key": "Escape"}
+{"op": "click", "label": "Store"}
+{"op": "pointer", "at": [434.50000000000006, 324.5], "action": "hover"}
+{"op": "capture"}
+{"op": "key", "key": "Escape"}
+{"op": "click", "label": "Production"}
+{"op": "click", "label": "Workshop"}
+{"op": "capture"}
+{"op": "key", "key": "Escape"}
+{"op": "pointer", "at": [59.546875, 554.0], "action": "click"}
+{"op": "pointer", "at": [54.40625, 463.0], "action": "click"}
+{"op": "key", "key": "Escape"}
+{"op": "click", "label": "Overlays"}
+{"op": "capture"}
+{"op": "key", "key": "Escape"}
+{"op": "pointer", "at": [547.0, 531.0], "action": "click"}
+{"op": "key", "key": "Escape"}
+{"op": "click", "label": "Scenario"}
+{"op": "capture"}
+{"op": "key", "key": "Escape"}
+{"op": "pointer", "at": [731.0, 531.0], "action": "click"}
+{"op": "key", "key": "Escape"}
+{"op": "click", "label": "12:00 \u00b7 Noon  F6"}
+{"op": "capture"}
+{"op": "key", "key": "Escape"}
+{"op": "pointer", "at": [325.0, 33.0], "action": "click"}
+{"op": "key", "key": "Escape"}
+{"op": "click", "label": "Play  Space"}
+{"op": "click", "label": "1x"}
+{"op": "click", "label": "Pause  Space"}
+{"op": "pointer", "at": [409.0, 33.0], "action": "click"}
+{"op": "pointer", "at": [565.0, 33.0], "action": "click"}
+{"op": "pointer", "at": [409.0, 33.0], "action": "click"}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "world_pointer", "id": "plot1", "action": "click"}
+{"op": "capture"}
+{"op": "key", "key": "Escape"}
