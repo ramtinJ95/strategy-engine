@@ -1,6 +1,6 @@
 # Settlement hierarchy — quiet26
 
-**Latest:** the combined review/fix round and fresh evidence are in [fix/README.md](fix/README.md). The material below preserves the first-head verification history.
+**Latest:** the train wall-click correction is in [wallfix/README.md](wallfix/README.md). The earlier combined review/fix round is preserved in [fix/README.md](fix/README.md); the material below preserves the first-head verification history.
 
 Base: exact clean `5a142fc6285aba5ed7f7b252ad1deed04546047a`, built locked in this worktree before source edits. Base binaries and SHA-256: `base/strategy-engine`, `base/dispatch-check`, `base/hashes.txt`.
 

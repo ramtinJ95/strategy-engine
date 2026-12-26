@@ -1,0 +1,26 @@
+[
+  {
+    "profile": "opening",
+    "label": "House 7",
+    "qlast": [
+      527.25,
+      105.0
+    ],
+    "current": [
+      859.1981,
+      93.0
+    ]
+  },
+  {
+    "profile": "minimum",
+    "label": "House 9",
+    "qlast": [
+      272.28125,
+      177.0
+    ],
+    "current": [
+      736.28125,
+      153.0
+    ]
+  }
+]

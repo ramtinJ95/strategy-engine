@@ -1,0 +1,39 @@
+{
+  "head": "bc14e922303cc21e8149ae8a4adfd929e5e895a1",
+  "old_head": "965afd4cbe48e6a12e0debb5a4bd9137c7eaf127",
+  "unchanged_wall_trace": {
+    "replies": 77,
+    "old_selected_at_wall_click": "plot7",
+    "new_selected_at_wall_click": "wall1",
+    "remove_and_undo": true,
+    "errors": 0
+  },
+  "physical_pin_clicks": 43,
+  "all_selected_expected": true,
+  "locality": [
+    {
+      "profile": "opening",
+      "label": "House 7",
+      "qlast": [
+        527.25,
+        105.0
+      ],
+      "current": [
+        859.1981,
+        93.0
+      ]
+    },
+    {
+      "profile": "minimum",
+      "label": "House 9",
+      "qlast": [
+        272.28125,
+        177.0
+      ],
+      "current": [
+        736.28125,
+        153.0
+      ]
+    }
+  ]
+}

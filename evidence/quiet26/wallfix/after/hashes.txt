@@ -1,0 +1,2 @@
+215672ee76c04f97e9868b9a866acfaf6984f5dd59bc6213ae966468da6623c4  /home/ramtinj/hands-on-quiet26/wallfix/after/strategy-engine
+f2291af6c0c543bab144a160a48e83ff6dc454505b006456d6214b12cd4a7f69  /home/ramtinj/hands-on-quiet26/wallfix/after/dispatch-check
