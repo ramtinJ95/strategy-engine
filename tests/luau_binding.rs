@@ -1240,8 +1240,9 @@ fn a_save_brings_back_its_rule_and_plays_on_to_the_same_stock() {
 
 /// Marks in the default valley: three people get the levy mark on their
 /// cards, a rule musters whoever carries it at dusk, and the player moves it
-/// by day. A save, the Apply of another rule and a load bring back the marks
-/// and the muster as they were saved, and at dawn the levy stands down.
+/// by day to one who has no work. Each is told once. A save, the Apply of
+/// another rule and a load bring back the marks and the muster as they were
+/// saved, and at dawn the levy stands down.
 #[cfg(feature = "viewer")]
 #[test]
 #[ignore = "live play in the viewer requires a wgpu adapter"]
@@ -1277,7 +1278,7 @@ fn a_rule_musters_whoever_the_player_marked_and_a_load_keeps_the_marks() {
     assert!(levy(&frames[0]).is_empty());
     let marked = &frames[at(r#""id":null"#) - 1];
     assert_eq!(levy(marked), ["plot4.1", "plot4.3", "plot5.2"]);
-    let moved = ["plot4.1", "plot4.3", "plot5.1"];
+    let moved = ["plot4.1", "plot4.3", "plot6.1"];
     let save = at(r#""control":"save""#);
     let saved = &frames[save - 1];
     assert_eq!(
@@ -1295,6 +1296,12 @@ fn a_rule_musters_whoever_the_player_marked_and_a_load_keeps_the_marks() {
     assert_eq!(loaded["script"]["running"]["name"], "marked_levy");
     let dawn = frames.last().unwrap();
     assert!(called(dawn).is_empty() && levy(dawn) == levy(saved));
+    // Told again, they would be of a new group.
+    let groups = frames
+        .iter()
+        .flat_map(|f| f["groups"].as_array().into_iter().flatten());
+    let numbers: std::collections::BTreeSet<_> = groups.map(|g| g["group"].as_u64()).collect();
+    assert_eq!(numbers.len(), 1, "{numbers:?}");
 }
 
 /// A wall with a breach and a shut gate, and a house half built, stand after

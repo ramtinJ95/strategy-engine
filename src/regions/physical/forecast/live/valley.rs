@@ -221,6 +221,7 @@ impl<'a> Valley<'a> {
             },
             off: seat.is_some_and(|seat| t.off_work(seat)),
             told_by: self.tellers.people.get(id).cloned(),
+            group: agent.and_then(|a| Some(a.called.as_ref()?.group)),
             to: match sent {
                 Some(Place::Site(site)) => Some(site.clone()),
                 _ => None,

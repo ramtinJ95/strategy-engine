@@ -21,12 +21,12 @@
 {"op":"control","control":"speed","rate":4}
 {"op":"advance","frames":20}
 {"op":"control","control":"mark","mark":"levy","set":false,"people":["plot5.2"]}
-{"op":"control","control":"mark","mark":"levy","set":true,"people":["plot5.1"]}
+{"op":"control","control":"mark","mark":"levy","set":true,"people":["plot6.1"]}
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":1}
 {"op":"capture"}
 {"op":"control","control":"speed","rate":4}
-{"op":"wait_for","until":{"state":"standing","agent":"plot5.1"},"max_frames":1500}
+{"op":"wait_for","until":{"state":"standing","agent":"plot6.1"},"max_frames":1500}
 {"op":"wait_for","until":{"state":"standing","agent":"plot4.1"},"max_frames":600}
 {"op":"wait_for","until":{"state":"standing","agent":"plot4.3"},"max_frames":600}
 {"op":"control","control":"speed","rate":0}
@@ -35,7 +35,7 @@
 {"op":"control","control":"save","slot":"marks"}
 {"op":"control","control":"apply_script","script":{"named":"keep_stocked"}}
 {"op":"settle"}
-{"op":"control","control":"mark","mark":"levy","set":false,"people":["plot4.1","plot4.3","plot5.1"]}
+{"op":"control","control":"mark","mark":"levy","set":false,"people":["plot4.1","plot4.3","plot6.1"]}
 {"op":"inspect"}
 {"op":"control","control":"load","slot":"marks"}
 {"op":"settle"}

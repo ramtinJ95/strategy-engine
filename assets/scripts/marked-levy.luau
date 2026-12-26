@@ -1,9 +1,10 @@
 --!strict
--- Whoever carries the mark levy leaves work at dusk and goes to the gate, by
--- one order to all of them. At dawn everyone a rule called stands down. The
--- player puts the mark on and takes it off on the cards, at any hour: the
--- rule remembers nothing, it reads the marks. With nobody marked nobody is
--- called. Whoever had their last order from the player is left alone.
+-- Whoever carries the mark levy goes to the gate at dusk, by one order to all
+-- of them, with work or without. Each is told once. At dawn everyone a rule
+-- called stands down. The player puts the mark on and takes it off on the
+-- cards, at any hour: the rule remembers nothing, it reads the marks and the
+-- groups. With nobody marked nobody is called. Whom the player holds under an
+-- order now is left alone; whom the player has let go may be called.
 local MARK = "levy"
 -- Civil minutes.
 local DAWN, DUSK = 360, 1080
@@ -13,32 +14,46 @@ local function by_day(minute: number): boolean
 	return minute >= DAWN and minute < DUSK
 end
 
--- Those who carry the mark and are still at work.
+-- The player told them last, and they still follow it: off the job, or sent
+-- somewhere and on their way or waiting there.
+local function held_by_player(now: Whereabouts): boolean
+	if now.told_by ~= "player" then
+		return false
+	end
+	local doing = now.doing
+	return now.off == true
+		or now.to ~= nil
+		or doing == "walking"
+		or doing == "waiting"
+		or doing == "stopped"
+end
+
+-- Those who carry the mark and are of no group yet. Whoever has a load
+-- brings it first, and is called at the next look.
 local function marked(ask: Ask): { string }
 	local names = {}
 	for _, id in ask.marked(MARK) do
 		local now = ask.person(id)
-		-- Between deliveries they are at home and have no work to leave.
-		if not now.fallen and not now.off and now.doing ~= "home" and now.told_by ~= "player" then
+		if not now.fallen and now.group == nil and now.doing ~= "carrying" and not held_by_player(now) then
 			names[#names + 1] = id
 		end
 	end
 	return names
 end
 
--- Those a rule took off the job, mark or no mark.
+-- Those whom a rule called to a group, mark or no mark.
 local function called(ask: Ask): { string }
 	local names = {}
 	for _, one in ask.people() do
 		local now = ask.person(one.id)
-		if now.off and not now.fallen and now.told_by and now.told_by ~= "player" then
+		if now.group ~= nil and not now.fallen and now.told_by ~= nil and now.told_by ~= "player" then
 			names[#names + 1] = one.id
 		end
 	end
 	return names
 end
 
--- One order to all of them, or to the others if some have no way.
+-- One order to all of them, or to the others if some cannot follow it.
 local function muster(order: Order, names: { string })
 	local kept: { [string]: boolean } = {}
 	for _, one in order.group(names, "go", GATE.x, GATE.z) do

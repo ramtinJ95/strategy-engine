@@ -150,6 +150,7 @@ pub(crate) struct Found {
     pub to: Option<String>,
     pub fallen: bool,
     pub told_by: Option<String>,
+    pub group: Option<u16>,
 }
 
 #[cfg_attr(not(feature = "luau-dispatch"), allow(dead_code))]

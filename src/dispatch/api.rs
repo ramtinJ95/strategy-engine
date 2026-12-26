@@ -228,6 +228,8 @@ struct Whereabouts {
     /// `player`, or a script by its name. One script runs at a time, so that
     /// is the one that asks or one that it took over from.
     told_by: Option<String>,
+    /// The number of the group they are called to now, if any.
+    group: Option<u32>,
 }
 
 /// How far it is to a place, or why nobody can go there now.
@@ -423,6 +425,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             let whereabouts = match valley.whereabouts(&id.parse()?)? {
                 Where::Now(found) => Whereabouts {
                     told_by: found.told_by,
+                    group: found.group.map(u32::from),
                     site: match found.at {
                         At::Site(site) => Some(site),
                         At::Ground(_) => None,
@@ -451,6 +454,7 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                     to: None,
                     fallen: None,
                     told_by: None,
+                    group: None,
                 },
             };
             Ok(whereabouts.facts())
@@ -1403,6 +1407,7 @@ facts!(Whereabouts {
     to: Option<String>,
     fallen: Option<bool>,
     told_by: Option<String>,
+    group: Option<u32>,
 });
 facts!(Way {
     metres: Option<f64>,
