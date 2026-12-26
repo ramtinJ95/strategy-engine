@@ -110,6 +110,11 @@
       "roof_craft": { "member": "block", "trim": "stone", "edge": 0.18, "ridge": 0.4, "courses": [1, 1] },
       "lantern_size": [3.2, 1.8, 1.5, 0.65],
       "canopy_cover": { "part": "canopy cloth", "paints": [[156, 58, 44, "plain"], [231, 217, 186, "plain"]] },
+      "wall_fittings": [
+        { "walls": ["wall_back", "wall_left", "wall_right"], "repeat": true,
+          "fitting": { "part": "loading hood", "size": [1.2, 0.16, 0.9], "at": [0, -0.16, 0.35] },
+          "paints": [[156, 58, 44, "plain"], [231, 217, 186, "plain"]] }
+      ],
       "wall_cm": [290, 410], "rise_cm": [105, 320],
       "roofs": ["gable", "hip"],
       "front_bays": ["window", "slit"],
@@ -123,6 +128,17 @@
     },
     {
       "id": "bakery", "digest": 4,
+      "wall_fittings": [
+        { "walls": ["wall_front", "wall_back"],
+          "fitting": { "part": "carved loaf bracket", "size": [1.9, 0.52, 0.62], "at": [0, -0.42, 0.65] },
+          "paints": [[224, 169, 66, "oak"], [122, 74, 34, "oak"]] },
+        { "walls": ["wall_left", "wall_right"],
+          "fitting": { "part": "baking oven", "size": [1.9, 1.7, 0.32], "at": [0, -2.02, 0.10] },
+          "paints": [[48, 38, 32, "plain"], [181, 102, 62, "stone"]] },
+        { "walls": ["wall_left", "wall_right"],
+          "fitting": { "part": "peel rack", "size": [0.6, 2.4, 0.2], "at": [1.35, -1.65, 0.15] },
+          "paints": [[198, 149, 83, "oak"], [122, 74, 34, "oak"]] }
+      ],
       "roof_craft": { "member": "block", "trim": "clay", "edge": 0.16, "ridge": 0.32, "courses": [1, 1] },
       "wall_cm": [315, 355], "rise_cm": [155, 195],
       "roofs": ["hip"],

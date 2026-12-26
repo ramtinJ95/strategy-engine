@@ -5,6 +5,52 @@ use crate::kit::Fixture;
 use glam::Vec3;
 
 impl Model {
+    /// Equipment stays on its actual wall. A joined wing suppresses only
+    /// the fittings it covers, exactly as it suppresses the wall's bays.
+    pub(in crate::geometry) fn wall_fittings(
+        &mut self,
+        kit: &crate::kit::BuildingKit,
+        site: &Site,
+        n: Vec3,
+        [length, depth]: [f32; 2],
+        joins: &[[f32; 2]],
+        fittings: &[crate::kit::WallFitting],
+    ) {
+        let t = UP.cross(n);
+        let wall = super::on_side(crate::kit::WALLS, site.jamb().0, n);
+        for mount in fittings {
+            if !mount.walls.iter().any(|w| w == wall) {
+                continue;
+            }
+            let fitting = &mount.fitting;
+            let half = Vec3::from(fitting.size) * 0.5;
+            let count = if mount.repeat { bays(length) } else { 1 };
+            for i in 0..count {
+                let x = fitting.at[0] + length * ((i as f32 + 0.5) / count as f32 - 0.5);
+                let [lo, hi] = [x - half.x, x + half.x];
+                if lo < -length * 0.5
+                    || hi > length * 0.5
+                    || joins.iter().any(|&[a, b]| a < hi + 0.08 && b > lo - 0.08)
+                {
+                    continue;
+                }
+                let center = t * x
+                    + UP * (site.wall_height.unwrap() + fitting.at[1])
+                    + n * (depth * 0.5 + fitting.at[2]);
+                let paints = mount.paints.each_ref().map(|p| {
+                    p.paint(crate::finish_code)
+                        .expect("validated wall fitting paint")
+                });
+                self.place(
+                    kit,
+                    crate::kit::parts::parts().id(&fitting.part),
+                    (center, [t, UP, n], half),
+                    paints,
+                );
+            }
+        }
+    }
+
     pub(in crate::geometry) fn stone_plinth(
         &mut self,
         n: Vec3,
