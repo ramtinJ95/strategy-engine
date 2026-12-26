@@ -132,6 +132,21 @@ fn place_pin(
     // Keep an available local target local. Only a genuinely blocked set of
     // nearby slots justifies displacing a named marker across the settlement.
     if best.is_none() {
+        // A coarse scan can miss a label-height gap beside an inspector or
+        // above a walking corridor. Pack against real exclusion edges too.
+        for obstacle in avoid {
+            for y in [
+                obstacle.top() - 0.5 * size.y - 2.,
+                obstacle.bottom() + 0.5 * size.y + 2.,
+            ] {
+                for x in [at.x, centers.left(), centers.right()] {
+                    let r = make(egui::pos2(x, y));
+                    if clear(&r) && best.is_none_or(|b| score(r) < score(b)) {
+                        best = Some(r);
+                    }
+                }
+            }
+        }
         let mut y = centers.top();
         while y <= centers.bottom() {
             let mut x = centers.left();
@@ -245,6 +260,15 @@ impl Survey {
             body
         });
         let people: Vec<_> = people.collect();
+        // Every person remains a real pick target, not only people with a
+        // group mark or those currently near construction work.
+        taken.extend(self.live.cache.delivery().into_iter().flat_map(|t| {
+            t.agents.iter().filter_map(|a| a.at()).map(|at| {
+                let feet = pixel(at.xz().as_vec2(), at.y as f32 - 1.);
+                let head = pixel(at.xz().as_vec2(), at.y as f32 + 1.);
+                Rect::from_two_pos(feet, head).expand2(Vec2::new(0.25 * (feet.y - head.y), 2.))
+            })
+        }));
         let indoors = self.indoors();
 
         if let Some((at, _, place)) = spots
@@ -281,22 +305,55 @@ impl Survey {
             }
             r
         };
-        // Pins must not steal ordinary scene clicks, including through their
-        // unpainted hit margins. Protect buildings' body cores and every drawn
-        // defence, not just the buildings and gates that have name markers.
-        taken.extend(
-            self.live
-                .cache
-                .barriers()
-                .map(|(_, site)| projected(site.model.bounds, 0., 1.)),
-        );
-        taken.extend(spots.iter().filter_map(|(_, _, place)| {
+        // Scenery is a preference for urgent alerts, not a reason to hide
+        // their names when an inspector consumes much of the safe world.
+        let mut scenery: Vec<_> = self
+            .live
+            .cache
+            .barriers()
+            .map(|(_, site)| projected(site.model.bounds, 0., 1.))
+            .collect();
+        scenery.extend(spots.iter().filter_map(|(_, _, place)| {
             let Thing::Site(id) = &place.thing else {
                 return None;
             };
             let body = projected(self.live.cache.visible_model(id)?.bounds, 0., 0.55);
             Some(body.shrink2(body.size() * 0.25))
         }));
+        // Reserve stable walk corridors, not a moving box that makes labels
+        // chase each passing carrier. Include the body's height above the
+        // painted road as well as its loaded width.
+        let height = crate::traffic::BODY.y + crate::traffic::LOADED_WIDTH;
+        let radius = rect.width() / camera.span * crate::traffic::LOADED_WIDTH as f32 * 0.5 + 2.;
+        let mut corridors = Vec::new();
+        for line in roads.lines.values() {
+            let profile = self.live.cache.ground_line(line, 0.);
+            for pair in profile.windows(2) {
+                let [(a, Some(ay)), (b, Some(by))] = pair else {
+                    continue;
+                };
+                let mut corridor = Rect::NOTHING;
+                for (at, y) in [(a, ay), (b, by)] {
+                    for lift in [0., height] {
+                        corridor.extend_with(projector.at_d(glam::dvec3(at.x, y + lift, at.y)));
+                    }
+                }
+                let corridor = corridor.expand(radius);
+                if corridor.intersects(rect) {
+                    corridors.push(corridor);
+                }
+            }
+        }
+        // Planned work is pickable before it has a visible standing model.
+        // Use the very same drafts that paint and hit-test its outline.
+        for work in self.live.works() {
+            taken.extend(
+                self.live
+                    .drafts(&work.id)
+                    .iter()
+                    .map(|draft| projected(draft.model.bounds, 0., 1.).expand(2.)),
+            );
+        }
         let roofs: Vec<_> = spots
             .iter()
             .filter_map(|(_, _, place)| {
@@ -346,8 +403,22 @@ impl Survey {
         taken.extend(people);
         let plates: Vec<_> = names
             .iter()
-            .map(|name| {
-                let spot = place_pin(name.0, name.3, name.5, safe, &taken, &roofs);
+            .enumerate()
+            .map(|(i, name)| {
+                let urgent = matches!(
+                    spots[i].2.sign,
+                    Some(Sign::Breached | Sign::Short(_) | Sign::Waits(_) | Sign::Blocked(_))
+                );
+                let mut avoid = taken.clone();
+                let mut caution = roofs.clone();
+                if urgent {
+                    caution.extend_from_slice(&scenery);
+                    caution.extend_from_slice(&corridors);
+                } else {
+                    avoid.extend_from_slice(&scenery);
+                    avoid.extend_from_slice(&corridors);
+                }
+                let spot = place_pin(name.0, name.3, name.5, safe, &avoid, &caution);
                 taken.extend(spot);
                 spot
             })
