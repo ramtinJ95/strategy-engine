@@ -93,6 +93,10 @@ pub enum Control {
     /// Shade the ground by who has told of it: dark where nobody has, and
     /// the paler the newer the report. Presentation only.
     Reports { shown: bool },
+    /// Open the answer to who fell, what broke and which work stands still
+    /// since then, or close it with null. `since` is in minutes of the
+    /// valley's time, like a script's `event.time`: 0 asks for all of it.
+    ShowLosses { since: Option<f64> },
     /// Lay a wall line under the next free wall id: end, tower centre, end,
     /// with cardinal arms of 4–82 m and gates at whole-metre openings.
     LayWall {
@@ -313,6 +317,7 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Lo
                 | Control::Heatmap { .. }
                 | Control::Sight { .. }
                 | Control::Reports { .. }
+                | Control::ShowLosses { .. }
                 | Control::ReadParted {}
                 | Control::Drawer { .. }
                 | Control::Interface { .. }

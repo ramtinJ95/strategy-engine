@@ -627,6 +627,12 @@ impl Environment {
         self.minute
     }
 
+    /// The time of day in sixtieths of a civil second.
+    pub(crate) fn clock(self) -> u64 {
+        let part = self.progression.map_or(0, |p| p.remainder);
+        u64::from(self.minute) * MINUTE + u64::from(part)
+    }
+
     pub(crate) fn has_progression(self) -> bool {
         self.progression.is_some()
     }

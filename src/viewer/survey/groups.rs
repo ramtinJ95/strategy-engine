@@ -289,7 +289,7 @@ impl Survey {
         (lines(near), lines(out))
     }
 
-    fn show_person(&self, who: &PersonId) -> Vec<Control> {
+    pub(super) fn show_person(&self, who: &PersonId) -> Vec<Control> {
         let id = who.clone();
         let seat = self.live.cache.delivery().and_then(|t| t.seat(who));
         vec![match seat.and_then(|seat| self.carrier_at(seat)) {

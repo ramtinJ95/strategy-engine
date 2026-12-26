@@ -13,6 +13,7 @@ use crate::{
     regions::{
         Action, Cache, Key, Viewer, check_point,
         harm::Part,
+        losses::{Losses, Record},
         physical::{Owners, Simulation, Store, forecast::Closed},
         sight::{self, Asked, Ground, Question},
         storage::Header,
@@ -61,6 +62,7 @@ pub(crate) struct Valley<'a> {
     tellers: Tellers,
     /// What is left of every part that was hit.
     harm: BTreeMap<Part, Condition>,
+    lost: Record,
     /// None where a script is only tried before it is applied.
     land: Option<RefCell<Land<'a>>>,
     /// The layout and the air on this tick, for whoever looks.
@@ -156,6 +158,7 @@ impl<'a> Valley<'a> {
             book,
             tellers: Tellers::default(),
             harm: BTreeMap::new(),
+            lost: Record::default(),
             land: None,
             asked: None,
         }
@@ -320,6 +323,11 @@ impl<'a> Valley<'a> {
         works.map(|(n, b)| (b, self.tellers.works.get(n)))
     }
 
+    /// What was lost since then, by the orders up to here.
+    fn losses(&self, since: f64) -> Result<Losses, String> {
+        (self.lost).since(since, self.now, &self.people, Some(&self.traffic))
+    }
+
     /// Every gate that is shut and the road that is closed, with who last did
     /// it.
     pub fn shut(&self) -> impl Iterator<Item = (&String, Option<String>)> {
@@ -408,6 +416,9 @@ impl<'a> Valley<'a> {
         order: &mut Action,
     ) -> Result<Vec<(PersonId, Denied)>, Denied> {
         match order {
+            // Nothing in the valley changes: the engine opens it once it has
+            // the rest.
+            Action::ShowLosses { since } => self.losses(since.unwrap_or(0.)).map(drop)?,
             Action::Reorder { request, units } => copy.traffic.reorder(*request, *units)?,
             Action::SetNeed {
                 site,
@@ -582,6 +593,7 @@ pub(super) fn hear(
         book,
         tellers,
         harm,
+        lost,
         asked,
     } = hearing;
     let Trial::Traffic(traffic) = prepared.trial else {
@@ -601,6 +613,7 @@ pub(super) fn hear(
         book: &book,
         tellers,
         harm,
+        lost,
         land: Some(RefCell::new(Land {
             sim,
             store,

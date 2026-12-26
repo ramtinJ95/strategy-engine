@@ -1222,8 +1222,13 @@ impl Live {
     }
 
     pub fn execute(&mut self, action: Action) -> Result<(), String> {
-        // Light never waits for a route check: it changes no page or trial.
-        if let Action::SetTime { .. } | Action::SetDayLength { .. } | Action::Hold { .. } = action {
+        // Light never waits for a route check: it changes no page or trial. Nor
+        // does an answer that is opened.
+        if let Action::SetTime { .. }
+        | Action::SetDayLength { .. }
+        | Action::Hold { .. }
+        | Action::ShowLosses { .. } = action
+        {
             let result = self.cache.execute(action, None).map(|_| ());
             if result.is_ok() {
                 self.state_gen += 1;

@@ -1,0 +1,54 @@
+{"op":"settle"}
+{"op":"control","control":"drawer","panel":"scenario"}
+{"op":"click","label":"New game"}
+{"op":"advance","frames":10}
+{"op":"click","label":"A siege on the river"}
+{"op":"click","label":"Start new game…"}
+{"op":"click","label":"Start A siege on the river"}
+{"op":"settle"}
+{"op":"control","control":"drawer","panel":null}
+{"op":"scroll","at":[640,360],"delta":-90}
+{"op":"settle"}
+{"op":"control","control":"speed","rate":4}
+{"op":"wait_for","until":{"state":"broken","id":"watch2-b3","part":"stakes"},"max_frames":1500}
+{"op":"control","control":"show_losses","since":720}
+{"op":"wait_for","until":{"state":"fallen","agent":"plot4.3"},"max_frames":600}
+{"op":"control","control":"speed","rate":0}
+{"op":"settle"}
+{"op":"inspect"}
+{"op":"capture"}
+{"op":"control","control":"save","slot":"slot1"}
+{"op":"settle"}
+{"op":"control","control":"show_losses","since":null}
+{"op":"control","control":"speed","rate":4}
+{"op":"advance","frames":470}
+{"op":"control","control":"speed","rate":0}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"drawer","panel":"scenario"}
+{"op":"advance","frames":2}
+{"op":"click","label":"12 h"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"show_losses","since":720}
+{"op":"settle"}
+{"op":"inspect"}
+{"op":"control","control":"load","slot":"slot1"}
+{"op":"settle"}
+{"op":"inspect"}
+{"op":"control","control":"speed","rate":4}
+{"op":"advance","frames":470}
+{"op":"control","control":"speed","rate":0}
+{"op":"settle"}
+{"op":"inspect"}
+{"op":"click","label":"Fenna"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"show_losses","since":null}
+{"op":"control","control":"apply_script","script":{"source":"--!strict\n-- Opens what the night cost once a day has begun.\nlocal NIGHT = 750\n\nreturn {\n\tversion = 2,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\tlocal lost = ask.losses(event.time - NIGHT)\n\t\tlocal broke = lost.broken[1]\n\t\tif #lost.fallen == 1 and broke and broke.order and lost.still[1] then\n\t\t\torder.show_losses(event.time - NIGHT)\n\t\tend\n\tend,\n}\n"}}
+{"op":"settle"}
+{"op":"control","control":"speed","rate":1}
+{"op":"advance","frames":8}
+{"op":"control","control":"speed","rate":0}
+{"op":"settle"}
+{"op":"inspect"}

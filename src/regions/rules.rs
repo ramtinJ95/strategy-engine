@@ -186,7 +186,7 @@ impl Cache {
         let people = self.people.clone();
         let book = self.sightings.book.clone();
         let tellers = self.tellers();
-        let harm = self.harm.left();
+        let (harm, lost) = (self.harm.left(), self.harm.lost.clone());
         let asked = self.asked()?;
         let slot = self.slot.lend()?;
         Ok(Some(worker::Hearing {
@@ -198,6 +198,7 @@ impl Cache {
             book,
             tellers,
             harm,
+            lost,
             asked,
         }))
     }
@@ -237,6 +238,10 @@ impl Cache {
                     (self.prepared, self.slot) = (Some(heard.prepared), heard.slot);
                     let mut closures = heard.closures.into_iter();
                     for (order, by) in heard.orders {
+                        if let Action::ShowLosses { since } = order {
+                            self.harm.lost.show(since)?;
+                            continue;
+                        }
                         self.giver = Some(by);
                         if order.closes().is_some() {
                             let closure = closures.next().expect("what it comes to");
