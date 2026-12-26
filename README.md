@@ -1,35 +1,46 @@
-# PR #498 — complete stock block
+# PR #498 — stock reflow and title-only packages
 
-Combined fix round for the ordinary Workshop hiding Stone in the 790×590 header. Current feature head: `659350c88b711233f53a0d4afcbe8e38ad5758b9`. The earlier head `152593830655c2bd14158a8a41ffc475d00ce4d4` is the before state for the five-good captures.
+Current feature head: `b922bd7ddec42bf19948cf1c8139ba4d547d5822`. The train-break correction changes only `src/viewer/survey/hud.rs`; no tests were edited or weakened.
 
-## Change
+## Train-break correction
 
-Measure the complete wrapped stock block and center that block vertically, rather than centering its first row. The status strip remains at least 66px and reserves additional height only if the measured block requires it. This is based on rendered content, not any role, good or pair count. Fonts, ordering, counts, commands and the build dock are unchanged.
+Both integration failures reproduced locally on `659350c88b711233f53a0d4afcbe8e38ad5758b9` before editing:
 
-The existing ignored regression now checks names and adjacent numeric counts for both four initial goods and five goods after a real Workshop placement, while retaining Store pointer/label, cancel and Tab/Enter checks.
+- `dusk_shadows_do_not_depend_on_where_the_camera_has_been`: near-span assertion at line 3431 failed for the 984×740 package view.
+- `survey_holds_last_image_until_the_new_camera_is_covered`: `Dropped TexturesDelta with 1 unapplied deltas` at the relayout check.
 
-## Repro and evidence
+The title-only fallback had been measured as though it were a goods block, then compared with a font-height-clamped stock measurement, causing repeated layout discards. A package title now returns no stock measurement, and absent supply boards ignore cached goods height. Only an actual measured goods block may request stock reflow. The title still renders in the fixed header; texture handling and input code are unchanged.
 
-`five.jsonl` is the unmodified repository `tests/traces/live-roles.jsonl`. Replay at `STRATEGY_DRIVE_HZ=10` with `STRATEGY_DRIVE_SIZE=790x590` or `1160x740`. The before/after five-good stills use its final capture, the same tick, complete stock state and fixed camera; `five-comparison.png` is the paired sheet. The four-good captures replay the original control traces at HZ4.
+## Verification
 
-Retained result summaries include names and numeric positions, the Store's actual stock, the camera and viewport. The checks compare every displayed count with the Store's inventory and require both name and count to fit in the stock region.
+fmt, strict all-target clippy and headless check passed. All three named ignored GPU tests passed serially, with their original assertions intact:
 
-## Checks and timeline
+- `dusk_shadows_do_not_depend_on_where_the_camera_has_been`
+- `survey_holds_last_image_until_the_new_camera_is_covered` (including the existing two-pass relayout check)
+- `narrow_live_dock_keeps_store_clear_of_overlays` (four/five goods, both Store hit paths, cancel and Tab)
 
-- 03:03: read combined review/hands-on findings and start the single fix round.
-- 03:04: freeze the implementation and extended existing regression; begin checks.
-- fmt, strict all-target clippy and headless check passed.
-- Named GPU test `narrow_live_dock_keeps_store_clear_of_overlays` passed, including the four- and five-pair bounds/count checks and existing pointer, label, cancel and Tab behavior.
-- 03:10: named GPU regression passed after a 286-second shared-heavy-lock wait; its build/run took 79 seconds.
-- 03:13: release build and exact-head confirmation passed. Both four- and five-good release replays passed at 790×590 and 1160×740; all four retained stills were visually inspected.
+Exact-head release build and confirmation passed. Genuine four- and five-good release replays passed at **790×590 and 1160×740**. All four captures are byte-identical to the inspected `659350c8` captures: full stock state, tick, camera and viewports match as well. The five-good case still reaches tick **34861**, with **0 grain, 0 bread, 20 timber, 7 planks and 24 stone** shown with every name and count inside the unchanged 66px header. Both new five-good captures were visually inspected.
 
-At tick **34861**, actual Store stock is **0 grain, 0 bread, 20 timber, 7 planks, 24 stone** at both sizes, and every name/count is now visible. The complete stock lists, tick and camera match the tester's before replies exactly. The narrow three-row name/count centers are at y=10.875, 33 and 55.125, all within the unchanged 66px header. Four pairs use two centered rows. Normal keeps one row and the unchanged world viewport `[[0,66],[1160,668]]`; narrow keeps `[[0,66],[790,472]]`. No dock changes were needed.
+Exact-head artifacts: `~/hands-on-dock26/release/b922bd7ddec42bf19948cf1c8139ba4d547d5822/`:
 
-Exact-head release artifacts: `~/hands-on-dock26/release/659350c88b711233f53a0d4afcbe8e38ad5758b9/`:
-
-- `strategy-engine`: SHA256 `0310ce4e3e6f3f6861d2e4acf0c6b31dd147493c8c8886df4f60d343e69aefa3`
+- `strategy-engine`: SHA256 `2ccdfb0bbcfff63b8c1547f1247b611c3145bd71adb8f0784d6b6aa5f2dae3da`
 - `dispatch-check`: SHA256 `f2291af6c0c543bab144a160a48e83ff6dc454505b006456d6214b12cd4a7f69`
 
-Local trace replies, pixel captures and asserted facts are `~/hands-on-dock26/fix-{four,five}-{small,normal}.jsonl`, matching PNGs and `fix-verified-facts.txt`. `five.jsonl` can be replayed unchanged at HZ10 with either supported size against these binaries from the matching source checkout.
+Local files: `train-{four,five}-{small,normal}.jsonl`, matching PNGs, `train-verified-facts.txt`, and the before/after named-test logs, all under `~/hands-on-dock26/`.
 
-No full suite was rerun in this fix round, as requested. Correction to the earlier report: the previous regular suite passed **870**, not 970; it had 220 ignored locally. The owner's dock26a gate passed with 870 regular tests and 205 ignored. No source, scenario, roadmap, role/group data, F7 or unrelated changes were made.
+No full test suite or whole ignored batch was rerun for this correction. The first-head full-suite count remains **870 regular tests**, not the earlier erroneous 970; the owner reported 205 ignored in the dock26a gate.
+
+## Existing visual fix
+
+The dock keeps its 270px right-tools column, existing sizes and reading order. Goods/counts wrap atomically, and the complete block is centered within the 66px-minimum status strip; extra height is reserved only if actual goods need it. There are no role/count special cases or data changes.
+
+`five.jsonl` remains the unmodified `tests/traces/live-roles.jsonl`, replayed at HZ10 with 790×590 or 1160×740. Its five-good before state comes from the tester's first-head captures. `comparison.png` covers the default four-good valley and `five-comparison.png` covers the real Workshop production case.
+
+No roadmap, simulation, scenario, F7, control, shortcut, label, order, font-size or role/group data changes. No merge from main.
+
+## Timeline (local)
+
+- 03:24: reproduce both integration failures locally before editing.
+- 03:25: freeze the source-only fallback correction; start checks.
+- 03:28: all three unchanged named tests pass; commit the correction locally.
+- 03:29–03:30: exact-head release and all four real replays pass; both genuine five-good images inspected; one focused correction pushed.

@@ -1,0 +1,11 @@
+   Compiling strategy-engine v0.1.0 (/home/ramtinj/personal/strategy-engine-wt/wayfinding)
+    Finished `test` profile [optimized + debuginfo] target(s) in 56.15s
+     Running unittests src/lib.rs (target/debug/build/strategy-engine/3380222417651fa4/out/strategy_engine-3380222417651fa4)
+
+running 3 tests
+test viewer::drive::survey::dusk_shadows_do_not_depend_on_where_the_camera_has_been ... ok
+test viewer::drive::survey::survey_holds_last_image_until_the_new_camera_is_covered ... ok
+test viewer::drive::tests::narrow_live_dock_keeps_store_clear_of_overlays ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 716 filtered out; finished in 9.46s
+

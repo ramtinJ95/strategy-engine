@@ -1,0 +1,4 @@
+four small PASS tick 16 pixels_identical True stock {'grain': 2, 'bread': 0, 'timber': 24, 'stone': 24}
+five small PASS tick 34861 pixels_identical True stock {'grain': 0, 'bread': 0, 'timber': 20, 'stone': 24, 'planks': 7}
+four normal PASS tick 16 pixels_identical True stock {'grain': 2, 'bread': 0, 'timber': 24, 'stone': 24}
+five normal PASS tick 34861 pixels_identical True stock {'grain': 0, 'bread': 0, 'timber': 20, 'stone': 24, 'planks': 7}
