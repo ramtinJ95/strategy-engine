@@ -2,7 +2,9 @@
 -- A siege on the river. By day households eat, and a site that goes short is
 -- sent what it lacked. The rule calls nobody to arms: whoever the player sent
 -- somewhere, and who holds there, strikes the raiders they see from dusk to
--- dawn, and goes back to that place once they are down or gone.
+-- dawn, and goes back to that place once they are down or gone. Once something
+-- broke that night, those called before it go to the street and strike there.
+-- What the player orders after it stands.
 -- At night the raiders make for the middle of the street. If they can walk
 -- there by any way, through an open gate, a gap or a breach, they go and
 -- strike whom they see, also when some of them are at a wall. Only if they
@@ -10,16 +12,15 @@
 -- and go through once it falls. They stop when half of them lie fallen, or at
 -- dawn: then all who stand go back to the hollow, a few at a time. Whenever
 -- one of them is struck they all strike back. By day they fight only while
--- they are struck. By day whoever strikes for the rule stands down and
--- goes back to their work, also one who chases: nobody follows the raiders
--- home.
+-- they are struck, and whoever strikes for the rule stands down and goes back to
+-- work: nobody follows the raiders home.
 -- Nobody repairs at night: what is not done by dusk is called off, and what is
 -- broken is ordered at dawn. A repair that the player orders after dusk goes on
 -- until a villager falls.
 -- A script remembers nothing from one call to the next: it goes by the hour,
--- by where people are and by who told them last.
+-- by where people are and by who told them last, and when.
 
--- Civil minutes: when each part of the day begins.
+-- Civil minutes.
 local DAWN, DUSK, NIGHT = 360, 1080, 1320
 -- What each person of a house eats by day: so many units, every so many ticks.
 -- With 0 they eat nothing. They take turns: four who eat every 21600 ticks take
@@ -43,9 +44,14 @@ local HUNGRY = 7200
 local LAST = 10
 -- Who holds for the player, and whom they strike. News of raiders holds until
 -- it is this many minutes old: what is told at dawn holds until the night.
-local DEFENDERS = { "villager" }
+local DEFENDERS = "villager"
 local RAIDERS = "stranger"
 local STALE = 960
+-- Where they go once something broke. That news names no place, so it is the
+-- middle of the street, where there is room for MUSTER. Whoever holds so near to
+-- it stays, and whoever carries the mark STAY.
+local STREET = { x = 136, z = -13, within = 11 }
+local MUSTER, STAY = 6, "stay"
 -- Where the raiders wait by day, and where they make for at night: the middle
 -- of the street. Within so many metres of it they are there. Whoever is sent to
 -- the hollow stops within 13 metres of it, so that much counts as home.
@@ -79,15 +85,6 @@ local function by_night(minute: number): boolean
 	return minute >= NIGHT or minute < DAWN
 end
 
-local function one_of(kinds: { string }, kind: string): boolean
-	for _, one in kinds do
-		if one == kind then
-			return true
-		end
-	end
-	return false
-end
-
 -- The houses where somebody is left to eat. Elsewhere no meal can be ended, and
 -- that one refused order would drop those of all the others.
 local function eating(ask: Ask): { House }
@@ -119,12 +116,12 @@ local function near(now: { x: number, z: number }, spot: Spot): boolean
 	return x * x + z * z <= spot.within * spot.within
 end
 
--- One order to all of them, or to the others if some have no way. Those who
--- have none.
-local function go(order: Order, names: { string }, to: Spot): { string }
+-- One order to all, or to the others if some have no way. Those who have none,
+-- and the others.
+local function go(order: Order, names: { string }, to: Spot): ({ string }, { string })
 	local stuck = {}
 	if #names == 0 then
-		return stuck
+		return stuck, names
 	end
 	local kept: { [string]: boolean } = {}
 	for _, one in order.group(names, "go", to.x, to.z) do
@@ -140,7 +137,7 @@ local function go(order: Order, names: { string }, to: Spot): { string }
 	if #rest > 0 and #rest < #names then
 		order.group(rest, "go", to.x, to.z)
 	end
-	return stuck
+	return stuck, rest
 end
 
 local function told(ask: Ask): boolean
@@ -152,11 +149,16 @@ local function told(ask: Ask): boolean
 	return false
 end
 
--- Defenders who stand and whom `keep` takes, by id.
-local function defenders(ask: Ask, keep: (Whereabouts) -> boolean): { string }
+type Keep = (Whereabouts, string) -> boolean
+
+-- Those of a kind who stand and whom `keep` takes, by id.
+local function standing(ask: Ask, kind: string, keep: Keep, most: number?): { string }
 	local names = {}
 	for _, one in ask.people() do
-		if one_of(DEFENDERS, one.kind) and not one.fallen and keep(ask.person(one.id)) then
+		if most and #names >= most then
+			break
+		end
+		if one.kind == kind and not one.fallen and keep(ask.person(one.id), one.id) then
 			names[#names + 1] = one.id
 		end
 	end
@@ -176,9 +178,44 @@ local function stood_to(now: Whereabouts): boolean
 	return now.strikes == true and by ~= nil and by ~= "player"
 end
 
+local function stays(ask: Ask, id: string): boolean
+	for _, mark in ask.marks(id) do
+		if mark == STAY then
+			return true
+		end
+	end
+	return false
+end
+
+type Now = { minute: number, time: number }
+
 -- From dusk to dawn whoever holds for the player strikes the raiders they see.
-local function stand_to(ask: Ask, order: Order)
-	for _, id in defenders(ask, holds) do
+-- Those told before something broke, who see no raider, go to the street, `most`
+-- at a time: once, for then they were told since. If they have no way the player
+-- hears it once, and they go as soon as the first of them has one.
+local function stand_to(ask: Ask, order: Order, now: Now, most: number)
+	local first = ask.losses(now.time - (now.minute - DUSK) % 1440).broken[1]
+	local since = if first then first.time else 0
+	local function leaves(one: Whereabouts, id: string): boolean
+		return (one.told_at or 0) < since
+			and (holds(one) or stood_to(one))
+			and one.doing == "waiting"
+			and one.striking == nil
+			and not near(one, STREET)
+			and not stays(ask, id)
+	end
+	local news = now.time - since <= AGAIN / 60
+	local called = standing(ask, DEFENDERS, leaves, if news then most else most - 2)
+	local here = standing(ask, DEFENDERS, function(one, id)
+		return holds(one) and not leaves(one, id)
+	end)
+	if news or called[1] and ask.way(called[1], STREET.x, STREET.z).metres then
+		local _, gone = go(order, called, STREET)
+		for _, id in gone do
+			here[#here + 1] = id
+		end
+	end
+	for _, id in here do
 		order.strike(id, { RAIDERS })
 	end
 end
@@ -206,26 +243,13 @@ local function leave(ask: Ask, order: Order)
 	end
 end
 
--- What the raiders do is up to a voice of their own. It knows nobody but them:
--- no defenders, no news and no place where a villager is. It knows where they
--- stand, which way they can go and what they see.
+-- What the raiders do is up to a voice of their own, which knows nobody but them
+-- and no news. Whom the player told anything is left alone.
 
--- Those of them who stand and whom the player told nothing, by id, that `keep`
--- takes: as many as `most`, or all.
-local function band(ask: Ask, keep: (Whereabouts) -> boolean, most: number?): { string }
-	local names = {}
-	for _, one in ask.people() do
-		if most and #names >= most then
-			break
-		end
-		if one.kind == RAIDERS and not one.fallen then
-			local now = ask.person(one.id)
-			if now.told_by ~= "player" and keep(now) then
-				names[#names + 1] = one.id
-			end
-		end
-	end
-	return names
+local function band(ask: Ask, keep: Keep, most: number?): { string }
+	return standing(ask, RAIDERS, function(now, id)
+		return now.told_by ~= "player" and keep(now, id)
+	end, most)
 end
 
 -- Who stands anywhere but at the hollow, and is not on the way there.
@@ -239,7 +263,6 @@ local function astray(now: Whereabouts): boolean
 	return now.strikes == true or (now.group == nil and out(now))
 end
 
--- Who was told to hold for want of a way back.
 local function held(now: Whereabouts): boolean
 	return now.group ~= nil and not now.strikes and out(now)
 end
@@ -250,7 +273,6 @@ local function waits(now: Whereabouts): boolean
 	return now.doing ~= "walking" and now.striking == nil and not (now.strikes and near(now, AIM))
 end
 
--- Who strikes a part of a site.
 local function breaks(now: Whereabouts): boolean
 	local aim = now.striking
 	return aim ~= nil and aim.part ~= nil
@@ -261,17 +283,11 @@ local function inside(now: Whereabouts): boolean
 	return now.strikes == true and not breaks(now)
 end
 
--- Who is not yet told to strike whom they see.
-local function calm(now: Whereabouts): boolean
-	return not inside(now)
-end
-
 -- Who is at the aim, or on the way in to strike whom they see.
 local function going(now: Whereabouts): boolean
 	return near(now, AIM) or (inside(now) and now.doing == "walking")
 end
 
--- Whether half of them lie fallen.
 local function beaten(ask: Ask): boolean
 	local fallen, all = 0, 0
 	for _, one in ask.people() do
@@ -283,7 +299,6 @@ local function beaten(ask: Ask): boolean
 	return fallen > 0 and fallen >= BEATEN * all
 end
 
--- Whether somebody is one of them, standing or not.
 local function ours(ask: Ask, id: string?): boolean
 	for _, one in ask.people() do
 		if one.id == id and one.kind == RAIDERS then
@@ -318,8 +333,7 @@ local function wall(ask: Ask, names: { string }): (string?, string?, string?)
 	return nil, nil, nil
 end
 
--- Whether one of them is at the aim, or can walk there by any way, however
--- long. Only with no way at all do they break in.
+-- Whether one of them is at the aim, or can walk there by any way.
 local function open(ask: Ask, id: string): boolean
 	return near(ask.person(id), AIM) or ask.way(id, AIM.x, AIM.z).metres ~= nil
 end
@@ -383,9 +397,11 @@ end
 local raid: Voice = {
 	kinds = { RAIDERS },
 	strike = function(event, ask, order)
-		-- One of them is struck: at any hour they all strike whom they see.
 		if ours(ask, event.person) then
-			for _, id in band(ask, calm) do
+			local calm = band(ask, function(now)
+				return not inside(now)
+			end)
+			for _, id in calm do
 				order.strike(id, PREY)
 			end
 		end
@@ -425,7 +441,7 @@ return {
 	end,
 	strike = function(event, ask, order)
 		if not by_day(event.minute) then
-			stand_to(ask, order)
+			stand_to(ask, order, event, 0)
 			if event.outcome == "falls" and not ours(ask, event.person) then
 				leave(ask, order)
 			end
@@ -444,19 +460,18 @@ return {
 					order.repair(one.site, one.part)
 				end
 			end
-		elseif event.tick % AGAIN == 120 then
+		elseif event.tick % AGAIN == 240 then
 			watch(ask, order, event.minute, event.time)
 		end
-		if event.tick % AGAIN == 0 then
-			if not by_day(event.minute) then
-				stand_to(ask, order)
-			else
-				-- One order: once stood down they strike nobody, and nobody
-				-- tells them again.
-				local back = defenders(ask, stood_to)
-				if #back > 0 then
-					order.group(back, "stand_down")
-				end
+		local look, day = event.tick % AGAIN, by_day(event.minute)
+		if look == 120 and not day then
+			-- Right after the raiders' look, or their notice would hide this one.
+			stand_to(ask, order, event, MUSTER)
+		elseif look == 0 and day then
+			-- Once: who stood down strikes nobody.
+			local back = standing(ask, DEFENDERS, stood_to)
+			if #back > 0 then
+				order.group(back, "stand_down")
 			end
 		end
 	end,

@@ -1866,11 +1866,15 @@ The siege therefore opens at 05:59, and its households eat from 06:00.
 `tests/traces/live-siege.jsonl` and `tests/traces/live-siege-batch.jsonl` pick
 **A siege on the river** in the panel and look on until 18:00, when the mill has
 a batch under way. Then each sends people to the gate by one group order, shuts
-the gate at 19:00 when they stand there, and plays past the next dawn. The first
-calls the miller too: House 1 goes short of bread in the morning, and the panel
-that the raiders broke stands again early. The second lets the batch finish: it
-has one fewer at the gate, more fall on both sides, and the repair waits. Which
-minute the gate is shut changes the night. Both look and take their pictures at the same ticks from the same
+the gate at 19:00 when they stand there, and plays past the next dawn. Once the
+raiders broke a panel, all who were called go to the street by one order of the
+rule and meet them there. The first run calls the miller too: House 1 goes short
+of bread from half past seven, and the panel stands again before seven. The
+second lets the batch finish: it has one fewer at the gate, more of the village
+fall, and the repair takes an hour longer. A minute or a few metres change who
+falls in either. Whoever is called before the break leaves a post outside the
+street for this. Whoever carries the mark `stay` does not, and what the player
+orders after the break stands. Both look and take their pictures at the same ticks from the same
 camera. They put nobody on the ground, and set no stock, hour, weather or
 script:
 
@@ -2198,7 +2202,8 @@ return {
   what they make there, also those only out on the ground; `person`,
   where someone is, what they are doing, whether they have an order to strike
   (`strikes`), and `told_by`, who last told them what
-  to do in this delivery, as their card says it: `player` or a script's name.
+  to do in this delivery, as their card says it: `player` or a script's name,
+  and `told_at`, the valley's time of that, as a gate's `since`.
   One script runs at a time, so that script is the one that asks or one that
   ran before it. Of somebody only told of, `person` has the place they were seen
   at, its `age` in minutes, `gone` once that place was seen empty, and nothing

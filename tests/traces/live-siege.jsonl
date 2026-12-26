@@ -30,7 +30,9 @@
 {"op":"advance","frames":230}
 {"op":"inspect"}
 {"op":"capture"}
-{"op":"advance","frames":445}
+{"op":"advance","frames":420}
+{"op":"inspect"}
+{"op":"advance","frames":25}
 {"op":"inspect"}
 {"op":"advance","frames":90}
 {"op":"control","control":"show_losses","since":720}
