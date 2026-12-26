@@ -17,6 +17,18 @@ impl Site {
     pub(crate) const WHEEL_REACH: f64 = 3.31;
 
     /// The rotor this building's kit carries and the outward axle it
+    /// turns about in the upright plot, without cloning `Site`.
+    pub(crate) fn upright_rotor(&self) -> Option<(&'static crate::kit::Rotor, Vec3)> {
+        self.door?;
+        let archetype = self.construction?.archetype;
+        let rotor = crate::kit::kit().ok()?.rotor(archetype)?;
+        let axle = match rotor.mount {
+            crate::kit::Mount::End => self.upright_jamb().0.cross(UP),
+        };
+        Some((rotor, axle))
+    }
+
+    /// The rotor this building's kit carries and the outward axle it
     /// turns about. None without a door: the walls it mounts on are only
     /// known from one, and such a plan is refused when it is placed.
     pub(crate) fn rotor(&self) -> Option<(&'static crate::kit::Rotor, Vec3)> {

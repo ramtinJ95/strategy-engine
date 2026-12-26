@@ -143,8 +143,8 @@ const SOAK_PER_METRE: f32 = 40.;
 /// The rain a 4 m cell soaks up per day. Creep thickens soil like a
 /// diffusion length, with the square root of age (m²); steep ground sheds
 /// it. Young rock still holds a thin skin.
-fn soak_mm_day(age: f32, slope: f32) -> u16 {
-    let depth_m = (0.1 + 0.25 * age.sqrt()) / (1. + (slope / 0.5).powi(2));
+fn soak_mm_day(base_depth: f32, slope: f32) -> u16 {
+    let depth_m = base_depth / (1. + (slope / 0.5).powi(2));
     (depth_m * SOAK_PER_METRE).round() as u16
 }
 
@@ -347,21 +347,29 @@ impl Drainage {
             });
         }
         // Soil follows the land before any flat is flooded level.
+        let base_depth = 0.1 + 0.25 * age.sqrt();
+        let card_run = STEP as f32;
+        let diag_run = (STEP as f32) * 2.0_f32.sqrt();
         for i in 0..count as i32 {
             let (x, z) = (i % stride, i / stride);
             let here = graph.nodes[i as usize].spill_mm;
             let mut slope = 0f32;
             for row in (z - 1).max(0)..=(z + 1).min(stride - 1) {
+                let dz = row != z;
+                let row_off = row * stride;
                 for col in (x - 1).max(0)..=(x + 1).min(stride - 1) {
-                    let n = &graph.nodes[(row * stride + col) as usize];
+                    let dx = col != x;
+                    if !dz && !dx {
+                        continue;
+                    }
+                    let n = &graph.nodes[(row_off + col) as usize];
                     if n.receiver != ABSENT {
-                        let run =
-                            (STEP as f32) * (((row - z).pow(2) + (col - x).pow(2)) as f32).sqrt();
-                        slope = slope.max((n.spill_mm - here).abs() as f32 / 1000. / run.max(1.));
+                        let run = if dz && dx { diag_run } else { card_run };
+                        slope = slope.max((n.spill_mm - here).abs() as f32 / 1000. / run);
                     }
                 }
             }
-            graph.nodes[i as usize].soak_mm = soak_mm_day(age, slope);
+            graph.nodes[i as usize].soak_mm = soak_mm_day(base_depth, slope);
         }
         let mut order = Vec::new();
         while let Some(Reverse((head, steps, i))) = queue.pop() {
@@ -1043,7 +1051,8 @@ impl River {
                     .into(),
             );
         }
-        let mut tile = None;
+        let mut tile_origin = None;
+        let mut grid = super::Lattice::scratch(8);
         let mut previous = f64::INFINITY;
         let mut low = f64::INFINITY;
         for (i, s) in self.path.iter().enumerate() {
@@ -1051,17 +1060,15 @@ impl River {
                 DVec2::splat(-f64::from(half)),
                 DVec2::splat(f64::from(half - 8)),
             );
-            if tile.as_ref().is_none_or(|(p, _)| *p != origin) {
-                let mut bed: Vec<_> = (0..81)
-                    .map(|k| height(origin + DVec2::new((k % 9).into(), (k / 9).into())) as f32)
-                    .collect();
-                let water = self.carve(origin, 9, &mut bed);
-                tile = Some((
-                    origin,
-                    super::Lattice::with_water(origin, 8, 0, bed, Some(water)),
-                ));
+            if tile_origin != Some(origin) {
+                grid.reset_scratch(origin, |bed, water| {
+                    for (k, h) in bed.iter_mut().enumerate() {
+                        *h = height(origin + DVec2::new((k % 9) as f64, (k / 9) as f64)) as f32;
+                    }
+                    self.carve_into(origin, 9, bed, water);
+                });
+                tile_origin = Some(origin);
             }
-            let grid = &tile.as_ref().unwrap().1;
             let water = grid.water_at(s.at);
             let axis =
                 self.path[(i + 1).min(self.path.len() - 1)].at - self.path[i.saturating_sub(1)].at;
@@ -1438,8 +1445,14 @@ impl River {
         Ok(nearest)
     }
 
-    pub(crate) fn carve(&self, origin: DVec2, stride: usize, heights: &mut [f32]) -> Vec<Sample> {
-        let mut water = vec![Sample::default(); heights.len()];
+    pub(crate) fn carve_into(
+        &self,
+        origin: DVec2,
+        stride: usize,
+        heights: &mut [f32],
+        water: &mut [Sample],
+    ) {
+        water.fill(Sample::default());
         let [x, z] = origin.as_ivec2().to_array();
         for row in 0..stride {
             let j = z + row as i32;
@@ -1449,6 +1462,11 @@ impl River {
                 water[k] = sample;
             }
         }
+    }
+
+    pub(crate) fn carve(&self, origin: DVec2, stride: usize, heights: &mut [f32]) -> Vec<Sample> {
+        let mut water = vec![Sample::default(); heights.len()];
+        self.carve_into(origin, stride, heights, &mut water);
         water
     }
 }

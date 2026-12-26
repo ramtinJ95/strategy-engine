@@ -361,11 +361,7 @@ impl Relief {
 
     fn build(self, pool: Option<&rayon::ThreadPool>) -> Field {
         let half = f64::from(self.half());
-        let (mut heights, mut max) = self.raw(pool);
-        if self.age > 0. {
-            // Creep lowers the crests: the peak is the young land's uplift.
-            max = Relief { age: 0., ..self }.raw(pool).1;
-        }
+        let (mut heights, max) = self.raw_with_young_max(pool);
         for y in &mut heights {
             *y = (*y / max) * self.peak;
         }
@@ -385,17 +381,75 @@ impl Relief {
         }
     }
 
-    /// Unscaled samples and their maximum.
-    fn raw(self, pool: Option<&rayon::ThreadPool>) -> (Vec<f32>, f32) {
+    /// Unscaled aged samples and the young land's maximum in one pass, with
+    /// the creep and ledge-softening constants hoisted out of the vertex loop.
+    fn raw_with_young_max(self, pool: Option<&rayon::ThreadPool>) -> (Vec<f32>, f32) {
         let side = usize::from(self.side);
         let stride = self.stride();
         let half = f64::from(self.half());
+        let half_pass = f64::from(self.half_pass);
+        let width = half - half_pass;
+        let default_side = Self::is_default_side(&self.side);
+        let aged = self.age > 0.;
+        let c18 = self.creep(18.);
+        let c8 = self.creep(8.);
+        let c3 = self.creep(3.);
+        let c43 = self.creep(43.);
+        let soften = 2. / (4. + 2. * f64::from(self.age)).sqrt();
         let mut heights = vec![0f32; stride * stride];
         let row = |(z, row): (usize, &mut [f32])| {
+            let py = (z + 1) as f64 - half;
             let mut max = 0f32;
             for (x, y) in row.iter_mut().enumerate().take(side).skip(1) {
-                *y = self.sample(DVec2::new(x as f64 - half, (z + 1) as f64 - half));
-                max = max.max(*y);
+                let p = DVec2::new(x as f64 - half, py);
+                let gap = p.x.abs() - half_pass;
+                if gap <= 0. {
+                    *y = 0.;
+                    continue;
+                }
+                let n_broad = noise(self.seed, p, 18.);
+                let n_fold = noise(self.seed ^ 0x852d, p, 8.);
+                let n_grit = noise(self.seed ^ 0xfcb1, p, 3.);
+                let bend = noise(self.seed ^ 0x8db3, p, 14.);
+                let (broad, fold, grit) = (n_broad * c18, n_fold * c8, n_grit * c3);
+                let (flank, young_flank) = if default_side {
+                    let across = gap * 2. / width - 1.;
+                    let along = p.y / half;
+                    let r = across + (1. - across.abs()) * 0.55 * bend;
+                    let radius = r * r + along * along;
+                    let base = 1. - radius;
+                    let f = smooth(base * (1.32 + 0.45 * fold));
+                    let yf = if aged {
+                        smooth(base * (1.32 + 0.45 * n_fold))
+                    } else {
+                        f
+                    };
+                    (f, yf)
+                } else {
+                    let edge = gap.min(half - p.abs().max_element());
+                    let taper = smooth((edge - 2. * (1. + bend)) / 13.);
+                    let n_mass = noise(self.seed ^ 0x41b7, p, 43.);
+                    let f = taper * smooth(0.64 + 0.6 * (n_mass * c43) + 0.23 * bend);
+                    let yf = if aged {
+                        taper * smooth(0.64 + 0.6 * n_mass + 0.23 * bend)
+                    } else {
+                        f
+                    };
+                    (f, yf)
+                };
+                let ridge = flank * (0.65 + 0.4 * broad + 0.16 * fold + 0.06 * grit);
+                let ledge =
+                    smooth((ridge - 0.35) * 10. * soften) + smooth((ridge - 0.66) * 11. * soften);
+                let h = (ridge + 0.15 * ledge) as f32;
+                *y = h;
+                let young = if aged {
+                    let yr = young_flank * (0.65 + 0.4 * n_broad + 0.16 * n_fold + 0.06 * n_grit);
+                    let yl = smooth((yr - 0.35) * 10.) + smooth((yr - 0.66) * 11.);
+                    (yr + 0.15 * yl) as f32
+                } else {
+                    h
+                };
+                max = max.max(young);
             }
             max
         };
@@ -454,6 +508,31 @@ impl Lattice {
 
     pub(crate) fn new(start: DVec2, side: usize, halo: usize, heights: Vec<f32>) -> Self {
         Self::with_water(start, side, halo, heights, None)
+    }
+
+    /// Reusable scratch lattice for facet/water queries without building
+    /// rendering tiles or base meshes.
+    pub(crate) fn scratch(side: usize) -> Self {
+        let stride = side + 1;
+        Self {
+            origin: DVec2::ZERO,
+            stride,
+            heights: vec![0.; stride * stride],
+            water: Some(vec![Sample::default(); stride * stride]),
+            base: Vec::new(),
+            tiles: Vec::new(),
+            stamp: 0,
+        }
+    }
+
+    pub(crate) fn reset_scratch(
+        &mut self,
+        origin: DVec2,
+        fill: impl FnOnce(&mut [f32], &mut [Sample]),
+    ) {
+        self.origin = origin;
+        let water = self.water.as_mut().expect("scratch lattice has water");
+        fill(&mut self.heights, water);
     }
 
     pub(crate) fn with_water(

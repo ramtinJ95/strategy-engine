@@ -40,8 +40,10 @@ pub(super) struct Body {
     pub lift: f64,
 }
 
-/// Cells by the region they are in.
-type Stamp = BTreeMap<Key, Vec<u16>>;
+/// Cells by the region they are in, stored as a compact 96×96 bitset.
+const WORDS: usize = (ROW * ROW).div_ceil(64);
+const _: () = assert!(ROW * ROW == WORDS * 64);
+type Stamp = BTreeMap<Key, Box<[u64; WORDS]>>;
 
 /// What stands on a page, with all it was read from.
 struct Works {
@@ -113,15 +115,15 @@ fn corners(shape: Shape) -> [DVec3; 2] {
 
 fn note(stamp: &mut Stamp, c: IVec2) {
     let (key, at) = place(c);
-    let cells = stamp.entry(key).or_default();
-    if let Err(i) = cells.binary_search(&(at as u16)) {
-        cells.insert(i, at as u16);
-    }
+    let bits = stamp.entry(key).or_insert_with(|| Box::new([0u64; WORDS]));
+    bits[at >> 6] |= 1u64 << (at & 63);
 }
 
 fn holds(stamp: &Stamp, c: IVec2) -> bool {
     let (key, at) = place(c);
-    (stamp.get(&key)).is_some_and(|cells| cells.binary_search(&(at as u16)).is_ok())
+    stamp
+        .get(&key)
+        .is_some_and(|bits| (bits[at >> 6] & (1u64 << (at & 63))) != 0)
 }
 
 /// The land of one page under a body.
@@ -247,6 +249,8 @@ pub(super) struct Survey<'a> {
     others: Vec<(DVec2, f64)>,
     /// The ground of planned work, shut to all.
     pub works: Vec<Rect>,
+    /// Reusable line-cut buffer for `sees`.
+    cuts: Vec<f64>,
 }
 
 impl<'a> Survey<'a> {
@@ -269,6 +273,7 @@ impl<'a> Survey<'a> {
             free: Vec::new(),
             others: Vec::new(),
             works: Vec::new(),
+            cuts: Vec::new(),
         }
     }
 
@@ -302,7 +307,11 @@ impl<'a> Survey<'a> {
         let (body, revision) = (tracts.body, tracts.revision);
         if let Some(tract) = tracts.pages.get(&key)
             && tract.works.plots == plots
-            && tract.works.yard == yard
+            && match (&tract.works.yard, &yard) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+                _ => false,
+            }
         {
             return Ok(());
         }
@@ -358,24 +367,51 @@ impl<'a> Survey<'a> {
         let mut free: Box<[bool]> = own.steep.iter().map(|&s| s <= self.slope).collect();
         for tract in near().filter_map(|page| tracts.pages.get(&page)) {
             for stamp in [&tract.wet, &tract.works.built] {
-                for &at in stamp.get(&key).into_iter().flatten() {
-                    free[usize::from(at)] = false;
+                if let Some(bits) = stamp.get(&key) {
+                    for (w, &word) in bits.iter().enumerate() {
+                        let mut mask = word;
+                        while mask != 0 {
+                            let bit = mask.trailing_zeros() as usize;
+                            free[(w << 6) | bit] = false;
+                            mask &= mask - 1;
+                        }
+                    }
                 }
             }
         }
         let first = IVec2::from(key) * ROW as i32;
         let (half, reach) = (f64::from(self.side / 2), tracts.body.size.x * 0.5);
-        let spot = |i: usize| {
-            middle(
-                self.side,
-                first + IVec2::new((i % ROW) as i32, (i / ROW) as i32),
-            )
-        };
-        for (i, free) in free.iter_mut().enumerate() {
-            let at = spot(i);
-            // A deck is come onto by its own road, not over its side.
-            *free &= at.abs().max_element() <= half - RIM
-                && !(self.decks.iter()).any(|d| d.under(at, reach + CELL));
+        let pad = reach + CELL;
+        let reg_min = super::start(self.side, key);
+        let reg_max = reg_min + DVec2::splat(f64::from(SIDE));
+        let decks: Vec<&Deck> = self
+            .decks
+            .iter()
+            .filter(|d| {
+                let margin = d.half + 2. * pad;
+                let dmin = d.a.min(d.b) - margin;
+                let dmax = d.a.max(d.b) + margin;
+                dmax.cmpge(reg_min).all() && dmin.cmple(reg_max).all()
+            })
+            .collect();
+        let n = self.side / SIDE;
+        let edge = key[0] == 0 || key[0] == n - 1 || key[1] == 0 || key[1] == n - 1;
+        if edge || !decks.is_empty() {
+            let rim = half - RIM;
+            for (i, free) in free.iter_mut().enumerate() {
+                if !*free {
+                    continue;
+                }
+                let at = middle(
+                    self.side,
+                    first + IVec2::new((i % ROW) as i32, (i / ROW) as i32),
+                );
+                // A deck is come onto by its own road, not over its side.
+                if (edge && at.abs().max_element() > rim) || decks.iter().any(|d| d.under(at, pad))
+                {
+                    *free = false;
+                }
+            }
         }
         Ok(free)
     }
@@ -458,7 +494,9 @@ impl<'a> Survey<'a> {
         let grid = |p: DVec2| (p + f64::from(self.side / 2)) / CELL - 0.5;
         let (a, b) = (grid(a), grid(b));
         let line = b - a;
-        let mut cuts = vec![0., 1.];
+        let mut cuts = std::mem::take(&mut self.cuts);
+        cuts.clear();
+        cuts.extend_from_slice(&[0., 1.]);
         for axis in 0..2 {
             if line[axis].abs() < 1e-9 {
                 continue;
@@ -471,31 +509,35 @@ impl<'a> Survey<'a> {
             }
         }
         cuts.sort_by(f64::total_cmp);
-        for t in cuts.windows(2) {
-            if t[1] - t[0] < 1e-12 {
-                continue;
-            }
-            let p = a + line * ((t[0] + t[1]) * 0.5);
-            // Along a row of middles only that row counts.
-            let near = p.round();
-            let on = (p - near).abs().cmplt(DVec2::splat(1e-7));
-            let span = |axis: usize| {
-                let first = if on.test(axis) {
-                    near[axis]
-                } else {
-                    p[axis].floor()
-                } as i32;
-                first..=first + i32::from(!on.test(axis))
-            };
-            for z in span(1) {
-                for x in span(0) {
-                    if !self.free(sim, IVec2::new(x, z))? {
-                        return Ok(false);
+        let result = (|| -> Result<bool, String> {
+            for t in cuts.windows(2) {
+                if t[1] - t[0] < 1e-12 {
+                    continue;
+                }
+                let p = a + line * ((t[0] + t[1]) * 0.5);
+                // Along a row of middles only that row counts.
+                let near = p.round();
+                let on = (p - near).abs().cmplt(DVec2::splat(1e-7));
+                let span = |axis: usize| {
+                    let first = if on.test(axis) {
+                        near[axis]
+                    } else {
+                        p[axis].floor()
+                    } as i32;
+                    first..=first + i32::from(!on.test(axis))
+                };
+                for z in span(1) {
+                    for x in span(0) {
+                        if !self.free(sim, IVec2::new(x, z))? {
+                            return Ok(false);
+                        }
                     }
                 }
             }
-        }
-        Ok(true)
+            Ok(true)
+        })();
+        self.cuts = cuts;
+        result
     }
 
     /// Why nobody can stand here, as far as the land itself tells.

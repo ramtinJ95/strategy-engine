@@ -14,9 +14,10 @@ use crate::{
 use glam::{DVec2, Vec2};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs::File,
     path::Path,
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -118,6 +119,10 @@ impl Header {
     /// what today's kit would dig, and its decks are laid on it. `None`
     /// when nothing baked shapes ground or carries a deck.
     pub(super) fn ground(&self) -> Result<Option<crate::terrain::Field>> {
+        Ok(self.ground_arc()?.map(|field| (*field).clone()))
+    }
+
+    pub(super) fn ground_arc(&self) -> Result<Option<Arc<crate::terrain::Field>>> {
         let races = &self.races;
         let laid = |road: &crate::Road| road.shapes_ground() || road.decked();
         if races.is_empty() && !self.roads.iter().any(laid) {
@@ -126,8 +131,8 @@ impl Header {
         if Recipe::bake_only(self.recipe.side) {
             return Err("dug ground needs a resident-supported side".into());
         }
-        let world = scene_world(self.recipe, &self.scene, Some(races))?;
-        Ok(Some(world.relief.ok_or("road beds need relief")?))
+        let cached = cached_scene(self.recipe, &self.scene, Some(races))?;
+        Ok(Some(cached.ground.clone().ok_or("road beds need relief")?))
     }
 }
 
@@ -135,6 +140,15 @@ fn connect(path: &Path) -> Result<Connection> {
     let db = Connection::open_with_flags(path.canonicalize()?, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.busy_timeout(Duration::ZERO)?;
     db.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; COMMIT;")?;
+    Ok(db)
+}
+
+fn connect_bake(path: &Path) -> Result<Connection> {
+    let db = Connection::open_with_flags(path.canonicalize()?, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.busy_timeout(Duration::ZERO)?;
+    db.execute_batch(
+        "PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF; PRAGMA synchronous=OFF; PRAGMA journal_mode=MEMORY; PRAGMA locking_mode=EXCLUSIVE;",
+    )?;
     Ok(db)
 }
 
@@ -147,6 +161,16 @@ pub(super) fn write_grid(
     recipe: Recipe,
     key: Key,
     grid: &Lattice,
+) -> Result<()> {
+    write_grid_with_digest(tx, recipe, key, grid, None)
+}
+
+fn write_grid_with_digest(
+    tx: &rusqlite::Transaction<'_>,
+    recipe: Recipe,
+    key: Key,
+    grid: &Lattice,
+    digest: Option<&mut Section>,
 ) -> Result<()> {
     let origin = start(recipe.side.into(), key);
     let halo = halo(recipe);
@@ -175,6 +199,11 @@ pub(super) fn write_grid(
             }
             bed.extend_from_slice(&h.to_le_bytes());
         }
+    }
+    if let Some(out) = digest {
+        key.feed(out);
+        out.blob(&bed);
+        out.blob(water.as_deref().unwrap_or_default());
     }
     tx.prepare_cached("INSERT INTO terrain VALUES(?,?,?,?)")?
         .execute(params![key[0], key[1], bed, water])?;
@@ -278,6 +307,178 @@ pub(super) fn bake(
     Ok((usize::from(recipe.side) / SIDE as usize).pow(2))
 }
 
+/// Bake a new land package and verify every region's terrain and site
+/// invariants in memory without reopening SQLite or re-assembling models.
+pub(super) fn bake_land(
+    recipe: Recipe,
+    scene: &[crate::Command],
+    path: &Path,
+    navigation: bool,
+) -> Result<()> {
+    let (_, world) = write_package(recipe, scene, Some(path), navigation)?;
+    verify_baked(recipe, &world)
+}
+
+fn verify_baked(recipe: Recipe, world: &crate::World) -> Result<()> {
+    let side = i32::from(recipe.side);
+    let halo = halo(recipe);
+    if let Some(field) = &world.relief {
+        let floor = field.grid.floor();
+        let count = side / SIDE;
+        let wet = recipe.hydrology.is_some();
+        for z in 0..count {
+            for x in 0..count {
+                let origin = start(side, [x, z]);
+                let mut all_dry_default = true;
+                let mut below_zero = false;
+                for dz in -halo..=SIDE + halo {
+                    for dx in -halo..=SIDE + halo {
+                        let (h, sample) =
+                            field.grid.sample(origin + DVec2::new(dx.into(), dz.into()));
+                        if !(floor..=*Relief::PEAK.end()).contains(&h) {
+                            return Err("invalid terrain sample".into());
+                        }
+                        if h < 0. {
+                            below_zero = true;
+                        }
+                        if wet != sample.is_some() {
+                            return Err("water samples do not match region source".into());
+                        }
+                        if let Some(s) = sample {
+                            if s != Sample::default() {
+                                all_dry_default = false;
+                            }
+                            if ![s.depth, s.current.x, s.current.y, s.discharge_lps]
+                                .iter()
+                                .all(|v| v.is_finite())
+                                || !(0.0..=1.).contains(&s.wetness)
+                                || s.discharge_lps < 0.
+                            {
+                                return Err("invalid water sample".into());
+                            }
+                        }
+                    }
+                }
+                if wet && all_dry_default && below_zero {
+                    return Err("empty water blob on a below-datum riverbed".into());
+                }
+            }
+        }
+    }
+    for (id, site) in &world.sites {
+        crate::validate_id(id)?;
+        crate::validate_site(&site.plan)?;
+        if site.plan.gate_closed() {
+            return Err("a baked opening must be open; close gates in a session".into());
+        }
+        if site.plan.size.max_element() > MAX_BAKED_PARCEL
+            || (site.plan.high_crown && halo < 4)
+            || (site.plan.prop.is_some() || site.plan.defence()) == site.plan.door.is_some()
+        {
+            return Err(format!("invalid baked site {id}").into());
+        }
+    }
+    Ok(())
+}
+
+const SCENE_CACHE_CAP: usize = 16;
+
+#[derive(PartialEq, Eq)]
+struct SceneKey {
+    recipe: String,
+    scene: String,
+    races: Option<BTreeSet<String>>,
+}
+
+struct CachedScene {
+    world: Arc<crate::World>,
+    ground: Option<Arc<crate::terrain::Field>>,
+    recipe_digs: BTreeSet<String>,
+    final_digs: BTreeSet<String>,
+    walked_legs: OnceLock<std::result::Result<Arc<[crate::admission::WalkedLeg]>, String>>,
+}
+
+type SceneCache = VecDeque<(SceneKey, Arc<CachedScene>)>;
+
+static SCENE_CACHE: std::sync::LazyLock<Mutex<SceneCache>> =
+    std::sync::LazyLock::new(|| Mutex::new(VecDeque::with_capacity(SCENE_CACHE_CAP)));
+
+fn cached_scene(
+    recipe: Recipe,
+    scene: &[crate::Command],
+    races: Option<&BTreeSet<String>>,
+) -> Result<Arc<CachedScene>> {
+    let recipe_s = serde_json::to_string(&recipe)?;
+    let scene_s = serde_json::to_string(scene)?;
+    {
+        let mut cache = SCENE_CACHE.lock().unwrap();
+        let hit = cache
+            .iter()
+            .position(|(k, _)| {
+                k.recipe == recipe_s && k.scene == scene_s && k.races.as_ref() == races
+            })
+            .or_else(|| {
+                let req = races?;
+                cache.iter().position(|(k, entry)| {
+                    k.recipe == recipe_s
+                        && k.scene == scene_s
+                        && k.races.is_none()
+                        && entry.recipe_digs.is_subset(req)
+                        && req.is_subset(&entry.final_digs)
+                })
+            });
+        if let Some(i) = hit {
+            let entry = cache.remove(i).unwrap();
+            let result = entry.1.clone();
+            cache.push_back(entry);
+            return Ok(result);
+        }
+    }
+    let (world, recipe_digs, final_digs) = build_scene_world(recipe, scene, races)?;
+    let ground = world.relief.clone().map(Arc::new);
+    let built = Arc::new(CachedScene {
+        world: Arc::new(world),
+        ground,
+        recipe_digs,
+        final_digs,
+        walked_legs: OnceLock::new(),
+    });
+    let key = SceneKey {
+        recipe: recipe_s,
+        scene: scene_s,
+        races: races.cloned(),
+    };
+    let mut cache = SCENE_CACHE.lock().unwrap();
+    if let Some(i) = cache.iter().position(|(k, _)| *k == key) {
+        let entry = cache.remove(i).unwrap();
+        let result = entry.1.clone();
+        cache.push_back(entry);
+        return Ok(result);
+    }
+    if cache.len() == SCENE_CACHE_CAP {
+        cache.pop_front();
+    }
+    cache.push_back((key, built.clone()));
+    Ok(built)
+}
+
+pub(super) fn scene_ground_and_legs(
+    recipe: Recipe,
+    scene: &[crate::Command],
+    races: Option<&BTreeSet<String>>,
+) -> Result<(
+    Arc<crate::terrain::Field>,
+    Arc<[crate::admission::WalkedLeg]>,
+)> {
+    let cached = cached_scene(recipe, scene, races)?;
+    let ground = cached.ground.clone().ok_or("decked roads need relief")?;
+    let legs = cached
+        .walked_legs
+        .get_or_init(|| cached.world.snapshot().walked_legs().map(Arc::from))
+        .clone()?;
+    Ok((ground, legs))
+}
+
 // The generated world with the scene's layers laid on it, exactly as a
 // resident would: new land first, then sites, walls and road lines. The baker and its
 // verifier both start here.
@@ -290,6 +491,14 @@ pub(super) fn scene_world(
     scene: &[crate::Command],
     races: Option<&std::collections::BTreeSet<String>>,
 ) -> Result<crate::World> {
+    Ok((*cached_scene(recipe, scene, races)?.world).clone())
+}
+
+fn build_scene_world(
+    recipe: Recipe,
+    scene: &[crate::Command],
+    races: Option<&std::collections::BTreeSet<String>>,
+) -> Result<(crate::World, BTreeSet<String>, BTreeSet<String>)> {
     let mut world = recipe.build()?;
     let digs = |world: &crate::World, id: &str| {
         world
@@ -297,6 +506,12 @@ pub(super) fn scene_world(
             .get(id)
             .is_some_and(crate::PlacedSite::shapes_ground)
     };
+    let recipe_digs: BTreeSet<String> = world
+        .sites
+        .iter()
+        .filter(|(_, site)| site.shapes_ground())
+        .map(|(id, _)| id.clone())
+        .collect();
     if let Some(races) = races {
         // Only a site's race shapes the ground: one whose race the package
         // never baked stands down before any line is laid.
@@ -380,7 +595,14 @@ pub(super) fn scene_world(
     {
         return Err(format!("baked race of {id} is not in its recipe; bake again").into());
     }
-    Ok(session.world)
+    let final_digs: BTreeSet<String> = session
+        .world
+        .sites
+        .iter()
+        .filter(|(_, site)| site.shapes_ground())
+        .map(|(id, _)| id.clone())
+        .collect();
+    Ok((session.world, recipe_digs, final_digs))
 }
 
 /// The layers a package was baked with: its land line, if any, its sites
@@ -443,7 +665,7 @@ fn write_package(
     }
     let write = || -> Result<Connection> {
         let mut db = match path {
-            Some(path) => connect(path)?,
+            Some(path) => connect_bake(path)?,
             None => Connection::open_in_memory()?,
         };
         let tx = db.transaction()?;
@@ -481,22 +703,27 @@ fn write_package(
         for line in scene {
             let text = serde_json::to_string(line)?;
             match line {
-                crate::Command::Road { id, .. } => {
-                    tx.execute("INSERT INTO source_roads VALUES(?,?)", params![id, text])?
-                }
-                _ => tx.execute("INSERT INTO source_land VALUES(?)", [text])?,
+                crate::Command::Road { id, .. } => tx
+                    .prepare_cached("INSERT INTO source_roads VALUES(?,?)")?
+                    .execute(params![id, text])?,
+                _ => tx
+                    .prepare_cached("INSERT INTO source_land VALUES(?)")?
+                    .execute([text])?,
             };
         }
         if navigation {
             super::navigation::write(&tx, &map)?;
         }
+        let mut land_out = wide.is_none().then(|| Section::new("bake/land"));
         let [floor, ceiling] = if let Some(land) = wide {
             super::large::write(&tx, recipe, land, &world, &paths, navigation)?
         } else {
             let field = world.relief.as_ref().unwrap();
-            for z in 0..count {
-                for x in 0..count {
-                    write_grid(&tx, recipe, [x, z], &field.grid)?;
+            // Write in (x, z) primary-key order so the in-memory digest matches
+            // `SELECT ... FROM terrain ORDER BY x,z`.
+            for x in 0..count {
+                for z in 0..count {
+                    write_grid_with_digest(&tx, recipe, [x, z], &field.grid, land_out.as_mut())?;
                 }
             }
             [field.grid.floor(), world.ceiling()]
@@ -525,15 +752,26 @@ fn write_package(
                     format!("a wheel of {id} turns in water beyond its region [{x},{z}]").into(),
                 );
             }
-            tx.execute(
-                "INSERT INTO sites VALUES(?,?,?,?)",
-                params![id, x, z, serde_json::to_string(site)?],
-            )?;
+            tx.prepare_cached("INSERT INTO sites VALUES(?,?,?,?)")?
+                .execute(params![id, x, z, serde_json::to_string(site)?])?;
+            if let Some(out) = &mut land_out
+                && site.plan.prop.is_some()
+            {
+                // `world.sites` is a BTreeMap (UTF-8 binary order), matching
+                // `ORDER BY id COLLATE BINARY` in `land_digest`.
+                crate::validate_site(&site.plan)?;
+                if site.plan.gate_closed() {
+                    return Err("a baked opening must be open; close gates in a session".into());
+                }
+                id.as_str().feed(out);
+                site.plan.feed(out);
+            }
             if site.gate() {
                 if site.gate_closed() {
                     return Err(format!("a bake stores openings open; open {id} first").into());
                 }
-                tx.execute("INSERT INTO openings VALUES(?)", [id])?;
+                tx.prepare_cached("INSERT INTO openings VALUES(?)")?
+                    .execute([id])?;
             }
             if navigation {
                 super::navigation::cover(&tx, side, id, site)?;
@@ -553,7 +791,8 @@ fn write_package(
             // The kit's wheel and race the bed was dug for.
             let rotor = crate::fingerprint::Section::rotor(&world.sites[id].plan)
                 .ok_or("a race without a wheel")?;
-            tx.execute("INSERT INTO races VALUES(?,?)", [id, &rotor])?;
+            tx.prepare_cached("INSERT INTO races VALUES(?,?)")?
+                .execute([id, &rotor])?;
         }
         if (!recipe.walls.is_empty() || recipe.homes > 4)
             && tx
@@ -562,8 +801,12 @@ fn write_package(
         {
             return Err("settlement exceeds the region site budget".into());
         }
+        let digest = match land_out {
+            Some(out) => out.finish(),
+            None => land_digest(&tx)?,
+        };
         tx.execute_batch("CREATE TABLE land(digest TEXT NOT NULL);")?;
-        tx.execute("INSERT INTO land VALUES(?)", [land_digest(&tx)?])?;
+        tx.execute("INSERT INTO land VALUES(?)", [digest])?;
         tx.commit()?;
         // A package this build writes is one this build reads.
         Ok(Store::read(db)?.0.db)
@@ -766,6 +1009,7 @@ pub(super) struct Store {
     openings: bool,
     pub(super) wet: bool,
     floor: f32,
+    baked_sides: OnceLock<Vec<(String, [Key; 3])>>,
 }
 
 /// What a session made of the package: its plots, the inverse of each edit
@@ -790,6 +1034,7 @@ impl Store {
             openings: _,
             wet: _,
             floor: _,
+            baked_sides: _,
         } = self;
         (plots.clone(), undo.clone(), *edits)
     }
@@ -993,6 +1238,7 @@ impl Store {
                 openings,
                 wet,
                 floor,
+                baked_sides: OnceLock::new(),
             },
             header,
         ))
@@ -1207,19 +1453,26 @@ impl Store {
     }
 
     pub fn side_owners(&self) -> Result<Vec<[Key; 3]>> {
-        let mut sides = Vec::new();
-        let mut sql = self.db.prepare_cached(
-            "SELECT x,z,x0,z0,x1,z1,id FROM nav_cover JOIN sites USING(id)
-             WHERE x0!=x1 OR z0!=z1",
-        )?;
-        let mut rows = sql.query([])?;
-        while let Some(row) = rows.next()? {
-            let key = |i: usize| -> rusqlite::Result<Key> { Ok([row.get(i)?, row.get(i + 1)?]) };
-            if !matches!(
-                self.plots.get(row.get_ref(6)?.as_str()?),
-                Some(Plot::Building { .. } | Plot::Barrier { .. } | Plot::Vacant)
-            ) {
-                sides.push([key(0)?, key(2)?, key(4)?]);
+        let baked = if let Some(baked) = self.baked_sides.get() {
+            baked
+        } else {
+            let mut rows_vec = Vec::new();
+            let mut sql = self.db.prepare_cached(
+                "SELECT x,z,x0,z0,x1,z1,id FROM nav_cover JOIN sites USING(id)
+                 WHERE x0!=x1 OR z0!=z1",
+            )?;
+            let mut rows = sql.query([])?;
+            while let Some(row) = rows.next()? {
+                let key =
+                    |i: usize| -> rusqlite::Result<Key> { Ok([row.get(i)?, row.get(i + 1)?]) };
+                rows_vec.push((row.get::<_, String>(6)?, [key(0)?, key(2)?, key(4)?]));
+            }
+            self.baked_sides.get_or_init(|| rows_vec)
+        };
+        let mut sides = Vec::with_capacity(baked.len() + self.plots.len());
+        for (id, entry) in baked {
+            if !self.plots.contains_key(id) {
+                sides.push(*entry);
             }
         }
         // The worker stages this overlay before any loaded-route sweep.
@@ -1241,13 +1494,34 @@ impl Store {
         } else {
             "SELECT samples, water FROM terrain WHERE x=? AND z=?"
         };
-        let (bytes, water): (Vec<u8>, Option<Vec<u8>>) = self
-            .db
-            .query_row(sql, coord, |row| Ok((row.get(0)?, row.get(1)?)))?;
-        if self.wet != water.is_some() {
+        let stride = (SIDE + 1 + 2 * self.halo) as usize;
+        let wet = self.wet;
+        let floor = self.floor;
+        let mut stmt = self.db.prepare_cached(sql)?;
+        let (samples, water) = stmt.query_row(coord, |row| {
+            let bytes = row.get_ref(0)?.as_blob()?;
+            let water = row.get_ref(1)?.as_blob_or_null()?;
+            Ok(Self::decode_grid(bytes, water, wet, floor, stride))
+        })??;
+        Ok(Lattice::with_water(
+            start(self.side, coord),
+            SIDE as usize,
+            self.halo as usize,
+            samples,
+            water,
+        ))
+    }
+
+    fn decode_grid(
+        bytes: &[u8],
+        water: Option<&[u8]>,
+        wet: bool,
+        floor: f32,
+        stride: usize,
+    ) -> Result<(Vec<f32>, Option<Vec<Sample>>)> {
+        if wet != water.is_some() {
             return Err("water samples do not match region source".into());
         }
-        let stride = (SIDE + 1 + 2 * self.halo) as usize;
         if bytes.len() != stride * stride * 4 {
             return Err("wrong region sample count".into());
         }
@@ -1259,26 +1533,17 @@ impl Store {
             .collect();
         if samples
             .iter()
-            .any(|h| !(self.floor..=*Relief::PEAK.end()).contains(h))
+            .any(|h| !(floor..=*Relief::PEAK.end()).contains(h))
         {
             return Err("invalid terrain sample".into());
         }
         // Only a carved channel can put the bed below native datum.
         // An empty blob promises a completely dry region and halo.
-        if water.as_deref() == Some(&[]) && samples.iter().any(|&h| h < 0.) {
+        if water == Some(&[]) && samples.iter().any(|&h| h < 0.) {
             return Err("empty water blob on a below-datum riverbed".into());
         }
-        let water = water
-            .as_deref()
-            .map(|bytes| read_water(bytes, stride))
-            .transpose()?;
-        Ok(Lattice::with_water(
-            start(self.side, coord),
-            SIDE as usize,
-            self.halo as usize,
-            samples,
-            water,
-        ))
+        let water = water.map(|bytes| read_water(bytes, stride)).transpose()?;
+        Ok((samples, water))
     }
 
     fn placed(&self, coord: Key) -> impl Iterator<Item = (&String, &Site)> {
@@ -1351,16 +1616,37 @@ impl Store {
                 Err(why) => PartState::UnknownPart(why),
             });
         }
-        let find = || -> Result<_> {
-            let Some(key) = self.site_owner(id)? else {
+        let find = || -> Result<Option<Site>> {
+            match self.plots.get(id) {
+                Some(Plot::Vacant) => return Ok(None),
+                Some(plot @ (Plot::Building { .. } | Plot::Barrier { .. })) => {
+                    let mut plan = plot.site().expect("standing plot").clone();
+                    let saved = self
+                        .db
+                        .prepare_cached("SELECT change FROM saves WHERE id=?")?
+                        .query_row([id], |r| r.get(0))
+                        .optional()?;
+                    return Ok(Self::apply_saved(id, &mut plan, saved)?.then_some(plan));
+                }
+                None => {}
+            }
+            let row: Option<(String, Option<String>)> = self
+                .db
+                .prepare_cached(
+                    "SELECT plan, change FROM sites LEFT JOIN saves USING(id) WHERE id=?",
+                )?
+                .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            let Some((plan_text, saved)) = row else {
                 return Ok(None);
             };
-            Ok(self.load(key)?.sites.get(id).cloned())
+            let mut plan = self.baked_site(id, &plan_text)?;
+            Ok(Self::apply_saved(id, &mut plan, saved)?.then_some(plan))
         };
-        let Some(site) = find().map_err(|e| e.to_string())? else {
+        let Some(plan) = find().map_err(|e| e.to_string())? else {
             return Ok(PartState::SiteGone);
         };
-        Ok(match site.plan.unknown_part(parts) {
+        Ok(match plan.unknown_part(parts) {
             None => PartState::Present,
             Some(part) => PartState::UnknownPart(format!("{id} has no part {part} here")),
         })

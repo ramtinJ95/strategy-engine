@@ -30,7 +30,11 @@ struct Grid(f32);
 
 impl Grid {
     fn for_site(site: &Site) -> Self {
-        let far = (site.center.abs() + site.size * 0.5).max_element() as f32 + 2.;
+        Self::for_rect(site.center, site.size)
+    }
+
+    fn for_rect(center: DVec2, size: DVec2) -> Self {
+        let far = (center.abs() + size * 0.5).max_element() as f32 + 2.;
         Self(far.next_up() - far)
     }
 
@@ -68,7 +72,7 @@ pub(super) fn on_side(names: Sides, front: Vec3, n: Vec3) -> &'static str {
 
 /// The wall of a building that faces `out`, a direction in its own frame.
 pub(crate) fn wall_facing(site: &Site, out: DVec2) -> &'static str {
-    on_side(WALLS, site.upright().jamb().0, ground(out, 0.))
+    on_side(WALLS, site.upright_jamb().0, ground(out, 0.))
 }
 
 /// One wall round the rooms of a building, on the ground, and whether it
@@ -221,28 +225,35 @@ impl Site {
             .is_some_and(|c| c.front_bay == Bay::Loading)
     }
 
+    // Outward normal and jamb centre of the paired opening in the upright
+    // plot, relative to the parcel's centre, without cloning `Site`.
+    pub(crate) fn upright_jamb(&self) -> (Vec3, Vec3) {
+        let (body_center, body_size) = self.upright_body_rect();
+        let (front, depth) = match self.door.unwrap() {
+            Side::North => (-Vec3::Z, body_size.y),
+            Side::South => (Vec3::Z, body_size.y),
+            Side::East => (Vec3::X, body_size.x),
+            Side::West => (-Vec3::X, body_size.x),
+        };
+        let shift = body_center - self.center;
+        (
+            front,
+            ground(shift, 0.)
+                + Grid::for_rect(body_center, body_size)
+                    .snap(front * (depth as f32 * 0.5 - THICKNESS * 0.5)),
+        )
+    }
+
     // Outward normal and jamb centre of the paired opening, relative to
     // the parcel's centre. It stands in the body's front wall. Shared by
     // assembly and the renderer; the leaves do not move this plane.
     pub(crate) fn jamb(&self) -> (Vec3, Vec3) {
+        let (front, at) = self.upright_jamb();
         if self.turn != 0. {
             let frame = self.frame();
-            let (front, at) = self.upright().jamb();
             return (turned(frame, front), turned(frame, at));
         }
-        let body = self.body();
-        let (front, depth) = match self.door.unwrap() {
-            Side::North => (-Vec3::Z, body.size.y),
-            Side::South => (Vec3::Z, body.size.y),
-            Side::East => (Vec3::X, body.size.x),
-            Side::West => (-Vec3::X, body.size.x),
-        };
-        let shift = body.center - self.center;
-        (
-            front,
-            ground(shift, 0.)
-                + Grid::for_site(&body).snap(front * (depth as f32 * 0.5 - THICKNESS * 0.5)),
-        )
+        (front, at)
     }
 }
 

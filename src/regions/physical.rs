@@ -382,14 +382,15 @@ impl Simulation {
             }),
         };
         if header.roads.iter().any(crate::Road::decked) {
-            let world =
-                super::storage::scene_world(header.recipe, &header.scene, Some(&header.races))?;
-            let legs = world.snapshot().walked_legs()?;
-            let ground = Arc::new(world.relief.ok_or("decked roads need relief")?);
+            let (ground, legs) = super::storage::scene_ground_and_legs(
+                header.recipe,
+                &header.scene,
+                Some(&header.races),
+            )?;
             sim.laid = Laid::new(ground.clone(), &legs, header.roads.clone()).into();
             sim.ground = Some(Some(ground));
         } else if !header.races.is_empty() {
-            let ground = header.ground()?.map(Arc::new);
+            let ground = header.ground_arc()?;
             sim.laid = Arc::new(Laid {
                 ground: ground.clone(),
                 roads: header.roads.clone(),
@@ -449,7 +450,15 @@ impl Simulation {
             .iter()
             .position(|p| p.key == key && p.revision == self.revision);
         let page = if let Some(i) = i {
-            &self.pages[i]
+            if self.room > ENTRIES
+                && i + 1 < self.pages.len()
+                && let Some(hit) = self.pages.remove(i)
+            {
+                self.pages.push_back(hit);
+                self.pages.back().unwrap()
+            } else {
+                &self.pages[i]
+            }
         } else {
             if self.pages.len() == self.room {
                 self.pages.pop_front();
