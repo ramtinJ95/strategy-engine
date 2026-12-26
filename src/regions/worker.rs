@@ -143,6 +143,7 @@ pub(super) struct Hearing {
     pub book: crate::sightings::Book,
     pub tellers: crate::script::Tellers,
     pub harm: std::collections::BTreeMap<super::harm::Part, crate::harm::Condition>,
+    pub lost: super::losses::Record,
     pub asked: super::sight::Asked,
 }
 

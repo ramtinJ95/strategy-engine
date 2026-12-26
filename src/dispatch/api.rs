@@ -6,6 +6,7 @@ use crate::{
     ClosureAction,
     harm::{Outcome, Target},
     people::{At, PersonId},
+    regions::{Broke, Fell, Stands},
     script::{
         Arrival, Ask, Known, News, Report, ScriptOrder, Struck, Tick, UnmetNeed,
         Whereabouts as Where,
@@ -15,6 +16,7 @@ use crate::{
     traffic::{
         Doing, Job, Schedule, Serves, build,
         group::{GroupOrder, Refused},
+        still::{Still, Why},
         walk::Place,
     },
 };
@@ -166,6 +168,10 @@ const ANSWERS: &[(&str, &[(&str, &str)])] = &[
     ("Cannot", Cannot::FIELDS),
     ("Broken", Broken::FIELDS),
     ("Work", Work::FIELDS),
+    ("Fell", FellThen::FIELDS),
+    ("Broke", BrokeThen::FIELDS),
+    ("Still", StillNow::FIELDS),
+    ("Losses", Lost::FIELDS),
     ("Shut", Shut::FIELDS),
     ("Passage", Passage::FIELDS),
 ];
@@ -325,6 +331,47 @@ struct Work {
     over: Option<u64>,
     /// `player`, or a script by its name.
     told_by: Option<String>,
+}
+
+/// What was lost since a moment, as the player's command shows it.
+struct Lost {
+    /// The valley's time up to which nothing is known any more. None if that
+    /// was all before.
+    forgotten: Option<f64>,
+    fallen: Vec<Fell>,
+    broken: Vec<Broke>,
+    still: Vec<Still>,
+}
+
+/// One of the valley's own who fell. They keep the name of their work and
+/// home.
+struct FellThen {
+    time: f64,
+    who: String,
+    kind: String,
+    work: Option<String>,
+    makes: Option<String>,
+    home: Option<String>,
+}
+
+/// A part that broke, and whether it stands by now or its site is gone. The
+/// order is the open one that puts it up again.
+struct BrokeThen {
+    time: f64,
+    site: String,
+    part: String,
+    now: Stands,
+    order: Option<String>,
+}
+
+/// Work that is asked for and does not go on now: of a maker, or with no
+/// `makes` a load that no carrier takes.
+struct StillNow {
+    site: String,
+    makes: Option<String>,
+    why: Why,
+    good: Option<String>,
+    who: Vec<PersonId>,
 }
 
 /// These two are named as the player's commands have them.
@@ -630,6 +677,26 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 work.facts()
             });
             Ok(Answer::List(works.collect()))
+        },
+    },
+    // Since that time of the valley, as `event.time` has it. A time before the
+    // valley began asks for all of it.
+    Host {
+        name: "losses",
+        signature: "(since: number) -> Losses",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [Value::Number(since)] = *args else {
+                return Err("losses takes the time since when".into());
+            };
+            let lost = valley.losses(since)?;
+            Ok(Lost {
+                forgotten: lost.forgotten.map(|at| at.minutes()),
+                fallen: lost.fallen,
+                broken: lost.broken,
+                still: lost.still,
+            }
+            .facts())
         },
     },
     Host {
@@ -1008,6 +1075,19 @@ pub(super) const ORDERS: &[Host<Order>] = &[
             })
         },
     },
+    // Open the answer to `losses` for the player. They close it, or ask for
+    // another time.
+    Host {
+        name: "show_losses",
+        signature: "(since: number) -> ()",
+        steps: |_| price::LOOK,
+        run: |args| {
+            let [Value::Number(since)] = *args else {
+                return Err("show_losses takes the time since when".into());
+            };
+            Ok(ScriptOrder::ShowLosses { since })
+        },
+    },
 ];
 
 /// The player's order for work, with all else left to the engine.
@@ -1266,6 +1346,46 @@ fact! {
     }.facts()).collect());
 }
 
+fact! {
+    Stands: "\"down\" | \"up\" | \"gone\"",
+        |now| Value::Text(match now {
+            Stands::Down => "down",
+            Stands::Up => "up",
+            Stands::Gone => "gone",
+        });
+    Why: "\"fell\" | \"nobody\" | \"called\" | \"away\" | \"lacks\"",
+        |why| Value::Text(match why {
+            Why::Fell => "fell",
+            Why::Nobody => "nobody",
+            Why::Called => "called",
+            Why::Away => "away",
+            Why::Lacks => "lacks",
+        });
+    Vec<PersonId>: "{string}", |list| Answer::List(list.iter().map(Fact::value).collect());
+    Vec<Fell>: "{Fell}", |list| Answer::List(list.iter().map(|f| FellThen {
+        time: f.at.minutes(),
+        who: named(&f.person),
+        kind: f.kind.to_string(),
+        work: f.work.clone(),
+        makes: f.makes.clone(),
+        home: f.home.clone(),
+    }.facts()).collect());
+    Vec<Broke>: "{Broke}", |list| Answer::List(list.iter().map(|b| BrokeThen {
+        time: b.at.minutes(),
+        site: b.site.clone(),
+        part: b.part.clone(),
+        now: b.now,
+        order: b.order.clone(),
+    }.facts()).collect());
+    Vec<Still>: "{Still}", |list| Answer::List(list.iter().map(|s| StillNow {
+        site: s.site.clone(),
+        makes: s.makes.clone(),
+        why: s.why,
+        good: s.good.clone(),
+        who: s.who.clone(),
+    }.facts()).collect());
+}
+
 /// Name and type the fields of a record that a handler is given.
 macro_rules! facts {
     ($record:ty { $($field:ident: $ty:ty),* $(,)? }) => {
@@ -1398,6 +1518,34 @@ facts!(Work {
     ordered: u64,
     over: Option<u64>,
     told_by: Option<String>,
+});
+facts!(Lost {
+    forgotten: Option<f64>,
+    fallen: Vec<Fell>,
+    broken: Vec<Broke>,
+    still: Vec<Still>,
+});
+facts!(FellThen {
+    time: f64,
+    who: String,
+    kind: String,
+    work: Option<String>,
+    makes: Option<String>,
+    home: Option<String>,
+});
+facts!(BrokeThen {
+    time: f64,
+    site: String,
+    part: String,
+    now: Stands,
+    order: Option<String>,
+});
+facts!(StillNow {
+    site: String,
+    makes: Option<String>,
+    why: Why,
+    good: Option<String>,
+    who: Vec<PersonId>,
 });
 facts!(Shut {
     id: String,

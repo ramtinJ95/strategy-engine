@@ -1564,6 +1564,12 @@ impl Cache {
                 }
                 return self.told(person.as_ref(), at).map(Reply::Sightings);
             }
+            Action::ShowLosses { since } => {
+                if !self.navigation_enabled {
+                    return Err("show_losses requires --regions --navigation".into());
+                }
+                return self.show_losses(since);
+            }
             Action::LaneDistance {} => {
                 let t = self
                     .traffic()

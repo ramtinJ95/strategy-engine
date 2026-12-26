@@ -8,7 +8,7 @@ use crate::{
     Kind, PersonId,
     harm::{Condition, Target},
     motion::End,
-    regions::{Action, Viewer},
+    regions::{Action, Losses, Viewer},
     script::{Ask, Broken, Known, News, ScriptOrder, Struck, Turned, Voice, Whereabouts},
     sightings::{Account, Around, Sighting},
     traffic::{
@@ -349,6 +349,11 @@ impl Ask for Asker<'_, '_> {
 
     fn works(&self) -> Vec<(&Build, Option<&PersonId>, Option<&String>)> {
         Asker::works(self).collect()
+    }
+
+    fn losses(&self, since: f64) -> Result<Losses, String> {
+        self.of_the_valley("what was lost")?;
+        self.valley.losses(since)
     }
 
     fn shut(&self) -> Vec<(&String, Option<String>)> {

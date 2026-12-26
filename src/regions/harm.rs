@@ -31,6 +31,7 @@ pub(super) struct Harm {
     pub(super) parts: BTreeMap<Part, (Condition, PersonId)>,
     giving: BTreeMap<Part, Giving>,
     log: VecDeque<Blow>,
+    pub(super) lost: super::losses::Record,
     /// Damage taken away by edits, keyed by edit index for undo.
     taken: BTreeMap<usize, BTreeMap<Part, (Condition, PersonId)>>,
     #[cfg(feature = "viewer")]
@@ -51,7 +52,7 @@ struct Giving {
 }
 
 state!(Harm {
-    kept: parts, giving, log, taken = Default::default();
+    kept: parts, giving, log, lost = Default::default(), taken = Default::default();
     made: #[cfg(feature = "viewer")] marks = Default::default();
 });
 state!(Giving { kept: next, tries, why; });
@@ -318,6 +319,7 @@ impl Cache {
             self.people.employ(who, job);
         }
         self.people.lay(who, &fallen, called);
+        self.harm.lost.fell(self.now(), who);
         self.silence(who);
         Some((left, Outcome::Falls))
     }
@@ -433,6 +435,7 @@ impl Cache {
         let hit: BTreeMap<_, _> = hit.map(|(at, left)| (at.clone(), left.clone())).collect();
         self.mend(|site, _| gone(site));
         if undo {
+            self.harm.lost.undone(nth);
             let mut back = self.harm.taken.remove(&nth).unwrap_or_default();
             if !back.is_empty() {
                 // Data newer than the edit may have no such part; real worker/storage errors still fail.
@@ -447,6 +450,7 @@ impl Cache {
             (self.harm.giving).extend(spent.map(|(at, _)| (at.clone(), Giving::default())));
             self.harm.parts.append(&mut back);
         } else {
+            self.harm.lost.removed(nth, gone);
             if !hit.is_empty() {
                 self.harm.taken.insert(nth, hit);
             }
@@ -468,5 +472,6 @@ impl Cache {
                 }),
         );
         self.mend(|site, part| gone.iter().any(|(s, p)| s == site && p == part));
+        (self.harm.lost).broke(self.now(), id, broken, self.edits.len());
     }
 }
