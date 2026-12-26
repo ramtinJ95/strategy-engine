@@ -59,6 +59,7 @@ pub(super) struct Hud {
     pub(super) hidden: bool,
     pub(super) looked: std::collections::BTreeSet<String>,
     pub(super) hint_start: Option<f64>,
+    stock_height: f32,
     dock_height: f32,
 }
 
@@ -396,11 +397,13 @@ fn clock(minute: u16) -> String {
 }
 
 impl Survey {
-    fn stock(&self, ui: &mut Ui) {
+    fn stock(&self, ui: &mut Ui) -> f32 {
         let board = self.live.cache.hauling().and_then(|t| t.supply.as_ref());
         let Some(board) = board else {
-            ui.add(egui::Label::new(&self.title).truncate());
-            return;
+            return ui
+                .add(egui::Label::new(&self.title).truncate())
+                .rect
+                .height();
         };
         let roles = self.live.cache.roles();
         let height = ui.text_style_height(&egui::TextStyle::Body);
@@ -458,7 +461,10 @@ impl Survey {
                 );
                 ui.add_space(6.);
             }
-        });
+        })
+        .response
+        .rect
+        .height()
     }
 
     fn compass(&mut self, ui: &mut Ui) {
@@ -536,61 +542,79 @@ impl Survey {
                 self.toggle(Drawer::View);
             }
         }
-        strip(egui::Panel::top("status"), ui, 66., |ui| {
-            let r = ui.max_rect();
-            let stock = Rect::from_min_max(
-                egui::pos2(r.left(), r.center().y - hud::BODY * 0.5),
-                r.center_bottom() - egui::vec2(203., 0.),
-            );
-            ui.scope_builder(
-                egui::UiBuilder::new()
-                    .max_rect(stock)
-                    .layout(egui::Layout::top_down(egui::Align::Min)),
-                |ui| self.stock(ui),
-            );
-            let center = Rect::from_center_size(r.center(), egui::vec2(392., r.height()));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(center), |ui| {
-                let now = self.environment();
-                let mut label = egui::text::LayoutJob::default();
-                let line =
-                    |size, color| egui::TextFormat::simple(egui::FontId::proportional(size), color);
-                let text = ui.visuals().text_color();
-                let hour = CLOCK.label(&clock(now.minute()));
-                label.append(&hour, 0., line(hud::BODY, text));
-                let aside =
-                    (self.thinking().map(str::to_owned)).or_else(|| now.aside(self.advances()));
-                if let Some(aside) = &aside {
-                    label.append(&format!("\n{aside}"), 0., line(hud::SMALL, ACCENT));
+        let stock_height = self
+            .hud
+            .stock_height
+            .max(ui.text_style_height(&egui::TextStyle::Body));
+        strip(
+            egui::Panel::top("status"),
+            ui,
+            (stock_height + 4.).max(66.),
+            |ui| {
+                let r = ui.max_rect();
+                let stock = Rect::from_min_max(
+                    egui::pos2(r.left(), r.center().y - stock_height * 0.5),
+                    r.center_bottom() - egui::vec2(203., 0.),
+                );
+                let shown = ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(stock)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                    |ui| self.stock(ui),
+                );
+                // Centre the whole wrapped block, not just its first row. If data
+                // needs more height, reserve it before projecting the world below.
+                if shown.inner != stock_height {
+                    self.hud.stock_height = shown.inner;
+                    ui.ctx()
+                        .request_discard("fit the complete stock block in the status strip");
                 }
-                label.halign = egui::Align::Center;
-                let height = if aside.is_some() { 44. } else { 34. };
-                let button = egui::Button::new(label);
-                if ui
-                    .add_sized(
-                        [152., height],
-                        button.selected(self.hud.drawer == Some(Drawer::Clock)),
-                    )
-                    .on_hover_text(CLOCK.label("Time, light and air"))
-                    .clicked()
-                {
-                    self.toggle(Drawer::Clock);
-                }
-                ui.add_enabled_ui(!self.busy() && !self.live.committing(), |ui| {
-                    self.playback.clock_controls(
-                        ui,
-                        &mut (&mut self.live, &mut self.toast),
-                        recording,
-                    );
-                    if let Some(rate) = self.playback.rate_button(ui) {
-                        self.control(Control::Speed { rate });
+                let center = Rect::from_center_size(r.center(), egui::vec2(392., r.height()));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(center), |ui| {
+                    let now = self.environment();
+                    let mut label = egui::text::LayoutJob::default();
+                    let line = |size, color| {
+                        egui::TextFormat::simple(egui::FontId::proportional(size), color)
+                    };
+                    let text = ui.visuals().text_color();
+                    let hour = CLOCK.label(&clock(now.minute()));
+                    label.append(&hour, 0., line(hud::BODY, text));
+                    let aside =
+                        (self.thinking().map(str::to_owned)).or_else(|| now.aside(self.advances()));
+                    if let Some(aside) = &aside {
+                        label.append(&format!("\n{aside}"), 0., line(hud::SMALL, ACCENT));
                     }
+                    label.halign = egui::Align::Center;
+                    let height = if aside.is_some() { 44. } else { 34. };
+                    let button = egui::Button::new(label);
+                    if ui
+                        .add_sized(
+                            [152., height],
+                            button.selected(self.hud.drawer == Some(Drawer::Clock)),
+                        )
+                        .on_hover_text(CLOCK.label("Time, light and air"))
+                        .clicked()
+                    {
+                        self.toggle(Drawer::Clock);
+                    }
+                    ui.add_enabled_ui(!self.busy() && !self.live.committing(), |ui| {
+                        self.playback.clock_controls(
+                            ui,
+                            &mut (&mut self.live, &mut self.toast),
+                            recording,
+                        );
+                        if let Some(rate) = self.playback.rate_button(ui) {
+                            self.control(Control::Speed { rate });
+                        }
+                    });
                 });
-            });
-            let right = Rect::from_min_max(r.right_top() - egui::vec2(166., 0.), r.right_bottom());
-            ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
-                self.compass(ui)
-            });
-        });
+                let right =
+                    Rect::from_min_max(r.right_top() - egui::vec2(166., 0.), r.right_bottom());
+                ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+                    self.compass(ui)
+                });
+            },
+        );
         let dock_height = self.hud.dock_height.max(72.);
         strip(egui::Panel::bottom("build dock"), ui, dock_height, |ui| {
             let r = ui.max_rect();

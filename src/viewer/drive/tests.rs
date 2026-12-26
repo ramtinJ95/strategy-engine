@@ -5,16 +5,28 @@ use crate::environment::hour;
 #[ignore = "minimum-size live HUD pointer input; requires a wgpu adapter"]
 fn narrow_live_dock_keeps_store_clear_of_overlays() {
     use crate::regions::view::SiteTool;
+    let stock_visible = |frame: &Frame<'_>, goods: &[&str]| {
+        let stock_right = frame.view.size[0] as f32 * 0.5 - 203.;
+        for good in goods {
+            let i = frame
+                .view
+                .labels
+                .iter()
+                .position(|(s, _)| s == good)
+                .unwrap();
+            let count = &frame.view.labels[i + 1];
+            assert!(count.0.parse::<u32>().is_ok(), "{good} has a visible count");
+            for (_, at) in &frame.view.labels[i..=i + 1] {
+                assert!(
+                    at[0] < stock_right && at[1] >= 7. && at[1] + 7. <= frame.view.viewport[0][1],
+                    "{good} and its count must fit in the stock region"
+                );
+            }
+        }
+    };
     let mut driver = Driver::with_size(Source::Valley, 4, false, [790, 590]).unwrap();
     let first = driver.frame(Action::Settle {}).unwrap();
-    let stock_right = first.view.size[0] as f32 * 0.5 - 203.;
-    for good in ["Grain", "Bread", "Timber", "Stone"] {
-        let at = first.view.labels.iter().find(|(s, _)| s == good).unwrap().1;
-        assert!(
-            at[0] < stock_right && at[1] < first.view.viewport[0][1],
-            "{good} must stay in the stock region"
-        );
-    }
+    stock_visible(&first, &["Grain", "Bread", "Timber", "Stone"]);
     let store = first
         .view
         .labels
@@ -59,6 +71,24 @@ fn narrow_live_dock_keeps_store_clear_of_overlays() {
     driver.frame(key("Tab")).unwrap();
     let overlays = driver.frame(key("Enter")).unwrap();
     assert_eq!(overlays.view.drawer, Some(super::super::Drawer::Overlays));
+    // An ordinary placed workshop adds another tracked good. The complete
+    // block, including Stone after Planks and both counts, must still fit.
+    for action in [
+        serde_json::json!({"op":"key", "key":"Escape"}),
+        serde_json::json!({"op":"click", "label":"Production"}),
+        serde_json::json!({"op":"click", "label":"Workshop"}),
+        serde_json::json!({"op":"world_pointer", "at":[124,6], "action":"hover"}),
+        serde_json::json!({"op":"settle"}),
+        serde_json::json!({"op":"world_pointer", "at":[124,6], "action":"click"}),
+        serde_json::json!({"op":"settle"}),
+    ] {
+        driver
+            .frame(serde_json::from_value(action).unwrap())
+            .unwrap();
+    }
+    let five = driver.frame(Action::Capture {}).unwrap();
+    assert!(five.view.roads.unwrap().last_place.is_some());
+    stock_visible(&five, &["Grain", "Bread", "Timber", "Planks", "Stone"]);
 }
 
 #[test]
