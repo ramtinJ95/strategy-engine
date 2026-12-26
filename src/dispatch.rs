@@ -14,10 +14,12 @@ use crate::{
     script::{Answered, Ask, Host, LIBRARY, MAX_SOURCE, News, Orders, Untaken, Voice},
     traffic::{Denied, Job, Reason, group},
 };
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::ffi::CStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 mod api;
@@ -55,12 +57,42 @@ fn module(source: &str) -> Result<String, String> {
 }
 
 fn strict(module: &str) -> Result<(), String> {
+    let bin = checker().map_err(|e| e.reason())?;
     let input = format!("{}\0{module}", api::definitions());
-    check::check(
-        &mut Command::new(checker().map_err(|e| e.reason())?),
-        &input,
-        Duration::from_secs(10),
-    )
+    if std::env::var_os(NAMED).is_some() {
+        return check::check(&mut Command::new(&bin), &input, Duration::from_secs(10));
+    }
+    type StrictCache = Mutex<HashMap<[u8; 32], Result<(), String>>>;
+    static CACHE: OnceLock<StrictCache> = OnceLock::new();
+    let meta = std::fs::metadata(&bin).map_err(|_| "checker unavailable")?;
+    let mut hasher = Sha256::new();
+    hasher.update(bin.as_os_str().as_encoded_bytes());
+    hasher.update(b"\0");
+    hasher.update(meta.len().to_le_bytes());
+    if let Ok(Ok(mtime)) = meta
+        .modified()
+        .map(|t| t.duration_since(std::time::UNIX_EPOCH))
+    {
+        hasher.update([1]);
+        hasher.update(mtime.as_secs().to_le_bytes());
+        hasher.update(mtime.subsec_nanos().to_le_bytes());
+    } else {
+        hasher.update([0]);
+    }
+    hasher.update(b"\0");
+    hasher.update(abi::CHECKED.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(input.as_bytes());
+    let key: [u8; 32] = hasher.finalize().into();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(cached) = cache.lock().unwrap().get(&key) {
+        return cached.clone();
+    }
+    let result = check::check(&mut Command::new(&bin), &input, Duration::from_secs(10));
+    if result.as_ref().map_err(String::as_str) != Err("checker timed out") {
+        cache.lock().unwrap().insert(key, result.clone());
+    }
+    result
 }
 
 /// Names a checker to use instead of the one beside the engine.

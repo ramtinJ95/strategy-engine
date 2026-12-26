@@ -341,12 +341,384 @@ pub(super) fn pipeline(
     device.create_render_pipeline(&descriptor)
 }
 
+const PASS_INPUTS: [Input; 6] = [
+    Input::Static,
+    Input::Blocks,
+    Input::Parts,
+    Input::Trees,
+    Input::Walkers,
+    Input::Rigid,
+];
+
+fn create_samplers(device: &gpu::Device) -> (gpu::Sampler, gpu::Sampler) {
+    let sampler = device.create_sampler(&gpu::SamplerDescriptor {
+        compare: Some(gpu::CompareFunction::LessEqual),
+        mag_filter: gpu::FilterMode::Linear,
+        min_filter: gpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    let brush = device.create_sampler(&gpu::SamplerDescriptor {
+        label: Some("painted finishes"),
+        address_mode_u: gpu::AddressMode::Repeat,
+        address_mode_v: gpu::AddressMode::Repeat,
+        mag_filter: gpu::FilterMode::Linear,
+        min_filter: gpu::FilterMode::Linear,
+        mipmap_filter: gpu::MipmapFilterMode::Linear,
+        ..Default::default()
+    });
+    (sampler, brush)
+}
+
+fn create_directions(device: &gpu::Device) -> gpu::Buffer {
+    device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+        label: Some("crown rotations"),
+        contents: bytemuck::cast_slice(crate::geometry::nature::DIRECTIONS.as_slice()),
+        usage: gpu::BufferUsages::UNIFORM,
+    })
+}
+
+struct Pipelines {
+    sun: [gpu::RenderPipeline; 6],
+    color: [gpu::RenderPipeline; 6],
+    water: gpu::RenderPipeline,
+    rain: gpu::RenderPipeline,
+    smoke: gpu::RenderPipeline,
+}
+
+impl Pipelines {
+    fn new(device: &gpu::Device, shader: &gpu::ShaderModule, samples: u32) -> Self {
+        let sun = PASS_INPUTS.map(|input| pipeline(device, shader, true, input, samples));
+        let color = PASS_INPUTS.map(|input| pipeline(device, shader, false, input, samples));
+        let over = |label, source, input| {
+            let module = shaders::module(device, label, source);
+            pipeline(device, &module, false, input, samples)
+        };
+        Self {
+            sun,
+            color,
+            water: over("water", shaders::water(samples), Input::Water),
+            rain: over("rain", shaders::rain(), Input::Rain),
+            smoke: over("smoke", shaders::smoke(), Input::Smoke),
+        }
+    }
+}
+
+struct Templates {
+    cube: gpu::Buffer,
+    quad: gpu::Buffer,
+    parts: SharedParts,
+    template: gpu::Buffer,
+    bodies: Vec<std::ops::Range<u32>>,
+    carts: Vec<std::ops::Range<u32>>,
+    trees: [trees::Template; 2],
+}
+
+impl Templates {
+    fn new(device: &gpu::Device) -> Self {
+        let cube = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+            label: Some("shared building cube"),
+            contents: bytemuck::cast_slice(&mesh::BLOCK_CUBE),
+            usage: gpu::BufferUsages::INDEX,
+        });
+        let quad = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+            label: Some("shared billboard quad"),
+            contents: bytemuck::cast_slice(&[0u16, 1, 2, 0, 2, 3]),
+            usage: gpu::BufferUsages::INDEX,
+        });
+        let parts = SharedParts::new(device);
+        let (mut vertices, bodies) = Walker::templates();
+        let carts = Rigid::templates(&mut vertices);
+        let template = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+            label: Some("shared walker"),
+            contents: bytemuck::cast_slice(&vertices),
+            usage: gpu::BufferUsages::VERTEX,
+        });
+        let trees = [false, true].map(|fir| trees::Template::new(device, fir));
+        Self {
+            cube,
+            quad,
+            parts,
+            template,
+            bodies,
+            carts,
+            trees,
+        }
+    }
+}
+
+struct PassBindings<'a> {
+    paint: &'a gpu::TextureView,
+    sampler: &'a gpu::Sampler,
+    brush: &'a gpu::Sampler,
+    directions: &'a gpu::Buffer,
+    sun_pipelines: &'a [gpu::RenderPipeline; 6],
+    color_pipelines: &'a [gpu::RenderPipeline; 6],
+    water_pipeline: &'a gpu::RenderPipeline,
+    rain_pipeline: &'a gpu::RenderPipeline,
+    smoke_pipeline: &'a gpu::RenderPipeline,
+}
+
+struct FramePasses {
+    sun: Pass,
+    sky: Pass,
+    leaning: Pass,
+    color: Pass,
+    water: Batch,
+    rain: Batch,
+    smoke: Batch,
+    flues: smoke::Flues,
+    shadow: gpu::TextureView,
+    sky_map: gpu::TextureView,
+    sky_still: gpu::TextureView,
+    rain_map: gpu::TextureView,
+    uniform: gpu::Buffer,
+    sky_frame: gpu::Buffer,
+    rain_frame: gpu::Buffer,
+    lamplight: lamps::Lamplight,
+}
+
+impl FramePasses {
+    fn new(device: &gpu::Device, shadow_side: u32, shared: PassBindings<'_>) -> Self {
+        let shadow = texture(
+            device,
+            "sun depth",
+            [shadow_side; 2],
+            DEPTH,
+            1,
+            if cfg!(test) {
+                gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_SRC
+            } else {
+                gpu::TextureUsages::TEXTURE_BINDING
+            },
+        )
+        .create_view(&Default::default());
+        let frame = |label| {
+            device.create_buffer(&gpu::BufferDescriptor {
+                label: Some(label),
+                size: size_of::<SceneUniform>() as u64,
+                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let uniform = frame("camera and sun");
+        let sky_frame = frame("sky view");
+        let rain_frame = frame("rain view");
+        let sky_map = texture(
+            device,
+            "sky depth",
+            [SKY_SIDE; 2],
+            DEPTH,
+            1,
+            gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
+        )
+        .create_view(&Default::default());
+        let still = |label| {
+            texture(
+                device,
+                label,
+                [SKY_SIDE; 2],
+                DEPTH,
+                1,
+                gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_SRC,
+            )
+            .create_view(&Default::default())
+        };
+        let sky_still = still("still sky depth");
+        let rain_map = still("rain depth");
+        let lamplight = lamps::Lamplight::new(device);
+        let flues = smoke::Flues::new(device);
+        let view = gpu::BindingResource::TextureView;
+        // Everything group 0 can bind but the frame, which each pass has its own of.
+        let resources = [
+            (binding::SHADOW_MAP, view(&shadow)),
+            (
+                binding::SHADOW_SAMPLER,
+                gpu::BindingResource::Sampler(shared.sampler),
+            ),
+            (binding::ATLAS, view(shared.paint)),
+            (binding::BRUSH, gpu::BindingResource::Sampler(shared.brush)),
+            (binding::DIRECTIONS, shared.directions.as_entire_binding()),
+            (binding::SKY_MAP, view(&sky_map)),
+            (binding::SKY, sky_frame.as_entire_binding()),
+            (binding::LAMPS, lamplight.buffer.as_entire_binding()),
+            (binding::SKY_STILL, view(&sky_still)),
+            (binding::RAIN_MAP, view(&rain_map)),
+            (binding::SMOKING, flues.buffer.as_entire_binding()),
+        ];
+        let batch = |label, pipeline, input: Input, light, scene: &gpu::Buffer| {
+            let frame = (binding::SCENE, scene.as_entire_binding());
+            let entries: Vec<_> = [frame]
+                .into_iter()
+                .chain(resources.iter().cloned())
+                .map(|(binding, resource)| gpu::BindGroupEntry { binding, resource })
+                .collect();
+            Batch::new(device, label, pipeline, &entries, &input.reads(light))
+        };
+        // A depth-only pass draws from its own frame; the sky passes share
+        // the sun's pipelines.
+        let make_pass = |light: bool, scene: &gpu::Buffer, pipelines: &[gpu::RenderPipeline; 6]| {
+            let label = if light { "light view" } else { "camera view" };
+            let [p_scene, p_blocks, p_parts, p_trees, p_walkers, p_rigid] = pipelines.clone();
+            Pass {
+                scene: batch(label, p_scene, Input::Static, light, scene),
+                blocks: batch(label, p_blocks, Input::Blocks, light, scene),
+                parts: batch(label, p_parts, Input::Parts, light, scene),
+                trees: batch(label, p_trees, Input::Trees, light, scene),
+                walkers: batch(label, p_walkers, Input::Walkers, light, scene),
+                rigid: batch(label, p_rigid, Input::Rigid, light, scene),
+            }
+        };
+        let sun = make_pass(true, &uniform, shared.sun_pipelines);
+        let sky = make_pass(true, &sky_frame, shared.sun_pipelines);
+        let leaning = make_pass(true, &rain_frame, shared.sun_pipelines);
+        let color = make_pass(false, &uniform, shared.color_pipelines);
+        // Water, rain and smoke are drawn over the camera pass, from its frame.
+        let water = batch(
+            "water",
+            shared.water_pipeline.clone(),
+            Input::Water,
+            false,
+            &uniform,
+        );
+        let rain = batch(
+            "rain",
+            shared.rain_pipeline.clone(),
+            Input::Rain,
+            false,
+            &uniform,
+        );
+        let smoke = batch(
+            "smoke",
+            shared.smoke_pipeline.clone(),
+            Input::Smoke,
+            false,
+            &uniform,
+        );
+        Self {
+            sun,
+            sky,
+            leaning,
+            color,
+            water,
+            rain,
+            smoke,
+            flues,
+            shadow,
+            sky_map,
+            sky_still,
+            rain_map,
+            uniform,
+            sky_frame,
+            rain_frame,
+            lamplight,
+        }
+    }
+}
+
+/// Immutable GPU handles shared across offscreen test renderers so in-process
+/// tests reuse one device, compiled pipelines, static templates, and default
+/// finish atlas while keeping every mutable buffer, depth map, and bind group
+/// isolated per `Renderer`.
+#[cfg(test)]
+struct GpuShared {
+    device: gpu::Device,
+    queue: gpu::Queue,
+    backend: String,
+    msaa: Multisample,
+    atlas: AtlasStats,
+    paint: gpu::TextureView,
+    sampler: gpu::Sampler,
+    brush: gpu::Sampler,
+    directions: gpu::Buffer,
+    sun_pipelines: [gpu::RenderPipeline; 6],
+    color_pipelines: [gpu::RenderPipeline; 6],
+    water_pipeline: gpu::RenderPipeline,
+    rain_pipeline: gpu::RenderPipeline,
+    smoke_pipeline: gpu::RenderPipeline,
+    cube: gpu::Buffer,
+    quad: gpu::Buffer,
+    parts: SharedParts,
+    template: gpu::Buffer,
+    bodies: Vec<std::ops::Range<u32>>,
+    carts: Vec<std::ops::Range<u32>>,
+    trees: [trees::Template; 2],
+}
+
+#[cfg(test)]
+static SHARED: std::sync::OnceLock<Result<std::sync::Arc<GpuShared>, String>> =
+    std::sync::OnceLock::new();
+
+#[cfg(test)]
+static VALIDATION_SCOPE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+impl GpuShared {
+    fn get() -> Result<std::sync::Arc<Self>, String> {
+        SHARED
+            .get_or_init(|| Self::init().map(std::sync::Arc::new))
+            .clone()
+    }
+
+    fn init() -> Result<Self, String> {
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+            .map_err(|e| format!("no offscreen adapter: {e}"))?;
+        let desc = gpu::DeviceDescriptor {
+            required_features: adapter.features()
+                & (gpu::Features::TIMESTAMP_QUERY | MULTISAMPLE_FEATURES),
+            ..Default::default()
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&desc))
+            .map_err(|e| format!("cannot open GPU device: {e}"))?;
+        let backend = format!("{:?}", adapter.get_info().backend);
+        let msaa = Multisample::choose(&adapter, &device);
+        let (paint, atlas) = atlas::upload(&device, &queue)?;
+        let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+        let shader = device.create_shader_module(shaders::settlement_module());
+        let (sampler, brush) = create_samplers(&device);
+        let directions = create_directions(&device);
+        let pipelines = Pipelines::new(&device, &shader, msaa.samples);
+        let templates = Templates::new(&device);
+        if let Some(err) = pollster::block_on(scope.pop()) {
+            return Err(err.to_string());
+        }
+        Ok(Self {
+            device,
+            queue,
+            backend,
+            msaa,
+            atlas,
+            paint,
+            sampler,
+            brush,
+            directions,
+            sun_pipelines: pipelines.sun,
+            color_pipelines: pipelines.color,
+            water_pipeline: pipelines.water,
+            rain_pipeline: pipelines.rain,
+            smoke_pipeline: pipelines.smoke,
+            cube: templates.cube,
+            quad: templates.quad,
+            parts: templates.parts,
+            template: templates.template,
+            bodies: templates.bodies,
+            carts: templates.carts,
+            trees: templates.trees,
+        })
+    }
+}
+
 impl Renderer {
     pub fn new() -> Result<Self, String> {
         Self::offscreen(gpu::Features::empty())
     }
 
     pub(super) fn offscreen(optional: gpu::Features) -> Result<Self, String> {
+        #[cfg(test)]
+        if (gpu::Features::TIMESTAMP_QUERY | MULTISAMPLE_FEATURES).contains(optional) {
+            let shared = GpuShared::get()?;
+            return Self::from_shared(&shared, SHADOW_SIDE, false);
+        }
         let instance = gpu::Instance::new(gpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .map_err(|e| format!("no offscreen adapter: {e}"))?;
@@ -359,6 +731,89 @@ impl Renderer {
         let backend = format!("{:?}", adapter.get_info().backend);
         let msaa = Multisample::choose(&adapter, &device);
         Self::with_device(device, queue, backend, msaa)
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_private_atlas() -> Result<Self, String> {
+        let shared = GpuShared::get()?;
+        Self::from_shared(&shared, SHADOW_SIDE, true)
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_shadow_side(side: u32) -> Result<Self, String> {
+        let shared = GpuShared::get()?;
+        Self::from_shared(&shared, side, false)
+    }
+
+    #[cfg(test)]
+    fn from_shared(
+        shared: &GpuShared,
+        shadow_side: u32,
+        private_atlas: bool,
+    ) -> Result<Self, String> {
+        let device = shared.device.clone();
+        let queue = shared.queue.clone();
+        let (paint, atlas) = if private_atlas {
+            atlas::upload(&device, &queue)?
+        } else {
+            (shared.paint.clone(), shared.atlas)
+        };
+        let frame = FramePasses::new(
+            &device,
+            shadow_side,
+            PassBindings {
+                paint: &paint,
+                sampler: &shared.sampler,
+                brush: &shared.brush,
+                directions: &shared.directions,
+                sun_pipelines: &shared.sun_pipelines,
+                color_pipelines: &shared.color_pipelines,
+                water_pipeline: &shared.water_pipeline,
+                rain_pipeline: &shared.rain_pipeline,
+                smoke_pipeline: &shared.smoke_pipeline,
+            },
+        );
+        let instances = Self::pose_buffer(&device, INITIAL_WALKERS * size_of::<Walker>());
+        let cart_poses = Self::pose_buffer(&device, 8 * size_of::<Rigid>());
+        Ok(Self {
+            passes: timestamps::Passes::new(&device, &queue),
+            msaa: shared.msaa,
+            device,
+            queue,
+            backend: shared.backend.clone(),
+            atlas,
+            paint,
+            template: shared.template.clone(),
+            bodies: shared.bodies.clone(),
+            carts: shared.carts.clone(),
+            cart_poses,
+            cube: shared.cube.clone(),
+            quad: shared.quad.clone(),
+            parts: shared.parts.clone(),
+            trees: shared.trees.clone(),
+            tree_draws: Default::default(),
+            instances,
+            sun: frame.sun,
+            sky: frame.sky,
+            leaning: frame.leaning,
+            color: frame.color,
+            water: frame.water,
+            rain: frame.rain,
+            smoke: frame.smoke,
+            flues: frame.flues,
+            shadow: frame.shadow,
+            sky_map: frame.sky_map,
+            sky_still: frame.sky_still,
+            rain_map: frame.rain_map,
+            sky_key: SkyKey::default(),
+            rain_key: SkyKey::default(),
+            shadow_key: ShadowKey::default(),
+            uncached_sky: false,
+            uniform: frame.uniform,
+            lamplight: frame.lamplight,
+            sky_frame: frame.sky_frame,
+            rain_frame: frame.rain_frame,
+        })
     }
 
     pub fn with_device(
@@ -388,158 +843,37 @@ impl Renderer {
         shadow_side: u32,
     ) -> Result<Self, String> {
         let (paint, atlas) = atlas::upload(&device, &queue)?;
+        #[cfg(test)]
+        let _validation_lock = VALIDATION_SCOPE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(source);
-        let shadow = texture(
+        let (sampler, brush) = create_samplers(&device);
+        let directions = create_directions(&device);
+        let pipelines = Pipelines::new(&device, &shader, msaa.samples);
+        let frame = FramePasses::new(
             &device,
-            "sun depth",
-            [shadow_side; 2],
-            DEPTH,
-            1,
-            if cfg!(test) {
-                gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_SRC
-            } else {
-                gpu::TextureUsages::TEXTURE_BINDING
+            shadow_side,
+            PassBindings {
+                paint: &paint,
+                sampler: &sampler,
+                brush: &brush,
+                directions: &directions,
+                sun_pipelines: &pipelines.sun,
+                color_pipelines: &pipelines.color,
+                water_pipeline: &pipelines.water,
+                rain_pipeline: &pipelines.rain,
+                smoke_pipeline: &pipelines.smoke,
             },
-        )
-        .create_view(&Default::default());
-        let sampler = device.create_sampler(&gpu::SamplerDescriptor {
-            compare: Some(gpu::CompareFunction::LessEqual),
-            mag_filter: gpu::FilterMode::Linear,
-            min_filter: gpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let brush = device.create_sampler(&gpu::SamplerDescriptor {
-            label: Some("painted finishes"),
-            address_mode_u: gpu::AddressMode::Repeat,
-            address_mode_v: gpu::AddressMode::Repeat,
-            mag_filter: gpu::FilterMode::Linear,
-            min_filter: gpu::FilterMode::Linear,
-            mipmap_filter: gpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
-        let frame = |label| {
-            device.create_buffer(&gpu::BufferDescriptor {
-                label: Some(label),
-                size: size_of::<SceneUniform>() as u64,
-                usage: gpu::BufferUsages::UNIFORM | gpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
-        let uniform = frame("camera and sun");
-        let sky_frame = frame("sky view");
-        let rain_frame = frame("rain view");
-        let sky_map = texture(
-            &device,
-            "sky depth",
-            [SKY_SIDE; 2],
-            DEPTH,
-            1,
-            gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_DST,
-        )
-        .create_view(&Default::default());
-        let still = |label| {
-            texture(
-                &device,
-                label,
-                [SKY_SIDE; 2],
-                DEPTH,
-                1,
-                gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_SRC,
-            )
-            .create_view(&Default::default())
-        };
-        let sky_still = still("still sky depth");
-        let rain_map = still("rain depth");
-        let lamplight = lamps::Lamplight::new(&device);
-        let flues = smoke::Flues::new(&device);
-        let directions = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-            label: Some("crown rotations"),
-            contents: bytemuck::cast_slice(crate::geometry::nature::DIRECTIONS.as_slice()),
-            usage: gpu::BufferUsages::UNIFORM,
-        });
-        let view = gpu::BindingResource::TextureView;
-        // Everything group 0 can bind but the frame, which each pass has its own of.
-        let resources = [
-            (binding::SHADOW_MAP, view(&shadow)),
-            (
-                binding::SHADOW_SAMPLER,
-                gpu::BindingResource::Sampler(&sampler),
-            ),
-            (binding::ATLAS, view(&paint)),
-            (binding::BRUSH, gpu::BindingResource::Sampler(&brush)),
-            (binding::DIRECTIONS, directions.as_entire_binding()),
-            (binding::SKY_MAP, view(&sky_map)),
-            (binding::SKY, sky_frame.as_entire_binding()),
-            (binding::LAMPS, lamplight.buffer.as_entire_binding()),
-            (binding::SKY_STILL, view(&sky_still)),
-            (binding::RAIN_MAP, view(&rain_map)),
-            (binding::SMOKING, flues.buffer.as_entire_binding()),
-        ];
-        let batch = |label, pipeline, input: Input, light, scene: &gpu::Buffer| {
-            let frame = (binding::SCENE, scene.as_entire_binding());
-            let entries: Vec<_> = [frame]
-                .into_iter()
-                .chain(resources.iter().cloned())
-                .map(|(binding, resource)| gpu::BindGroupEntry { binding, resource })
-                .collect();
-            Batch::new(&device, label, pipeline, &entries, &input.reads(light))
-        };
-        // A depth-only pass draws from its own frame; the sky passes share
-        // the sun's pipelines.
-        let make_pass = |light: bool, scene: &gpu::Buffer, shared: Option<&Pass>| {
-            let label = if light { "light view" } else { "camera view" };
-            let made = |input, shared: Option<&Batch>| {
-                let pipeline = shared.map_or_else(
-                    || pipeline(&device, &shader, light, input, msaa.samples),
-                    |b| b.pipeline.clone(),
-                );
-                batch(label, pipeline, input, light, scene)
-            };
-            Pass {
-                scene: made(Input::Static, shared.map(|p| &p.scene)),
-                blocks: made(Input::Blocks, shared.map(|p| &p.blocks)),
-                parts: made(Input::Parts, shared.map(|p| &p.parts)),
-                trees: made(Input::Trees, shared.map(|p| &p.trees)),
-                walkers: made(Input::Walkers, shared.map(|p| &p.walkers)),
-                rigid: made(Input::Rigid, shared.map(|p| &p.rigid)),
-            }
-        };
-        let sun = make_pass(true, &uniform, None);
-        let sky = make_pass(true, &sky_frame, Some(&sun));
-        let leaning = make_pass(true, &rain_frame, Some(&sun));
-        let color = make_pass(false, &uniform, None);
-        // Water, rain and smoke are drawn over the camera pass, from its frame.
-        let over = |label, source, input| {
-            let module = shaders::module(&device, label, source);
-            let pipeline = pipeline(&device, &module, false, input, msaa.samples);
-            batch(label, pipeline, input, false, &uniform)
-        };
-        let water = over("water", shaders::water(msaa.samples), Input::Water);
-        let rain = over("rain", shaders::rain(), Input::Rain);
-        let smoke = over("smoke", shaders::smoke(), Input::Smoke);
-        let cube = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-            label: Some("shared building cube"),
-            contents: bytemuck::cast_slice(&mesh::BLOCK_CUBE),
-            usage: gpu::BufferUsages::INDEX,
-        });
-        let quad = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-            label: Some("shared billboard quad"),
-            contents: bytemuck::cast_slice(&[0u16, 1, 2, 0, 2, 3]),
-            usage: gpu::BufferUsages::INDEX,
-        });
-        let parts = SharedParts::new(&device);
-        let (mut vertices, bodies) = Walker::templates();
-        let carts = Rigid::templates(&mut vertices);
-        let template = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
-            label: Some("shared walker"),
-            contents: bytemuck::cast_slice(&vertices),
-            usage: gpu::BufferUsages::VERTEX,
-        });
-        let trees = [false, true].map(|fir| trees::Template::new(&device, fir));
+        );
+        let templates = Templates::new(&device);
         let instances = Self::pose_buffer(&device, INITIAL_WALKERS * size_of::<Walker>());
         let cart_poses = Self::pose_buffer(&device, 8 * size_of::<Rigid>());
-        if let Some(err) = pollster::block_on(scope.pop()) {
+        let err = pollster::block_on(scope.pop());
+        #[cfg(test)]
+        drop(_validation_lock);
+        if let Some(err) = err {
             return Err(err.to_string());
         }
         Ok(Self {
@@ -551,38 +885,38 @@ impl Renderer {
             atlas,
             #[cfg(test)]
             paint,
-            template,
-            bodies,
-            carts,
+            template: templates.template,
+            bodies: templates.bodies,
+            carts: templates.carts,
             cart_poses,
-            cube,
-            quad,
-            parts,
-            trees,
+            cube: templates.cube,
+            quad: templates.quad,
+            parts: templates.parts,
+            trees: templates.trees,
             #[cfg(test)]
             tree_draws: Default::default(),
             instances,
-            sun,
-            sky,
-            leaning,
-            color,
-            water,
-            rain,
-            smoke,
-            flues,
-            shadow,
-            sky_map,
-            sky_still,
-            rain_map,
+            sun: frame.sun,
+            sky: frame.sky,
+            leaning: frame.leaning,
+            color: frame.color,
+            water: frame.water,
+            rain: frame.rain,
+            smoke: frame.smoke,
+            flues: frame.flues,
+            shadow: frame.shadow,
+            sky_map: frame.sky_map,
+            sky_still: frame.sky_still,
+            rain_map: frame.rain_map,
             sky_key: SkyKey::default(),
             rain_key: SkyKey::default(),
             shadow_key: ShadowKey::default(),
             #[cfg(test)]
             uncached_sky: false,
-            uniform,
-            lamplight,
-            sky_frame,
-            rain_frame,
+            uniform: frame.uniform,
+            lamplight: frame.lamplight,
+            sky_frame: frame.sky_frame,
+            rain_frame: frame.rain_frame,
         })
     }
 

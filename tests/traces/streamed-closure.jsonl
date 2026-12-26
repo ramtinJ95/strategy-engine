@@ -49,8 +49,7 @@
 {"op":"capture"}
 {"op":"wait_for","until":{"state":"hauling_on","agent":"plot12.1","road":"pass"},"max_frames":800}
 {"op":"wait_for","until":{"state":"hauling_on","agent":"plot12.2","road":"pass"},"max_frames":800}
-{"op":"advance","frames":1200}
-{"op":"advance","frames":1200}
-{"op":"advance","frames":1200}
+{"op":"control","control":"speed","rate":4}
+{"op":"wait_for","until":{"state":"shortage"},"max_frames":900}
 {"op":"settle"}
 {"op":"capture"}

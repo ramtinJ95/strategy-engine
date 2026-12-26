@@ -21,6 +21,7 @@ pub(super) struct Submission {
     pub instances: Range<u32>,
 }
 
+#[derive(Clone)]
 pub(super) struct Template {
     pub vertices: gpu::Buffer,
     pub indices: gpu::Buffer,
