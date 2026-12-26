@@ -1708,8 +1708,8 @@ fn a_new_game_opens_on_what_its_start_brings() {
 /// but to look on. The mill has a batch under way then. With the miller called
 /// to the gate it stops, and House 1 goes short in the morning. With the others
 /// alone the house eats, and one fewer stands there. Whoever is on their feet at
-/// dawn goes back, and what broke is repaired by day only. A load plays the same
-/// night.
+/// dawn goes back, also one who chased the raiders, and nobody falls after it.
+/// What broke is repaired by day only. A load plays the same night.
 #[cfg(feature = "viewer")]
 #[test]
 #[ignore = "live play in the viewer requires a wgpu adapter"]
@@ -1763,7 +1763,7 @@ fn who_is_called_at_dusk_costs_a_house_its_bread_or_the_gate_a_defender() {
         agents.iter().find(|a| &a["person"] == id).unwrap().clone()
     };
     for (looks, called) in [&with, &without].into_iter().zip(&called) {
-        let [_, dusk, fight, dawn, end] = &looks[..5] else {
+        let [_, dusk, fight, morning, dawn, end] = &looks[..6] else {
             panic!("{} looks", looks.len());
         };
         assert!(of(dusk, "production", "plot2")["due"].is_u64());
@@ -1792,6 +1792,15 @@ fn who_is_called_at_dusk_costs_a_house_its_bread_or_the_gate_a_defender() {
         for id in called.iter().filter(|id| !fell(id)) {
             assert!(agent(end, id)["called"].is_null(), "{id} still holds");
         }
+        // By 06:15 none of them strikes any more, so none follows the raiders
+        // home, and none falls after 06:10.
+        for one in lost["fallen"].as_array().unwrap() {
+            assert!(one["at"]["tick"].as_u64().unwrap() <= six + 600, "{one}");
+        }
+        for id in called.iter().filter(|id| !fell(id)) {
+            let strike = &agent(morning, id)["strike"];
+            assert!(strike.is_null(), "{id} strikes by day: {strike}");
+        }
     }
     // Who stood at the gate: they hold there with a strike, or lie fallen.
     let gate = |looks: &[Value]| {
@@ -1802,8 +1811,8 @@ fn who_is_called_at_dusk_costs_a_house_its_bread_or_the_gate_a_defender() {
         agents.filter(holds).count() + people.filter(lies).count()
     };
     assert!(gate(&with) > gate(&without));
-    assert!(missed(&with[4]) > missed(&with[1]));
-    assert_eq!(missed(&without[4]), missed(&without[1]));
+    assert!(missed(&with[5]) > missed(&with[1]));
+    assert_eq!(missed(&without[5]), missed(&without[1]));
     let again = with.last().unwrap();
     for part in ["traffic", "people", "minute"] {
         assert!(again[part] == with[2][part], "{part} after the load");

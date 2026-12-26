@@ -9,8 +9,9 @@
 -- it from one of them, and go through once it falls. They stop when half of
 -- them lie fallen, or at dawn: then all who stand go back to the hollow.
 -- Whenever one of them is struck they all strike back. By day they fight only
--- while they are struck. Whoever held for the rule goes back to their work at
--- dawn.
+-- while they are struck. By day whoever strikes for the rule stands down and
+-- goes back to their work, also one who chases: nobody follows the raiders
+-- home.
 -- Nobody repairs at night: what is not done by dusk is called off, and what is
 -- broken is ordered at dawn. A repair that the player orders after dusk goes on
 -- until a villager falls.
@@ -153,26 +154,33 @@ local function told(ask: Ask): boolean
 	return false
 end
 
--- Those who hold where they were sent, and were last told so by the player, or
--- by this rule. Somebody without a job is never off it.
-local function holding(ask: Ask, player: boolean): { string }
+-- Defenders who stand and whom `keep` takes, by id.
+local function defenders(ask: Ask, keep: (Whereabouts) -> boolean): { string }
 	local names = {}
 	for _, one in ask.people() do
-		if one_of(DEFENDERS, one.kind) then
-			local now = ask.person(one.id)
-			local by = now.told_by
-			local mine = if player then by == "player" else by ~= nil and by ~= "player"
-			if mine and not now.fallen and now.doing == "waiting" then
-				names[#names + 1] = one.id
-			end
+		if one_of(DEFENDERS, one.kind) and not one.fallen and keep(ask.person(one.id)) then
+			names[#names + 1] = one.id
 		end
 	end
 	return names
 end
 
+-- Who holds where they were sent, and was last told so by the player. Somebody
+-- without a job is never off it.
+local function holds(now: Whereabouts): boolean
+	return now.told_by == "player" and now.doing == "waiting"
+end
+
+-- Who strikes whom they see because a rule told them to: where they hold, on
+-- the way or in a chase.
+local function stood_to(now: Whereabouts): boolean
+	local by = now.told_by
+	return now.strikes == true and by ~= nil and by ~= "player"
+end
+
 -- From dusk to dawn whoever holds for the player strikes the raiders they see.
 local function stand_to(ask: Ask, order: Order)
-	for _, id in holding(ask, true) do
+	for _, id in defenders(ask, holds) do
 		order.strike(id, { RAIDERS })
 	end
 end
@@ -416,7 +424,9 @@ return {
 			if not by_day(event.minute) then
 				stand_to(ask, order)
 			else
-				local back = holding(ask, false)
+				-- One order: once stood down they strike nobody, and nobody
+				-- tells them again.
+				local back = defenders(ask, stood_to)
 				if #back > 0 then
 					order.group(back, "stand_down")
 				end

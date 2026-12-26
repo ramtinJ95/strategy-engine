@@ -27,7 +27,9 @@
 {"op":"advance","frames":260}
 {"op":"inspect"}
 {"op":"capture"}
-{"op":"advance","frames":535}
+{"op":"advance","frames":445}
+{"op":"inspect"}
+{"op":"advance","frames":90}
 {"op":"control","control":"show_losses","since":720}
 {"op":"settle"}
 {"op":"inspect"}
