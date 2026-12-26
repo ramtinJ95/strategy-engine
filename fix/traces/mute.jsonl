@@ -1,0 +1,13 @@
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "control", "control": "volume", "percent": 100}
+{"op": "control", "control": "hold", "quantity": "river", "value": 100}
+{"op": "control", "control": "hold", "quantity": "rain", "value": 100}
+{"op": "control", "control": "hold", "quantity": "wind", "value": 100}
+{"op": "listen", "seconds": 2}
+{"op": "control", "control": "sound", "on": false}
+{"op": "listen", "seconds": 0.2}
+{"op": "control", "control": "sound", "on": true}
+{"op": "listen", "seconds": 1}
+{"op": "control", "control": "volume", "percent": 0}
+{"op": "listen", "seconds": 0.2}

@@ -1,0 +1,88 @@
+[
+  {
+    "clip": "breach-00.wav",
+    "line": 10,
+    "seconds": 8.0,
+    "rms_dbfs": -36.00291813581498,
+    "peak": 0.154144287109375,
+    "last_nonzero": 7.999979166666667,
+    "camera": {
+      "target": [
+        136.0,
+        -23.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "sound": {
+      "on": true,
+      "volume": 80,
+      "output": "No sound output",
+      "faults": 0,
+      "levels_db": {
+        "day": -58.833485,
+        "night": null,
+        "rain": null,
+        "river": -31.460747,
+        "roof": null,
+        "wind": -65.38806
+      },
+      "triggers": {
+        "break": 0,
+        "impact": 0,
+        "step": 16,
+        "work": 0
+      }
+    },
+    "tick": 487
+  },
+  {
+    "clip": "breach-01.wav",
+    "line": 12,
+    "seconds": 3.0,
+    "rms_dbfs": -36.32196232779152,
+    "peak": 0.082794189453125,
+    "last_nonzero": 2.999979166666667,
+    "camera": {
+      "target": [
+        136.0,
+        -23.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "sound": {
+      "on": true,
+      "volume": 80,
+      "output": "No sound output",
+      "faults": 0,
+      "levels_db": {
+        "day": -58.833485,
+        "night": null,
+        "rain": null,
+        "river": -31.460747,
+        "roof": null,
+        "wind": -65.38806
+      },
+      "triggers": {
+        "break": 0,
+        "impact": 0,
+        "step": 16,
+        "work": 0
+      }
+    },
+    "tick": 487
+  }
+]

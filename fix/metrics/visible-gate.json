@@ -1,0 +1,260 @@
+[
+  {
+    "clip": "visible-gate-00.wav",
+    "line": 16,
+    "seconds": 8.0,
+    "rms_dbfs": -41.93833560025517,
+    "peak": 0.14154052734375,
+    "last_nonzero": 7.999791666666667,
+    "camera": {
+      "target": [
+        136.0,
+        -23.0
+      ],
+      "target_y": 0.76,
+      "yaw": 133.50006,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "sound": {
+      "on": true,
+      "volume": 80,
+      "output": "No sound output",
+      "faults": 0,
+      "levels_db": {
+        "day": -57.817112,
+        "night": null,
+        "rain": null,
+        "river": null,
+        "roof": null,
+        "wind": null
+      },
+      "triggers": {
+        "break": 1,
+        "impact": 3,
+        "step": 16,
+        "work": 0
+      }
+    },
+    "tick": 487
+  },
+  {
+    "clip": "visible-gate-01.wav",
+    "line": 18,
+    "seconds": 3.0,
+    "rms_dbfs": -91.58682877914573,
+    "peak": 0.002655029296875,
+    "last_nonzero": 0.04847916666666666,
+    "camera": {
+      "target": [
+        136.0,
+        -23.0
+      ],
+      "target_y": 0.76,
+      "yaw": 133.50006,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "sound": {
+      "on": true,
+      "volume": 80,
+      "output": "No sound output",
+      "faults": 0,
+      "levels_db": {
+        "day": -57.817112,
+        "night": null,
+        "rain": null,
+        "river": null,
+        "roof": null,
+        "wind": null
+      },
+      "triggers": {
+        "break": 1,
+        "impact": 3,
+        "step": 16,
+        "work": 0
+      }
+    },
+    "tick": 487
+  },
+  {
+    "clip": "visible-gate-02.wav",
+    "line": 24,
+    "seconds": 8.0,
+    "rms_dbfs": null,
+    "peak": 0.0,
+    "last_nonzero": null,
+    "camera": {
+      "target": [
+        -150.0,
+        150.0
+      ],
+      "target_y": 6.185959,
+      "yaw": 133.50006,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "sound": {
+      "on": true,
+      "volume": 80,
+      "output": "No sound output",
+      "faults": 0,
+      "levels_db": {
+        "day": -43.837708,
+        "night": null,
+        "rain": null,
+        "river": null,
+        "roof": null,
+        "wind": null
+      },
+      "triggers": {
+        "break": 1,
+        "impact": 3,
+        "step": 16,
+        "work": 0
+      }
+    },
+    "tick": 967
+  },
+  {
+    "clip": "visible-gate-03.wav",
+    "line": 33,
+    "seconds": 8.0,
+    "rms_dbfs": -47.01490621413335,
+    "peak": 0.1318359375,
+    "last_nonzero": 7.999979166666667,
+    "camera": {
+      "target": [
+        136.0,
+        -23.0
+      ],
+      "target_y": 0.76,
+      "yaw": 133.50006,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "sound": {
+      "on": true,
+      "volume": 80,
+      "output": "No sound output",
+      "faults": 0,
+      "levels_db": {
+        "day": -57.817112,
+        "night": null,
+        "rain": null,
+        "river": null,
+        "roof": null,
+        "wind": null
+      },
+      "triggers": {
+        "break": 1,
+        "impact": 3,
+        "step": 85,
+        "work": 4
+      }
+    },
+    "tick": 6439
+  },
+  {
+    "clip": "visible-gate-04.wav",
+    "line": 35,
+    "seconds": 3.0,
+    "rms_dbfs": -99.09549801193761,
+    "peak": 0.000457763671875,
+    "last_nonzero": 0.06829166666666667,
+    "camera": {
+      "target": [
+        136.0,
+        -23.0
+      ],
+      "target_y": 0.76,
+      "yaw": 133.50006,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "sound": {
+      "on": true,
+      "volume": 80,
+      "output": "No sound output",
+      "faults": 0,
+      "levels_db": {
+        "day": -57.817112,
+        "night": null,
+        "rain": null,
+        "river": null,
+        "roof": null,
+        "wind": null
+      },
+      "triggers": {
+        "break": 1,
+        "impact": 3,
+        "step": 85,
+        "work": 4
+      }
+    },
+    "tick": 6439
+  },
+  {
+    "clip": "visible-gate-05.wav",
+    "line": 39,
+    "seconds": 8.0,
+    "rms_dbfs": -36.739864769518114,
+    "peak": 0.548309326171875,
+    "last_nonzero": 7.999979166666667,
+    "camera": {
+      "target": [
+        135.99998,
+        -23.000025
+      ],
+      "target_y": 0.76,
+      "yaw": 133.50006,
+      "span": 23.026968,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "sound": {
+      "on": true,
+      "volume": 80,
+      "output": "No sound output",
+      "faults": 0,
+      "levels_db": {
+        "day": -55.940174,
+        "night": null,
+        "rain": null,
+        "river": null,
+        "roof": null,
+        "wind": null
+      },
+      "triggers": {
+        "break": 1,
+        "impact": 3,
+        "step": 102,
+        "work": 5
+      }
+    },
+    "tick": 6919
+  }
+]

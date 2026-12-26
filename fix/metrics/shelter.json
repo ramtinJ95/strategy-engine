@@ -1,0 +1,303 @@
+[
+  {
+    "clip": "shelter-00.wav",
+    "line": 10,
+    "seconds": 5.0,
+    "rms_dbfs": -29.28535265549909,
+    "peak": 0.460540771484375,
+    "last_nonzero": 4.999979166666667,
+    "camera": {
+      "target": [
+        127.0,
+        -57.862057
+      ],
+      "target_y": -1.0726051,
+      "yaw": 247.5,
+      "span": 46.7365,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "sound": {
+      "on": true,
+      "volume": 80,
+      "output": "No sound output",
+      "faults": 0,
+      "levels_db": {
+        "day": null,
+        "night": null,
+        "rain": -27.197725,
+        "river": null,
+        "roof": null,
+        "wind": null
+      },
+      "triggers": {
+        "break": 0,
+        "impact": 0,
+        "step": 0,
+        "work": 0
+      }
+    },
+    "tick": 7
+  },
+  {
+    "clip": "shelter-01.wav",
+    "line": 14,
+    "seconds": 5.0,
+    "rms_dbfs": -29.22646289054945,
+    "peak": 0.35809326171875,
+    "last_nonzero": 4.999979166666667,
+    "camera": {
+      "target": [
+        127.0,
+        -50.0
+      ],
+      "target_y": -0.054623824,
+      "yaw": 247.5,
+      "span": 46.7365,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "sound": {
+      "on": true,
+      "volume": 80,
+      "output": "No sound output",
+      "faults": 0,
+      "levels_db": {
+        "day": null,
+        "night": null,
+        "rain": -27.197725,
+        "river": null,
+        "roof": null,
+        "wind": null
+      },
+      "triggers": {
+        "break": 0,
+        "impact": 0,
+        "step": 0,
+        "work": 0
+      }
+    },
+    "tick": 7
+  },
+  {
+    "clip": "shelter-02.wav",
+    "line": 18,
+    "seconds": 5.0,
+    "rms_dbfs": -38.37260333678967,
+    "peak": 0.109527587890625,
+    "last_nonzero": 4.999979166666667,
+    "camera": {
+      "target": [
+        131.0,
+        -1.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 46.7365,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "sound": {
+      "on": true,
+      "volume": 80,
+      "output": "No sound output",
+      "faults": 0,
+      "levels_db": {
+        "day": null,
+        "night": null,
+        "rain": -41.177124,
+        "river": null,
+        "roof": -37.922577,
+        "wind": null
+      },
+      "triggers": {
+        "break": 0,
+        "impact": 0,
+        "step": 0,
+        "work": 0
+      }
+    },
+    "tick": 7
+  },
+  {
+    "clip": "shelter-03.wav",
+    "line": 20,
+    "seconds": 2.0,
+    "rms_dbfs": -38.148086329909965,
+    "peak": 0.08984375,
+    "last_nonzero": 1.9999791666666666,
+    "camera": {
+      "target": [
+        131.0,
+        -1.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 46.7365,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "sound": {
+      "on": true,
+      "volume": 80,
+      "output": "No sound output",
+      "faults": 0,
+      "levels_db": {
+        "day": null,
+        "night": null,
+        "rain": -41.177124,
+        "river": null,
+        "roof": -37.922577,
+        "wind": null
+      },
+      "triggers": {
+        "break": 0,
+        "impact": 0,
+        "step": 0,
+        "work": 0
+      }
+    },
+    "tick": 7
+  },
+  {
+    "clip": "shelter-04.wav",
+    "line": 27,
+    "seconds": 5.0,
+    "rms_dbfs": -38.14153074790525,
+    "peak": 0.11480712890625,
+    "last_nonzero": 4.999979166666667,
+    "camera": {
+      "target": [
+        131.0,
+        -1.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 46.7365,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "sound": {
+      "on": true,
+      "volume": 80,
+      "output": "No sound output",
+      "faults": 0,
+      "levels_db": {
+        "day": null,
+        "night": null,
+        "rain": -41.177124,
+        "river": null,
+        "roof": -37.922577,
+        "wind": null
+      },
+      "triggers": {
+        "break": 0,
+        "impact": 0,
+        "step": 0,
+        "work": 0
+      }
+    },
+    "tick": 7
+  },
+  {
+    "clip": "shelter-05.wav",
+    "line": 33,
+    "seconds": 5.0,
+    "rms_dbfs": -38.57691604599378,
+    "peak": 0.1102294921875,
+    "last_nonzero": 4.999979166666667,
+    "camera": {
+      "target": [
+        131.0,
+        -1.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 46.7365,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "sound": {
+      "on": true,
+      "volume": 80,
+      "output": "No sound output",
+      "faults": 0,
+      "levels_db": {
+        "day": null,
+        "night": null,
+        "rain": -41.177124,
+        "river": null,
+        "roof": -37.922577,
+        "wind": null
+      },
+      "triggers": {
+        "break": 0,
+        "impact": 0,
+        "step": 0,
+        "work": 0
+      }
+    },
+    "tick": 7
+  },
+  {
+    "clip": "shelter-06.wav",
+    "line": 38,
+    "seconds": 3.0,
+    "rms_dbfs": -29.318815612789173,
+    "peak": 0.37200927734375,
+    "last_nonzero": 2.999979166666667,
+    "camera": {
+      "target": [
+        131.0,
+        -1.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 46.7365,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "sound": {
+      "on": true,
+      "volume": 80,
+      "output": "No sound output",
+      "faults": 0,
+      "levels_db": {
+        "day": null,
+        "night": null,
+        "rain": -27.197725,
+        "river": null,
+        "roof": null,
+        "wind": null
+      },
+      "triggers": {
+        "break": 0,
+        "impact": 0,
+        "step": 0,
+        "work": 0
+      }
+    },
+    "tick": 7
+  }
+]

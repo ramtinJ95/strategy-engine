@@ -1,0 +1,30 @@
+[
+  {
+    "build": "before",
+    "hz": 4,
+    "frames": 960,
+    "wall_seconds": 3.917,
+    "faults": 0
+  },
+  {
+    "build": "before",
+    "hz": 60,
+    "frames": 960,
+    "wall_seconds": 1.2483,
+    "faults": 0
+  },
+  {
+    "build": "after",
+    "hz": 4,
+    "frames": 960,
+    "wall_seconds": 2.2932,
+    "faults": 0
+  },
+  {
+    "build": "after",
+    "hz": 60,
+    "frames": 960,
+    "wall_seconds": 0.9775,
+    "faults": 0
+  }
+]

@@ -1,0 +1,38 @@
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "control", "control": "set_day_length", "minutes": null}
+{"op": "control", "control": "hold", "quantity": "river", "value": 0}
+{"op": "control", "control": "hold", "quantity": "rain", "value": 100}
+{"op": "control", "control": "hold", "quantity": "wind", "value": 0}
+{"op": "control", "control": "go_to", "place": "Bridge"}
+{"op": "settle"}
+{"op": "capture"}
+{"op": "listen", "seconds": 5}
+{"op": "click_map", "at": [127, -50]}
+{"op": "settle"}
+{"op": "capture"}
+{"op": "listen", "seconds": 5}
+{"op": "control", "control": "focus", "id": "plot9"}
+{"op": "settle"}
+{"op": "capture"}
+{"op": "listen", "seconds": 5}
+{"op": "control", "control": "cutaway", "id": "plot9"}
+{"op": "listen", "seconds": 2}
+{"op": "control", "control": "cutaway", "id": null}
+{"op": "control", "control": "break", "id": "plot9", "part": "roof_front"}
+{"op": "settle"}
+{"op": "control", "control": "break", "id": "plot9", "part": "roof_back"}
+{"op": "settle"}
+{"op": "capture"}
+{"op": "listen", "seconds": 5}
+{"op": "control", "control": "break", "id": "plot9", "part": "roof_left"}
+{"op": "settle"}
+{"op": "control", "control": "break", "id": "plot9", "part": "roof_right"}
+{"op": "settle"}
+{"op": "capture"}
+{"op": "listen", "seconds": 5}
+{"op": "inspect"}
+{"op": "control", "control": "select", "id": "plot9"}
+{"op": "click", "label": "Vacate  Delete"}
+{"op": "settle"}
+{"op": "listen", "seconds": 3}

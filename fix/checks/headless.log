@@ -1,0 +1,240 @@
+    Blocking waiting for file lock on build directory
+   Compiling strategy-engine v0.1.0 (/home/ramtinj/personal/strategy-engine-wt/wall-gate-tools)
+warning: method `names` is never used
+   --> src/people.rs:551:19
+    |
+356 | impl People {
+    | ----------- method in this implementation
+...
+551 |     pub(crate) fn names(&self) -> BTreeMap<&PersonId, &str> {
+    |                   ^^^^^
+    |
+    = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: associated functions `with_device` and `with_shader` are never used
+   --> src/render/context.rs:966:12
+    |
+845 | impl Renderer {
+    | ------------- associated functions in this implementation
+...
+966 |     pub fn with_device(
+    |            ^^^^^^^^^^^
+...
+984 |     pub(super) fn with_shader(
+    |                   ^^^^^^^^^^^
+
+warning: method `push_gash` is never used
+   --> src/render/frame.rs:229:12
+    |
+157 | impl Frame {
+    | ---------- method in this implementation
+...
+229 |     pub fn push_gash(&mut self, at: glam::DVec3, out: glam::DVec3) {
+    |            ^^^^^^^^^
+
+warning: method `sweep` is never used
+   --> src/render/mesh/mod.rs:134:19
+    |
+111 | impl Placed {
+    | ----------- method in this implementation
+...
+134 |     pub(super) fn sweep(&self, reach: Vec3) -> Option<[DVec3; 2]> {
+    |                   ^^^^^
+
+warning: fields `name`, `group`, and `purpose` are never read
+  --> src/roles.rs:56:9
+   |
+54 | pub(crate) struct Entry {
+   |                   ----- fields in this struct
+55 |     pub id: String,
+56 |     pub name: String,
+   |         ^^^^
+57 |     pub shape: Archetype,
+58 |     pub group: String,
+   |         ^^^^^
+59 |     pub purpose: String,
+   |         ^^^^^^^
+   |
+   = note: `Entry` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: field `plan` is never read
+  --> src/sight.rs:75:5
+   |
+73 | struct Owner {
+   |        ----- field in this struct
+74 |     id: Arc<str>,
+75 |     plan: Bounds,
+   |     ^^^^
+
+warning: method `view` is never used
+   --> src/sight.rs:749:12
+    |
+382 | impl Stands {
+    | ----------- method in this implementation
+...
+749 |     pub fn view(&self, eye: &Eye, air: &Seeing) -> View {
+    |            ^^^^
+
+warning: struct `Hides` is never constructed
+   --> src/sight.rs:835:19
+    |
+835 | pub(crate) struct Hides {
+    |                   ^^^^^
+
+warning: struct `View` is never constructed
+   --> src/sight.rs:843:19
+    |
+843 | pub(crate) struct View {
+    |                   ^^^^
+
+warning: methods `corner`, `level`, and `area` are never used
+   --> src/sight.rs:854:12
+    |
+852 | impl View {
+    | --------- methods in this implementation
+853 |     /// The ground where four cells meet, by those it has.
+854 |     pub fn corner(&self, [x, z]: [usize; 2]) -> glam::Vec3 {
+    |            ^^^^^^
+...
+870 |     pub fn level(&self, at: DVec2) -> f32 {
+    |            ^^^^^
+...
+877 |     pub fn area(&self, look: Look) -> usize {
+    |            ^^^^
+
+warning: method `squares` is never used
+   --> src/sightings.rs:153:12
+    |
+130 | impl Ground {
+    | ----------- method in this implementation
+...
+153 |     pub fn squares(&self) -> impl Iterator<Item = (usize, DVec2, Option<u64>)> + '_ {
+    |            ^^^^^^^
+
+warning: fields `people` and `more` are never read
+   --> src/sightings.rs:413:9
+    |
+412 | pub(crate) struct Untold {
+    |                   ------ fields in this struct
+413 |     pub people: Vec<Sighting>,
+    |         ^^^^^^
+414 |     pub more: usize,
+    |         ^^^^
+
+warning: fields `name` and `end` are never read
+  --> src/support.rs:57:5
+   |
+48 | struct Part {
+   |        ---- fields in this struct
+...
+57 |     name: String,
+   |     ^^^^
+...
+60 |     end: Option<End>,
+   |     ^^^
+   |
+   = note: `Part` has derived impls for the traits `Debug` and `Clone`, but these are intentionally ignored during dead code analysis
+
+warning: methods `rain_mm`, `soak_mm`, and `percent` are never used
+   --> src/terrain/hydrology.rs:122:19
+    |
+120 | impl Hydrology {
+    | -------------- methods in this implementation
+121 |     /// Water on `p` in mm/day as painted, before the soil soaks any.
+122 |     pub(crate) fn rain_mm(&self, p: DVec2) -> f64 {
+    |                   ^^^^^^^
+...
+127 |     pub(crate) fn soak_mm(&self, soil: u16, p: DVec2) -> f64 {
+    |                   ^^^^^^^
+...
+133 |     fn percent(&self, input: usize, p: DVec2) -> f64 {
+    |        ^^^^^^^
+
+warning: method `soak_mm` is never used
+   --> src/terrain/hydrology.rs:293:19
+    |
+284 | impl Drainage {
+    | ------------- method in this implementation
+...
+293 |     pub(crate) fn soak_mm(&self, p: DVec2) -> Option<u16> {
+    |                   ^^^^^^^
+
+warning: field `stamp` is never read
+   --> src/terrain/relief.rs:251:5
+    |
+241 | pub(crate) struct Lattice {
+    |                   ------- field in this struct
+...
+251 |     stamp: u64,
+    |     ^^^^^
+    |
+    = note: `Lattice` has a derived impl for the trait `Debug`, but this is intentionally ignored during dead code analysis
+
+warning: methods `stamp` and `slope` are never used
+   --> src/terrain/relief.rs:612:19
+    |
+484 | impl Lattice {
+    | ------------ methods in this implementation
+...
+612 |     pub(crate) fn stamp(&self) -> u64 {
+    |                   ^^^^^
+...
+672 |     pub(crate) fn slope(&self, p: DVec2) -> f64 {
+    |                   ^^^^^
+
+warning: method `soak_mm` is never used
+    --> src/terrain/relief.rs:1018:19
+     |
+1015 | impl Field {
+     | ---------- method in this implementation
+...
+1018 |     pub(crate) fn soak_mm(&self, p: DVec2) -> Option<u16> {
+     |                   ^^^^^^^
+
+warning: method `references_site` is never used
+    --> src/traffic.rs:1586:19
+     |
+1222 | impl Traffic {
+     | ------------ method in this implementation
+...
+1586 |     pub(crate) fn references_site(&self, id: &str) -> bool {
+     |                   ^^^^^^^^^^^^^^^
+
+warning: method `stands_down` is never used
+   --> src/traffic/group.rs:227:19
+    |
+153 | impl Traffic {
+    | ------------ method in this implementation
+...
+227 |     pub(crate) fn stands_down(&self, seat: usize) -> bool {
+    |                   ^^^^^^^^^^^
+
+warning: method `at_home` is never used
+  --> src/traffic/place.rs:50:19
+   |
+48 | impl Traffic {
+   | ------------ method in this implementation
+49 |     /// Whether somebody is inside their own house now, whatever for.
+50 |     pub(crate) fn at_home(&self, person: &PersonId) -> bool {
+   |                   ^^^^^^^
+
+warning: method `tower` is never used
+  --> src/wall.rs:65:19
+   |
+25 | impl Site {
+   | --------- method in this implementation
+...
+65 |     pub(crate) fn tower(&self) -> bool {
+   |                   ^^^^^
+
+warning: `strategy-engine` (lib) generated 22 warnings
+warning: unused dependency `sha2`
+  --> Cargo.toml:45:1
+   |
+45 | sha2 = { version = "0.11", default-features = false }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `sha2`
+warning: `strategy-engine` (manifest) generated 1 warning
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2m 33s

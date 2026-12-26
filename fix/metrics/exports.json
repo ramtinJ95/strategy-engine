@@ -1,0 +1,100 @@
+[
+  {
+    "clip": "live-listening-00.wav",
+    "rate": 24000,
+    "seconds": 6.0,
+    "rms_dbfs": -36.395061209028455,
+    "peak": 0.142547607421875
+  },
+  {
+    "clip": "live-listening-01.wav",
+    "rate": 24000,
+    "seconds": 24.0,
+    "rms_dbfs": -30.434898701351834,
+    "peak": 0.277099609375
+  },
+  {
+    "clip": "shelter-00.wav",
+    "rate": 24000,
+    "seconds": 5.0,
+    "rms_dbfs": -29.3539178168063,
+    "peak": 0.446624755859375
+  },
+  {
+    "clip": "shelter-02.wav",
+    "rate": 24000,
+    "seconds": 5.0,
+    "rms_dbfs": -38.39389190453784,
+    "peak": 0.10546875
+  },
+  {
+    "clip": "shelter-03.wav",
+    "rate": 24000,
+    "seconds": 2.0,
+    "rms_dbfs": -38.1714122355705,
+    "peak": 0.088897705078125
+  },
+  {
+    "clip": "shelter-06.wav",
+    "rate": 24000,
+    "seconds": 3.0,
+    "rms_dbfs": -29.398008257884115,
+    "peak": 0.355926513671875
+  },
+  {
+    "clip": "visible-gate-00.wav",
+    "rate": 24000,
+    "seconds": 8.0,
+    "rms_dbfs": -41.94343186005419,
+    "peak": 0.1412353515625
+  },
+  {
+    "clip": "live-listening-actions-00.wav",
+    "rate": 24000,
+    "seconds": 8.0,
+    "rms_dbfs": -50.662644207815354,
+    "peak": 0.05352783203125
+  },
+  {
+    "clip": "defaults-visible-00.wav",
+    "rate": 24000,
+    "seconds": 8.0,
+    "rms_dbfs": -35.27655069361776,
+    "peak": 0.164459228515625
+  },
+  {
+    "clip": "defaults-visible-03.wav",
+    "rate": 24000,
+    "seconds": 8.0,
+    "rms_dbfs": -33.57003033814023,
+    "peak": 0.15447998046875
+  },
+  {
+    "clip": "defaults-visible-05.wav",
+    "rate": 24000,
+    "seconds": 8.0,
+    "rms_dbfs": -27.946291814670076,
+    "peak": 0.5362548828125
+  },
+  {
+    "clip": "mute-01.wav",
+    "rate": 24000,
+    "seconds": 0.2,
+    "rms_dbfs": -40.087557425413365,
+    "peak": 0.08154296875
+  },
+  {
+    "clip": "mute-03.wav",
+    "rate": 24000,
+    "seconds": 0.2,
+    "rms_dbfs": -39.09474863010259,
+    "peak": 0.10528564453125
+  },
+  {
+    "clip": "muted-gate-01.wav",
+    "rate": 24000,
+    "seconds": 3.0,
+    "rms_dbfs": null,
+    "peak": 0.0
+  }
+]

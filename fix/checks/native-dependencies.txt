@@ -1,0 +1,2 @@
+Cargo release depfile includes assets/audio/current.wav and assets/audio/break.wav via native include_bytes! dependencies.
+assets/audio is excluded only from VALLEY_BUILD, not native recompilation.

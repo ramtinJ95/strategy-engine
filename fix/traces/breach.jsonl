@@ -1,0 +1,12 @@
+{"op":"settle"}
+{"op":"control","control":"speed","rate":0}
+{"op":"control","control":"focus","id":"watch-gate1"}
+{"op":"settle"}
+{"op":"control","control":"put_person","kind":"stranger","at":[133,-24.5]}
+{"op":"settle"}
+{"op":"control","control":"strike","carrier":"stranger#1","target":{"part":{"site":"watch-gate1","part":"leaf_a"}}}
+{"op":"settle"}
+{"op":"control","control":"speed","rate":1}
+{"op":"listen","seconds":8}
+{"op":"control","control":"speed","rate":0}
+{"op":"listen","seconds":3}

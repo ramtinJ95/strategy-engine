@@ -1,0 +1,43 @@
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "control", "control": "hold", "quantity": "river", "value": 0}
+{"op": "control", "control": "hold", "quantity": "rain", "value": 0}
+{"op": "control", "control": "hold", "quantity": "wind", "value": 0}
+{"op": "control", "control": "focus", "id": "watch-gate1"}
+{"op": "settle"}
+{"op": "key", "key": "Q", "hold": 20}
+{"op": "settle"}
+{"op": "capture"}
+{"op": "control", "control": "sound", "on": false}
+{"op": "control", "control": "put_person", "kind": "stranger", "at": [133, -24.5]}
+{"op": "settle"}
+{"op": "control", "control": "strike", "carrier": "stranger#1", "target": {"part": {"site": "watch-gate1", "part": "leaf_a"}}}
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 1}
+{"op": "listen", "seconds": 8}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "control", "control": "sound", "on": true}
+{"op": "listen", "seconds": 3}
+{"op": "control", "control": "strike", "carrier": "stranger#1", "target": {"part": {"site": "watch-gate1", "part": "leaf_b"}}}
+{"op": "settle"}
+{"op": "click_map", "at": [-150, 150]}
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 1}
+{"op": "listen", "seconds": 8}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "control", "control": "focus", "id": "watch-gate1"}
+{"op": "settle"}
+{"op": "control", "control": "order_work", "work": {"kind": "repair", "id": "watch-gate1", "part": "leaf_a"}}
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 4}
+{"op": "wait_for", "until": {"state": "work", "order": "build#1", "phase": "runs"}, "max_frames": 3600}
+{"op": "control", "control": "speed", "rate": 1}
+{"op": "listen", "seconds": 8}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "listen", "seconds": 3}
+{"op": "scroll", "at": [580, 367], "delta": 380}
+{"op": "settle"}
+{"op": "control", "control": "speed", "rate": 1}
+{"op": "listen", "seconds": 8}
+{"op": "control", "control": "speed", "rate": 0}
+{"op": "inspect"}
