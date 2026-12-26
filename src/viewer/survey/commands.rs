@@ -50,6 +50,7 @@ impl Survey {
             Control::SelectCarrier { id } => return self.pick_carrier(id).map(drop),
             Control::Follow { carrier } => return self.follow_carrier(carrier),
             Control::ChoosePeople { people } => return self.choose(people),
+            Control::ChooseInside { site } => return self.choose_inside(&site),
             Control::ShowLosses { since } => Action::ShowLosses { since },
             Control::BuildAs { work } => {
                 self.live.build_as(work);

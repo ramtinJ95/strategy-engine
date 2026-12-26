@@ -194,6 +194,7 @@ names where `editor_error` has ids.
 | Action | Use |
 | --- | --- |
 | `{"op":"click","label":"To mill"}` | Click the one control with this exact name: a button, toggle, dropdown, row or clickable heading. A control is named by its own text; without one, by the label beside it (a dropdown's or number field's row) and also by the value it shows (a dropdown's current choice). A slider's label names the slider, not its number field. Read-only text never matches, and a disabled control fails. A control clipped by its panel is scrolled into view first; one in a nested scroll area that is itself off view can fail. |
+| `{"op":"shift_click","label":"Mathilda · No work · At home"}` | The same with Shift held, as on a name added to a choice. |
 | `{"op":"set","label":"Wall","value":4.5}` | Type a value into the one slider or number field with this name. It clamps to the control's current range, so `0` or `100` picks an end. |
 | `{"op":"type","text":"return 1"}` | Type into the text field that was clicked last. `{"op":"key","key":"Cmd+A"}` first selects what it holds. |
 | `{"op":"key","key":"P"}` | Tap a key. Add e.g. `"hold":30` for a sustained pan or orbit. |
@@ -1105,8 +1106,13 @@ jq -c 'select(.png_base64) | [.traffic.tick, .valley.harm, [.traffic.agents[]? |
 
 ### Give several people one order in the streamed valley
 
-Drag a box over the ground to choose everyone in it, also those indoors.
-Shift-click adds or drops one, and Shift-drag adds a box. Their card has
+Drag a box over the ground to choose everyone out in it, and the crews indoors
+under it. Shift-click adds or drops one, and Shift-drag adds a box. Shift-click
+a building, or its pin, to add everyone its pin counts inside, or to drop them
+if all are in already. A box or a building with nobody to take says so; a
+Shift-click on anything else keeps the choice. A building's card opened over a
+choice keeps it, so Shift-clicked names there add to it, and **Esc** goes back
+to them. Their card has
 **Send**, **Hold** and **Stand down**, and lists the work each left and what
 waits for it. Before the click, every way is drawn with the spot at its end.
 A hollow mark over someone means on the way, a filled one that they hold, and a
@@ -1121,6 +1127,7 @@ group to make room.
 
 ```json
 {"op":"control","control":"choose_people","people":["plot12.1","plot5.1"]}
+{"op":"control","control":"choose_inside","site":"plot6"}
 {"op":"control","control":"aim_group","people":["plot12.1","plot5.1"],"order":{"go":{"ground":[128,-36]}}}
 {"op":"control","control":"group","people":["plot12.1","plot5.1"],"order":"hold"}
 {"op":"control","control":"group","people":["plot12.1","plot5.1"],"order":"stand_down"}

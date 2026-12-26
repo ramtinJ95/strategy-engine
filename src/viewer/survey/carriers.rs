@@ -173,6 +173,15 @@ impl Survey {
         } = self.household()?;
         let delivery = self.live.cache.delivery();
         let mut control = None;
+        if let n @ 1.. = self.kept().len() {
+            ui.horizontal(|ui| {
+                if ui.link(format!("{n} chosen")).clicked() {
+                    let people = self.kept().to_vec();
+                    control = Some(Control::ChoosePeople { people });
+                }
+                ui.colored_label(MUTED, "· Shift-click a name to add");
+            });
+        }
         for (title, people) in [("Lives here", lives), ("Works here", works)] {
             if people.is_empty() {
                 continue;
