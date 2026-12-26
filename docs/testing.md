@@ -2170,7 +2170,8 @@ return {
 - **Questions:** `stock`; `part`, what is `left` of a part of a site and how
   much it `takes` when whole, or nil if it is down or its site is gone; `people`, everyone by id with kind, home, work and
   what they make there, also those only out on the ground; `person`,
-  where someone is, what they are doing, and `told_by`, who last told them what
+  where someone is, what they are doing, whether they have an order to strike
+  (`strikes`), and `told_by`, who last told them what
   to do in this delivery, as their card says it: `player` or a script's name.
   One script runs at a time, so that script is the one that asks or one that
   ran before it. Of somebody only told of, `person` has the place they were seen
