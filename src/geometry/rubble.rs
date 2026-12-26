@@ -1031,10 +1031,14 @@ fn every_kit_drops_what_it_carried_and_leaves_the_way_its_rubble_says() {
 #[cfg(feature = "viewer")]
 #[test]
 fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
+    use rayon::prelude::*;
     let kit = crate::kit::kit().unwrap();
     let known = crate::kit::building_parts();
-    let bodies = crate::Archetype::all().flat_map(|a| kit.variants(a, crate::Side::East).unwrap());
-    for (variant, site) in bodies {
+    let parts = crate::kit::parts::parts();
+    let bodies: Vec<_> = crate::Archetype::all()
+        .flat_map(|a| kit.variants(a, crate::Side::East).unwrap())
+        .collect();
+    bodies.into_par_iter().for_each(|(variant, site)| {
         let name = variant.name;
         let up = site.standing_parts();
         assert!(up.iter().all(|part| known.contains(part)), "{name} {up:?}");
@@ -1055,31 +1059,32 @@ fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
             })
         };
         assert_eq!(dry(&site), [7, 7], "{name}");
-        let lights = |site: &Site| {
-            let placed = Model::build("", site, 0., 0.).placements;
-            let parts = crate::kit::parts::parts();
-            (placed.iter())
+        let lights = |model: &Model| {
+            (model.placements.iter())
                 .filter(|p| !parts.lights(p.part).is_empty())
                 .count()
         };
-        let smokes = |site: &Site| {
-            let placed = Model::build("", site, 0., 0.).placements;
-            let parts = crate::kit::parts::parts();
-            (placed.iter()).any(|p| parts.smokes(p.part, &placed).next().is_some())
+        let smokes = |model: &Model| {
+            (model.placements.iter())
+                .any(|p| parts.smokes(p.part, &model.placements).next().is_some())
         };
+        let site_model = Model::build("", &site, 0., 0.);
+        let site_lights = lights(&site_model);
+        let site_blocks = site_model.ground_blocks(|_| 0.);
         for &part in &up {
             let mut hit = site.clone();
             let dropped = hit.break_part(part).unwrap();
             hit.validate_damage().unwrap();
-            let lies = rubble(&Model::build("", &hit, 0., 0.));
+            let hit_model = Model::build("", &hit, 0., 0.);
+            let lies = rubble(&hit_model);
             assert!(!lies.is_empty(), "{name}: {part} vanishes");
             let fell = |part: &str| dropped.iter().any(|p| p == part);
             // The door's lantern falls with its wall, the fire with its hearth.
             if part == "wall_front" || part == "hearth" {
-                assert!(lights(&hit) < lights(&site), "{name}: {part}");
+                assert!(lights(&hit_model) < site_lights, "{name}: {part}");
             }
             assert!(
-                part != "hearth" || !smokes(&hit),
+                part != "hearth" || !smokes(&hit_model),
                 "{name}: smoke of no fire"
             );
             // Light inside meets a wall every way out, and gets past only
@@ -1110,22 +1115,24 @@ fn every_building_drops_only_what_a_part_carried_and_keeps_its_door_clear() {
             }
             // The narrowest lane beside the plot stays clear of what fell.
             let near = site.padded(f64::from(EAVES) + 0.01).bounds();
-            let fallen = Model::build("", &hit, 0., 0.).ground_blocks(|_| 0.);
+            let fallen = hit_model.ground_blocks(|_| 0.);
             assert!(
                 (fallen.iter()).all(|b| near.contains(b.min) && near.contains(b.max)),
                 "{name}: {part} falls into a lane"
             );
             let (door, outside) = hit.entrance().unwrap();
-            let bars = |site: &Site| {
-                let blocks = Model::build("", site, 0., 0.).ground_blocks(|_| 0.);
-                let near = blocks
+            let bars = |blocks: &[crate::spatial::Bounds]| {
+                blocks
                     .iter()
-                    .filter(|b| b.expanded(0.5).cuts(outside, door));
-                near.count()
+                    .filter(|b| b.expanded(0.5).cuts(outside, door))
+                    .count()
             };
-            assert!(bars(&hit) <= bars(&site), "{name}: {part} bars the door");
+            assert!(
+                bars(&fallen) <= bars(&site_blocks),
+                "{name}: {part} bars the door"
+            );
         }
-    }
+    });
 }
 
 /// The extents of what lies there as rubble.
@@ -1253,73 +1260,81 @@ fn touches(pieces: &[Drawn]) -> Vec<Vec<(usize, u32)>> {
 #[cfg(feature = "viewer")]
 #[test]
 fn nothing_of_a_building_hangs_in_the_air_once_a_part_broke() {
+    use rayon::prelude::*;
     let kit = crate::kit::kit().unwrap();
-    let bodies = crate::Archetype::all().flat_map(|a| kit.variants(a, crate::Side::East).unwrap());
-    let mut hanging = std::collections::BTreeSet::new();
-    for (variant, site) in bodies {
-        let whole = Model::build("", &site, 0., 0.);
-        let met = touches(&whole.pieces);
-        // The other way round: which pieces touch each one.
-        let mut meets = vec![Vec::new(); met.len()];
-        for (i, others) in met.iter().enumerate() {
-            others.iter().for_each(|(j, _)| meets[*j].push(i));
-        }
-        let founded: Vec<bool> = (whole.pieces.iter())
-            .map(|(s, _)| Model::extent(std::iter::once(*s))[0].y < 0.3)
-            .collect();
-        let named = |i: usize| (whole.spans.iter()).find(|s| s.range.contains(&i));
-        // Each run of a part lies on something its kit says it rests on.
-        for run in &whole.spans {
-            let on = kit.parts.on(run.name);
-            let on = |i: usize| named(i).is_some_and(|s| on.iter().any(|p| p == s.name));
-            let below = (0..met.len()).any(on);
-            let mut touched = run.range.clone().flat_map(|i| &met[i]);
-            if below && !touched.any(|(j, _)| on(*j)) {
-                let [lo, hi] = Model::extent(whole.pieces[run.range.clone()].iter().map(|p| p.0));
-                let (role, variant) = (site.shape(), &variant.name);
-                hanging.insert(format!("{role:?} {variant}: {} {lo:.1}..{hi:.1}", run.name));
+    let bodies: Vec<_> = crate::Archetype::all()
+        .flat_map(|a| kit.variants(a, crate::Side::East).unwrap())
+        .collect();
+    let hanging: std::collections::BTreeSet<String> = bodies
+        .into_par_iter()
+        .flat_map_iter(|(variant, site)| {
+            let mut local = Vec::new();
+            let whole = Model::build("", &site, 0., 0.);
+            let met = touches(&whole.pieces);
+            // The other way round: which pieces touch each one.
+            let mut meets = vec![Vec::new(); met.len()];
+            for (i, others) in met.iter().enumerate() {
+                others.iter().for_each(|(j, _)| meets[*j].push(i));
             }
-        }
-        // What stands and is held up from the ground, through pieces that
-        // each still touch at least half of what they did.
-        let held = |broken: &[String]| {
-            let stands = |i| named(i).is_none_or(|s| kit.parts.stands(s.name, broken));
-            let up: Vec<bool> = (0..met.len()).map(stands).collect();
-            let touch = |i: usize, of: &dyn Fn(usize) -> bool| {
-                let by = met[i].iter().filter(|(j, _)| of(*j));
-                by.fold(0, |mask, (_, at)| mask | at).count_ones()
+            let founded: Vec<bool> = (whole.pieces.iter())
+                .map(|(s, _)| Model::extent(std::iter::once(*s))[0].y < 0.3)
+                .collect();
+            let named = |i: usize| (whole.spans.iter()).find(|s| s.range.contains(&i));
+            // Each run of a part lies on something its kit says it rests on.
+            for run in &whole.spans {
+                let on = kit.parts.on(run.name);
+                let on = |i: usize| named(i).is_some_and(|s| on.iter().any(|p| p == s.name));
+                let below = (0..met.len()).any(on);
+                let mut touched = run.range.clone().flat_map(|i| &met[i]);
+                if below && !touched.any(|(j, _)| on(*j)) {
+                    let [lo, hi] =
+                        Model::extent(whole.pieces[run.range.clone()].iter().map(|p| p.0));
+                    let (role, variant) = (site.shape(), &variant.name);
+                    local.push(format!("{role:?} {variant}: {} {lo:.1}..{hi:.1}", run.name));
+                }
+            }
+            // What stands and is held up from the ground, through pieces that
+            // each still touch at least half of what they did.
+            let held = |broken: &[String]| {
+                let stands = |i| named(i).is_none_or(|s| kit.parts.stands(s.name, broken));
+                let up: Vec<bool> = (0..met.len()).map(stands).collect();
+                let touch = |i: usize, of: &dyn Fn(usize) -> bool| {
+                    let by = met[i].iter().filter(|(j, _)| of(*j));
+                    by.fold(0, |mask, (_, at)| mask | at).count_ones()
+                };
+                let mut held: Vec<bool> = (0..met.len()).map(|i| up[i] && founded[i]).collect();
+                let mut next: Vec<usize> = (0..met.len()).filter(|&i| held[i]).collect();
+                while let Some(i) = next.pop() {
+                    for &j in &meets[i] {
+                        if up[j] && !held[j] {
+                            held[j] = true;
+                            next.push(j);
+                        }
+                    }
+                }
+                let ends = |i: usize| touch(i, &|j| held[j]) * 2 >= touch(i, &|_| true);
+                let holds: Vec<bool> = (0..met.len())
+                    .map(|i| !up[i] || founded[i] || held[i] && ends(i))
+                    .collect();
+                holds
             };
-            let mut held: Vec<bool> = (0..met.len()).map(|i| up[i] && founded[i]).collect();
-            let mut next: Vec<usize> = (0..met.len()).filter(|&i| held[i]).collect();
-            while let Some(i) = next.pop() {
-                for &j in &meets[i] {
-                    if up[j] && !held[j] {
-                        held[j] = true;
-                        next.push(j);
+            let before = held(&[]);
+            for part in site.standing_parts() {
+                let after = held(&[part.to_owned()]);
+                for i in 0..met.len() {
+                    if before[i] && !after[i] {
+                        let of = named(i).map_or("unnamed", |s| s.name);
+                        let [lo, hi] = Model::extent(std::iter::once(whole.pieces[i].0));
+                        local.push(format!(
+                            "{:?} {} without {part}: {of} {lo:.1}..{hi:.1}",
+                            site.shape(),
+                            variant.name
+                        ));
                     }
                 }
             }
-            let ends = |i: usize| touch(i, &|j| held[j]) * 2 >= touch(i, &|_| true);
-            let holds: Vec<bool> = (0..met.len())
-                .map(|i| !up[i] || founded[i] || held[i] && ends(i))
-                .collect();
-            holds
-        };
-        let before = held(&[]);
-        for part in site.standing_parts() {
-            let after = held(&[part.to_owned()]);
-            for i in 0..met.len() {
-                if before[i] && !after[i] {
-                    let of = named(i).map_or("unnamed", |s| s.name);
-                    let [lo, hi] = Model::extent(std::iter::once(whole.pieces[i].0));
-                    hanging.insert(format!(
-                        "{:?} {} without {part}: {of} {lo:.1}..{hi:.1}",
-                        site.shape(),
-                        variant.name
-                    ));
-                }
-            }
-        }
-    }
+            local
+        })
+        .collect();
     assert!(hanging.is_empty(), "{hanging:#?}");
 }

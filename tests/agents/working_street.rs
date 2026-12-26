@@ -571,50 +571,71 @@ fn contact_sheet() {
 
     let dir = Path::new("target/working-street");
     fs::create_dir_all(dir).unwrap();
-    let mut street = scene(STREET);
-    street
-        .execute(serde_json::from_value(orders()).unwrap())
-        .unwrap();
-    street.execute(Command::StepCensus { ticks: 360 }).unwrap();
-    let mut forest = scene(include_str!("../../scenes/forest.jsonl"));
-    let close = Camera {
-        target: centre(&street, "mill"),
-        span: 36.,
-        ..SETTLEMENT
-    };
-    let far = Camera {
-        span: 204.,
-        ..SETTLEMENT
-    };
-    let ward = Camera {
-        target: centre(&forest, "mill-7"),
-        target_y: 4.,
-        ..SETTLEMENT
-    };
-    let mut sheet = vec![24; SHEET_WIDTH * SHEET_HEIGHT * 3];
-    for (row, yaw) in [0., 90., 180., 270.].into_iter().enumerate() {
-        for (col, view) in [close, SETTLEMENT, far, ward].into_iter().enumerate() {
-            let (s, name) = if col == 3 {
-                (&mut forest, format!("mill7-{yaw}"))
-            } else {
-                (&mut street, format!("street-{yaw}-{}", view.span))
+    let (street_tiles, forest_tiles) = std::thread::scope(|s| {
+        let forest_job = s.spawn(|| {
+            let mut forest = scene(include_str!("../../scenes/forest.jsonl"));
+            let ward = Camera {
+                target: centre(&forest, "mill-7"),
+                target_y: 4.,
+                ..SETTLEMENT
             };
-            let Reply::Capture(frame) = s
-                .execute(Command::Capture {
-                    camera: Camera { yaw, ..view },
-                    cutaway: None,
-                })
-                .unwrap()
-            else {
-                unreachable!()
-            };
-            let bytes = STANDARD.decode(frame.png_base64).unwrap();
-            let rgba = super::decode_rgba(&bytes, view.size);
-            thumbnail(&rgba, &mut sheet, row, col);
-            fs::write(dir.join(format!("{name}.png")), bytes).unwrap();
+            let mut tiles = Vec::with_capacity(4);
+            for (row, yaw) in [0., 90., 180., 270.].into_iter().enumerate() {
+                let Reply::Capture(frame) = forest
+                    .execute(Command::Capture {
+                        camera: Camera { yaw, ..ward },
+                        cutaway: None,
+                    })
+                    .unwrap()
+                else {
+                    unreachable!()
+                };
+                let bytes = STANDARD.decode(frame.png_base64).unwrap();
+                let rgba = super::decode_rgba(&bytes, ward.size);
+                fs::write(dir.join(format!("mill7-{yaw}.png")), bytes).unwrap();
+                tiles.push((row, 3usize, rgba));
+            }
+            tiles
+        });
+        let mut street = scene(STREET);
+        street
+            .execute(serde_json::from_value(orders()).unwrap())
+            .unwrap();
+        street.execute(Command::StepCensus { ticks: 360 }).unwrap();
+        let close = Camera {
+            target: centre(&street, "mill"),
+            span: 36.,
+            ..SETTLEMENT
+        };
+        let far = Camera {
+            span: 204.,
+            ..SETTLEMENT
+        };
+        let mut tiles = Vec::with_capacity(12);
+        for (row, yaw) in [0., 90., 180., 270.].into_iter().enumerate() {
+            for (col, view) in [close, SETTLEMENT, far].into_iter().enumerate() {
+                let Reply::Capture(frame) = street
+                    .execute(Command::Capture {
+                        camera: Camera { yaw, ..view },
+                        cutaway: None,
+                    })
+                    .unwrap()
+                else {
+                    unreachable!()
+                };
+                let bytes = STANDARD.decode(frame.png_base64).unwrap();
+                let rgba = super::decode_rgba(&bytes, view.size);
+                fs::write(dir.join(format!("street-{yaw}-{}.png", view.span)), bytes).unwrap();
+                tiles.push((row, col, rgba));
+            }
         }
+        assert_eq!(street.traffic().unwrap().tick, 360);
+        (tiles, forest_job.join().unwrap())
+    });
+    let mut sheet = vec![24; SHEET_WIDTH * SHEET_HEIGHT * 3];
+    for (row, col, rgba) in street_tiles.into_iter().chain(forest_tiles) {
+        thumbnail(&rgba, &mut sheet, row, col);
     }
-    assert_eq!(street.traffic().unwrap().tick, 360);
     let path = dir.join("contact.png");
     let mut png = png::Encoder::new(
         fs::File::create(&path).unwrap(),
