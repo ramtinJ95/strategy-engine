@@ -11,6 +11,7 @@ mod land;
 mod listening;
 mod losses;
 mod map;
+mod marks;
 pub(super) mod needs;
 mod pins;
 mod placement;
@@ -61,7 +62,8 @@ pub(super) fn package_name(path: &Path) -> String {
         .into_owned()
 }
 
-const AGAIN: &str = "Discards stock, needs, counts and ordered work · Everyone goes back to work";
+const AGAIN: &str =
+    "Discards stock, needs, counts and ordered work · Everyone goes back to work · Marks stay";
 
 impl Stage for Survey {
     fn environment(&self) -> crate::Environment {
@@ -344,6 +346,7 @@ struct DerivedCache {
     unhoused: Option<(StateKey, std::sync::Arc<UnhousedSet>)>,
     pressing: Option<(PressingKey, std::sync::Arc<Vec<groups::Pressing>>)>,
     waits: Option<(WaitsKey, Option<std::sync::Arc<hud::Waits>>)>,
+    flags: Option<(u64, std::sync::Arc<marks::Flags>)>,
     losses: Option<(PlacesKey, Option<std::sync::Arc<losses::Page>>)>,
 }
 

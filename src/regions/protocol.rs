@@ -55,6 +55,17 @@ impl From<crate::script::ScriptOrder> for Action {
             ScriptOrder::CancelWork { order } => Self::CancelWork { order },
             ScriptOrder::Strike { resident, target } => Self::Strike { resident, target },
             ScriptOrder::Group { people, order } => Self::Group { people, order },
+            ScriptOrder::Mark {
+                mark,
+                set,
+                people,
+                sites,
+            } => Self::Mark {
+                mark,
+                set,
+                people,
+                sites,
+            },
             ScriptOrder::ShowLosses { since } => Self::ShowLosses { since: Some(since) },
         }
     }
@@ -633,6 +644,17 @@ pub enum Action {
     },
     /// Every group, with who left which work for it and what waits for them.
     Groups {},
+    /// Put a mark that assets/marks.json declares on people or on buildings,
+    /// or take it off with `set: false`. All of them get it, or nothing
+    /// changes. A rule reads marks and sets them by this same command.
+    Mark {
+        mark: String,
+        set: bool,
+        #[serde(default)]
+        people: Vec<PersonId>,
+        #[serde(default)]
+        sites: Vec<String>,
+    },
     /// Put somebody new of a kind on the ground at a point, [x,z], or as near
     /// to it as there is room. They belong to no house and no crew, and can
     /// be sent anywhere their kind can walk.
@@ -827,6 +849,7 @@ impl Action {
             | Self::Reorder { .. }
             | Self::SetNeed { .. }
             | Self::Groups {}
+            | Self::Mark { .. }
             | Self::RemovePerson { .. }
             | Self::SupplyPlan {}
             | Self::CustodyTrace { .. }
@@ -865,6 +888,7 @@ impl Action {
                     | Self::SetNeed { .. }
                     | Self::Convoy { .. }
                     | Self::RemovePerson { .. }
+                    | Self::Mark { .. }
             )
     }
 
@@ -958,6 +982,8 @@ pub enum Reply<'a> {
     SlotSaved(SlotReport),
     SlotLoaded(SlotReport),
     ScriptApplied(crate::Rule),
+    /// Every mark of the valley after a change.
+    Marked(crate::marks::Marks),
     Regions {
         side: i32,
         revision: i64,

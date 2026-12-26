@@ -145,6 +145,7 @@ pub(super) struct Hearing {
     pub harm: std::collections::BTreeMap<super::harm::Part, crate::harm::Condition>,
     pub lost: super::losses::Record,
     pub asked: super::sight::Asked,
+    pub marks: crate::marks::Marks,
 }
 
 pub(super) struct Worker {

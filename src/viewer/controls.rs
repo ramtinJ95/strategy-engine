@@ -222,6 +222,16 @@ pub enum Control {
         people: Vec<PersonId>,
         order: crate::traffic::group::GroupOrder,
     },
+    /// Put a mark from assets/marks.json on people or buildings, or take it
+    /// off with `set: false`, as the toggles on their cards do.
+    Mark {
+        mark: String,
+        set: bool,
+        #[serde(default)]
+        people: Vec<PersonId>,
+        #[serde(default)]
+        sites: Vec<String>,
+    },
     /// Show the ways they would take, or who cannot follow the order.
     AimGroup {
         people: Vec<PersonId>,

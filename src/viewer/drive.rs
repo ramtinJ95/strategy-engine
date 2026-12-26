@@ -463,6 +463,9 @@ struct View<'a> {
     left_work: Vec<super::survey::LeftWork>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     groups: Vec<crate::traffic::group::Group>,
+    /// Every mark on people and buildings, while there is any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    marks: Option<&'a crate::marks::Marks>,
     /// The answer that is open.
     #[serde(skip_serializing_if = "Option::is_none")]
     losses: Option<crate::regions::Losses>,
@@ -1271,6 +1274,7 @@ impl Driver {
                 parted_unread: survey.is_some_and(Survey::parted_unread),
                 left_work: survey.map_or_else(Vec::new, Survey::left_unread),
                 groups: survey.map_or_else(Vec::new, |s| s.live.cache.groups()),
+                marks: survey.map(|s| &s.live.cache.marks).filter(|m| m.any()),
                 losses: survey.and_then(|s| s.live.cache.losses_shown()),
                 household: survey.and_then(Survey::household),
                 people: match survey {

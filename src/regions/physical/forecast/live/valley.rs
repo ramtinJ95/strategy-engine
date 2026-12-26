@@ -67,6 +67,8 @@ pub(crate) struct Valley<'a> {
     land: Option<RefCell<Land<'a>>>,
     /// The layout and the air on this tick, for whoever looks.
     asked: Option<Asked>,
+    /// What is written on people and buildings, with the orders up to here.
+    marks: crate::marks::Marks,
 }
 
 struct Land<'a> {
@@ -115,6 +117,8 @@ pub(crate) struct Tried {
     people: Option<People>,
     nav: Arc<Navigation>,
     closures: Vec<Closure>,
+    /// The marks once an order changed them.
+    marks: Option<crate::marks::Marks>,
 }
 
 /// The ground as the region worker reads it for itself.
@@ -161,6 +165,7 @@ impl<'a> Valley<'a> {
             lost: Record::default(),
             land: None,
             asked: None,
+            marks: Default::default(),
         }
     }
 
@@ -219,6 +224,7 @@ impl<'a> Valley<'a> {
             },
             off: seat.is_some_and(|seat| t.off_work(seat)),
             told_by: self.tellers.people.get(id).cloned(),
+            group: agent.and_then(|a| Some(a.called.as_ref()?.group)),
             to: match sent {
                 Some(Place::Site(site)) => Some(site.clone()),
                 _ => None,
@@ -382,6 +388,7 @@ impl<'a> Valley<'a> {
             people: None,
             nav: self.nav.clone(),
             closures: Vec::new(),
+            marks: None,
         }
     }
 
@@ -390,6 +397,9 @@ impl<'a> Valley<'a> {
         self.traffic = taken.traffic;
         if let Some(people) = taken.people {
             self.people = Cow::Owned(people);
+        }
+        if let Some(marks) = taken.marks {
+            self.marks = marks;
         }
         let Some(land) = self.land.as_mut().filter(|_| !taken.closures.is_empty()) else {
             return;
@@ -425,6 +435,21 @@ impl<'a> Valley<'a> {
                 good,
                 schedule,
             } => (copy.traffic).set_need(site, good, *schedule, &|id| self.nav.houses(id))?,
+            Action::Mark {
+                mark,
+                set,
+                people,
+                sites,
+            } => {
+                let marks = copy.marks.get_or_insert_with(|| self.marks.clone());
+                let person = |id: &PersonId| self.people.get(id).is_some();
+                let site = |id: &str| self.nav.paths.contains_key(id);
+                let here = crate::marks::Here {
+                    person: &person,
+                    site: &site,
+                };
+                marks.set(mark, *set, people, sites, here)?;
+            }
             _ => {
                 if let Some(land) = &self.land {
                     return (land.borrow_mut())
@@ -595,6 +620,7 @@ pub(super) fn hear(
         harm,
         lost,
         asked,
+        marks,
     } = hearing;
     let Trial::Traffic(traffic) = prepared.trial else {
         return Err("start a supply trial first".into());
@@ -624,6 +650,7 @@ pub(super) fn hear(
             tx: LayoutTx::empty(),
         })),
         asked: Some(asked),
+        marks,
     };
     let mut orders = Vec::new();
     let mut hear_all = || {

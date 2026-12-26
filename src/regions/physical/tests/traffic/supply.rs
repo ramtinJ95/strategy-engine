@@ -2206,8 +2206,9 @@ fn a_save_kept_from_the_first_engine_that_saved_state_still_loads() {
     assert!(all > 1 && theirs.iter().all(|e| e.person.is_some()));
     assert!((theirs.iter()).all(|e| e.schedule.unwrap().ticks == 300 * all));
     assert_eq!(theirs.iter().map(|e| e.due).min(), Some(3827));
-    // From before a save held a rule.
+    // From before a save held a rule, or marks.
     assert_eq!(s.cache.rule().name, "built_in");
+    assert!(!s.cache.marks.any());
     // And from when a process stopped for good after its batches. Now it goes
     // by what is asked, from the load on.
     let asked = |s: &mut Stream| {
@@ -8028,4 +8029,82 @@ fn whoever_is_free_walks_from_where_they_are_and_holds_up_no_edit() {
     run(&mut s, json!({"op":"step","ticks":1200}));
     assert_eq!(amiss(s.cache.traffic().unwrap(), &[]), None);
     assert!(out(&mut s).values().all(|p| p.distance(at) > 2.));
+}
+
+/// The player and a rule set a mark by one command, and only a declared mark
+/// on whom it is for. A voice for raiders neither reads nor sets one on a
+/// villager. Marks outlive the Apply of another rule, and a load brings back
+/// those of the save.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn a_mark_is_one_command_for_the_player_and_a_rule_and_a_save_keeps_it() {
+    let pkg = river_valley();
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, cmd| s.execute(action(cmd)).map(drop);
+    run(
+        &mut s,
+        json!({"op":"supply","plan":{"crews":[{"home":"plot1","count":2}],
+            "stock":[{"site":"plot1","good":"grain","units":2}],
+            "requests":[{"from":"plot1","to":"plot2","good":"grain","units":2}]}}),
+    )
+    .unwrap();
+    let (a, b) = (who(&mut s, 0), who(&mut s, 1));
+    let mark = |set: bool, who: &crate::PersonId| json!({"op":"mark","mark":"levy","set":set,"people":[who]});
+    run(&mut s, mark(true, &a)).unwrap();
+    for bad in [
+        json!({"op":"mark","mark":"levee","set":true,"people":[&b]}),
+        json!({"op":"mark","mark":"camp","set":true,"people":[&b]}),
+        json!({"op":"mark","mark":"levy","set":true,"people":[&b, "plot99.1"]}),
+    ] {
+        assert!(run(&mut s, bad).is_err());
+    }
+    let on = |s: &Stream, mark| -> Vec<String> {
+        let people = s.cache.marks.people_with(mark).map(ToString::to_string);
+        people
+            .chain(s.cache.marks.sites_with(mark).cloned())
+            .collect()
+    };
+    assert_eq!(on(&s, "levy"), [a.to_string()]);
+    // The rule moves the mark to the other, and camps at the mill. The voice
+    // for raiders knows of no levy, and is refused a mark on a villager.
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+        "local raid = {{ kinds = {{ 'stranger' }}, tick = function(event, ask, order)
+            local known = ask.marked('levy')
+            if #known > 0 then known.wrong() end
+            order.mark({{ '{b}' }}, 'exempt', true)
+        end }}
+        return {{ version = 2, every = 60, voices = {{ raid }},
+            tick = function(event, ask, order)
+                local on = ask.marked('levy')
+                if #on == 1 and on[1] == '{a}' and ask.marks('{a}')[1] == 'levy' then
+                    order.mark(on, 'levy', false)
+                    order.mark({{ '{b}' }}, 'levy', true)
+                    order.mark({{ 'plot2' }}, 'camp', true)
+                end
+            end }}"
+    )));
+    run(&mut s, json!({"op":"step","ticks":120})).unwrap();
+    assert!(
+        s.cache.slot.failed().is_none(),
+        "{:?}",
+        s.cache.slot.failed()
+    );
+    assert!(s.cache.slot.refused().is_some());
+    let marked = |s: &Stream| (on(s, "levy"), on(s, "camp"), on(s, "exempt"));
+    let moved = (vec![b.to_string()], vec!["plot2".to_owned()], vec![]);
+    assert_eq!(marked(&s), moved);
+    // The log keeps who gave each: the player once, then the rule thrice.
+    let given: Vec<bool> = (s.cache.orders())
+        .filter(|o| matches!(o.order, Action::Mark { .. }))
+        .map(|o| o.by.is_some())
+        .collect();
+    assert_eq!(given, [false, true, true, true]);
+    run(&mut s, json!({"op":"apply_script","script":"built_in"})).unwrap();
+    run(&mut s, json!({"op":"save_slot","slot":"marks"})).unwrap();
+    run(&mut s, mark(false, &b)).unwrap();
+    assert!(on(&s, "levy").is_empty());
+    run(&mut s, json!({"op":"load_slot","slot":"marks"})).unwrap();
+    assert_eq!(marked(&s), moved);
 }
