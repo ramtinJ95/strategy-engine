@@ -403,10 +403,10 @@ impl Model {
             {
                 m.shell_end = m.pieces.len();
             }
-            if let Some(craft) = site
+            let craft = site
                 .construction
-                .and_then(|c| kit.building(c.archetype).roof_craft.as_ref())
-            {
+                .and_then(|c| kit.building(c.archetype).roof_craft.as_ref());
+            if let Some(craft) = craft {
                 // These are dressed physical roof sections, not a second shell.
                 // Resolved, seeded dimensions keep their rhythm after a save or refit.
                 let rhythm = wall.to_bits().rotate_left(7) ^ rise.to_bits();
@@ -421,7 +421,7 @@ impl Model {
             let carries = site.carries();
             for part in carries {
                 match part {
-                    Fixture::Gables => m.dressed_gables(&frame, front, tile),
+                    Fixture::Gables => m.dressed_gables(&frame, front, tile, craft.is_none()),
                     Fixture::Flue => m.flue(&frame, kit),
                     &Fixture::Loft { size } => {
                         m.hoist_loft(&frame, tile, size.unwrap_or([1.74, 0.92]))

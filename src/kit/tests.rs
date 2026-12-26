@@ -36,7 +36,6 @@ fn roof_craft_keeps_resolved_plans_and_real_part_ownership() {
         let mut site = Site::new([0.; 2], [6.; 2], Some(Side::South));
         kit.roll_fitted(&mut site, shape(kind), 73);
         site.landmark = kit.building(shape(kind)).landmark;
-        site.construction.as_mut().unwrap().roof = Roof::Gable;
         let intact = Model::build("craft", &site, 0., 0.);
         let roof = intact
             .sections
@@ -705,7 +704,12 @@ fn hip_ridge_carries_the_full_shaft_and_sails_clear_the_eave() {
             if mark == Landmark::Sails {
                 let rim = length * 0.5 + kit().unwrap().lip(Roof::Hip) + 0.075;
                 let mut spars = 0;
-                for &(shape, _) in &model.pieces {
+                let sails = model
+                    .spans
+                    .iter()
+                    .filter(|s| TURRETS.contains(&s.name))
+                    .flat_map(|s| &model.pieces[s.range.clone()]);
+                for &(shape, _) in sails {
                     if let Shape::Block { center, axes } = shape
                         && axes[0].y != 0.
                         && axes[0].dot(axis.cross(Vec3::Y)) != 0.

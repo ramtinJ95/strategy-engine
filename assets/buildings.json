@@ -69,7 +69,7 @@
   "shapes": [
     {
       "id": "house", "digest": 0,
-      "roof_craft": { "trim": "clay", "edge": 0.1, "ridge": 0.22, "courses": [0, 2] },
+      "roof_craft": { "member": "block", "trim": "clay", "edge": 0.1, "ridge": 0.22, "courses": [0, 2] },
       "wall_cm": [290, 410], "rise_cm": [105, 320],
       "roofs": ["gable", "hip"],
       "front_bays": ["window", "slit"],
@@ -91,7 +91,7 @@
     },
     {
       "id": "watermill", "digest": 3,
-      "roof_craft": { "trim": "oak", "edge": 0.2, "ridge": 0.32, "courses": [0, 0] },
+      "roof_craft": { "member": "block", "trim": "oak", "edge": 0.2, "ridge": 0.32, "courses": [0, 0] },
       "wall_cm": [410, 460], "rise_cm": [215, 260],
       "roofs": ["gable"],
       "front_bays": ["window"],
@@ -107,7 +107,7 @@
     },
     {
       "id": "store", "digest": 2,
-      "roof_craft": { "trim": "stone", "edge": 0.18, "ridge": 0.4, "courses": [1, 1] },
+      "roof_craft": { "member": "block", "trim": "stone", "edge": 0.18, "ridge": 0.4, "courses": [1, 1] },
       "lantern_size": [3.2, 1.8, 1.5, 0.65],
       "canopy_cover": { "part": "canopy cloth", "paints": [[156, 58, 44, "plain"], [231, 217, 186, "plain"]] },
       "wall_cm": [290, 410], "rise_cm": [105, 320],
@@ -123,7 +123,7 @@
     },
     {
       "id": "bakery", "digest": 4,
-      "roof_craft": { "trim": "clay", "edge": 0.16, "ridge": 0.32, "courses": [1, 1] },
+      "roof_craft": { "member": "block", "trim": "clay", "edge": 0.16, "ridge": 0.32, "courses": [1, 1] },
       "wall_cm": [315, 355], "rise_cm": [155, 195],
       "roofs": ["hip"],
       "front_bays": ["window"],

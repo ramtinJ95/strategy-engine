@@ -121,7 +121,13 @@ impl Model {
     }
 
     /// A coped ridge and braced gables, each part named by what it stands on.
-    pub(super) fn dressed_gables(&mut self, frame: &RoofFrame, door: Vec3, tile: Paint) {
+    pub(super) fn dressed_gables(
+        &mut self,
+        frame: &RoofFrame,
+        door: Vec3,
+        tile: Paint,
+        coping: bool,
+    ) {
         let RoofFrame {
             axis,
             eaves,
@@ -136,10 +142,13 @@ impl Model {
         let peak = eaves + UP * rise;
         let run = depth * 0.5;
         let half = width * 0.5;
-        // Tiled coping and exposed rake beams, including both end trusses.
-        self.span("ridge", |m| {
-            m.block(peak, size(width + 2. * lip + 0.1, 0.18, 0.27), tile);
-        });
+        // A roof-craft recipe already supplies its ridge and rake members.
+        // The vents and end trusses remain, whichever recipe dresses them.
+        if coping {
+            self.span("ridge", |m| {
+                m.block(peak, size(width + 2. * lip + 0.1, 0.18, 0.27), tile);
+            });
+        }
         for sign in [-1., 1.] {
             let start = self.pieces.len();
             let n = axis * sign;
@@ -174,12 +183,14 @@ impl Model {
                     0.13,
                     TIMBER,
                 );
-                let top = peak + n * (half + lip);
-                let toe = eaves
-                    + n * (half + lip)
-                    + end * (run + lip)
-                    + UP * (0.09 - (rise - 0.09) * lip / run);
-                self.brace(top, toe, n, 0.165, OAK);
+                if coping {
+                    let top = peak + n * (half + lip);
+                    let toe = eaves
+                        + n * (half + lip)
+                        + end * (run + lip)
+                        + UP * (0.09 - (rise - 0.09) * lip / run);
+                    self.brace(top, toe, n, 0.165, OAK);
+                }
             }
             self.mark(on_side(ROOFS, door, n), start);
         }

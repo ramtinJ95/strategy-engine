@@ -514,6 +514,8 @@ struct Entrance {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RoofCraft {
+    /// Shared dimensioned member from assets/parts.json, not copied meshes.
+    pub member: String,
     pub trim: Finish,
     pub edge: f32,
     pub ridge: f32,
@@ -576,6 +578,14 @@ fn plot() -> [f64; 2] {
 
 impl Building {
     fn check(&self, kit: &BuildingKit) -> Result<(), String> {
+        if let Some(c) = &self.roof_craft
+            && parts::parts().find(&c.member).is_none()
+        {
+            return Err(format!(
+                "roof member {} is not in assets/parts.json",
+                c.member
+            ));
+        }
         if let Some(c) = &self.roof_craft
             && (!(0.06..=0.24).contains(&c.edge)
                 || !(0.12..=0.5).contains(&c.ridge)

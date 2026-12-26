@@ -226,8 +226,9 @@ fn wall_and_trim_stay_under_the_tile_skin() {
                         site.wall_height = Some(wall);
                         site.roof_rise = Some(rise);
                         site.construction.as_mut().unwrap().roof = roof;
-                        // No landmarks: only the last two pieces (flue
-                        // and chimney cap) are allowed to breach the skin.
+                        // The sealed shell includes all walls, returns and
+                        // structural trim. Authored coping/courses and the
+                        // chimney are attached above that skin, not leaks.
                         assert_eq!(site.landmark, None);
                         let (plaster, tile) = super::super::pigments("b", &site);
                         for steps in [0, 2, 13, 24] {
@@ -236,7 +237,8 @@ fn wall_and_trim_stay_under_the_tile_skin() {
                             model.house(&site, plaster, tile, &kit);
                             model.translate(glam::Vec3::Y * elevation);
                             let pieces = parts(&model);
-                            let (shell, flue) = pieces.split_at(pieces.len() - 2);
+                            let shell = &pieces[..model.shell_end];
+                            let flue = &pieces[pieces.len() - 2..];
                             assert_eq!(flue[0].paint, super::super::STONE);
                             assert!(flue[1].lo.y > f64::from(wall + rise + elevation));
                             let (a, b) = protrusions(shell, tile);
