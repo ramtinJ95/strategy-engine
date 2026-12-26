@@ -17,8 +17,8 @@
 -- Nobody repairs at night: what is not done by dusk is called off, and what is
 -- broken is ordered at dawn. A repair that the player orders after dusk goes on
 -- until a villager falls.
--- A script remembers nothing from one call to the next: it goes by the hour,
--- by where people are and by who told them last, and when.
+-- A script remembers nothing: it goes by the hour, by where people are and by who
+-- told them last, and when.
 
 -- Civil minutes.
 local DAWN, DUSK, NIGHT = 360, 1080, 1320
@@ -68,7 +68,7 @@ local BEATEN = 1 / 2
 -- them strikes a wall; or at most STRIKERS of them join whoever strikes one.
 -- The others are next.
 local STRIKERS, WAVE = 3, 4
--- Ticks between two looks at who holds, and at raiders who are not yet there.
+-- Ticks between two looks of either side.
 local AGAIN = 300
 
 -- The gate that is shut from dusk to dawn while there is news of raiders.
@@ -79,10 +79,6 @@ type Spot = { x: number, z: number, within: number }
 
 local function by_day(minute: number): boolean
 	return minute >= DAWN and minute < DUSK
-end
-
-local function by_night(minute: number): boolean
-	return minute >= NIGHT or minute < DAWN
 end
 
 -- The houses where somebody is left to eat. Elsewhere no meal can be ended, and
@@ -171,8 +167,7 @@ local function holds(now: Whereabouts): boolean
 	return now.told_by == "player" and now.doing == "waiting"
 end
 
--- Who strikes whom they see because a rule told them to: where they hold, on
--- the way or in a chase.
+-- Who strikes whom they see because a rule told them to.
 local function stood_to(now: Whereabouts): boolean
 	local by = now.told_by
 	return now.strikes == true and by ~= nil and by ~= "player"
@@ -189,52 +184,66 @@ end
 
 type Now = { minute: number, time: number }
 
--- From dusk to dawn whoever holds for the player strikes the raiders they see.
--- Those told before something broke, who see no raider, go to the street, `most`
--- at a time: once, for then they were told since. If they have no way the player
--- hears it once, and they go as soon as the first of them has one.
-local function stand_to(ask: Ask, order: Order, now: Now, most: number)
+-- When something first broke since dusk, or 0.
+local function broke(ask: Ask, now: Now): number
 	local first = ask.losses(now.time - (now.minute - DUSK) % 1440).broken[1]
-	local since = if first then first.time else 0
-	local function leaves(one: Whereabouts, id: string): boolean
-		return (one.told_at or 0) < since
-			and (holds(one) or stood_to(one))
-			and one.doing == "waiting"
-			and one.striking == nil
-			and not near(one, STREET)
-			and not stays(ask, id)
-	end
-	local news = now.time - since <= AGAIN / 60
-	local called = standing(ask, DEFENDERS, leaves, if news then most else most - 2)
-	local here = standing(ask, DEFENDERS, function(one, id)
-		return holds(one) and not leaves(one, id)
+	return if first then first.time else 0
+end
+
+-- Who was told before something broke, sees no raider and may go to the street.
+local function leaves(ask: Ask, now: Whereabouts, id: string, since: number): boolean
+	return (now.told_at or 0) < since
+		and (holds(now) or stood_to(now))
+		and now.doing == "waiting"
+		and now.striking == nil
+		and not near(now, STREET)
+		and not stays(ask, id)
+end
+
+-- From dusk to dawn whoever holds for the player strikes the raiders they see.
+local function stand_to(ask: Ask, order: Order, event: Now)
+	local since = broke(ask, event)
+	local here = standing(ask, DEFENDERS, function(now, id)
+		return holds(now) and not leaves(ask, now, id, since)
 	end)
-	if news or called[1] and ask.way(called[1], STREET.x, STREET.z).metres then
-		local _, gone = go(order, called, STREET)
-		for _, id in gone do
-			here[#here + 1] = id
-		end
-	end
 	for _, id in here do
 		order.strike(id, { RAIDERS })
 	end
 end
 
--- What the player did to the gate stays until the next dusk or dawn. It is tried
--- again if somebody stood in it.
-local function watch(ask: Ask, order: Order, minute: number, time: number)
-	local day, gate = by_day(minute), ask.passage(WATCH)
-	if not gate or gate.open == day or not (day or told(ask)) then
-		return
-	end
-	local began = (minute - (if day then DAWN else DUSK)) % 1440
-	if gate.told_by ~= "player" or time - (gate.since or 0) > began then
-		order.gate(WATCH, day)
+-- Each goes once, for then they were told since. If they have no way the player
+-- hears it once, and they go as soon as the first of them has one.
+local function meet(ask: Ask, order: Order, event: Now)
+	local since = broke(ask, event)
+	local news = event.time - since <= AGAIN / 60
+	local called = standing(ask, DEFENDERS, function(now, id)
+		return leaves(ask, now, id, since)
+	end, if news then MUSTER else MUSTER - 2)
+	if news or called[1] and ask.way(called[1], STREET.x, STREET.z).metres then
+		local _, gone = go(order, called, STREET)
+		for _, id in gone do
+			order.strike(id, { RAIDERS })
+		end
 	end
 end
 
+-- What the player did to the gate stays until the next dusk or dawn. It is tried
+-- again if somebody stood in it. Whether it was told to turn.
+local function watch(ask: Ask, order: Order, now: Now): boolean
+	local day, gate = by_day(now.minute), ask.passage(WATCH)
+	if not gate or gate.open == day or not (day or told(ask)) then
+		return false
+	end
+	local began = (now.minute - (if day then DAWN else DUSK)) % 1440
+	if gate.told_by == "player" and now.time - (gate.since or 0) <= began then
+		return false
+	end
+	order.gate(WATCH, day)
+	return true
+end
+
 -- The work of a builder who falls goes to the next one, who would walk to the
--- same raiders. So it is called off, at dusk and whenever a villager falls.
+-- same raiders. So it is called off.
 local function leave(ask: Ask, order: Order)
 	for _, work in ask.works() do
 		if work.kind == "repair" and not work.over then
@@ -283,7 +292,6 @@ local function inside(now: Whereabouts): boolean
 	return now.strikes == true and not breaks(now)
 end
 
--- Who is at the aim, or on the way in to strike whom they see.
 local function going(now: Whereabouts): boolean
 	return near(now, AIM) or (inside(now) and now.doing == "walking")
 end
@@ -308,7 +316,6 @@ local function ours(ask: Ask, id: string?): boolean
 	return false
 end
 
--- To the aim, and at whomever they see for as long as they stand.
 local function through(order: Order, names: { string })
 	go(order, names, AIM)
 	for _, id in names do
@@ -333,7 +340,6 @@ local function wall(ask: Ask, names: { string }): (string?, string?, string?)
 	return nil, nil, nil
 end
 
--- Whether one of them is at the aim, or can walk there by any way.
 local function open(ask: Ask, id: string): boolean
 	return near(ask.person(id), AIM) or ask.way(id, AIM.x, AIM.z).metres ~= nil
 end
@@ -414,7 +420,7 @@ local raid: Voice = {
 			home(ask, order)
 		elseif look ~= 60 and look ~= 180 then
 			return
-		elseif not by_night(event.minute) or beaten(ask) then
+		elseif event.minute >= DAWN and event.minute < NIGHT or beaten(ask) then
 			if look == 60 then
 				home(ask, order)
 			end
@@ -441,7 +447,7 @@ return {
 	end,
 	strike = function(event, ask, order)
 		if not by_day(event.minute) then
-			stand_to(ask, order, event, 0)
+			stand_to(ask, order, event)
 			if event.outcome == "falls" and not ours(ask, event.person) then
 				leave(ask, order)
 			end
@@ -460,18 +466,22 @@ return {
 					order.repair(one.site, one.part)
 				end
 			end
-		elseif event.tick % AGAIN == 240 then
-			watch(ask, order, event.minute, event.time)
+		elseif event.tick % AGAIN == 120 then
+			-- Right after the raiders' look, or their notice would hide this one. A
+			-- look that turns the gate has no steps left for it.
+			if not watch(ask, order, event) and not by_day(event.minute) then
+				meet(ask, order, event)
+			end
 		end
-		local look, day = event.tick % AGAIN, by_day(event.minute)
-		if look == 120 and not day then
-			-- Right after the raiders' look, or their notice would hide this one.
-			stand_to(ask, order, event, MUSTER)
-		elseif look == 0 and day then
-			-- Once: who stood down strikes nobody.
-			local back = standing(ask, DEFENDERS, stood_to)
-			if #back > 0 then
-				order.group(back, "stand_down")
+		if event.tick % AGAIN == 0 then
+			if not by_day(event.minute) then
+				stand_to(ask, order, event)
+			else
+				-- Once: who stood down strikes nobody.
+				local back = standing(ask, DEFENDERS, stood_to)
+				if #back > 0 then
+					order.group(back, "stand_down")
+				end
 			end
 		end
 	end,
