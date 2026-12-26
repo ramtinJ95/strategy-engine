@@ -1805,7 +1805,138 @@ fn depth(ray: crate::geometry::Cast, p: DVec3) -> f64 {
     (p - ray.start).dot(ray.delta) / ray.delta.length_squared()
 }
 
+pub(crate) fn sound_ray(
+    mut ray: crate::geometry::Cast,
+    model: &crate::geometry::Model,
+    part: &str,
+) -> Option<crate::geometry::Cast> {
+    let until = model
+        .spans
+        .iter()
+        .filter(|span| span.name == part)
+        .flat_map(|span| &model.pieces[span.range.clone()])
+        .filter_map(|(shape, _)| ray.contact(*shape))
+        .min_by(f64::total_cmp)?;
+    if until > ray.limit {
+        return None;
+    }
+    ray.limit = (until - 0.01 / ray.delta.length()).max(0.);
+    (!model
+        .parts()
+        .any(|(_, mut pieces)| pieces.any(|(s, _)| ray.contact(s).is_some())))
+    .then_some(ray)
+}
+
 impl Cache {
+    /// Only a contact the camera can actually see, never a hidden actor's
+    /// current whereabouts. Uses the same land/solid occlusion as picking.
+    pub(crate) fn sound_contact_seen(
+        &self,
+        camera: Camera,
+        at: DVec3,
+        model: &crate::geometry::Model,
+        part: &str,
+    ) -> bool {
+        let on_screen = |at: DVec3| {
+            let p = camera.project(at.as_vec3()).as_dvec2();
+            p.min_element() >= 0.
+                && p.x <= f64::from(camera.size[0])
+                && p.y <= f64::from(camera.size[1])
+        };
+        if !on_screen(at) {
+            return false;
+        }
+        // Physics aims at the nearest part bulk, which can fall in a join or
+        // behind its hinge. Observe that named part's real solid surfaces,
+        // never any other part or merely its site's centre.
+        let surfaces = model
+            .spans
+            .iter()
+            .filter(|s| s.name == part)
+            .flat_map(|s| &model.pieces[s.range.clone()])
+            .flat_map(|(s, _)| {
+                std::array::from_fn::<_, 9, _>(|i| match s {
+                    crate::geometry::Shape::Block { center, axes } => {
+                        let p = if i == 0 {
+                            *center
+                        } else {
+                            axes.iter().enumerate().fold(*center, |p, (j, a)| {
+                                p + *a * if (i - 1) & (1 << j) == 0 { -0.99 } else { 0.99 }
+                            })
+                        };
+                        p.as_dvec3()
+                    }
+                    crate::geometry::Shape::Triangle(p) => {
+                        let c = (p[0] + p[1] + p[2]) / 3.;
+                        (if i == 0 {
+                            c
+                        } else {
+                            p[(i - 1) % 3] * 0.99 + c * 0.01
+                        })
+                        .as_dvec3()
+                    }
+                })
+            });
+        // Stop just before the struck surface, not before its site centre.
+        // Every other solid, including another part of this same model, blocks.
+        std::iter::once(at).chain(surfaces).any(|p| {
+            if !on_screen(p) {
+                return false;
+            }
+            let pixel = camera.project(p.as_vec3()).as_dvec2();
+            let Some(ray) = sound_ray(self.land_ray(camera, pixel), model, part) else {
+                return false;
+            };
+            let mut blocked = false;
+            ray.sweep_sites(
+                self.window.drawn().flat_map(super::Resident::sites),
+                |_, _| blocked = true,
+            );
+            !blocked
+        })
+    }
+
+    pub(crate) fn sound_model(&self, id: &str) -> Option<&std::sync::Arc<crate::geometry::Model>> {
+        self.window
+            .drawn()
+            .find_map(|r| r.site(id))
+            .map(|site| &site.model)
+    }
+
+    /// Same upstream rain cast against standing geometry as a rain sample.
+    /// Camera cutaways never take physical shelter away.
+    pub(crate) fn sound_shelter(&self, ground: DVec2) -> bool {
+        let Some(mut y) = self.rest(ground).map(f64::from) else {
+            return false;
+        };
+        // Only navigation's walkable road decks lift the listener. Roofs and
+        // upper floors remain shelter, never a reason to stand outside.
+        for deck in self.decks() {
+            if let Some(s) = deck.station(ground) {
+                y = y.max(deck.top(s));
+            }
+        }
+        let at = DVec3::new(ground.x, y + 1., ground.y);
+        let wind = self.environment.sample().wind.velocity / crate::environment::RAIN_FALL;
+        let cast = crate::geometry::Cast::rain(at, DVec3::new(wind.x.into(), 0., wind.y.into()));
+        let mut covered = false;
+        cast.sweep_sites(
+            self.window.drawn().flat_map(super::Resident::sites),
+            |_, _| covered = true,
+        );
+        covered
+            || self.worker.navigation().is_ok_and(|n| {
+                n.laid.ground.as_ref().is_some_and(|ground| {
+                    ground.grid.hit(cast).is_some()
+                        || n.laid.decks.iter().any(|d| {
+                            d.solids(ground, &n.laid.legs)
+                                .into_iter()
+                                .any(|s| cast.contact(s).is_some())
+                        })
+                })
+            })
+    }
+
     pub(crate) fn barriers(&self) -> impl Iterator<Item = (&String, &crate::PlacedSite)> {
         self.window
             .drawn()

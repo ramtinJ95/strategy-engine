@@ -112,6 +112,11 @@ pub(super) struct Following {
 }
 
 impl Cache {
+    #[cfg(feature = "viewer")]
+    pub(crate) fn sound_blows(&self) -> impl Iterator<Item = &Blow> {
+        self.harm.blows().iter()
+    }
+
     pub(super) fn harm(&self) -> &Harm {
         &self.harm
     }

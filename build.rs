@@ -52,6 +52,7 @@ fn valley_build() {
         // Non-bake assets/ directory and runtime-only JSONs (scripts.rs watches assets/scripts separately)
         "assets/scripts",
         "assets/sounds.json",
+        "assets/audio",
         "assets/weather.json",
         "assets/sightings.json",
         "assets/names.json",

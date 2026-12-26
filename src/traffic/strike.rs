@@ -109,6 +109,11 @@ pub(super) fn never(ready: &u64) -> bool {
 }
 
 impl Strike {
+    #[cfg(feature = "viewer")]
+    pub(crate) fn contact(&self) -> Option<DVec3> {
+        self.hit.map(|hit| hit.at)
+    }
+
     pub fn now(&self) -> Option<&Target> {
         match &self.target {
             Target::Kinds(_) => self.prey.who.as_ref(),

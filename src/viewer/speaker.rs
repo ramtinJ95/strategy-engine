@@ -75,7 +75,7 @@ impl Speaker {
         if self.sent.as_ref() != Some(&heard) {
             // Nobody listens once the device is lost, and the panel says so.
             let mut next = self.shared.next.lock().expect("no holder panics");
-            *next = Some(heard.clone());
+            *next = Some(heard);
             drop(next);
             self.sent = Some(heard);
         }
@@ -124,19 +124,21 @@ fn play<T: SizedSample + FromSample<f32>>(
 ) -> Result<cpal::Stream, cpal::Error> {
     let mut mix = Mix::new(config.sample_rate);
     let mut now = Heard::default();
-    let mut one = Vec::new();
+    let mut one = [0.; 512];
     let channels = usize::from(config.channels);
     let fill = move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
         // The device never waits for the window; it looks again next time.
         if let Some(next) = shared.next.try_lock().ok().and_then(|mut n| n.take()) {
             now = next;
         }
-        one.resize(out.len() / channels, 0.);
-        mix.fill(&now.0, now.1, &mut one);
-        shared.faults.store(mix.faults(), Relaxed);
-        for (all, sample) in out.chunks_mut(channels).zip(&one) {
-            all.fill(T::from_sample(*sample));
+        for block in out.chunks_mut(channels * one.len()) {
+            let mono = &mut one[..block.len() / channels];
+            mix.fill(&now.0, now.1, mono);
+            for (all, sample) in block.chunks_mut(channels).zip(mono) {
+                all.fill(T::from_sample(*sample));
+            }
         }
+        shared.faults.store(mix.faults(), Relaxed);
     };
     let failed = move |e: cpal::Error| match e.kind() {
         // It plays on after these.
