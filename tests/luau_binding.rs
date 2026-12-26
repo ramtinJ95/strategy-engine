@@ -1793,10 +1793,13 @@ fn who_is_called_at_dusk_costs_a_house_its_bread_or_the_gate_a_defender() {
             assert!(agent(end, id)["called"].is_null(), "{id} still holds");
         }
     }
+    // Who stood at the gate: they hold there with a strike, or lie fallen.
     let gate = |looks: &[Value]| {
         let agents = looks[2]["traffic"]["agents"].as_array().unwrap().iter();
         let holds = |a: &&Value| a["strike"].is_object() && called[0].contains(&a["person"]);
-        agents.filter(holds).count()
+        let people = looks[2]["people"].as_array().unwrap().iter();
+        let lies = |p: &&Value| p["condition"]["left"] == 0 && called[0].contains(&p["id"]);
+        agents.filter(holds).count() + people.filter(lies).count()
     };
     assert!(gate(&with) > gate(&without));
     assert!(missed(&with[4]) > missed(&with[1]));
@@ -1835,7 +1838,7 @@ fn the_player_reads_at_dawn_what_the_night_cost() {
         let who = s["who"].as_array();
         s["why"] == "fell" && who.is_some_and(|who| who.contains(&baker["person"]))
     };
-    assert!(list(night, "still").iter().any(stops), "{night}");
+    assert!(list(dawn, "still").iter().any(stops), "{dawn}");
     let broke = |of: &Value| match &list(of, "broken")[..] {
         [one] => (
             one["site"].clone(),
