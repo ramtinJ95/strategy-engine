@@ -1,20 +1,11 @@
-mod authored;
-#[cfg(test)]
-mod test_alloc;
-
-use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 use strategy_engine::{
-    Command, Session, regions,
+    Command, Session, authored,
+    cli::{QuerySource, bounded_records, resident_query_error, responses},
+    regions,
     scenario::{self, Scenario},
 };
-
-#[derive(Serialize)]
-struct ErrorReply<'a> {
-    result: &'static str,
-    error: &'a str,
-}
 
 #[cfg(feature = "viewer")]
 const VIEWER_USAGE: &str = "strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite|--slot DIR REV SLOT] [--screenshot FILE.png]";
@@ -282,85 +273,10 @@ fn main() -> io::Result<ExitCode> {
     })
 }
 
-enum QuerySource {
-    #[cfg(feature = "viewer")]
-    Viewer,
-    Survey,
-    Navigation,
-}
-
-// Classify unsupported queries even when their arguments are wrong.
-// Navigation accepts custody queries. Keep their original decode errors.
-fn resident_query_error(line: &str, e: serde_json::Error, source: QuerySource) -> String {
-    let streamed = matches!(source, QuerySource::Survey | QuerySource::Navigation);
-    let navigation = matches!(source, QuerySource::Navigation);
-    let query = match query_tag(line) {
-        Some(Query::Fingerprint) => "fingerprint",
-        Some(Query::CustodyTrace) if !navigation => "custody trace",
-        Some(Query::CandidateRoute) if streamed => "candidate route",
-        Some(Query::CandidateImpact) if streamed => "candidate impact",
-        _ => return e.to_string(),
-    };
-    strategy_engine::resident_only(query)
-}
-
-#[derive(Deserialize)]
-#[serde(field_identifier, rename_all = "snake_case")]
-enum Query {
-    Fingerprint,
-    CustodyTrace,
-    CandidateRoute,
-    CandidateImpact,
-    #[serde(other)]
-    Other,
-}
-
-impl Query {
-    fn named(op: &str) -> Self {
-        use serde::de::IntoDeserializer;
-        let op: serde::de::value::StrDeserializer<serde::de::value::Error> = op.into_deserializer();
-        Self::deserialize(op).unwrap_or(Self::Other)
-    }
-}
-
-fn query_tag(line: &str) -> Option<Query> {
-    let value: serde_json::Value = serde_json::from_str(line).ok()?;
-    let op = match &value {
-        serde_json::Value::Object(map) => map.get("op")?.as_str()?,
-        serde_json::Value::Array(items) => items.first()?.as_str()?,
-        _ => return None,
-    };
-    Some(Query::named(op))
-}
-
 const LINE_LIMIT: usize = 2 << 20;
 
 fn records(input: impl BufRead) -> impl Iterator<Item = io::Result<Vec<u8>>> {
     bounded_records(input, LINE_LIMIT)
-}
-
-// Allow room for CRLF. On overflow retain only the bounded prefix and
-// drain the rest, so one physical line still produces exactly one reply.
-fn bounded_records(
-    mut input: impl BufRead,
-    limit: usize,
-) -> impl Iterator<Item = io::Result<Vec<u8>>> {
-    use std::io::Read;
-    std::iter::from_fn(move || {
-        let mut line = Vec::new();
-        match input
-            .by_ref()
-            .take(limit as u64 + 2)
-            .read_until(b'\n', &mut line)
-        {
-            Ok(0) => None,
-            Ok(n) if n > limit && !line.ends_with(b"\n") => {
-                Some(input.skip_until(b'\n').map(|_| line))
-            }
-            Ok(_) => Some(Ok(line)),
-            Err(error) => Some(Err(error)),
-        }
-    })
 }
 
 fn journal() -> io::Result<ExitCode> {
@@ -380,6 +296,7 @@ fn journal() -> io::Result<ExitCode> {
 // It cannot record, publish a revision or open saved slots.
 #[cfg(feature = "luau-dispatch")]
 fn dispatch_draft(path: &std::path::Path) -> io::Result<ExitCode> {
+    use serde::Deserialize;
     #[derive(Deserialize)]
     #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
     enum Apply {
@@ -432,45 +349,4 @@ fn lines(
         Some(line) => send(&line, out),
         None => Err("input line exceeds 2 MiB".into()),
     })
-}
-
-fn responses<T>(
-    records: impl Iterator<Item = io::Result<T>>,
-    mut send: impl FnMut(T, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
-) -> io::Result<ExitCode> {
-    let mut output = io::stdout().lock();
-    let mut status = ExitCode::SUCCESS;
-    for line in records {
-        match send(line?, &mut output) {
-            Ok(written) => written?,
-            Err(error) => {
-                status = ExitCode::FAILURE;
-                serde_json::to_writer(
-                    &mut output,
-                    &ErrorReply {
-                        result: "error",
-                        error: &error,
-                    },
-                )?;
-            }
-        }
-        writeln!(output)?;
-        output.flush()?;
-    }
-    Ok(status)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn navigation_refuses_resident_candidate_routes() {
-        let line = r#"{"op":"candidate_route"}"#;
-        let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
-        assert_eq!(
-            resident_query_error(line, error, QuerySource::Navigation),
-            "candidate route unsupported outside a resident session"
-        );
-    }
 }
