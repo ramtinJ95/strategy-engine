@@ -260,6 +260,20 @@ impl Site {
 
 impl Model {
     pub(super) fn house(&mut self, site: &Site, plaster: Paint, tile: Paint, kit: &BuildingKit) {
+        let fittings = site.construction.map_or(&[][..], |c| {
+            kit.building(c.archetype).wall_fittings.as_slice()
+        });
+        self.house_with_fittings(site, plaster, tile, kit, fittings);
+    }
+
+    pub(super) fn house_with_fittings(
+        &mut self,
+        site: &Site,
+        plaster: Paint,
+        tile: Paint,
+        kit: &BuildingKit,
+        fittings: &[crate::kit::WallFitting],
+    ) {
         // The body stands on the parcel less its wings' strips.
         let joined = site.construction.map(|c| c.wings).unwrap_or_default();
         let body = site.body();
@@ -351,6 +365,7 @@ impl Model {
                 if wheel_end.is_some() || site.loading_bay() {
                     m.loft_bays(n, length, across, site, &joins);
                 }
+                m.wall_fittings(kit, site, n, [length, across], &joins, fittings);
                 m.mark(on_side(WALLS, front, n), start);
             }
             if let Some((rotor, end)) = site.rotor() {

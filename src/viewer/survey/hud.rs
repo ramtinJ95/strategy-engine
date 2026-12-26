@@ -56,6 +56,7 @@ pub(super) struct Hud {
     pub(super) marks: Vec<super::map::Mark>,
     pub(super) map: Option<(glam::Vec2, f32)>,
     pub(super) pins: Vec<super::pins::Pin>,
+    pub(super) roof_points: Option<super::pins::RoofPoints>,
     pub(super) hidden: bool,
     pub(super) looked: std::collections::BTreeSet<String>,
     pub(super) hint_start: Option<f64>,

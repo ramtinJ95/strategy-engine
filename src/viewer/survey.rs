@@ -354,7 +354,7 @@ struct DerivedCache {
     groups: Option<(StateKey, std::sync::Arc<Vec<crate::traffic::group::Group>>)>,
     hover: Option<(HoverKey, HoverOutcome)>,
     road_profiles: Option<(RoadProfilesKey, std::sync::Arc<Vec<RoadSegment>>)>,
-    corridors: Option<(CorridorsKey, std::sync::Arc<Vec<Rect>>)>,
+    corridors: Option<(CorridorsKey, std::sync::Arc<Vec<pins::Walkway>>)>,
     pin_layout: Option<(pins::PinLayoutKey, std::sync::Arc<pins::PinLayout>)>,
     unhoused: Option<(StateKey, std::sync::Arc<UnhousedSet>)>,
     pressing: Option<(PressingKey, std::sync::Arc<Vec<groups::Pressing>>)>,
