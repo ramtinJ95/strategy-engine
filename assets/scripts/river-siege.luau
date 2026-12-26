@@ -276,22 +276,34 @@ local function leave(ask: Ask, order: Order)
 end
 
 -- What is broken is ordered from dawn on, two at a look, for two orders for
--- work fit in a tick, and one part of a building at a time, for the goods of
--- one take the room beside it. After dawn only on a look after one was ordered
--- or finished: one that was refused is tried again once something changed.
-local function mend(ask: Ask, order: Order, dawn: boolean, tick: number)
+-- work fit in a tick: walls first, then buildings. One part of a site at a
+-- time, for the goods of one take the room beside it, and each part once a day,
+-- so what the player calls off stays off. After dawn only on a look right after
+-- one was ordered or finished: one that was refused is tried again once
+-- something changed.
+local function mend(ask: Ask, order: Order, dawn: boolean, tick: number, minute: number)
+	local today = tick - (minute - DAWN) % 1440 * 60
+	local done: { [string]: boolean } = {}
+	for _, work in ask.works() do
+		if work.kind == "repair" then
+			local key = work.site .. "/" .. (work.part or "")
+			dawn = dawn or tick - work.ordered <= AGAIN or tick - (work.over or -AGAIN) <= AGAIN
+			done[key] = done[key] or work.ordered >= today
+		end
+	end
+	local broken = ask.broken()
 	local open: { [string]: boolean } = {}
-	for _, one in ask.broken() do
+	for _, one in broken do
 		open[one.site] = open[one.site] or one.order ~= nil
 	end
-	for _, work in ask.works() do
-		dawn = dawn or work.kind == "repair" and (tick - work.ordered < AGAIN or tick - (work.over or 0) < AGAIN)
-	end
 	local left = if dawn then 2 else 0
-	for _, one in ask.broken() do
-		if left > 0 and not open[one.site] then
-			order.repair(one.site, one.part)
-			open[one.site], left = true, left - 1
+	for _, walls in { true, false } do
+		for _, one in broken do
+			local due = left > 0 and not open[one.site] and not done[one.site .. "/" .. one.part]
+			if due and ask.building(one.site) ~= walls then
+				order.repair(one.site, one.part)
+				open[one.site], left = true, left - 1
+			end
 		end
 	end
 end
@@ -599,7 +611,7 @@ return {
 		elseif event.minute == DUSK then
 			leave(ask, order)
 		elseif event.minute == DAWN + 2 or by_day(event.minute) and event.tick % AGAIN == 180 then
-			mend(ask, order, event.minute == DAWN + 2, event.tick)
+			mend(ask, order, event.minute == DAWN + 2, event.tick, event.minute)
 		elseif event.tick % AGAIN == 120 then
 			-- Right after the raiders' look, or their notice would hide this one. A
 			-- look that turns the gate has no steps left for it.
