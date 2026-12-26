@@ -1238,6 +1238,65 @@ fn a_save_brings_back_its_rule_and_plays_on_to_the_same_stock() {
     assert!(script["unfit"].is_null());
 }
 
+/// Marks in the default valley: three people get the levy mark on their
+/// cards, a rule musters whoever carries it at dusk, and the player moves it
+/// by day. A save, the Apply of another rule and a load bring back the marks
+/// and the muster as they were saved, and at dawn the levy stands down.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_rule_musters_whoever_the_player_marked_and_a_load_keeps_the_marks() {
+    let trace = include_str!("traces/live-marks.jsonl");
+    let frames = play(trace);
+    let lines: Vec<_> = trace.lines().collect();
+    let at = |what: &str| lines.iter().position(|line| line.contains(what)).unwrap();
+    let after = |from: usize, what: &str| {
+        from + lines[from..].iter().position(|l| l.contains(what)).unwrap()
+    };
+    let levy = |f: &Value| -> Vec<String> {
+        let people = f["marks"]["people"].as_object();
+        let on = people
+            .into_iter()
+            .flatten()
+            .filter(|(_, marks)| marks.as_array().unwrap().iter().any(|m| m == "levy"));
+        on.map(|(id, _)| id.clone()).collect()
+    };
+    let called = |f: &Value| -> Vec<String> {
+        let groups = f["groups"].as_array().into_iter().flatten();
+        let people = groups.flat_map(|g| g["people"].as_array().unwrap());
+        let mut ids: Vec<_> = people
+            .map(|p| p["resident"].as_str().unwrap().to_owned())
+            .collect();
+        ids.sort();
+        ids
+    };
+    for f in &frames {
+        assert!(f["editor_error"].is_null(), "{}", f["editor_error"]);
+        assert!(f["script"]["failed"].is_null(), "{}", f["script"]["failed"]);
+    }
+    assert!(levy(&frames[0]).is_empty());
+    let marked = &frames[at(r#""id":null"#) - 1];
+    assert_eq!(levy(marked), ["plot4.1", "plot4.3", "plot5.2"]);
+    let moved = ["plot4.1", "plot4.3", "plot5.1"];
+    let save = at(r#""control":"save""#);
+    let saved = &frames[save - 1];
+    assert_eq!(
+        (levy(saved), called(saved)),
+        (
+            moved.map(String::from).to_vec(),
+            moved.map(String::from).to_vec()
+        )
+    );
+    let cleared = &frames[after(save, r#""op":"inspect""#)];
+    assert!(levy(cleared).is_empty() && cleared["script"]["running"]["name"] == "keep_stocked");
+    let load = at(r#""control":"load""#);
+    let loaded = &frames[after(load, r#""op":"inspect""#)];
+    assert_eq!((levy(loaded), called(loaded)), (levy(saved), called(saved)));
+    assert_eq!(loaded["script"]["running"]["name"], "marked_levy");
+    let dawn = frames.last().unwrap();
+    assert!(called(dawn).is_empty() && levy(dawn) == levy(saved));
+}
+
 /// A wall with a breach and a shut gate, and a house half built, stand after
 /// a load in another process as they stood at the save. Undo takes back the
 /// same edits there, and the delivery ends as the one that was never saved.
