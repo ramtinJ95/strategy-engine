@@ -27,10 +27,10 @@ We build [*A siege on the river*](design.md) one slice at a time, on the engine 
 
 **Exit check:** Start the same game twice through `--drive`. In the first run, call the miller to the gate at dusk. In the second run, let the batch finish. The two runs differ in the bread eaten, the defenders at the gate, who fell and what dawn repairs. Each difference reads at settlement zoom with roofs on. Neither trace places a person, adds a good or sets the weather.
 
-**The owner still decides:**
-- How a rule remembers across nights: marks on people and sites that the player can see and set, or a store that only the script reads.
-- Who brings raiders into the valley: the data that a new game starts from, or a script voice.
-- Whether the default valley opens on this game.
+**Decided by the owner (26 December 2026):**
+- A rule remembers through marks on people and sites that the player can see and set. Marks are saved with the valley. A script keeps nothing from one call to the next.
+- Raiders come from the data that a new game starts from. A script brings nobody into the valley.
+- The viewer opens on Riverside Valley, and the game is a second start under **Scenario → New game**. The owner looks at this again when the slice passes its exit check.
 
 ---
 

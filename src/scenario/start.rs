@@ -136,13 +136,15 @@ impl Scenario {
         Ok(start)
     }
 
-    /// The revisions here that a new game can start on, by name. Whether
-    /// each still passes its checks shows when one is started.
+    /// The revisions here that a new game can start on, by name. A folder
+    /// whose name is no id is none. Whether each still passes its checks shows
+    /// when one is started.
     #[cfg(feature = "viewer")]
     pub(crate) fn valleys(root: &std::path::Path) -> Vec<String> {
         let mut names: Vec<_> = (std::fs::read_dir(root).into_iter().flatten().flatten())
             .filter(|dir| Manifest::read(&dir.path()).is_ok_and(|m| m.format == VALLEY))
             .filter_map(|dir| dir.file_name().into_string().ok())
+            .filter(|name| validate_id(name).is_ok())
             .collect();
         names.sort();
         names
@@ -168,6 +170,10 @@ fn a_revision_starts_on_its_script_or_not_at_all() {
     };
     publish(None);
     assert!(scenario.start("r").unwrap().rule.built_in());
+    // A copy under the name of a start that comes with the game is not offered.
+    let copy = root.0.join(Start::first());
+    std::fs::create_dir(&copy).unwrap();
+    std::fs::copy(dir.join("manifest.json"), copy.join("manifest.json")).unwrap();
     assert_eq!(Scenario::valleys(&root.0), ["r"]);
     assert!(scenario.candidate("r").is_err());
 

@@ -59,6 +59,8 @@ impl Game {
         let sky = &mut live.cache.environment;
         sky.set_weather(Some(crate::Weather::following("afternoon shower")?));
         start.opening.run(|order| live.take(order))?;
+        // A gate that it shut is how the game starts, and no edit of the player.
+        live.keep_undos(0)?;
         // Dispatch before the first focus so actor pins participate in it.
         live.take(Action::Step { ticks: 1 })?;
         // Like a script that is applied, one that fails at once is refused.

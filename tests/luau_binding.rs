@@ -1346,6 +1346,7 @@ fn a_new_game_opens_on_what_its_start_brings() {
             json!({"op":"set_time","minute":1200}),
             json!({"op":"put_person","kind":"villager","at":[120,-20]}),
             json!({"op":"restock","stock":{"site":site,"good":"fuel","units":3}}),
+            json!({"op":"gate_closure","id":"watch-gate1","action":"close"}),
         ];
         let plan = format!("{RIVER}\n{}\n", opening.map(|o| o.to_string()).join("\n"));
         let manifest = &describe(&root, name, &plan, Some(one_carrier))["manifest"];
@@ -1425,6 +1426,12 @@ fn a_new_game_opens_on_what_its_start_brings() {
     let (told, still) = begin("nowhere");
     assert!(told.as_str().unwrap().contains("plot99"), "{told}");
     assert_eq!((began(&still), put(&still).len()), (json!("evening"), 1));
+    // The gate that the opening shut is no edit that the player can undo.
+    viewer.send(json!({"op":"key","key":"Ctrl+Z"}));
+    let undone = viewer.send(json!({"op":"settle"}));
+    for f in [&evening, &undone] {
+        assert_eq!(f["roads"]["gates"]["watch-gate1"], true);
+    }
 }
 
 /// A new game starts on the rule of its revision. One that has changed since

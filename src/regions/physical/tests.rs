@@ -1151,7 +1151,11 @@ fn new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing() 
             unreachable!()
         };
         let land = live.cache.bake_land(relief, hydrology).unwrap()().unwrap();
+        // What can no longer be undone here cannot be undone there.
+        crate::regions::Retake::keep_undos(&mut live, 1).unwrap();
+        assert!(live.cache.edits.len() > 1);
         let mut live = live.on_land(land, None).unwrap();
+        assert_eq!(live.roads.undo_depth, 1);
         assert_eq!(live.roads.closed_road.as_deref(), Some("lane"));
         assert!(live.roads.lines.contains_key("edge"));
         let reopen = json!({"op":"road_closure","id":"lane","action":"open"});

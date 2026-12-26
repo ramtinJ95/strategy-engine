@@ -1843,7 +1843,8 @@ a revision is refused.
 An opening takes the orders of a player, such as `put_person`, `restock`,
 `set_need`, `duty`, `send` and `gate_closure`, and `set_time` and
 `set_day_length`. It takes no `hold`, no script and no change of the layout.
-Somebody whom it sends somewhere counts as told by the player. If one of its
+Somebody whom it sends somewhere counts as told by the player. A gate that it
+shuts is shut from the start, and undo does not open it. If one of its
 commands is refused, the game does not start, and the message names it. A load
 does not carry out an opening. The weather is the same for every start.
 
