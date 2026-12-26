@@ -1851,8 +1851,10 @@ out once, in their order, before the first tick. A name that could be the id of
 a revision is refused.
 
 An opening takes the orders of a player, such as `put_person`, `restock`,
-`set_need`, `duty`, `send` and `gate_closure`, and `set_time` and
-`set_day_length`. It takes no `hold`, no script and no change of the layout.
+`set_need`, `duty`, `send` and `gate_closure`, the layout edits of a player,
+such as `wall` and `place_site`, and `set_time` and `set_day_length`. It takes no
+`hold` and no script. **A siege on the river** closes the settlement so, with
+three lines of stone wall. The land that the viewer opens on has none of them.
 Somebody whom it sends somewhere counts as told by the player. A gate that it
 shuts is shut from the start, and undo does not open it. If one of its
 commands is refused, the game does not start, and the message names it. A load
@@ -1863,17 +1865,19 @@ The siege therefore opens at 05:59, and its households eat from 06:00.
 
 `tests/traces/live-siege.jsonl` and `tests/traces/live-siege-batch.jsonl` pick
 **A siege on the river** in the panel and look on until 18:00, when the mill has
-a batch under way. Then each sends people to the gate by one group order and
-plays past the next dawn. The first calls the miller too, and House 1 goes short
-of bread in the morning. The second lets the batch finish, and has one fewer at
-the gate. Both look and take their pictures at the same ticks from the same
+a batch under way. Then each sends people to the gate by one group order, shuts
+the gate at 19:00 when they stand there, and plays past the next dawn. The first
+calls the miller too: House 1 goes short of bread in the morning, and the panel
+that the raiders broke stands again early. The second lets the batch finish: it
+has one fewer at the gate, more fall on both sides, and the repair waits. Which
+minute the gate is shut changes the night. Both look and take their pictures at the same ticks from the same
 camera. They put nobody on the ground, and set no stock, hour, weather or
 script:
 
 ```sh
 for run in live-siege live-siege-batch; do
   STRATEGY_DRIVE_HZ=4 "$bin" --drive < tests/traces/$run.jsonl > target/$run.jsonl
-  jq -c 'select(.people) | [.minute, (.traffic.supply.needs[] | select(.site == "plot4").missed), (.losses.fallen // [] | map(.name))]' target/$run.jsonl
+  jq -c 'select(.people) | [.minute, (.traffic.supply.needs[] | select(.site == "plot4").missed), (.losses.fallen // [] | map(.name)), (.losses.broken // [] | map([.site, .now]))]' target/$run.jsonl
 done
 ```
 
@@ -1891,9 +1895,10 @@ reaches into a save from before they were kept.
 `show_losses` opens it in the viewer. `since` is in minutes of the valley's
 time: the siege starts at 05:59, so 720 is its first 17:59. `inspect` has the
 open answer as `losses`. `tests/traces/live-dawn.jsonl` sends the bread maker to
-the gate alone and breaks a panel of the palisade at dusk, reads the answer
-that night and the next morning, reads both again after a load from that
-night, and has a script open it:
+the gate and shuts it at dusk, so that the raiders break a panel of the
+palisade. It reads the answer that night and the next morning, reads both again
+after a load from that night, has a script open it, and looks once more when
+the panel stands again:
 
 ```sh
 STRATEGY_DRIVE_HZ=4 "$bin" --drive < tests/traces/live-dawn.jsonl > target/live-dawn.jsonl

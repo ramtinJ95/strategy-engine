@@ -216,7 +216,8 @@ impl Undo {
                     .find(|(name, _)| name == piece)
                     .ok_or("Missing restored site")?;
                 let was = was.as_ref().and_then(Plot::site);
-                keeps_clear(prepared.as_ref(), &site.plan, was).map_err(blocked)?;
+                keeps_clear(prepared.as_ref(), &site.plan, was, &report.rerouted)
+                    .map_err(blocked)?;
                 if let Some(Plot::Building {
                     foundation: Some(base),
                     ..

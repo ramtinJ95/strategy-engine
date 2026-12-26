@@ -879,6 +879,11 @@ impl Action {
         self.live() == Some(LiveKind::Aim)
     }
 
+    /// Whether it changes the layout.
+    pub(crate) fn edits(&self) -> bool {
+        self.live() == Some(LiveKind::Layout)
+    }
+
     pub(crate) fn logged(&self) -> bool {
         self.live() == Some(LiveKind::Order)
             || self.closes().is_some()

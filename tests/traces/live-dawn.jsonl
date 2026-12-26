@@ -13,11 +13,11 @@
 {"op":"advance","frames":721}
 {"op":"control","control":"group","people":["plot4.3"],"order":{"go":{"ground":[134,-31]}}}
 {"op":"settle"}
-{"op":"advance","frames":20}
-{"op":"control","control":"break","id":"watch2-b3","part":"stakes"}
+{"op":"advance","frames":5}
+{"op":"control","control":"gate","id":"watch-gate1","action":"close"}
 {"op":"settle"}
 {"op":"control","control":"show_losses","since":720}
-{"op":"wait_for","until":{"state":"fallen","agent":"plot4.3"},"max_frames":600}
+{"op":"wait_for","until":{"state":"fallen","agent":"plot4.4"},"max_frames":600}
 {"op":"control","control":"speed","rate":0}
 {"op":"settle"}
 {"op":"inspect"}
@@ -26,7 +26,7 @@
 {"op":"settle"}
 {"op":"control","control":"show_losses","since":null}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":470}
+{"op":"advance","frames":430}
 {"op":"control","control":"speed","rate":0}
 {"op":"settle"}
 {"op":"capture"}
@@ -42,11 +42,11 @@
 {"op":"settle"}
 {"op":"inspect"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":470}
+{"op":"advance","frames":430}
 {"op":"control","control":"speed","rate":0}
 {"op":"settle"}
 {"op":"inspect"}
-{"op":"click","label":"Fenna"}
+{"op":"click","label":"Yorick"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"control","control":"show_losses","since":null}
@@ -57,3 +57,9 @@
 {"op":"control","control":"speed","rate":0}
 {"op":"settle"}
 {"op":"inspect"}
+{"op":"control","control":"speed","rate":4}
+{"op":"advance","frames":60}
+{"op":"control","control":"show_losses","since":720}
+{"op":"settle"}
+{"op":"inspect"}
+{"op":"capture"}

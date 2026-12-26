@@ -213,7 +213,8 @@ impl Lane {
                 .map(|(k, a)| (far(a), k))
                 .collect();
             file.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let must = std::mem::take(&mut self.tails[i].barred) || must;
+            let stopped = std::mem::take(&mut self.tails[i].barred);
+            let must = stopped || must;
             let mut first = true;
             while let Some(&(rear, _)) = file.iter().find(|f| f.0 >= 0.) {
                 let Some(cut) = relay.cut(&leg, rear)? else {
@@ -225,19 +226,21 @@ impl Lane {
                     return Err("distances walked are being tracked".into());
                 }
                 let (front, leader) = *now.last().expect("the rear one");
-                let who = people[leader].who(first_seat + leader);
-                let next = relay.round(&leg, front, rear).and_then(|next| {
-                    let turns = |next: &Arc<Leg>| {
-                        let line = next.between_places((rear - 1.).max(0.), front + LOOK);
-                        let line: Vec<_> = line.iter().map(|p| p.xz()).collect();
-                        let length = line.windows(2).map(|p| p[0].distance(p[1])).sum();
-                        now.len() == 1 || passes_crew(&line, [0., length])
-                    };
-                    next.filter(turns)
-                        .ok_or_else(|| format!("wait for {who} to pass"))
-                });
-                let (next, barred) = match next {
-                    Ok(next) => (next, false),
+                let turns = |next: &Arc<Leg>| {
+                    let line = next.between_places((rear - 1.).max(0.), front + LOOK);
+                    let line: Vec<_> = line.iter().map(|p| p.xz()).collect();
+                    let length = line.windows(2).map(|p| p[0].distance(p[1])).sum();
+                    now.len() == 1 || passes_crew(&line, [0., length])
+                };
+                let (next, barred) = match relay.round(&leg, front, rear).map(|n| n.filter(turns)) {
+                    Ok(Some(next)) => (next, false),
+                    // They stand still already, and cannot turn past each other:
+                    // that keeps no edit from being made.
+                    Ok(None) if stopped => (leg.clone(), true),
+                    Ok(None) => {
+                        let who = people[leader].who(first_seat + leader);
+                        return Err(format!("wait for {who} to pass"));
+                    }
                     Err(_) if must && relay.shut() => (leg.clone(), true),
                     Err(e) => return Err(e),
                 };

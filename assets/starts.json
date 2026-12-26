@@ -5,6 +5,9 @@
     "script": {"named": "river_siege"},
     "opening": [
       {"op": "set_time", "minute": 359},
+      {"op": "wall", "id": "corner", "kit": "stone", "points": [[126, -24], [119, -24], [119, -28]]},
+      {"op": "wall", "id": "hillside", "kit": "stone", "points": [[147, -24], [147, -2], [147, 20]]},
+      {"op": "wall", "id": "north", "kit": "stone", "points": [[120, 21], [132, 21], [148, 21]]},
       {"op": "put_person", "kind": "stranger", "at": [112, 0]},
       {"op": "put_person", "kind": "stranger", "at": [112, 4]},
       {"op": "put_person", "kind": "stranger", "at": [108, 2]},
