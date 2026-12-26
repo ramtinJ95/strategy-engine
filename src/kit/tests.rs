@@ -28,12 +28,17 @@ fn street(seed: u32) -> Session {
 fn wall_fittings_are_shared_attached_parts_not_roofs_or_stock() {
     use crate::geometry::Model;
     let kit = kit().unwrap();
-    for (kind, part) in [("bakery", "carved loaf bracket"), ("store", "loading hood")] {
-        let mut site = Site::new([0.; 2], [6.; 2], Some(Side::South));
+    for (kind, part, size) in [
+        ("bakery", "carved loaf bracket", [6.; 2]),
+        ("store", "loading hood", [6.; 2]),
+        ("store", "loading hood", [4.; 2]),
+    ] {
+        let mut site = Site::new([0.; 2], size, Some(Side::South));
         kit.roll_fitted(&mut site, shape(kind), 73);
         site.landmark = kit.building(shape(kind)).landmark;
         site.door_angle = Some(90.);
         let intact = Model::build("equipment", &site, 0., 0.);
+        let limit = site.size * 0.5 + glam::DVec2::splat(0.75);
         let part = parts::parts().id(part);
         let fittings: Vec<_> = intact
             .placements
@@ -42,6 +47,17 @@ fn wall_fittings_are_shared_attached_parts_not_roofs_or_stock() {
             .collect();
         assert!(fittings.len() >= 2, "{kind} needs opposite-face cues");
         for fitting in fittings {
+            let [lo, hi] = parts::parts().bounds(part, fitting.half);
+            for x in [lo.x, hi.x] {
+                for z in [lo.z, hi.z] {
+                    let p = fitting.center + fitting.units[0] * x + fitting.units[2] * z;
+                    assert!(
+                        glam::DVec2::new(p.x.abs().into(), p.z.abs().into())
+                            .cmple(limit)
+                            .all()
+                    );
+                }
+            }
             assert!(intact.spans.iter().any(|s| {
                 WALLS.contains(&s.name)
                     && s.range.start <= fitting.pieces.start

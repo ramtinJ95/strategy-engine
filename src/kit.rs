@@ -587,13 +587,17 @@ impl Building {
                 return Err("a wall fitting needs named building walls".into());
             }
             let [x, below, z] = mount.fitting.at;
-            let [w, h, d] = mount.fitting.size;
+            let library = parts::parts();
+            let [lo, hi] = library.bounds(
+                library.id(&mount.fitting.part),
+                glam::Vec3::from(mount.fitting.size) * 0.5,
+            );
             if !(-1.5..=1.5).contains(&x)
-                || f32::from(self.wall_cm[0]) * 0.01 + below - h * 0.5 < 0.
-                || below + h * 0.5 > 0.
-                || z - d * 0.5 < -0.15
-                || z + d * 0.5 > 1.25
-                || w > 2.4
+                || f32::from(self.wall_cm[0]) * 0.01 + below + lo.y < 0.
+                || below + hi.y > 0.
+                || z + lo.z < -0.15
+                || z + hi.z > 0.75
+                || hi.x - lo.x > 2.4
             {
                 return Err(
                     "a wall fitting must fit below the eave and within its wall bay".into(),

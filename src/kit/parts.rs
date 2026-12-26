@@ -369,6 +369,17 @@ impl Parts {
             .fold(Vec3::ZERO, |m, c| m.max(c.offset.abs()))
     }
 
+    /// Full emitted extent, including offsets outside the nominal frame.
+    pub(crate) fn bounds(&self, id: PartId, half: Vec3) -> [Vec3; 2] {
+        self.prims(id).iter().flat_map(Prim::corners).fold(
+            [Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)],
+            |[lo, hi], c| {
+                let p = c.anchor * half + c.offset;
+                [lo.min(p), hi.max(p)]
+            },
+        )
+    }
+
     pub(crate) fn drop(&self, id: PartId, half: f32) -> f32 {
         let hanging = self.prims(id).iter().zip(self.hangs(id));
         hanging
