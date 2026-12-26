@@ -108,7 +108,8 @@ pub(super) struct Awaited {
 
 enum What {
     Heard(Receiver<worker::Heard>),
-    Stood(Receiver<worker::LiveResult>),
+    /// Work that is done, and the rule that ordered it, if one did.
+    Stood(Receiver<worker::LiveResult>, Option<Giver>),
     Staffed(Receiver<worker::FollowResult>),
 }
 
@@ -129,7 +130,11 @@ impl Cache {
             }
             let mut prepared = self.prepared.clone().expect("a delivery");
             prepared.hired = Some(Box::new(self.everyone()));
-            What::Stood(self.worker.stand(self.revision, build, prepared, edit)?)
+            let stood = self.worker.stand(self.revision, build, prepared, edit)?;
+            // The orders for work are the works, in turn.
+            let mut works = (self.orders()).filter(|o| matches!(o.order, Action::OrderWork { .. }));
+            let by = works.nth(build).and_then(|o| o.by.cloned());
+            What::Stood(stood, by)
         } else if t.due_hire().is_some() {
             What::Staffed(self.ask_follow(physical::FollowUp::Staff)?)
         } else if std::mem::take(&mut self.untold) {
@@ -277,15 +282,17 @@ impl Cache {
                     self.giver = None;
                 }
                 Some(Awaited {
-                    what: What::Stood(stood),
+                    what: What::Stood(stood, by),
                     ..
                 }) => {
                     let Some(stood) = within(stood, patience) else {
                         return Ok(false);
                     };
+                    self.giver.clone_from(by);
                     self.awaited = None;
-                    let stood = self.follow_from(stood)?;
-                    self.stood.extend(stood);
+                    let stood = self.follow_from(stood);
+                    self.giver = None;
+                    self.stood.extend(stood?);
                 }
                 Some(Awaited {
                     what: What::Staffed(staffed),
@@ -334,7 +341,7 @@ impl Cache {
     pub(super) fn let_stand(&mut self) -> Result<(), String> {
         self.follow_out(None)?;
         let due = match (&self.awaited, self.prepared.as_ref().map(|p| &p.trial)) {
-            (Some(a), _) => matches!(a.what, What::Stood(_) | What::Staffed(_)),
+            (Some(a), _) => matches!(a.what, What::Stood(..) | What::Staffed(_)),
             (None, Some(Trial::Traffic(t))) => self.untold && t.due_build().is_some(),
             _ => false,
         };

@@ -43,7 +43,7 @@ pub use protocol::{
     RefittedSite, Repaired, Reply, SiteEdit, SitePreview, WallEdit, WallPreview,
 };
 pub(crate) use protocol::{
-    GAVE_WAY, SHUT_BY, STALE_READ, WORKER_STOPPED, built_anew, is_system_error,
+    GAVE_WAY, NOTHING_TO_UNDO, SHUT_BY, STALE_READ, WORKER_STOPPED, built_anew, is_system_error,
 };
 #[cfg(feature = "viewer")]
 pub(crate) use saves::Retake;
@@ -58,7 +58,8 @@ use worker::Worker;
 // The root of a save. What is made is the package, open, and the view.
 state!(over Cache {
     kept: prepared, people, harm, played, parted, environment, sightings, edits,
-        slot = Default::default(), turned = Default::default(), marks = Default::default();
+        slot = Default::default(), turned = Default::default(), marks = Default::default(),
+        undo_ended = None;
     held: town by worker;
     made: baked, navigation_enabled, patience, held_frames, saves, stood,
         #[cfg(feature = "viewer")] overview, #[cfg(feature = "viewer")] reserved_ids,

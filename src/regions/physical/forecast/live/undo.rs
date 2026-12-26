@@ -5,7 +5,11 @@ use super::{
     Simulation, Stage, Store, Trial, Update, household, join, let_go, migrate, owner,
     plots::{LayoutGuard, keeps_clear},
 };
-use crate::{regions::Key, state::state, traffic::Denied};
+use crate::{
+    regions::{Key, NOTHING_TO_UNDO},
+    state::state,
+    traffic::Denied,
+};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -88,7 +92,7 @@ impl Undo {
         mut prepared: Option<Prepared>,
     ) -> Result<Update, String> {
         let (current, revision) = (stage.nav, stage.revision);
-        let edit = store.undo.back().ok_or("Nothing to undo")?;
+        let edit = store.undo.back().ok_or(NOTHING_TO_UNDO)?;
         if revision != edit.revision || revision != sim.revision {
             return Err("Cannot undo across a saved map change".into());
         }
