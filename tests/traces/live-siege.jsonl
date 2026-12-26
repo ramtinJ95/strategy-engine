@@ -24,7 +24,10 @@
 {"op":"control","control":"speed","rate":4}
 {"op":"advance","frames":30}
 {"op":"capture"}
-{"op":"advance","frames":260}
+{"op":"advance","frames":30}
+{"op":"control","control":"gate","id":"watch-gate1","action":"close"}
+{"op":"settle"}
+{"op":"advance","frames":230}
 {"op":"inspect"}
 {"op":"capture"}
 {"op":"advance","frames":445}
@@ -41,5 +44,8 @@
 {"op":"control","control":"load","slot":"slot1"}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":4}
-{"op":"advance","frames":290}
+{"op":"advance","frames":60}
+{"op":"control","control":"gate","id":"watch-gate1","action":"close"}
+{"op":"settle"}
+{"op":"advance","frames":230}
 {"op":"inspect"}

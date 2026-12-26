@@ -1782,10 +1782,11 @@ fn six_at_home_in_three_houses_are_chosen_with_the_mouse_and_hold_by_the_gate() 
 /// Two nights of the game that the player picks, with nothing done until dusk
 /// but to look on. The mill has a batch under way then. With the miller called
 /// to the gate it stops, and House 1 goes short in the morning. With the others
-/// alone the house eats, and one fewer stands there. Whoever is on their feet at
-/// dawn goes back, also one who chased the raiders, and nobody falls after it.
-/// Nobody shuts the gate, so the raiders walk in by it and break nothing. A
-/// load plays the same night.
+/// alone the house eats, and one fewer stands there. Once they stand there the
+/// player shuts the gate, and the raiders break a panel. With the miller fewer
+/// fall and the panel soon stands again; without, both sides lose people and it
+/// is still down. Whoever is on their feet at dawn goes back, also one who
+/// chased the raiders, and nobody falls after it. A load plays the same night.
 #[cfg(feature = "viewer")]
 #[test]
 #[ignore = "live play in the viewer requires a wgpu adapter"]
@@ -1850,8 +1851,6 @@ fn who_is_called_at_dusk_costs_a_house_its_bread_or_the_gate_a_defender() {
             assert!(agent(fight, id)["called"]["group"].is_u64(), "{id}");
         }
         let lost = &dawn["losses"];
-        assert!(!lost["fallen"].as_array().unwrap().is_empty());
-        assert_eq!(lost["broken"], json!([]));
         // Dawn is half a day after dusk.
         let six = dusk["traffic"]["tick"].as_u64().unwrap() + 43_200;
         let fell = |id: &Value| {
@@ -1882,6 +1881,21 @@ fn who_is_called_at_dusk_costs_a_house_its_bread_or_the_gate_a_defender() {
     assert!(gate(&with) > gate(&without));
     assert!(missed(&with[5]) > missed(&with[1]));
     assert_eq!(missed(&without[5]), missed(&without[1]));
+    // What the night cost, as it is read in the morning.
+    let fell = |looks: &[Value], kind: &str| {
+        let fallen = looks[4]["losses"]["fallen"].as_array().unwrap().iter();
+        fallen.filter(|one| one["kind"] == kind).count()
+    };
+    for kind in ["villager", "stranger"] {
+        assert!(fell(&with, kind) < fell(&without, kind), "{kind}");
+    }
+    let panel = |looks: &[Value]| match &looks[4]["losses"]["broken"].as_array().unwrap()[..] {
+        [one] => (one["site"].clone(), one["now"] == "up"),
+        all => panic!("{all:?}"),
+    };
+    let (mended, down) = (panel(&with), panel(&without));
+    assert_eq!(mended.0, down.0);
+    assert!(mended.1 && !down.1, "{mended:?} {down:?}");
     let again = with.last().unwrap();
     for part in ["traffic", "people", "minute"] {
         assert!(again[part] == with[2][part], "{part} after the load");

@@ -1865,17 +1865,19 @@ The siege therefore opens at 05:59, and its households eat from 06:00.
 
 `tests/traces/live-siege.jsonl` and `tests/traces/live-siege-batch.jsonl` pick
 **A siege on the river** in the panel and look on until 18:00, when the mill has
-a batch under way. Then each sends people to the gate by one group order and
-plays past the next dawn. The first calls the miller too, and House 1 goes short
-of bread in the morning. The second lets the batch finish, and has one fewer at
-the gate. Both look and take their pictures at the same ticks from the same
+a batch under way. Then each sends people to the gate by one group order, shuts
+the gate at 19:00 when they stand there, and plays past the next dawn. The first
+calls the miller too: House 1 goes short of bread in the morning, and the panel
+that the raiders broke stands again early. The second lets the batch finish: it
+has one fewer at the gate, more fall on both sides, and the repair waits. Which
+minute the gate is shut changes the night. Both look and take their pictures at the same ticks from the same
 camera. They put nobody on the ground, and set no stock, hour, weather or
 script:
 
 ```sh
 for run in live-siege live-siege-batch; do
   STRATEGY_DRIVE_HZ=4 "$bin" --drive < tests/traces/$run.jsonl > target/$run.jsonl
-  jq -c 'select(.people) | [.minute, (.traffic.supply.needs[] | select(.site == "plot4").missed), (.losses.fallen // [] | map(.name))]' target/$run.jsonl
+  jq -c 'select(.people) | [.minute, (.traffic.supply.needs[] | select(.site == "plot4").missed), (.losses.fallen // [] | map(.name)), (.losses.broken // [] | map([.site, .now]))]' target/$run.jsonl
 done
 ```
 
