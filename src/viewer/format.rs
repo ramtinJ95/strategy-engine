@@ -88,7 +88,13 @@ pub(super) fn cause(miss: &MissRow<'_>, now: bool, name: impl Fn(&str) -> String
     };
     match miss.cause {
         Cause::NothingComing => format!("no {good} {is} coming to {site}"),
-        Cause::NoCarrier => format!("{good} at {site} {waits} for a carrier"),
+        Cause::NoCarrier => match miss.shut_by.filter(|_| now) {
+            Some(gate) => format!(
+                "{good} at {site} waits · carriers blocked by {}",
+                name(gate)
+            ),
+            None => format!("{good} at {site} {waits} for a carrier"),
+        },
         Cause::OnTheWay => format!("{good} {is} on the way to {site}"),
         Cause::Making => format!("{site} {is} making {good}"),
         Cause::NoWay => match miss.shut_by.filter(|_| now) {

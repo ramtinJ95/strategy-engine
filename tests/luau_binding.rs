@@ -75,6 +75,63 @@ fn play(lines: &str) -> Vec<Value> {
     show(Viewer::open(None, 4), lines)
 }
 
+/// Bread has a way, but the Store's hands are stranded with timber. The
+/// shortage and house card name that same current cause, not an old miss.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "stranded crews and saved shortages in the default valley require a wgpu adapter"]
+fn a_shortage_traces_carriers_stranded_on_another_good() {
+    let frames = show(
+        Viewer::open(None, 10),
+        include_str!("traces/live-stranded-carriers.jsonl"),
+    );
+    assert!(frames.iter().all(|f| f["editor_error"].is_null()));
+    let shots: Vec<_> = frames
+        .iter()
+        .filter(|f| f["png_base64"].is_string())
+        .collect();
+    let [blocked, card, open, loaded, resumed] = shots[..] else {
+        panic!("{} captures", shots.len());
+    };
+    let explanation = |f: &Value| {
+        f["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|l| {
+                let s = l[0].as_str().unwrap();
+                s.contains("bread") && s.contains("carrier") && s.contains("Wall 1 gate")
+            })
+            .count()
+    };
+    assert!(explanation(blocked) > 0);
+    assert!(explanation(card) >= 2 && card["selected"] == "plot4");
+    assert!(explanation(open) == 0 && explanation(resumed) == 0);
+    // Load clears the selection; reselect the house. Its toast can temporarily
+    // take the notice's place, but the card must already explain the blockage.
+    assert!(explanation(loaded) > 0);
+    assert_eq!(blocked["traffic"]["tick"], loaded["traffic"]["tick"]);
+    fn board(f: &Value) -> &Value {
+        &f["traffic"]["supply"]
+    }
+    let timber = |f: &Value| {
+        board(f)["requests"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["good"] == "timber")
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(timber(blocked)["shut_by"], "wall1-gate1");
+    assert!(board(blocked)["stock"].as_array().unwrap().iter().any(|b| {
+        b["site"] == "plot1" && b["good"] == "bread" && b["units"].as_u64() > Some(0)
+    }));
+    assert!(timber(open)["shut_by"].is_null());
+    assert_eq!(timber(blocked), timber(loaded));
+    assert!(timber(resumed)["delivered"].as_u64() > timber(blocked)["delivered"].as_u64());
+}
+
 #[cfg(feature = "viewer")]
 fn show(mut viewer: Viewer, lines: &str) -> Vec<Value> {
     (lines.lines())

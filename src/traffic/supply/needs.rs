@@ -779,7 +779,8 @@ pub struct MissRow<'a> {
     /// What stood still or lacked there, and where.
     pub cause_good: &'a str,
     pub cause_site: Option<&'a str>,
-    /// The shut gate that leaves that order no way.
+    /// The shut gate that leaves that order no way, or (in a current survey)
+    /// keeps all its working carriers on other trips.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shut_by: Option<&'a str>,
 }
