@@ -300,7 +300,7 @@ impl Parts {
     }
 
     pub(crate) fn find(&self, name: &str) -> Option<PartId> {
-        let i = self.names.iter().position(|n| n == name)?;
+        let i = self.names.binary_search_by(|n| n.as_str().cmp(name)).ok()?;
         Some(PartId(i as u16))
     }
 

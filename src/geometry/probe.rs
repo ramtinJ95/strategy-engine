@@ -288,15 +288,38 @@ impl Cast {
                 emit(i, (t, crate::basis::TERRAIN, part, level));
             }
         }
+        let reach = casts.map(|cast| cast.any_way().broad_phase());
         for (id, site) in sites {
-            let casts = casts.map(|cast| cast.square_to(site));
-            if !(casts.iter()).any(|cast| cast.any_way().reaches(site.model.bounds)) {
+            if !reach
+                .iter()
+                .any(|cast| cast.entry(site.model.bounds).is_some())
+            {
                 continue;
             }
+            let casts = casts.map(|cast| cast.square_to(site));
             let mut nearest = [None; N];
             for (part, pieces) in site.model.parts() {
                 for (shape, _) in pieces {
-                    for (cast, best) in casts.iter().zip(&mut nearest) {
+                    let bounds = match shape {
+                        Shape::Block { center, axes } => {
+                            let c = center.as_dvec3();
+                            let r = axes[0].as_dvec3().abs()
+                                + axes[1].as_dvec3().abs()
+                                + axes[2].as_dvec3().abs();
+                            [c - r, c + r]
+                        }
+                        Shape::Triangle([a, b, c]) => {
+                            let [a, b, c] = [a.as_dvec3(), b.as_dvec3(), c.as_dvec3()];
+                            [a.min(b).min(c), a.max(b).max(c)]
+                        }
+                    };
+                    for ((cast, broad), best) in casts.iter().zip(&reach).zip(&mut nearest) {
+                        let Some(enter) = broad.entry(bounds) else {
+                            continue;
+                        };
+                        if best.is_some_and(|(old, _)| enter > old + 1e-6) {
+                            continue;
+                        }
                         if let Some(t) = cast.contact(shape)
                             && best.is_none_or(|(old, _)| t < old)
                         {

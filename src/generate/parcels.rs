@@ -344,18 +344,138 @@ impl Street {
     }
 }
 
+// Precomputed O(1) wet prefix sum and coarse 8x8 min/max relief blocks over
+// the heightfield so `Layout::survey` rejects invalid pads before running
+// `Survey::new`'s exact row-major accumulation loop.
+struct SurveyIndex<'a> {
+    origin: [i32; 2],
+    stride: usize,
+    wet_prefix: Vec<u32>,
+    block_cols: usize,
+    block_rows: usize,
+    block_minmax: Vec<(f32, f32)>,
+    field: &'a Field,
+}
+
+impl<'a> SurveyIndex<'a> {
+    const BLOCK: usize = 8;
+
+    fn new(field: &'a Field) -> Self {
+        let grid = &field.grid;
+        let (origin_v, stride) = grid.extent();
+        let origin = [origin_v.x as i32, origin_v.y as i32];
+        let water = grid.water.as_ref().expect("riverside survey needs water");
+        let p_stride = stride + 1;
+        let mut wet_prefix = vec![0u32; p_stride * p_stride];
+        let block_cols = stride.div_ceil(Self::BLOCK);
+        let block_rows = stride.div_ceil(Self::BLOCK);
+        let mut block_minmax = vec![(f32::INFINITY, f32::NEG_INFINITY); block_cols * block_rows];
+        for z in 0..stride {
+            let mut row_wet = 0u32;
+            let bz = z / Self::BLOCK;
+            let b_row = bz * block_cols;
+            let prev_row = z * p_stride;
+            let cur_row = (z + 1) * p_stride;
+            let g_row = z * stride;
+            for x in 0..stride {
+                let idx = g_row + x;
+                row_wet += u32::from(water[idx].depth > 0.);
+                wet_prefix[cur_row + x + 1] = wet_prefix[prev_row + x + 1] + row_wet;
+                let h = grid.vertex(idx).y;
+                let b = &mut block_minmax[b_row + x / Self::BLOCK];
+                b.0 = b.0.min(h);
+                b.1 = b.1.max(h);
+            }
+        }
+        Self {
+            origin,
+            stride,
+            wet_prefix,
+            block_cols,
+            block_rows,
+            block_minmax,
+            field,
+        }
+    }
+
+    fn wet_in(&self, x0: usize, z0: usize, x1: usize, z1: usize) -> bool {
+        let p = self.stride + 1;
+        let sum = self.wet_prefix[(z1 + 1) * p + (x1 + 1)] + self.wet_prefix[z0 * p + x0]
+            - self.wet_prefix[z0 * p + (x1 + 1)]
+            - self.wet_prefix[(z1 + 1) * p + x0];
+        sum > 0
+    }
+
+    /// Conservative O(1) relief rejection using strictly contained 8x8 blocks.
+    fn relief_too_high(&self, x0: usize, z0: usize, x1: usize, z1: usize) -> bool {
+        let bx0 = x0.div_ceil(Self::BLOCK);
+        let bz0 = z0.div_ceil(Self::BLOCK);
+        let bx1 = (x1 + 1) / Self::BLOCK;
+        let bz1 = (z1 + 1) / Self::BLOCK;
+        if bx0 >= bx1 || bz0 >= bz1 || bx1 > self.block_cols || bz1 > self.block_rows {
+            return false;
+        }
+        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+        for bz in bz0..bz1 {
+            let row = bz * self.block_cols;
+            for bx in bx0..bx1 {
+                let (bmin, bmax) = self.block_minmax[row + bx];
+                lo = lo.min(bmin);
+                hi = hi.max(bmax);
+            }
+        }
+        f64::from(hi) - 3. > f64::from(lo) + 3.
+    }
+
+    fn survey(&self, parcel: Bench) -> Option<Survey> {
+        if !parcel.fits(self.field.plan) {
+            return None;
+        }
+        let max_i = self.stride as i32 - 1;
+        let rx0 = parcel.min[0] - 1 - self.origin[0];
+        let rx1 = parcel.max[0] + 1 - self.origin[0];
+        let rz0 = parcel.min[1] - 1 - self.origin[1];
+        let rz1 = parcel.max[1] + 1 - self.origin[1];
+        let cx0 = rx0.clamp(0, max_i) as usize;
+        let cx1 = rx1.clamp(0, max_i) as usize;
+        let cz0 = rz0.clamp(0, max_i) as usize;
+        let cz1 = rz1.clamp(0, max_i) as usize;
+        if rx0 <= max_i
+            && rx1 >= 0
+            && rz0 <= max_i
+            && rz1 >= 0
+            && (self.wet_in(cx0, cz0, cx1, cz1) || self.relief_too_high(cx0, cz0, cx1, cz1))
+        {
+            return None;
+        }
+        Survey::new(self.field, parcel)
+    }
+
+    fn fits(&self, parcel: Bench, y: f32) -> bool {
+        self.survey(parcel)
+            .is_some_and(|s| s.low <= f64::from(y) && s.high >= f64::from(y))
+    }
+}
+
 impl Layout {
     // Keep the cheapest inland connection for each bank position. Its
     // orientation and offset determine which reach a crossing could use.
     pub fn survey(world: &World, recipe: &Recipe) -> Vec<Self> {
+        use rayon::prelude::*;
         let field = world.relief.as_ref().unwrap();
         let grid = &field.grid;
-        let mut choices = Vec::new();
+        let water_samples = grid.water.as_ref().unwrap();
+        let index = SurveyIndex::new(field);
         let extension = Street::extension(recipe.homes);
-        for (i, sample) in grid.water.as_ref().unwrap().iter().enumerate() {
-            if sample.depth <= 0. || sample.current.length() < 0.1 {
-                continue;
-            }
+        let wet_vertices: Vec<usize> = water_samples
+            .iter()
+            .enumerate()
+            .filter_map(|(i, sample)| {
+                (sample.depth > 0. && sample.current.length() >= 0.1).then_some(i)
+            })
+            .collect();
+        let eval = |&i: &usize| -> Vec<(f64, Self)> {
+            let sample = water_samples[i];
             let p = grid.vertex(i);
             let surface = f64::from(p.y + sample.depth);
             let water = IVec2::new(p.x as i32, p.z as i32);
@@ -363,27 +483,36 @@ impl Layout {
                 .calm_reach((water - 5).to_array(), (water + 5).to_array())
                 .is_ok_and(|r| r.wet_samples >= 12 && r.first_over_limit.is_none())
             {
-                continue;
+                return Vec::new();
             }
+            let mut local = Vec::new();
             // The wheel faces the first wet sample. A short race can
             // reach a few metres farther if the shoreline is irregular.
             for forward in [IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y, IVec2::X] {
                 for reach in 7..=if extension == 0 { 7 } else { 11 } {
                     let center = water - 5 * forward.perp() - (6 + reach) * forward;
                     let bank = Street::facing(center, forward, extension);
-                    if let Some((cost, plan)) = bank.fit(field, recipe, surface) {
-                        choices.push((cost + f64::from(reach - 7) * 0.35, plan));
+                    if let Some((cost, plan)) = bank.fit(&index, recipe, surface) {
+                        local.push((cost + f64::from(reach - 7) * 0.35, plan));
                     }
                 }
             }
-        }
+            local
+        };
+        // Collect per-vertex results in exact vertex order so ties break identically.
+        let per_vertex: Vec<Vec<(f64, Self)>> = match crate::workers::pool().ok().flatten() {
+            Some(pool) => pool.install(|| wet_vertices.par_iter().map(eval).collect()),
+            None => wet_vertices.iter().map(eval).collect(),
+        };
+        let mut choices: Vec<(f64, Self)> = per_vertex.into_iter().flatten().collect();
         choices.sort_by(|a, b| a.0.total_cmp(&b.0));
         choices.into_iter().map(|(_, site)| site).collect()
     }
 }
 
 impl Street {
-    fn fit(self, field: &Field, recipe: &Recipe, surface: f64) -> Option<(f64, Layout)> {
+    fn fit(self, index: &SurveyIndex<'_>, recipe: &Recipe, surface: f64) -> Option<(f64, Layout)> {
+        let field = index.field;
         // The street's gates must fit the map. Any other line is fitted to
         // the ground after the layout, or left out.
         let walls_fit = |gate: Self| {
@@ -395,7 +524,7 @@ impl Street {
         // houses or more, survey the gate and its frontage separately.
         if self.extension == 0 {
             let bench = self.bench();
-            let near = Survey::new(field, bench)?;
+            let near = index.survey(bench)?;
             near.level(0., 0., 0.)?;
             return (walls_fit(self) && (-0.75..=0.).contains(&surface)).then_some((
                 near.cut(0.) + surface * surface,
@@ -408,10 +537,10 @@ impl Street {
             ));
         }
         let bench = self.yard(10, 1, 11);
-        let near = Survey::new(field, bench)?;
+        let near = index.survey(bench)?;
         let datum = near.level(0., surface, surface + 0.75)?;
         let roomy = self.yard(12, 1, 11);
-        let wide = recipe.wings > 0 && Survey::fits(field, roomy, datum as f32);
+        let wide = recipe.wings > 0 && index.fits(roomy, datum as f32);
         let forward = self.right.perp();
         let mut best = None;
         for way in [forward, self.right, -self.right] {
@@ -438,7 +567,7 @@ impl Street {
                     if !walls_fit(gate) {
                         continue;
                     }
-                    let Some(far) = Survey::new(field, pad) else {
+                    let Some(far) = index.survey(pad) else {
                         continue;
                     };
                     let Some(y) = slopes.height(&far, datum, run) else {

@@ -1,14 +1,11 @@
-#[path = "common/session.rs"]
-mod helpers;
-
-use helpers::{reject, send};
+use crate::helpers::{reject, send};
 use serde_json::{Value, json};
 use strategy_engine::{Command, Session};
 
 fn hillside() -> Session {
     let mut s = Session::default();
     s.execute(Command::Map {
-        plan: serde_json::from_str(include_str!("../scenes/hillside.json")).unwrap(),
+        plan: serde_json::from_str(include_str!("../../scenes/hillside.json")).unwrap(),
     })
     .unwrap();
     s
@@ -35,10 +32,10 @@ fn near(v: &Value, n: f64) {
     assert!((v.as_f64().unwrap() - n).abs() < 0.0001, "{v} != {n}");
 }
 
-const RIDGE: &str = include_str!("../scenes/ridge.jsonl");
+const RIDGE: &str = include_str!("../../scenes/ridge.jsonl");
 
 fn ridge() -> Session {
-    helpers::scene(RIDGE)
+    crate::helpers::scene(RIDGE)
 }
 
 #[test]
@@ -178,29 +175,29 @@ fn lower_ground_walks_stop_at_the_terrace_wall_and_tall_stair_sides() {
     }
 }
 
-#[path = "terrain/crest.rs"]
+#[path = "../terrain/crest.rs"]
 mod crest;
-#[path = "terrain/generation.rs"]
+#[path = "../terrain/generation.rs"]
 mod generation;
-#[path = "terrain/grade.rs"]
+#[path = "../terrain/grade.rs"]
 mod grade;
-#[path = "terrain/maps.rs"]
+#[path = "../terrain/maps.rs"]
 mod maps;
-#[path = "terrain/placement.rs"]
+#[path = "../terrain/placement.rs"]
 mod placement;
-#[path = "terrain/pose.rs"]
+#[path = "../terrain/pose.rs"]
 mod pose;
-#[path = "terrain/probes.rs"]
+#[path = "../terrain/probes.rs"]
 mod probes;
-#[path = "terrain/roads.rs"]
+#[path = "../terrain/roads.rs"]
 mod roads;
-#[path = "terrain/support.rs"]
+#[path = "../terrain/support.rs"]
 mod support;
-#[path = "terrain/town.rs"]
+#[path = "../terrain/town.rs"]
 mod town;
-#[path = "terrain/turn.rs"]
+#[path = "../terrain/turn.rs"]
 mod turn;
-#[path = "terrain/underpass.rs"]
+#[path = "../terrain/underpass.rs"]
 mod underpass;
 
 #[test]
@@ -259,7 +256,7 @@ fn randomized_walks_have_support_at_the_centre_shoulders_and_four_corners() {
     send(
         &mut spans,
         serde_json::from_str(
-            include_str!("../scenes/spans.jsonl")
+            include_str!("../../scenes/spans.jsonl")
                 .lines()
                 .next()
                 .unwrap(),
@@ -456,7 +453,7 @@ fn stairs_are_the_only_link_for_deliveries_and_single_walkers() {
 #[test]
 fn distinct_spans_share_neither_identity_nor_cutaway_even_at_equal_height() {
     let mut s = Session::default();
-    let mut lines = include_str!("../scenes/spans.jsonl").lines();
+    let mut lines = include_str!("../../scenes/spans.jsonl").lines();
     let mut map: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
     send(&mut s, map.clone());
     for (line, (id, y)) in lines.zip([("chalk", 4.), ("basalt", 6.), ("ground", 0.)]) {

@@ -359,11 +359,18 @@ impl Traffic {
                 who: who.clone(),
             });
         }
+        if gone.person.is_some() {
+            self.rebuild_seats();
+        }
         gone
     }
 
     fn sit(&mut self, seat: usize, comes: Agent) {
+        let has_person = comes.person.is_some();
         self.agents[seat].occupy(comes);
+        if has_person {
+            self.rebuild_seats();
+        }
     }
 
     fn stand_loose(&mut self, seat: usize, gone: Agent) -> usize {

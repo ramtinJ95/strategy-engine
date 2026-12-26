@@ -1,20 +1,6 @@
 use super::*;
 use crate::traffic::haul::Now;
 
-fn river_valley() -> Package {
-    static BASE: std::sync::OnceLock<Package> = std::sync::OnceLock::new();
-    let base = BASE
-        .get_or_init(|| Package::with(include_str!("../../../../../scenes/river.jsonl"), |_| {}));
-    static COPY: AtomicUsize = AtomicUsize::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "physical-river-{}-{}.sqlite",
-        std::process::id(),
-        COPY.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::copy(&base.0, &path).unwrap();
-    Package(path, base.1, base.2.clone())
-}
-
 fn supply() -> Value {
     serde_json::from_str(
         include_str!("../../../../../tests/terrain/pass-supply.jsonl")
@@ -6174,6 +6160,7 @@ fn astray(t: &crate::traffic::Traffic, group: &[crate::PersonId], to: [f64; 2]) 
 /// A march that an edit cuts, and is undone, at one moment after another.
 struct March {
     name: &'static str,
+    first: Vec<Value>,
     s: Stream,
     group: Vec<crate::PersonId>,
     to: [f64; 2],
@@ -6198,6 +6185,7 @@ impl March {
             .unwrap();
         Self {
             name,
+            first: first.to_vec(),
             s,
             group: Vec::new(),
             to: [0.; 2],
@@ -6220,41 +6208,52 @@ impl March {
         self
     }
 
-    /// The same order once more. Refused where there is no way left.
-    fn again(&mut self) {
-        for id in &self.group {
-            let _ = send_all(&mut self.s, std::slice::from_ref(id), self.to);
-        }
-    }
-
-    /// Play a little with the edit in force, and what goes wrong meanwhile.
-    fn play(&mut self, ticks: u32) -> Option<String> {
-        (0..ticks / 5).find_map(|_| {
-            let last = whereabouts(self.s.cache.traffic().unwrap());
-            self.s.execute(Action::Step { ticks: 5 }).unwrap();
-            let t = self.s.cache.traffic().unwrap();
-            jumps(t, &last, 5).or_else(|| amiss(t, &self.solid[1]))
-        })
-    }
-
     /// Cut at up to this many moments, for at least so many runs. Every run
     /// goes on to its end. What went wrong.
     fn sweep(mut self, every: u32, moments: usize, least: usize) -> Vec<String> {
         use rayon::prelude::*;
-        let undo = || Action::UndoLayout {};
-        let (mut runs, mut bad, mut refused) = (Vec::new(), Vec::new(), [0, 0]);
+        let mut snapshots = Vec::new();
         for n in 0.. {
             let t = self.s.cache.traffic().unwrap();
             if !t.agents.iter().any(out_and_about) && !at_work(t) || n == moments {
                 break;
             }
-            let (tick, base) = (t.tick, self.s.cache.prepared.clone());
-            for undone in [false, true] {
-                let again = (n + usize::from(undone)) % 3 == 0;
-                let name = format!("{} at {tick}, undone {undone}, again {again}", self.name);
+            snapshots.push((
+                n,
+                t.tick,
+                self.s.cache.prepared.clone(),
+                self.s.cache.people.clone(),
+            ));
+            // Closer together at first, when some are just out of a door.
+            let ticks = if n < 8 { every / 4 } else { every };
+            self.s.execute(Action::Step { ticks }).unwrap();
+        }
+        let undo = || Action::UndoLayout {};
+        let March {
+            name: march_name,
+            first,
+            s: initial_stream,
+            group,
+            to,
+            edit,
+            solid,
+        } = self;
+        type Snapshot = (
+            usize,
+            u64,
+            Option<crate::regions::physical::Prepared>,
+            crate::people::People,
+        );
+        let run_chunk = |s: &mut Stream, chunk: Vec<Snapshot>| {
+            let mut runs = Vec::new();
+            let mut bad = Vec::new();
+            let mut refused = [0usize; 2];
+            for (n, tick, base, people) in chunk {
+                s.cache.people = people;
+                s.cache.prepared = base.clone();
+                let last_before_edit = whereabouts(s.cache.traffic().unwrap());
                 // A gate that cannot close is an answer, not an error.
-                let last = whereabouts(self.s.cache.traffic().unwrap());
-                let taken = (self.s.execute(action(self.edit.clone()))).is_ok_and(|r| {
+                let taken = (s.execute(action(edit.clone()))).is_ok_and(|r| {
                     match serde_json::to_value(&r).unwrap().get("stranded") {
                         Some(who) => who == &json!([]),
                         None => true,
@@ -6262,40 +6261,101 @@ impl March {
                 });
                 if !taken {
                     refused[0] += 1;
-                    break;
+                    s.cache.prepared = base;
+                    continue;
                 }
-                if again {
-                    self.again();
+                let after_edit = s.cache.prepared.clone();
+
+                // undone = false
+                let again_keep = n % 3 == 0;
+                let name_keep = format!("{march_name} at {tick}, undone false, again {again_keep}");
+                if again_keep {
+                    for id in &group {
+                        let _ = send_all(s, std::slice::from_ref(id), to);
+                    }
                 }
-                let mut wrong = jumps(self.s.cache.traffic().unwrap(), &last, 0);
-                let mut stays = true;
-                if undone {
-                    wrong = wrong.or_else(|| self.play(120 * (1 + n as u32 % 3)));
-                    let last = whereabouts(self.s.cache.traffic().unwrap());
-                    stays = self.s.execute(undo()).is_err();
-                    let t = self.s.cache.traffic().unwrap();
-                    wrong = wrong.or_else(|| jumps(t, &last, 0));
-                    refused[1] += usize::from(stays);
-                    if again {
-                        self.again();
+                match jumps(s.cache.traffic().unwrap(), &last_before_edit, 0) {
+                    Some(what) => bad.push(format!("{name_keep}: {what}")),
+                    None => runs.push((name_keep, s.cache.traffic().unwrap().clone(), true)),
+                }
+
+                // undone = true (reuses the edit already in force on the layout)
+                s.cache.prepared = after_edit;
+                let again_undo = (n + 1) % 3 == 0;
+                let name_undo = format!("{march_name} at {tick}, undone true, again {again_undo}");
+                if again_undo {
+                    for id in &group {
+                        let _ = send_all(s, std::slice::from_ref(id), to);
+                    }
+                }
+                let mut wrong = jumps(s.cache.traffic().unwrap(), &last_before_edit, 0);
+                let ticks = 120 * (1 + n as u32 % 3);
+                wrong = wrong.or_else(|| {
+                    (0..ticks / 5).find_map(|_| {
+                        let last = whereabouts(s.cache.traffic().unwrap());
+                        s.execute(Action::Step { ticks: 5 }).unwrap();
+                        let t = s.cache.traffic().unwrap();
+                        jumps(t, &last, 5).or_else(|| amiss(t, &solid[1]))
+                    })
+                });
+                let last = whereabouts(s.cache.traffic().unwrap());
+                let stays = s.execute(undo()).is_err();
+                let t = s.cache.traffic().unwrap();
+                wrong = wrong.or_else(|| jumps(t, &last, 0));
+                refused[1] += usize::from(stays);
+                if again_undo {
+                    for id in &group {
+                        let _ = send_all(s, std::slice::from_ref(id), to);
                     }
                 }
                 match wrong {
-                    Some(what) => bad.push(format!("{name}: {what}")),
-                    None => runs.push((name, self.s.cache.traffic().unwrap().clone(), stays)),
+                    Some(what) => bad.push(format!("{name_undo}: {what}")),
+                    None => runs.push((name_undo, s.cache.traffic().unwrap().clone(), stays)),
                 }
-                self.s.cache.prepared = base.clone();
+                s.cache.prepared = base.clone();
                 if stays {
-                    self.s.execute(undo()).unwrap();
-                    self.s.cache.prepared = base.clone();
+                    s.execute(undo()).unwrap();
+                    s.cache.prepared = base;
                 }
             }
-            // Closer together at first, when some are just out of a door.
-            let ticks = if n < 8 { every / 4 } else { every };
-            self.s.execute(Action::Step { ticks }).unwrap();
+            (runs, bad, refused)
+        };
+
+        let workers = (snapshots.len() / 12).clamp(1, 4);
+        let results: Vec<_> = if workers == 1 {
+            let mut s = initial_stream;
+            vec![run_chunk(&mut s, snapshots)]
+        } else {
+            drop(initial_stream);
+            let mut buckets: Vec<Vec<_>> = (0..workers).map(|_| Vec::new()).collect();
+            for (i, snap) in snapshots.into_iter().enumerate() {
+                buckets[i % workers].push(snap);
+            }
+            buckets
+                .into_par_iter()
+                .map(|chunk| {
+                    let pkg = river_valley();
+                    let mut s = pkg.stream();
+                    for line in &first {
+                        s.execute(action(line.clone())).unwrap();
+                    }
+                    let out = run_chunk(&mut s, chunk);
+                    drop(s);
+                    drop(pkg);
+                    out
+                })
+                .collect()
+        };
+        let mut runs = Vec::new();
+        let mut bad = Vec::new();
+        let mut refused = [0usize; 2];
+        for (r, b, ref_c) in results {
+            runs.extend(r);
+            bad.extend(b);
+            refused[0] += ref_c[0];
+            refused[1] += ref_c[1];
         }
         let count = runs.len() + bad.len();
-        let (group, to) = (self.group, self.to);
         let on: Vec<_> = (runs.into_par_iter())
             .filter_map(|(name, mut t, stays)| {
                 let end = t.tick + 30_000;
@@ -6307,7 +6367,7 @@ impl March {
                             return Some(format!("{name}: {what} at {}", t.tick));
                         }
                     }
-                    if let Some(what) = amiss(&t, &self.solid[usize::from(stays)]) {
+                    if let Some(what) = amiss(&t, &solid[usize::from(stays)]) {
                         return Some(format!("{name}: {what} at {}", t.tick));
                     }
                 }
@@ -6318,10 +6378,10 @@ impl March {
             .collect();
         bad.extend(on);
         println!(
-            "{}: {count} runs, {} edits and {} undos refused",
-            self.name, refused[0], refused[1]
+            "{march_name}: {count} runs, {} edits and {} undos refused",
+            refused[0], refused[1]
         );
-        assert!(count >= least, "{}: {count} runs", self.name);
+        assert!(count >= least, "{march_name}: {count} runs");
         bad
     }
 }
@@ -6348,37 +6408,55 @@ fn whenever_the_gate_shuts_on_a_march_everyone_gets_there_the_way_round() {
 #[test]
 #[ignore = "an edit every 2 s of four marches; two minutes in a release build"]
 fn everyone_on_the_march_gets_there_whenever_an_edit_cuts_their_way() {
+    use rayon::prelude::*;
     const EVERY: u32 = 120;
-    let pkg = river_valley();
-    let west = [
-        [100., 18.],
-        [104., 22.],
-        [98., 24.],
-        [92., 20.],
-        [96., 30.],
-        [104., 30.],
+    // Prime the shared river template once before fanning out across threads.
+    let _ = river_valley();
+    let jobs: Vec<Box<dyn FnOnce() -> Vec<String> + Send>> = vec![
+        Box::new(|| {
+            let pkg = river_valley();
+            let west = [
+                [100., 18.],
+                [104., 22.],
+                [98., 24.],
+                [92., 20.],
+                [96., 30.],
+                [104., 30.],
+            ];
+            let stakes = json!({"op":"break","id":"watch2-b3","part":"stakes"});
+            March::new("break", &pkg, &[], stakes)
+                .sent(&west, 12, [121., 0.])
+                .sweep(EVERY, 100, 80)
+        }),
+        Box::new(|| {
+            let pkg = river_valley();
+            let points = [[126, -48], [118, -48], [110, -48]];
+            let wall = json!({"op":"wall","id":"wall1","kit":"palisade","points":points});
+            let south = [[119., -28.], [122., -26.], [116., -30.]];
+            March::new("wall", &pkg, &[], wall)
+                .sent(&south, 12, [119., -60.])
+                .sweep(EVERY, 100, 10)
+        }),
+        Box::new(|| {
+            let pkg = river_valley();
+            through_the_gate("gate", &pkg)
+                .sent(&AT_THE_GATE, 6, PAST_THE_GATE)
+                .sweep(EVERY, 100, 20)
+        }),
+        Box::new(|| {
+            let pkg = river_valley();
+            // A delivery, and those who walk to their work by themselves.
+            let mut crew = through_the_gate("delivery", &pkg);
+            crew.s.execute(bread(1)).unwrap();
+            // One of the carriers has the day off and comes out of the door.
+            let (resident, on) = (who(&mut crew.s, 1), false);
+            crew.group.push(resident.clone());
+            crew.s.execute(Action::Duty { resident, on }).unwrap();
+            crew.sent(&AT_THE_GATE, 2, PAST_THE_GATE)
+                .sweep(EVERY, 100, 80)
+        }),
     ];
-    let stakes = json!({"op":"break","id":"watch2-b3","part":"stakes"});
-    let breach = March::new("break", &pkg, &[], stakes).sent(&west, 12, [121., 0.]);
-    let mut bad = breach.sweep(EVERY, 100, 80);
-    let points = [[126, -48], [118, -48], [110, -48]];
-    let wall = json!({"op":"wall","id":"wall1","kit":"palisade","points":points});
-    let south = [[119., -28.], [122., -26.], [116., -30.]];
-    let wall = March::new("wall", &pkg, &[], wall).sent(&south, 12, [119., -60.]);
-    bad.extend(wall.sweep(EVERY, 100, 10));
-    let gate = through_the_gate("gate", &pkg).sent(&AT_THE_GATE, 6, PAST_THE_GATE);
-    bad.extend(gate.sweep(EVERY, 100, 20));
-    // A delivery, and those who walk to their work by themselves.
-    let mut crew = through_the_gate("delivery", &pkg);
-    crew.s.execute(bread(1)).unwrap();
-    // One of the carriers has the day off and comes out of the door.
-    let (resident, on) = (who(&mut crew.s, 1), false);
-    crew.group.push(resident.clone());
-    crew.s.execute(Action::Duty { resident, on }).unwrap();
-    bad.extend(
-        crew.sent(&AT_THE_GATE, 2, PAST_THE_GATE)
-            .sweep(EVERY, 100, 80),
-    );
+    let bad: Vec<String> = jobs.into_par_iter().flat_map(|job| job()).collect();
     assert!(bad.is_empty(), "{} {bad:#?}", bad.len());
 }
 

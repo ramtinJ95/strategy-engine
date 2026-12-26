@@ -389,7 +389,12 @@ pub(crate) fn yard(
     let frame = site.frame();
     let band = site.setback().local;
     let own = site.padded(0.).local;
-    let body = site.upright().body().parcel(0.).local;
+    let (body_center, body_size) = site.upright_body_rect();
+    let body_half = body_size * 0.5;
+    let body = Bounds {
+        min: body_center - body_half,
+        max: body_center + body_half,
+    };
     let parts = low_parts(site, floor, GAP);
     let heaps = heaps(site, floor);
     // Clockwise from the door: front, the two flanks, then the back.

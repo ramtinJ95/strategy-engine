@@ -21,6 +21,7 @@ use crate::{
 use glam::DVec2;
 use std::ffi::CStr;
 use std::fmt::Write;
+use std::sync::LazyLock;
 
 /// The `version` a module states. Raise it when a script written for these
 /// rows would no longer mean the same.
@@ -1135,8 +1136,13 @@ pub(super) fn whole(n: f64) -> Result<u32, String> {
     }
 }
 
-/// The types of the API, for the checker.
-pub(crate) fn definitions() -> String {
+pub(super) static QUESTION_NAMES: LazyLock<Box<[&'static str]>> =
+    LazyLock::new(|| QUESTIONS.iter().map(|h| h.name).collect());
+
+pub(super) static ORDER_NAMES: LazyLock<Box<[&'static str]>> =
+    LazyLock::new(|| ORDERS.iter().map(|h| h.name).collect());
+
+static DEFINITIONS: LazyLock<String> = LazyLock::new(|| {
     fn table<'a>(out: &mut String, name: &str, fields: impl Iterator<Item = (&'a str, &'a str)>) {
         writeln!(out, "export type {name} = {{").unwrap();
         for (field, ty) in fields {
@@ -1172,6 +1178,11 @@ pub(crate) fn definitions() -> String {
     writeln!(out, "export type Voice = {{\n{voice}}}").unwrap();
     writeln!(out, "export type Rules = {{\n{rules}}}").unwrap();
     out
+});
+
+/// The types of the API, for the checker.
+pub(crate) fn definitions() -> &'static str {
+    &DEFINITIONS
 }
 
 trait Fact {
@@ -1198,7 +1209,7 @@ fact! {
     bool: "boolean", |on| Value::Flag(*on);
     &str: "string", |text| Value::Text(text);
     String: "string", |text| Value::Text(text);
-    PersonId: "string", |id| Value::Text(&id.to_string());
+    PersonId: "string", |id| Answer::Text(id.to_string());
     f64: "number", |n| Value::Number(*n);
     Option<usize>: "number?", |n| n.map_or(Value::Nil, |n| Value::Number(n as f64));
     Option<f64>: "number?", |n| n.map_or(Value::Nil, Value::Number);
@@ -1206,8 +1217,7 @@ fact! {
     Option<u32>: "number?", |n| n.map_or(Value::Nil, |n| Value::Number(f64::from(n)));
     Option<bool>: "boolean?", |on| on.map_or(Value::Nil, Value::Flag);
     Option<String>: "string?", |text| text.as_deref().map_or(Value::Nil, Value::Text);
-    Option<PersonId>: "string?", |id| (id.as_ref().map(ToString::to_string).as_deref())
-        .map_or(Value::Nil, Value::Text);
+    Option<PersonId>: "string?", |id| id.as_ref().map_or(Answer::Nil, |id| Answer::Text(id.to_string()));
     Option<Doing>: "(\"home\" | \"idle\" | \"working\" | \"carrying\" | \"walking\" | \"waiting\" | \"stopped\")?",
         |doing| doing.map_or(Value::Nil, |doing| Value::Text(match doing {
             Doing::Home => "home",

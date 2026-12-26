@@ -382,7 +382,7 @@ impl Supply {
             }
         }
         // A load finds them as they were, and wakes nobody.
-        if was != (self.eaters.clone(), self.needs.clone()) {
+        if was.0 != self.eaters || was.1 != self.needs {
             self.plan_needs();
         }
     }

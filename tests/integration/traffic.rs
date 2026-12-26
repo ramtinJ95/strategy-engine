@@ -1,22 +1,19 @@
-#[path = "common/session.rs"]
-mod helpers;
-
-#[path = "traffic/diversion.rs"]
+#[path = "../traffic/diversion.rs"]
 mod diversion;
-#[path = "traffic/motion.rs"]
+#[path = "../traffic/motion.rs"]
 mod motion;
-#[path = "traffic/production.rs"]
+#[path = "../traffic/production.rs"]
 mod production;
-#[path = "traffic/shuttle.rs"]
+#[path = "../traffic/shuttle.rs"]
 mod shuttle;
-#[path = "traffic/supply.rs"]
+#[path = "../traffic/supply.rs"]
 mod supply;
-#[path = "traffic/surface_distance.rs"]
+#[path = "../traffic/surface_distance.rs"]
 mod surface_distance;
-#[path = "traffic/work.rs"]
+#[path = "../traffic/work.rs"]
 mod work;
 
-use helpers::step;
+use crate::helpers::step;
 use serde_json::{Value, json};
 use strategy_engine::{
     Command, Part, Session,
@@ -48,7 +45,7 @@ fn snapshot(s: &Session) -> Value {
 
 #[test]
 fn lane_distance_uses_accepted_arcs_and_counts_the_final_fraction_once() {
-    let mut map: Value = serde_json::from_str(include_str!("../scenes/highroad.json")).unwrap();
+    let mut map: Value = serde_json::from_str(include_str!("../../scenes/highroad.json")).unwrap();
     map["sites"]["mill"]["center"][0] = json!(14.015625);
     let mut s = setup(&map.to_string());
     s.execute(Command::Traffic {
@@ -82,7 +79,7 @@ fn distances(s: &mut Session, ticks: u32, total: u64) -> Vec<u64> {
 #[test]
 fn lane_distance_avenues_rounds_each_prefix_and_freezes_only_the_held_lane() {
     let mut s = Session::default();
-    for line in include_str!("../scenes/avenues.jsonl").lines() {
+    for line in include_str!("../../scenes/avenues.jsonl").lines() {
         s.execute(serde_json::from_str(line).unwrap()).unwrap();
     }
     // At 2 m/s, 25/30 and 1/30 m round separately; 126 have not spawned.
@@ -110,7 +107,7 @@ fn lane_distance_avenues_rounds_each_prefix_and_freezes_only_the_held_lane() {
 #[test]
 fn lane_distance_keeps_the_prefix_after_refusal_and_diversion() {
     let mut s = Session::default();
-    for line in include_str!("../scenes/diversion.jsonl").lines() {
+    for line in include_str!("../../scenes/diversion.jsonl").lines() {
         s.execute(serde_json::from_str(line).unwrap()).unwrap();
     }
     let order = |action| Command::Convoy { lane: 0, action };
@@ -132,7 +129,7 @@ fn lane_distance_keeps_the_prefix_after_refusal_and_diversion() {
 
 #[test]
 fn lane_distance_stops_at_the_closed_door() {
-    let mut map: Value = serde_json::from_str(include_str!("../scenes/highroad.json")).unwrap();
+    let mut map: Value = serde_json::from_str(include_str!("../../scenes/highroad.json")).unwrap();
     map["sites"]["mill"]["door_angle"] = json!(0);
     let mut s = setup(&map.to_string());
     s.execute(Command::Traffic {
@@ -153,7 +150,7 @@ fn lane_distance_stops_at_the_closed_door() {
 #[test]
 fn lane_distance_requires_tracking_if_only_the_second_lane_returns() {
     let mut s = Session::default();
-    let mut scene = include_str!("../scenes/ridge.jsonl").lines();
+    let mut scene = include_str!("../../scenes/ridge.jsonl").lines();
     s.execute(serde_json::from_str(scene.next().unwrap()).unwrap())
         .unwrap();
     let Command::Traffic { mut flows } = serde_json::from_str(scene.next().unwrap()).unwrap()
@@ -178,9 +175,9 @@ fn lane_distance_requires_tracking_if_only_the_second_lane_returns() {
 fn lane_distance_refuses_missing_or_resettable_legs() {
     for scene in [
         "",
-        include_str!("../scenes/walk.jsonl"),
-        include_str!("../scenes/shuttle.jsonl"),
-        include_str!("../scenes/production.jsonl"),
+        include_str!("../../scenes/walk.jsonl"),
+        include_str!("../../scenes/shuttle.jsonl"),
+        include_str!("../../scenes/production.jsonl"),
     ] {
         let mut s = Session::default();
         for line in scene.lines() {
@@ -197,7 +194,7 @@ fn lane_distance_refuses_missing_or_resettable_legs() {
 
 #[test]
 fn switchback_queues_preserve_clearance_and_account_for_every_lost_tick() {
-    let mut s = setup(include_str!("../scenes/highroad.json"));
+    let mut s = setup(include_str!("../../scenes/highroad.json"));
     s.execute(Command::Traffic {
         flows: vec![flow(50, 24)],
     })
@@ -226,7 +223,7 @@ fn switchback_queues_preserve_clearance_and_account_for_every_lost_tick() {
         assert_eq!(a.arrived_at, Some(a.release + 2610 + a.wait_ticks));
         assert!(a.position.is_none());
     }
-    let mut batch = setup(include_str!("../scenes/highroad.json"));
+    let mut batch = setup(include_str!("../../scenes/highroad.json"));
     batch
         .execute(Command::Traffic {
             flows: vec![flow(50, 24)],
@@ -239,7 +236,7 @@ fn switchback_queues_preserve_clearance_and_account_for_every_lost_tick() {
 
 #[test]
 fn stairs_follow_the_solo_forecast_and_opposing_flows_do_not_pass_through_each_other() {
-    let mut s = setup(include_str!("../scenes/hillside.json"));
+    let mut s = setup(include_str!("../../scenes/hillside.json"));
     s.execute(Command::Traffic {
         flows: vec![flow(4, 1)],
     })
@@ -283,7 +280,7 @@ fn stairs_follow_the_solo_forecast_and_opposing_flows_do_not_pass_through_each_o
 fn freight_is_conserved_in_queues_at_the_door_and_on_arrival() {
     for (depth, expected) in [(4., TrafficStatus::Stalled), (5., TrafficStatus::Complete)] {
         let mut s = Session::default();
-        s.execute(serde_json::from_str(include_str!("../scenes/village.jsonl")).unwrap())
+        s.execute(serde_json::from_str(include_str!("../../scenes/village.jsonl")).unwrap())
             .unwrap();
         let mut map = serde_json::to_value(&s.world).unwrap();
         map["sites"]["mill"]["size"][1] = json!(depth);
@@ -334,7 +331,7 @@ fn freight_is_conserved_in_queues_at_the_door_and_on_arrival() {
 
 #[test]
 fn loaded_and_empty_walkers_share_clearance_but_not_deliveries() {
-    let mut s = setup(include_str!("../scenes/highroad.json"));
+    let mut s = setup(include_str!("../../scenes/highroad.json"));
     s.execute(Command::Traffic {
         flows: vec![
             flow(1, 1),
@@ -367,7 +364,7 @@ fn loaded_and_empty_walkers_share_clearance_but_not_deliveries() {
 
 #[test]
 fn blockages_are_physical_and_invalid_commands_preserve_all_agents() {
-    let mut map: Value = serde_json::from_str(include_str!("../scenes/courtyard.json")).unwrap();
+    let mut map: Value = serde_json::from_str(include_str!("../../scenes/courtyard.json")).unwrap();
     map["sites"]["mill"]["door_angle"] = json!(0);
     let mut s = setup(&map.to_string());
     s.execute(Command::Traffic {

@@ -498,10 +498,56 @@ impl Navigation {
     /// How many other buildings a carrier can walk to from this one's door.
     pub(super) fn reaches(&self, id: &str) -> usize {
         use crate::network::Routing;
-        self.paths
-            .keys()
-            .filter(|other| *other != id && self.route(id, other).is_ok())
-            .count()
+        let Some(start) = self
+            .paths
+            .get(id)
+            .filter(|e| !e.disconnected)
+            .and_then(|e| e.road.as_ref())
+        else {
+            return 0;
+        };
+        let Some(&a) = start.last() else {
+            return 0;
+        };
+        let reached = self.graph.reachable(crate::RoutePoint {
+            at: a,
+            level: GROUND,
+        });
+        let max_points = *crate::Route::POINT_COUNTS.end();
+        let graph_in_bounds = self.graph.nodes.len() <= max_points
+            && self.graph.nodes.iter().all(|n| crate::in_bounds(n.at));
+        let start_ok = start.iter().copied().all(crate::in_bounds);
+        let mut count = 0;
+        for (other, entry) in &self.paths {
+            if other == id || entry.disconnected {
+                continue;
+            }
+            let Some(end) = entry.road.as_ref() else {
+                continue;
+            };
+            let Some(&b) = end.last() else {
+                continue;
+            };
+            if !self.graph.can_reach(
+                &reached,
+                crate::RoutePoint {
+                    at: b,
+                    level: GROUND,
+                },
+            ) {
+                continue;
+            }
+            if (graph_in_bounds
+                && start_ok
+                && start.len() + end.len() + self.graph.nodes.len() <= max_points
+                && start[0].distance(end[0]) > EPS
+                && end.iter().copied().all(crate::in_bounds))
+                || self.route(id, other).is_ok()
+            {
+                count += 1;
+            }
+        }
+        count
     }
 
     /// This layout on ground with its decks laid, if every leg of it can be

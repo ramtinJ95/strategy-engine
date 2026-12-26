@@ -857,15 +857,63 @@ impl Survey {
                 self.group_input(response, camera, at.as_dvec2(), clicked);
                 return;
             }
+            let hover_key = (!clicked && !dragging).then(|| super::HoverKey {
+                pos: [pos.x.to_bits(), pos.y.to_bits()],
+                rect: [
+                    response.rect.min.x.to_bits(),
+                    response.rect.min.y.to_bits(),
+                    response.rect.max.x.to_bits(),
+                    response.rect.max.y.to_bits(),
+                ],
+                camera,
+                cutaway: self.cutaway.clone(),
+                cache_id: self.live.cache.cache_id(),
+                revision: self.live.cache.revision(),
+                layout_gen: self.live.cache.layout_gen(),
+                published: self.live.cache.published(),
+                evicted: self.live.cache.evicted(),
+                state_gen: self.live.state_gen,
+                delivery_tick: self.live.cache.delivery().map(|t| t.tick),
+                env_minute: self.live.cache.environment.minute(),
+                kits_len: self.kits.len(),
+            });
+            if let Some(ref key) = hover_key
+                && let Some((cached_key, outcome)) = self.derived.borrow().hover.as_ref()
+                && cached_key == key
+            {
+                match outcome {
+                    super::HoverOutcome::Carrier(id) => {
+                        self.hover = super::Hover::Carrier(*id);
+                        response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    super::HoverOutcome::Work => {
+                        response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    super::HoverOutcome::Road(road) => {
+                        self.live.roads.hovered = Some(road.clone());
+                        response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    super::HoverOutcome::Site(id, icon) => {
+                        self.hover = super::Hover::Site(id.clone());
+                        if let Some(icon) = icon {
+                            response.ctx.set_cursor_icon(*icon);
+                        }
+                    }
+                    super::HoverOutcome::Nothing => {}
+                }
+                return;
+            }
             let (cache, spot) = (&self.live.cache, at.as_dvec2());
             let cutaway = self.cutaway.as_deref();
+            let hit = cache.pixel_ray(camera, spot);
+            let ground = cache.ground_from(hit);
             let under = if dragging {
-                cache.pick_site(camera, spot, cutaway).map(Drawn::Site)
+                cache.pick_site_from(hit, cutaway).map(Drawn::Site)
             } else {
-                cache.pick(camera, spot, cutaway)
+                cache.pick_from(camera, spot, hit, cutaway)
             };
             let under = under
-                .or_else(|| self.gate_at(camera, spot).map(Drawn::Site))
+                .or_else(|| self.gate_at_ground(ground).map(Drawn::Site))
                 .or_else(|| {
                     let near = || cache.carrier_near(camera, spot, cutaway);
                     (!dragging).then(near)?.map(Drawn::Carrier)
@@ -877,6 +925,10 @@ impl Survey {
                         response.ctx.request_repaint();
                     } else {
                         self.hover = super::Hover::Carrier(id);
+                        if let Some(key) = hover_key {
+                            self.derived.borrow_mut().hover =
+                                Some((key, super::HoverOutcome::Carrier(id)));
+                        }
                     }
                     response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                     return;
@@ -893,16 +945,22 @@ impl Survey {
                 if clicked {
                     self.control(Control::Select { id });
                     response.ctx.request_repaint();
+                } else if let Some(key) = hover_key {
+                    self.derived.borrow_mut().hover = Some((key, super::HoverOutcome::Work));
                 }
                 return;
             }
             if id.is_none()
                 && !dragging
-                && let Some(road) = self.pick_road(camera, at.as_dvec2())
+                && let Some(road) = ground.and_then(|g| self.road_under(glam::dvec2(g.x, g.z)))
             {
                 if clicked {
                     self.control(Control::SelectRoad { id: road });
                 } else {
+                    if let Some(key) = hover_key {
+                        self.derived.borrow_mut().hover =
+                            Some((key, super::HoverOutcome::Road(road.clone())));
+                    }
                     self.live.roads.hovered = Some(road);
                     response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
                 }
@@ -915,14 +973,26 @@ impl Survey {
                         || self.is_prop(id)
                         || self.exhibit(id).is_some()
                 });
-                self.hover = id.map_or(super::Hover::Nothing, super::Hover::Site);
-                if (self.hovered()).is_some_and(|id| {
-                    self.is_barrier(id) || self.is_prop(id) || self.exhibit(id).is_some()
-                }) {
-                    response.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                } else if (self.hovered()).is_some_and(|id| self.can_move(id) && self.whole(id)) {
-                    response.ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                let icon = id.as_ref().and_then(|id| {
+                    if self.is_barrier(id) || self.is_prop(id) || self.exhibit(id).is_some() {
+                        Some(egui::CursorIcon::PointingHand)
+                    } else if self.can_move(id) && self.whole(id) {
+                        Some(egui::CursorIcon::Grab)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(icon) = icon {
+                    response.ctx.set_cursor_icon(icon);
                 }
+                let outcome = match &id {
+                    Some(id) => super::HoverOutcome::Site(id.clone(), icon),
+                    None => super::HoverOutcome::Nothing,
+                };
+                if let Some(key) = hover_key {
+                    self.derived.borrow_mut().hover = Some((key, outcome));
+                }
+                self.hover = id.map_or(super::Hover::Nothing, super::Hover::Site);
                 return;
             }
             let adds = response.ctx.input(|i| i.modifiers.contains(hud::REPEAT.1));
@@ -940,7 +1010,7 @@ impl Survey {
             };
             let site = self.live.cache.loaded_site(&id).expect("picked site");
             // Keep the grabbed point under the pointer, even for roof hits.
-            let Some(grab) = self.live.cache.ground_pick(camera, at.as_dvec2()) else {
+            let Some(grab) = ground else {
                 return;
             };
             let offset = site.center - glam::dvec2(grab.x, grab.z);

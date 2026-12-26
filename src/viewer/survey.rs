@@ -106,8 +106,22 @@ impl Stage for Survey {
         let camera = self.navigation.camera();
         let up = camera.target_y + camera.span * crate::sound::EAR;
         let ear = glam::Vec3::new(camera.target[0], up, camera.target[1]);
+        let share = self.environment().river();
+        let key = (
+            [ear.x.to_bits(), ear.y.to_bits(), ear.z.to_bits()],
+            self.live.cache.cache_id(),
+            share.to_bits(),
+        );
+        let mut derived = self.derived.borrow_mut();
+        if let Some((cached_key, levels)) = &derived.levels
+            && *cached_key == key
+        {
+            return levels.clone();
+        }
         let water = &self.live.cache.overview().water;
-        crate::sound::Levels::at(ear.as_dvec3(), water, self.environment().river())
+        let levels = crate::sound::Levels::at(ear.as_dvec3(), water, share);
+        derived.levels = Some((key, levels.clone()));
+        levels
     }
     fn site_name(&self, id: &str) -> String {
         if let Some(kit) = self.exhibit(id) {
@@ -282,6 +296,59 @@ enum Hover {
     Carrier(usize),
 }
 
+type StateKey = (u64, i64, u64, Option<u64>);
+type ToldKey = (u64, i64, u64, (u64, u64, u16));
+type PlacesKey = (u64, i64, u64, u64, u64, u64, Option<u64>, usize);
+type SpotsKey = (
+    PlacesKey,
+    (u64, u64, u16),
+    Option<String>,
+    Option<String>,
+    Option<PersonId>,
+);
+type LevelsKey = ([u32; 3], u64, u32);
+
+#[derive(PartialEq)]
+struct HoverKey {
+    pos: [u32; 2],
+    rect: [u32; 4],
+    camera: Camera,
+    cutaway: Option<String>,
+    cache_id: u64,
+    revision: i64,
+    layout_gen: u64,
+    published: u64,
+    evicted: u64,
+    state_gen: u64,
+    delivery_tick: Option<u64>,
+    env_minute: u16,
+    kits_len: usize,
+}
+
+#[derive(Clone)]
+enum HoverOutcome {
+    Carrier(usize),
+    Work,
+    Road(String),
+    Site(String, Option<egui::CursorIcon>),
+    Nothing,
+}
+
+#[derive(Default)]
+struct DerivedCache {
+    levels: Option<(LevelsKey, crate::sound::Levels)>,
+    extent: Option<((u64, u64, usize), [glam::Vec2; 2])>,
+    places: Option<(PlacesKey, std::sync::Arc<Vec<map::Place>>)>,
+    spots: Option<(SpotsKey, std::sync::Arc<Vec<map::Place>>)>,
+    indoors: Option<(
+        StateKey,
+        std::sync::Arc<std::collections::BTreeMap<String, u32>>,
+    )>,
+    told: Option<(ToldKey, std::sync::Arc<crate::Told>)>,
+    groups: Option<(StateKey, std::sync::Arc<Vec<crate::traffic::group::Group>>)>,
+    hover: Option<(HoverKey, HoverOutcome)>,
+}
+
 pub(super) struct Survey {
     pub live: Live,
     valley: Option<land::Valley>,
@@ -328,6 +395,7 @@ pub(super) struct Survey {
     /// The player has looked at the result of the delivery, now complete.
     result_seen: bool,
     toast: Option<Toast>,
+    derived: std::cell::RefCell<DerivedCache>,
 }
 
 impl Survey {
@@ -424,7 +492,63 @@ impl Survey {
             moving: false,
             result_seen: false,
             toast: None,
+            derived: Default::default(),
         }
+    }
+
+    fn state_key(&self) -> StateKey {
+        (
+            self.live.cache.cache_id(),
+            self.live.cache.revision(),
+            self.live.state_gen,
+            self.live.cache.delivery().map(|t| t.tick),
+        )
+    }
+
+    fn told_key(&self) -> ToldKey {
+        (
+            self.live.cache.cache_id(),
+            self.live.cache.revision(),
+            self.live.state_gen,
+            self.live.cache.now_stamp(),
+        )
+    }
+
+    fn places_key(&self) -> PlacesKey {
+        (
+            self.live.cache.cache_id(),
+            self.live.cache.revision(),
+            self.live.cache.layout_gen(),
+            self.live.cache.published(),
+            self.live.cache.evicted(),
+            self.live.state_gen,
+            self.live.cache.delivery().map(|t| t.tick),
+            self.kits.len(),
+        )
+    }
+
+    fn cached_told(&self) -> Result<std::sync::Arc<crate::Told>, String> {
+        let key = self.told_key();
+        if let Some((cached_key, told)) = &self.derived.borrow().told
+            && *cached_key == key
+        {
+            return Ok(std::sync::Arc::clone(told));
+        }
+        let told = std::sync::Arc::new(self.live.cache.told(None, None)?);
+        self.derived.borrow_mut().told = Some((key, std::sync::Arc::clone(&told)));
+        Ok(told)
+    }
+
+    fn cached_groups(&self) -> std::sync::Arc<Vec<crate::traffic::group::Group>> {
+        let key = self.state_key();
+        if let Some((cached_key, groups)) = &self.derived.borrow().groups
+            && *cached_key == key
+        {
+            return std::sync::Arc::clone(groups);
+        }
+        let groups = std::sync::Arc::new(self.live.cache.groups());
+        self.derived.borrow_mut().groups = Some((key, std::sync::Arc::clone(&groups)));
+        groups
     }
 
     pub(super) fn set_error(&mut self, error: Option<String>) {

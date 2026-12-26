@@ -19,7 +19,7 @@ use crate::{
 };
 use glam::DVec2;
 #[cfg(any(feature = "viewer", test))]
-use glam::DVec3;
+use glam::{DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 #[cfg(any(feature = "viewer", test))]
@@ -275,21 +275,26 @@ fn read(
 fn look(round: Round, stands: &mut Stands, source: &mut Source) -> Seen {
     let began = Instant::now();
     let reach = crate::sightings::rules().reach;
+    let reach2 = reach * reach;
     let mut glimpses = Vec::new();
     for looker in round.lookers {
         let (by, feet) = (looker.who, looker.feet);
         read(stands, source, &round.asked, [feet, DVec2::ZERO])?;
         let eye =
             (stands.eye(&Post::Afoot(feet.to_array()))).ok_or("point outside baked terrain")?;
-        let sees = |at: DVec2| {
-            feet.distance_squared(at) <= reach * reach
-                && stands.sees(&eye, at, None, &round.asked.air).look == Look::Seen
+        let mut lamps = None;
+        let mut sees = |at: DVec2| {
+            feet.distance_squared(at) <= reach2
+                && stands.sees_only(&eye, at, None, &round.asked.air, &mut lamps, feet, reach)
+                    == Look::Seen
         };
-        let seen = |all: &[(PersonId, DVec2)]| -> Vec<_> {
-            let seen = all.iter().filter(|(who, at)| *who != by && sees(*at));
-            seen.map(|(who, at)| (who.clone(), at.to_array())).collect()
+        let seen = |all: &[(PersonId, DVec2)], sees: &mut dyn FnMut(DVec2) -> bool| -> Vec<_> {
+            all.iter()
+                .filter(|(who, at)| *who != by && sees(*at))
+                .map(|(who, at)| (who.clone(), at.to_array()))
+                .collect()
         };
-        let sought = seen(&looker.seeks);
+        let sought = seen(&looker.seeks, &mut sees);
         if !looker.tells {
             glimpses.push(Glimpse {
                 by,
@@ -300,15 +305,37 @@ fn look(round: Round, stands: &mut Stands, source: &mut Source) -> Seen {
             });
             continue;
         }
-        let people = seen(&round.others);
+        let people = seen(&round.others, &mut sees);
         let empty = (round.places.iter().copied())
             .filter(|place| {
                 let there = |at: DVec2| at.distance(DVec2::from(*place)) < THERE;
                 !people.iter().any(|(_, at)| there(DVec2::from(*at))) && sees(DVec2::from(*place))
             })
             .collect();
-        let ground = (0..).zip(&round.squares).filter(|(_, at)| sees(**at));
-        let ground = ground.map(|(i, _)| i).collect();
+        let mut ground = Vec::new();
+        if let Some(grid) = &round.ground
+            && grid.across > 0
+        {
+            let sq = f64::from(grid.square);
+            let last = (grid.across - 1) as f64;
+            let min_x = ((feet.x - reach - grid.corner) / sq - 0.5).floor().max(0.);
+            let max_x = ((feet.x + reach - grid.corner) / sq - 0.5).ceil().min(last);
+            let min_z = ((feet.y - reach - grid.corner) / sq - 0.5).floor().max(0.);
+            let max_z = ((feet.y + reach - grid.corner) / sq - 0.5).ceil().min(last);
+            if min_x <= max_x && min_z <= max_z {
+                let (x0, x1) = (min_x as usize, max_x as usize);
+                let (z0, z1) = (min_z as usize, max_z as usize);
+                for z in z0..=z1 {
+                    let row = z * grid.across;
+                    for x in x0..=x1 {
+                        let at = (DVec2::new(x as f64, z as f64) + 0.5) * sq + grid.corner;
+                        if sees(at) {
+                            ground.push((row + x) as u32);
+                        }
+                    }
+                }
+            }
+        }
         glimpses.push(Glimpse {
             by,
             people,
@@ -358,10 +385,14 @@ impl Question {
             Viewer::Person(id) => Some(id),
             Viewer::Tower(_) => None,
         };
+        let center = eye.at.xz();
+        let reach = crate::sight::tune::REACH + eye.step.max_element();
+        let mut lamps = None;
         (self.people.iter())
             .filter(|(id, _)| Some(id) != me)
             .map(|(id, at)| {
-                let look = stands.sees(eye, *at, None, &self.asked.air).look;
+                let look =
+                    stands.sees_only(eye, *at, None, &self.asked.air, &mut lamps, center, reach);
                 (id.clone(), look)
             })
             .filter(|(_, look)| *look != Look::Far)

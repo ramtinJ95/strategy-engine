@@ -167,7 +167,7 @@ impl<'a> Mesh<'a> {
                 if (moving.is_some() || motion.is_some())
                     && let Some(placement) = index.and_then(|i| placement_at(model, i))
                 {
-                    if index == Some(placement.pieces.start) {
+                    if moving.is_some() && index == Some(placement.pieces.start) {
                         let motion = motion.unwrap_or_default();
                         self.place(id, site, part, placement, motion);
                     }
@@ -175,21 +175,23 @@ impl<'a> Mesh<'a> {
                 }
                 let piece = self.indices.len();
                 if let Some(motion) = motion {
-                    let Shape::Block {
-                        center,
-                        axes: [x, y, z],
-                    } = shape
-                    else {
-                        panic!("rotor pieces must be blocks");
-                    };
-                    crate::render::atlas::check_code(paint[3]);
-                    let block = Block {
-                        center: center.to_array(),
-                        paint,
-                        axes: [x, y, z].map(|v| v.to_array()),
-                    };
-                    let block_part = crate::kit::parts::parts().id("block");
-                    self.push_placed(block_part, block, paint, motion, model.bounds);
+                    if moving.is_some() {
+                        let Shape::Block {
+                            center,
+                            axes: [x, y, z],
+                        } = shape
+                        else {
+                            panic!("rotor pieces must be blocks");
+                        };
+                        crate::render::atlas::check_code(paint[3]);
+                        let block = Block {
+                            center: center.to_array(),
+                            paint,
+                            axes: [x, y, z].map(|v| v.to_array()),
+                        };
+                        let block_part = crate::kit::parts::parts().id("block");
+                        self.push_placed(block_part, block, paint, motion, model.bounds);
+                    }
                     continue;
                 }
                 if part == Part::Door
@@ -222,6 +224,8 @@ impl<'a> Mesh<'a> {
                         // paths. Only static solids repeat.
                         if instance_blocks && paint[3] != finish::WATER {
                             crate::render::atlas::check_code(paint[3]);
+                            // Ensure right-handed frame so BLOCK_CUBE faces stay outward CCW.
+                            let z = if x.cross(y).dot(z) < 0. { -z } else { z };
                             self.blocks.poses.push(Block {
                                 center: center.to_array(),
                                 paint,
@@ -233,8 +237,8 @@ impl<'a> Mesh<'a> {
                     }
                 }
                 if paint[3] == finish::WATER {
-                    let face: Vec<_> = self.indices.drain(piece..).collect();
-                    self.wet.extend(face);
+                    self.wet.extend_from_slice(&self.indices[piece..]);
+                    self.indices.truncate(piece);
                 }
             }
             if part == Part::Roof && block_start < self.blocks.poses.len() {

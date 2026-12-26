@@ -40,8 +40,16 @@ impl<'a> Mesh<'a> {
             mesh.vertices.clear();
             mesh.indices.clear();
             mesh.sections.clear();
+            mesh.wet.clear();
+            mesh.wet_chunks.clear();
+            mesh.blocks.poses.clear();
+            mesh.blocks.chunks.clear();
+            mesh.blocks.roofs.clear();
             mesh.blocks.placed.clear();
             mesh.blocks.placed_bounds.clear();
+            mesh.blocks.placed_roofs.clear();
+            mesh.blocks.lights.clear();
+            mesh.blocks.flues.clear();
             mesh.site(id, site, None, false);
             // Rotors are picked by the volume they sweep, which holds the
             // wheel at every angle it can be drawn.

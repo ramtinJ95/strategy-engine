@@ -621,12 +621,27 @@ pub struct Driver {
     drawn: u64,
     holding: bool,
     held: Option<Laid>,
+    pending_accesskit: Option<egui::accesskit::TreeUpdate>,
+    ui_dirty: bool,
     freed: Vec<egui::TextureId>,
 }
 
-struct Laid {
-    jobs: Vec<egui::ClippedPrimitive>,
-    screen: egui_wgpu::ScreenDescriptor,
+#[derive(PartialEq)]
+struct GpuWorkStamp {
+    surface: Option<[u32; 2]>,
+    survey: Option<(u64, u64, u64, u64, u64)>,
+    edit: Option<(bool, u64)>,
+}
+
+enum Laid {
+    Pending {
+        shapes: Vec<egui::epaint::ClippedShape>,
+        screen: egui_wgpu::ScreenDescriptor,
+    },
+    Tessellated {
+        jobs: Vec<egui::ClippedPrimitive>,
+        screen: egui_wgpu::ScreenDescriptor,
+    },
 }
 
 enum Answer {
@@ -743,6 +758,8 @@ impl Driver {
             drawn: 0,
             holding: false,
             held: None,
+            pending_accesskit: None,
+            ui_dirty: false,
             freed: Vec::new(),
         };
         // Establish layout and hit regions before accepting the first click.
@@ -1286,6 +1303,7 @@ impl Driver {
     /// The one control of this kind named `label`, scrolled into view first
     /// when its scroll area has clipped it, as a screen reader would.
     fn control(&mut self, label: &str, kind: impl Fn(&Widget) -> bool) -> Result<Widget, String> {
+        self.sync_ui();
         let found = |controls: &[Widget], labels: &[(String, [f32; 2])]| {
             resolve(controls, labels, label, &kind)
         };
@@ -1305,6 +1323,7 @@ impl Driver {
         // passes keep the display clock, so nothing in the scene moves.
         for _ in 0..3 {
             self.paint(vec![])?;
+            self.sync_ui();
             let widget = found(&self.controls, &self.labels)?;
             if widget.shown() {
                 return Ok(widget);
@@ -1386,6 +1405,44 @@ impl Driver {
         Ok(())
     }
 
+    fn sync_ui(&mut self) {
+        if !self.ui_dirty {
+            return;
+        }
+        self.ui_dirty = false;
+        self.controls = controls(&self.ctx, self.pending_accesskit.take());
+        if let Some(Laid::Pending { shapes, screen }) = &self.held {
+            extract_labels(shapes, screen.pixels_per_point, &mut self.labels);
+        }
+    }
+
+    fn gpu_work_stamp(&self) -> GpuWorkStamp {
+        let surface = self
+            .viewer
+            .surface
+            .as_ref()
+            .map(|(t, _)| [t.output.width(), t.output.height()]);
+        let survey = self.viewer.mode.survey().map(|s| {
+            (
+                s.live.cache.cache_id(),
+                s.live.cache.layout_gen(),
+                s.live.cache.published(),
+                s.live.cache.evicted(),
+                s.status.as_ref().map_or(0, |st| st.gpu_bytes),
+            )
+        });
+        let edit = self
+            .viewer
+            .mode
+            .edit()
+            .map(|w| (w.editor.dirty, w.world_gen));
+        GpuWorkStamp {
+            surface,
+            survey,
+            edit,
+        }
+    }
+
     fn paint(&mut self, events: Vec<Event>) -> Result<(), String> {
         self.viewer.recording.begin();
         // Else the frame that shows an answer is another on another machine.
@@ -1404,6 +1461,7 @@ impl Driver {
             && matches!(self.probes, Probes::Disabled)
             && self.viewer.recording.active_serial().is_none()
             && !self.viewer.profiler.enabled();
+        let pre_gpu = self.viewer.holding.then(|| self.gpu_work_stamp());
         let size = self.size();
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
@@ -1417,7 +1475,7 @@ impl Driver {
         };
         let mut result = Ok(Rect::NOTHING);
         let mut out = self.ctx.run_ui(input, |ui| result = self.viewer.show(ui));
-        self.controls = controls(&self.ctx, out.platform_output.accesskit_update.take());
+        let accesskit = out.platform_output.accesskit_update.take();
         for command in out.platform_output.commands {
             if let egui::OutputCommand::CopyText(text) = command {
                 self.copied = Some(text);
@@ -1427,6 +1485,7 @@ impl Driver {
         let recording = &mut self.viewer.recording;
         let mut registry = self.viewer.registry.write();
         let delta = &mut out.textures_delta;
+        let textures_updated = !delta.set.is_empty();
         #[cfg(test)]
         let pixels = delta
             .set
@@ -1442,47 +1501,53 @@ impl Driver {
                 }
             }
         }
-        self.labels.clear();
-        for clipped in &out.shapes {
-            if let egui::Shape::Text(t) = &clipped.shape {
-                let center = t.pos + t.galley.size() * 0.5;
-                if clipped.clip_rect.contains(center) {
-                    self.labels.push((
-                        t.galley.text().to_owned(),
-                        (center * out.pixels_per_point).into(),
-                    ));
-                }
-            }
-        }
         let screen = egui_wgpu::ScreenDescriptor {
             size_in_pixels: size,
             pixels_per_point: out.pixels_per_point,
         };
         // Nothing draws the frame before this one any more.
+        let freed_any = !self.freed.is_empty();
         for id in self.freed.drain(..) {
             registry.free_texture(&id);
         }
-        let jobs = self.ctx.tessellate(out.shapes, out.pixels_per_point);
-        #[cfg(test)]
-        uploads::supplied(&jobs, pixels);
-        if let Some(bytes) = recording.uploads() {
-            bytes.meshes(&jobs);
-        }
         self.freed.extend(delta.free.drain());
         drop(registry);
-        self.held = Some(Laid { jobs, screen });
         let gpu = if self.viewer.holding {
+            self.pending_accesskit = accesskit;
+            self.ui_dirty = true;
+            self.held = Some(Laid::Pending {
+                shapes: out.shapes,
+                screen,
+            });
             // A picture that this frame kept is drawn before the land under
             // it can change.
-            if self.viewer.keeps_owed() {
+            let presented = self.viewer.keeps_owed();
+            if presented {
                 self.viewer.present();
             }
-            // Send off what was uploaded, so that a long wait keeps no more
-            // of it than drawn frames would.
-            let sent = self.viewer.renderer.queue.submit([]);
-            self.in_flight.push(sent);
+            let gpu_work = textures_updated
+                || freed_any
+                || presented
+                || pre_gpu.is_some_and(|before| self.gpu_work_stamp() != before);
+            if gpu_work {
+                // Send off what was uploaded, so that a long wait keeps no more
+                // of it than drawn frames would.
+                let sent = self.viewer.renderer.queue.submit([]);
+                self.in_flight.push(sent);
+            }
             None
         } else {
+            self.pending_accesskit = None;
+            self.ui_dirty = false;
+            self.controls = controls(&self.ctx, accesskit);
+            extract_labels(&out.shapes, out.pixels_per_point, &mut self.labels);
+            let jobs = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+            #[cfg(test)]
+            uploads::supplied(&jobs, pixels);
+            if let Some(bytes) = self.viewer.recording.uploads() {
+                bytes.meshes(&jobs);
+            }
+            self.held = Some(Laid::Tessellated { jobs, screen });
             // This frame may have kept a picture that is still owed.
             self.viewer.present();
             self.composite()
@@ -1498,6 +1563,7 @@ impl Driver {
     }
 
     fn present(&mut self) -> Result<(), String> {
+        self.sync_ui();
         if self.held.is_none() {
             return Ok(());
         }
@@ -1508,7 +1574,13 @@ impl Driver {
     }
 
     fn composite(&mut self) -> Option<render::timestamps::GpuSample> {
-        let Laid { jobs, screen } = self.held.take()?;
+        let (jobs, screen) = match self.held.take()? {
+            Laid::Tessellated { jobs, screen } => (jobs, screen),
+            Laid::Pending { shapes, screen } => {
+                let jobs = self.ctx.tessellate(shapes, screen.pixels_per_point);
+                (jobs, screen)
+            }
+        };
         let renderer = &self.viewer.renderer;
         let recording = &mut self.viewer.recording;
         let mut registry = self.viewer.registry.write();
@@ -1550,6 +1622,25 @@ impl Driver {
         self.in_flight.push(submitted);
         self.drawn += 1;
         gpu
+    }
+}
+
+fn extract_labels(
+    shapes: &[egui::epaint::ClippedShape],
+    pixels_per_point: f32,
+    out: &mut Vec<(String, [f32; 2])>,
+) {
+    out.clear();
+    for clipped in shapes {
+        if let egui::Shape::Text(t) = &clipped.shape {
+            let center = t.pos + t.galley.size() * 0.5;
+            if clipped.clip_rect.contains(center) {
+                out.push((
+                    t.galley.text().to_owned(),
+                    (center * pixels_per_point).into(),
+                ));
+            }
+        }
     }
 }
 

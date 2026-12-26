@@ -41,7 +41,10 @@ struct Record {
     /// The walls of the building it is in: the first, and how many.
     first: u32,
     walls: u32,
-    pad: [u32; 3],
+    /// Precomputed 1 / max(light) and FAINT / max(light).
+    inv_strongest: f32,
+    faint: f32,
+    pad: u32,
 }
 
 /// Mirrors Wall in common.wgsl.
@@ -114,10 +117,75 @@ pub struct LampStats {
     pub crowd: u32,
 }
 
+#[derive(Default)]
+struct LampKey {
+    valid: bool,
+    pages: Vec<u64>,
+    lamps: Option<Lamps>,
+    grid: [u32; 3],
+    origin: [u32; 2],
+    mapped: bool,
+    sky: [u32; 16],
+    crowded: bool,
+    stats: LampStats,
+}
+
+impl LampKey {
+    fn matches(
+        &self,
+        scene: &impl super::Scene,
+        lamps: Lamps,
+        grid: [u32; 3],
+        origin: [u32; 2],
+        mapped: bool,
+        sky: [u32; 16],
+    ) -> bool {
+        self.valid
+            && self.lamps == Some(lamps)
+            && self.grid == grid
+            && self.origin == origin
+            && self.mapped == mapped
+            && (!self.crowded || self.sky == sky)
+            && self
+                .pages
+                .iter()
+                .copied()
+                .eq(scene.pages().map(|p| p.serial))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set(
+        &mut self,
+        scene: &impl super::Scene,
+        lamps: Lamps,
+        grid: [u32; 3],
+        origin: [u32; 2],
+        mapped: bool,
+        sky: [u32; 16],
+        stats: LampStats,
+    ) {
+        self.valid = true;
+        self.pages.clear();
+        self.pages.extend(scene.pages().map(|p| p.serial));
+        self.lamps = Some(lamps);
+        self.grid = grid;
+        self.origin = origin;
+        self.mapped = mapped;
+        self.sky = sky;
+        self.crowded = stats.burning as usize > MOST;
+        self.stats = stats;
+    }
+}
+
 pub(super) struct Lamplight {
     pub buffer: gpu::Buffer,
     /// What the buffer holds, once it has been written.
-    held: Option<Box<Buffer>>,
+    held: Box<Buffer>,
+    held_valid: bool,
+    /// Reusable staging buffer and cell scratch lists (zero per-update heap churn).
+    scratch: Box<Buffer>,
+    lists: Vec<Vec<(f32, u8)>>,
+    key: LampKey,
 }
 
 /// The lights that burn over `grid`, around `origin`. Within the budget they
@@ -134,10 +202,15 @@ pub(super) fn burning<'a>(
     let mut found: Vec<_> = lights
         .filter_map(|lit| {
             let level = lamps.level(lit.light.hours, lit.lead);
+            if level <= 0. {
+                return None;
+            }
             let at = lit.at.xz() - origin;
-            let near = grid.gap(at) < lit.light.reach;
+            if grid.gap(at) >= lit.light.reach {
+                return None;
+            }
             let at = sky.project_point3(Vec3::new(at.x, 0., at.y)).xy() * half;
-            (level > 0. && near).then(|| (at.length_squared(), lit, level))
+            Some((at.length_squared(), lit, level))
         })
         .collect();
     let key = |lit: &Lit| lit.at.to_array().map(f32::to_bits);
@@ -172,39 +245,102 @@ impl Lamplight {
             usage: gpu::BufferUsages::STORAGE | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Self { buffer, held: None }
+        Self {
+            buffer,
+            held: Box::new(bytemuck::Zeroable::zeroed()),
+            held_valid: false,
+            scratch: Box::new(bytemuck::Zeroable::zeroed()),
+            lists: vec![Vec::new(); GRID * GRID],
+            key: LampKey::default(),
+        }
     }
 
     /// Upload the next lights whatever the last ones were.
     pub fn forget(&mut self) {
-        self.held = None;
+        self.held_valid = false;
+        self.key.valid = false;
     }
 
-    /// Upload one view's lights if they changed; returns the bytes written.
-    /// With none the shader must leave the lamps out: the buffer keeps what
-    /// it had.
-    pub fn write(
+    /// Update and upload one view's lights if they changed; returns stats and
+    /// bytes written. With none burning or lamps disabled, the buffer keeps
+    /// what it had.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(
         &mut self,
         queue: &gpu::Queue,
-        found: &[(&Lit, f32)],
+        scene: &impl super::Scene,
+        enabled: bool,
+        lamps: Lamps,
         grid: Grid,
+        sky: Mat4,
         origin: [f32; 2],
         mapped: bool,
     ) -> (LampStats, u64) {
+        if !enabled {
+            return (
+                LampStats {
+                    budget: MOST as u32,
+                    ..Default::default()
+                },
+                0,
+            );
+        }
+        let grid_bits = [
+            grid.low[0].to_bits(),
+            grid.low[1].to_bits(),
+            grid.side.to_bits(),
+        ];
+        let origin_bits = origin.map(f32::to_bits);
+        let sky_bits = sky.to_cols_array().map(f32::to_bits);
+        if self
+            .key
+            .matches(scene, lamps, grid_bits, origin_bits, mapped, sky_bits)
+        {
+            return (self.key.stats, 0);
+        }
+        let lights = scene.pages().flat_map(|p| &p.lights);
+        let found = burning(lights, lamps, grid, sky, origin);
         if found.is_empty() {
             let stats = LampStats {
                 budget: MOST as u32,
                 ..Default::default()
             };
+            self.key.set(
+                scene,
+                lamps,
+                grid_bits,
+                origin_bits,
+                mapped,
+                sky_bits,
+                stats,
+            );
             return (stats, 0);
         }
-        let (data, stats) = pack(found, grid, origin, mapped);
-        let same = |held: &Buffer| bytemuck::bytes_of(held) == bytemuck::bytes_of(&data);
-        if self.held.as_deref().is_some_and(same) {
+        let stats = pack_into(
+            &mut self.scratch,
+            &mut self.lists,
+            &found,
+            grid,
+            origin,
+            mapped,
+        );
+        self.key.set(
+            scene,
+            lamps,
+            grid_bits,
+            origin_bits,
+            mapped,
+            sky_bits,
+            stats,
+        );
+        if self.held_valid
+            && bytemuck::bytes_of(self.held.as_ref()) == bytemuck::bytes_of(self.scratch.as_ref())
+        {
             return (stats, 0);
         }
-        queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&data));
-        self.held = Some(Box::new(data));
+        queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(self.scratch.as_ref()));
+        std::mem::swap(&mut self.held, &mut self.scratch);
+        self.held_valid = true;
         #[cfg(test)]
         super::submitted_bytes(size_of::<Buffer>());
         (stats, size_of::<Buffer>() as u64)
@@ -212,8 +348,24 @@ impl Lamplight {
 }
 
 /// The lights within the budget whose walls fit, packed for the shaders.
+#[cfg(test)]
 fn pack(found: &[(&Lit, f32)], grid: Grid, origin: [f32; 2], mapped: bool) -> (Buffer, LampStats) {
     let mut data: Buffer = bytemuck::Zeroable::zeroed();
+    let mut lists = vec![Vec::new(); GRID * GRID];
+    let stats = pack_into(&mut data, &mut lists, found, grid, origin, mapped);
+    (data, stats)
+}
+
+fn pack_into(
+    data: &mut Buffer,
+    lists: &mut [Vec<(f32, u8)>],
+    found: &[(&Lit, f32)],
+    grid: Grid,
+    origin: [f32; 2],
+    mapped: bool,
+) -> LampStats {
+    const FAINT: f32 = 0.02;
+    *data = bytemuck::Zeroable::zeroed();
     data.mapped = u32::from(mapped);
     data.grid = grid;
     let origin = Vec3::new(origin[0], 0., origin[1]);
@@ -234,35 +386,56 @@ fn pack(found: &[(&Lit, f32)], grid: Grid, origin: [f32; 2], mapped: bool) -> (B
                 pad: [0; 2],
             };
         }
+        let rgb = light.color() * light.strength * *level;
+        let strongest = rgb.max_element();
+        let (inv_strongest, faint) = if strongest > 0. {
+            (1. / strongest, FAINT / strongest)
+        } else {
+            (0., 1e30)
+        };
         data.lights[drawn] = Record {
             at: (lit.at - origin).to_array(),
             reach: light.reach,
-            light: (light.color() * light.strength * *level).to_array(),
+            light: rgb.to_array(),
             own: *level,
             out: lit.out.to_array(),
             first: first as u32,
             walls: lit.walls.len() as u32,
-            pad: [0; 3],
+            inv_strongest,
+            faint,
+            pad: 0,
         };
         drawn += 1;
     }
     data.count = drawn as u32;
-    let Buffer { lights, cells, .. } = &mut data;
-    let crowd = fill(&lights[..drawn], grid, cells) as u32;
-    let stats = LampStats {
+    let Buffer { lights, cells, .. } = data;
+    let crowd = fill_with(&lights[..drawn], grid, cells, lists) as u32;
+    LampStats {
         burning: found.len() as u32,
         drawn: drawn as u32,
         budget: MOST as u32,
         crowd,
-    };
-    (data, stats)
+    }
 }
 
 /// List in each cell the lights that reach it, the strongest there first.
 /// Returns how many reach the busiest one.
+#[cfg(test)]
 fn fill(lights: &[Record], grid: Grid, cells: &mut [[u8; CELL]; GRID * GRID]) -> usize {
-    let Grid { low, side } = grid;
     let mut lists = vec![Vec::new(); GRID * GRID];
+    fill_with(lights, grid, cells, &mut lists)
+}
+
+fn fill_with(
+    lights: &[Record],
+    grid: Grid,
+    cells: &mut [[u8; CELL]; GRID * GRID],
+    lists: &mut [Vec<(f32, u8)>],
+) -> usize {
+    let Grid { low, side } = grid;
+    for list in lists.iter_mut() {
+        list.clear();
+    }
     for (i, light) in lights.iter().enumerate() {
         let at = Vec3::from(light.at).xz() - Vec2::from(low);
         let out = Vec3::from(light.out).xz();
@@ -286,7 +459,7 @@ fn fill(lights: &[Record], grid: Grid, cells: &mut [[u8; CELL]; GRID * GRID]) ->
         }
     }
     let crowd = lists.iter().map(Vec::len).max().unwrap_or(0);
-    for (cell, list) in cells.iter_mut().zip(&mut lists) {
+    for (cell, list) in cells.iter_mut().zip(lists.iter_mut()) {
         list.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
         *cell = [NONE; CELL];
         for (place, (_, i)) in cell.iter_mut().zip(list) {
@@ -347,7 +520,9 @@ fn a_view_draws_its_nearest_burning_lamps_within_the_budget() {
             out: out.to_array(),
             first: 0,
             walls: 0,
-            pad: [0; 3],
+            inv_strongest: if *level > 0. { 1. / *level } else { 0. },
+            faint: if *level > 0. { 0.02 / *level } else { 1e30 },
+            pad: 0,
         })
         .collect();
     let mut cells = [[NONE; CELL]; GRID * GRID];

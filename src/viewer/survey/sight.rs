@@ -17,11 +17,21 @@ use std::{
 
 const OUTLINED: u32 = 60;
 
+type SightMeshKey = (Camera, [u32; 4], u32);
+
+struct SightMesh {
+    mesh: egui::Mesh,
+    edges: Vec<([Pos2; 2], Color32)>,
+    blockers: Vec<[Pos2; 4]>,
+    eye: Pos2,
+}
+
 struct Watch {
     viewer: Viewer,
     shown: Option<Answer>,
     asked: Option<Receiver<Result<Option<Answer>, String>>>,
     drawn: u32,
+    cached: Option<(SightMeshKey, SightMesh)>,
 }
 
 #[derive(Default)]
@@ -134,6 +144,7 @@ impl Survey {
             shown: None,
             asked: Some(self.live.cache.ask_sight(question)?),
             drawn: 0,
+            cached: None,
         });
         Ok(())
     }
@@ -171,6 +182,7 @@ impl Survey {
                     watch.asked = None;
                     watch.drawn += 1;
                     watch.shown = Some(answer);
+                    watch.cached = None;
                 }
                 Ok(Err(error)) => {
                     self.live.error = Some(error);
@@ -224,43 +236,79 @@ impl Survey {
             })
     }
 
-    pub(super) fn paint_sight(&self, p: &egui::Painter, rect: Rect, camera: Camera) {
-        let Some((view, answer)) = (self.sight.0.as_ref())
-            .and_then(|w| w.shown.as_ref())
+    pub(super) fn paint_sight(&mut self, p: &egui::Painter, rect: Rect, camera: Camera) {
+        let Some(watch) = self.sight.0.as_mut() else {
+            return;
+        };
+        let Some((view, answer)) = watch
+            .shown
+            .as_ref()
             .and_then(|a| Some((a.view.as_ref()?, a)))
         else {
             return;
         };
-        // The camera is orthographic: one frame of axes places every corner.
-        let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
-        let place = |at| {
-            let p = projector.at(at);
-            Vec2::new(p.x, p.y)
-        };
-        let start = place(Vec3::ZERO);
-        let [x, y, z] = Vec3::AXES.map(|axis| place(axis) - start);
-        let on = |at: Vec3| {
-            let at: Vec2 = start + x * at.x + y * at.y + z * at.z;
-            Pos2::from(at.to_array())
-        };
-        p.add(ground(view, rect, on));
-        for (edge, color) in edges(view, on) {
-            if rect.intersects(Rect::from_two_pos(edge[0], edge[1])) {
-                p.line_segment(edge, Stroke::new(2., color));
-            }
+        let key = (
+            camera,
+            [
+                rect.min.x.to_bits(),
+                rect.min.y.to_bits(),
+                rect.max.x.to_bits(),
+                rect.max.y.to_bits(),
+            ],
+            watch.drawn,
+        );
+        if watch.cached.as_ref().is_none_or(|(k, _)| *k != key) {
+            // The camera is orthographic: one frame of axes places every corner.
+            let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
+            let place = |at| {
+                let p = projector.at(at);
+                Vec2::new(p.x, p.y)
+            };
+            let start = place(Vec3::ZERO);
+            let [x, y, z] = Vec3::AXES.map(|axis| place(axis) - start);
+            let on = |at: Vec3| {
+                let at: Vec2 = start + x * at.x + y * at.y + z * at.z;
+                Pos2::from(at.to_array())
+            };
+            let mesh = ground(view, rect, on);
+            let edges = edges(view, on)
+                .into_iter()
+                .filter(|(edge, _)| rect.intersects(Rect::from_two_pos(edge[0], edge[1])))
+                .collect();
+            let blockers = view
+                .blockers
+                .iter()
+                .filter(|b| b.cells >= OUTLINED)
+                .filter_map(|hides| {
+                    let (a, b) = (hides.plan.min.as_vec2(), hides.plan.max.as_vec2());
+                    let y = view.level((hides.plan.min + hides.plan.max) * 0.5);
+                    let corners = [[a.x, a.y], [b.x, a.y], [b.x, b.y], [a.x, b.y]];
+                    let corners = corners.map(|[x, z]| on(Vec3::new(x, y + 0.1, z)));
+                    rect.intersects(Rect::from_points(&corners))
+                        .then_some(corners)
+                })
+                .collect();
+            let eye = on(answer.eye.as_vec3());
+            watch.cached = Some((
+                key,
+                SightMesh {
+                    mesh,
+                    edges,
+                    blockers,
+                    eye,
+                },
+            ));
         }
-        for hides in view.blockers.iter().filter(|b| b.cells >= OUTLINED) {
-            let (a, b) = (hides.plan.min.as_vec2(), hides.plan.max.as_vec2());
-            let y = view.level((hides.plan.min + hides.plan.max) * 0.5);
-            let corners = [[a.x, a.y], [b.x, a.y], [b.x, b.y], [a.x, b.y]];
-            let corners = corners.map(|[x, z]| on(Vec3::new(x, y + 0.1, z)));
-            if rect.intersects(Rect::from_points(&corners)) {
-                let stroke = Stroke::new(2., BLOCKER);
-                p.add(Shape::closed_line(corners.to_vec(), stroke));
-            }
+        let (_, cached) = watch.cached.as_ref().expect("just cached");
+        p.add(cached.mesh.clone());
+        for &(edge, color) in &cached.edges {
+            p.line_segment(edge, Stroke::new(2., color));
         }
-        let eye = on(answer.eye.as_vec3());
-        p.circle(eye, 6., SEEN, Stroke::new(2., super::INK));
+        let stroke = Stroke::new(2., BLOCKER);
+        for corners in &cached.blockers {
+            p.add(Shape::closed_line(corners.to_vec(), stroke));
+        }
+        p.circle(cached.eye, 6., SEEN, Stroke::new(2., super::INK));
     }
 }
 

@@ -486,7 +486,7 @@ impl Traffic {
             return;
         }
         let tick = self.tick;
-        let there: Vec<bool> = (self.builds().iter())
+        let there: arrayvec::ArrayVec<bool, MOST> = (self.builds().iter())
             .map(|b| {
                 let seat = b.worker.as_ref().filter(|_| !b.resting && b.open());
                 let walk = seat.and_then(|p| self.agents[self.seat(p)?].walk.as_deref());

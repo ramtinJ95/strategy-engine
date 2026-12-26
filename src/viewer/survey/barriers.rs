@@ -143,8 +143,8 @@ impl Survey {
         }
     }
 
-    pub(super) fn gate_at(&self, camera: Camera, pixel: DVec2) -> Option<String> {
-        let ground = self.live.cache.ground_pick(camera, pixel)?;
+    pub(super) fn gate_at_ground(&self, ground: Option<glam::DVec3>) -> Option<String> {
+        let ground = ground?;
         let at = glam::dvec2(ground.x, ground.z);
         self.live
             .cache

@@ -311,6 +311,17 @@ pub(super) static CUBE: std::sync::LazyLock<[[u32; 6]; 6]> = std::sync::LazyLock
         .map(|face| quad_indices(face.map(|axes| axes.map(|i| [1, 2, 4, 0, 0, 0][i]).iter().sum())))
 });
 
+// Outward counter-clockwise faces for a right-handed unit cube (bits 0,1,2 = +X,+Y,+Z).
+// Used by the instanced Block pipeline with backface culling enabled in the camera pass.
+pub(super) const BLOCK_CUBE: [[u32; 6]; 6] = [
+    [4, 5, 7, 4, 7, 6], // +z
+    [1, 0, 2, 1, 2, 3], // -z
+    [5, 1, 3, 5, 3, 7], // +x
+    [0, 4, 6, 0, 6, 2], // -x
+    [6, 7, 3, 6, 3, 2], // +y
+    [0, 1, 5, 0, 5, 4], // -y
+];
+
 /// The surface current in m/s that a water paint carries (see finish::water).
 #[cfg(any(test, feature = "viewer"))]
 pub(super) fn water_current(paint: Paint) -> Option<Vec2> {

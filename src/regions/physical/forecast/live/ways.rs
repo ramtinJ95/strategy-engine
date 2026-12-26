@@ -384,14 +384,29 @@ impl Map<'_> {
     }
 }
 
-pub(super) fn around(at: DVec2, reach: f64) -> impl Iterator<Item = DVec2> {
+fn ring_offsets(reach: f64) -> Vec<glam::IVec2> {
     let n = (reach / STATION) as i32;
     let mut near: Vec<_> = (-n..=n)
         .flat_map(|z| (-n..=n).map(move |x| glam::IVec2::new(x, z)))
         .filter(|d| f64::from(d.length_squared()).sqrt() * STATION <= reach)
         .collect();
     near.sort_by_key(|d| (d.length_squared(), d.y, d.x));
-    near.into_iter().map(move |d| at + d.as_dvec2() * STATION)
+    near
+}
+
+pub(super) fn around(at: DVec2, reach: f64) -> impl Iterator<Item = DVec2> {
+    static AROUND_OFFSETS: std::sync::LazyLock<Vec<glam::IVec2>> =
+        std::sync::LazyLock::new(|| ring_offsets(AROUND));
+    static MEANT_OFFSETS: std::sync::LazyLock<Vec<glam::IVec2>> =
+        std::sync::LazyLock::new(|| ring_offsets(MEANT));
+    let offsets: std::borrow::Cow<'static, [glam::IVec2]> = if reach == AROUND {
+        std::borrow::Cow::Borrowed(&AROUND_OFFSETS)
+    } else if reach == MEANT {
+        std::borrow::Cow::Borrowed(&MEANT_OFFSETS)
+    } else {
+        std::borrow::Cow::Owned(ring_offsets(reach))
+    };
+    (0..offsets.len()).map(move |i| at + offsets[i].as_dvec2() * STATION)
 }
 
 impl Ways for Map<'_> {

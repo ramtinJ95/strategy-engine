@@ -240,11 +240,14 @@ impl Candidate {
         self.use_up(tick, board);
         self.follow_stock(board);
         self.ask(board);
+        let mut coming: u64 = stations
+            .iter()
+            .zip(&self.batches)
+            .filter(|(_, (_, batch))| batch.is_some())
+            .map(|(s, _)| u64::from(s.process.output.units))
+            .sum();
         for (at, station) in stations.iter().enumerate() {
             let out = station.process.output.units;
-            let running = stations.iter().zip(&self.batches);
-            let coming = running.filter(|(_, (_, batch))| batch.is_some());
-            let coming: u64 = coming.map(|(s, _)| u64::from(s.process.output.units)).sum();
             let room = u64::from(self.total) + coming + u64::from(out) <= u64::from(u32::MAX);
             if self.batches[at].1.is_none()
                 && self.asked[at] != 0
@@ -259,6 +262,7 @@ impl Candidate {
                 self.batches[at].1 = Some(Batch::Runs {
                     due: tick + u64::from(station.process.ticks),
                 });
+                coming += u64::from(out);
                 // Its next inputs are ordered at once, and whoever makes the
                 // same thing here has less to do.
                 self.ask(board);

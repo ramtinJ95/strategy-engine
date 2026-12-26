@@ -5,7 +5,32 @@ fn valley_build() {
     use sha2::{Digest, Sha256};
     use std::{fs, path::Path};
 
-    fn feed(hash: &mut Sha256, path: &Path) {
+    const TEST_ONLY: &[&str] = &[
+        "src/test_alloc.rs",
+        "src/viewer/drive/tests.rs",
+        "src/viewer/drive/survey.rs",
+        "src/viewer/drive/effects.rs",
+        "src/viewer/drive/streaming.rs",
+        "src/viewer/drive/night.rs",
+        "src/viewer/drive/custody.rs",
+        "src/viewer/drive/uploads.rs",
+        "src/viewer/drive/profile.rs",
+    ];
+
+    fn excluded(path: &Path) -> bool {
+        if path.is_dir() && path.file_name().is_some_and(|name| name == "tests") {
+            return true;
+        }
+        if path.file_name().is_some_and(|name| name == "tests.rs") {
+            return true;
+        }
+        TEST_ONLY.iter().any(|skip| path == Path::new(skip))
+    }
+
+    fn feed(hash: &mut Sha256, path: &Path, watch_files: bool) {
+        if excluded(path) {
+            return;
+        }
         if path.is_dir() {
             let mut entries: Vec<_> = fs::read_dir(path)
                 .unwrap()
@@ -13,9 +38,12 @@ fn valley_build() {
                 .collect();
             entries.sort();
             for entry in entries {
-                feed(hash, &entry);
+                feed(hash, &entry, watch_files);
             }
         } else {
+            if watch_files {
+                println!("cargo::rerun-if-changed={}", path.display());
+            }
             let bytes = fs::read(path).unwrap();
             hash.update(path.as_os_str().as_encoded_bytes());
             hash.update([0]);
@@ -29,13 +57,13 @@ fn valley_build() {
         "build.rs",
         "Cargo.toml",
         "Cargo.lock",
-        "src",
         "assets",
         "scenes/river.jsonl",
     ] {
         println!("cargo::rerun-if-changed={path}");
-        feed(&mut hash, Path::new(path));
+        feed(&mut hash, Path::new(path), false);
     }
+    feed(&mut hash, Path::new("src"), true);
     let mut config: Vec<_> = std::env::vars_os()
         .filter(|(k, _)| {
             let k = k.to_string_lossy();
@@ -68,8 +96,11 @@ fn scripts() {
         format!("({:?}, include_str!({path:?})),", name.replace('-', "_"))
     };
     let list: String = files.iter().map(entry).collect();
+    let content = format!("&[{list}]");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("scripts.rs");
-    fs::write(out, format!("&[{list}]")).unwrap();
+    if fs::read(&out).ok().as_deref() != Some(content.as_bytes()) {
+        fs::write(out, content).unwrap();
+    }
 }
 
 fn main() {
@@ -84,17 +115,36 @@ fn main() {
         #[allow(dead_code)]
         mod abi;
         println!("cargo::rerun-if-changed=src/dispatch/vm.cpp");
-        // Only the optional dispatcher requests this archive via #[link].
-        cc::Build::new()
-            .cpp(true)
-            .std("c++17")
-            .cargo_metadata(false)
-            .define("DISPATCH_ARGS", abi::ARGS.to_string().as_str())
-            .file("src/dispatch/vm.cpp")
-            .compile("dispatch_vm");
-        println!(
-            "cargo::rustc-link-search=native={}",
-            std::env::var("OUT_DIR").unwrap()
-        );
+        println!("cargo::rerun-if-changed=src/dispatch/abi.rs");
+        let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+        let archive_name = if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            "dispatch_vm.lib"
+        } else {
+            "libdispatch_vm.a"
+        };
+        let archive = out_dir.join(archive_name);
+        let fresh = std::fs::metadata(&archive)
+            .and_then(|m| m.modified())
+            .ok()
+            .is_some_and(|built| {
+                ["src/dispatch/vm.cpp", "src/dispatch/abi.rs", "build.rs"]
+                    .iter()
+                    .all(|input| {
+                        std::fs::metadata(input)
+                            .and_then(|m| m.modified())
+                            .is_ok_and(|src| built > src)
+                    })
+            });
+        if !fresh {
+            // Only the optional dispatcher requests this archive via #[link].
+            cc::Build::new()
+                .cpp(true)
+                .std("c++17")
+                .cargo_metadata(false)
+                .define("DISPATCH_ARGS", abi::ARGS.to_string().as_str())
+                .file("src/dispatch/vm.cpp")
+                .compile("dispatch_vm");
+        }
+        println!("cargo::rustc-link-search=native={}", out_dir.display());
     }
 }

@@ -58,28 +58,43 @@ fn drop_light(p: vec3f) -> vec3f {
     // Fixed to the ground, so a moving view passes through the same rain. It
     // is a place on the rain map, whose surface there the drop lands on.
     let ground = middle + (fract(spot - (middle + scene.origin) / square + 0.5) - 0.5) * square;
-    let map = transpose(sky.light.columns);
-    let uv = clip(sky.light, vec3f(ground.x, 0., ground.y)).xy * vec2f(0.5, -0.5) + 0.5;
+    let sky_c = sky.light.columns;
+    let uv = vec2f(sky_c[0].x * ground.x + sky_c[3].x, sky_c[2].y * ground.y + sky_c[3].y)
+        * vec2f(0.5, -0.5) + 0.5;
     var floor_y = target_point.y;
     if all(uv >= vec2f(0.)) && all(uv < vec2f(1.)) {
         let size = vec2f(textureDimensions(rain_map));
-        floor_y = (map[2].w - textureLoad(rain_map, vec2i(uv * size), 0)) / -map[2].y;
+        floor_y = (sky_c[3].z - textureLoad(rain_map, vec2i(uv * size), 0)) / -sky_c[1].z;
     }
     // It comes down the wind it met on its way in, stronger in a gust.
     var lean = scene.lean.xy;
     let lands = ground - lean * (floor_y - scene.lean.z);
+    let up = high * (1. - fract(clock));
+    let streak_len = min(span * 0.028, 1.6);
+    let clip_scale = vec2f(length(across), length(rows[1].xyz));
+    let foot_margin = (streak_len + span * 0.001) * clip_scale;
+    // Conservative frustum reject before gust() and drop_light().
+    let base_foot = vec3f(lands.x - lean.x * up, floor_y + up, lands.y - lean.y * up);
+    let base_clip = clip(scene.view, base_foot);
+    let gust_margin = foot_margin
+        + (0.5 * abs(scene.wind.z) * length(lean) * up) * clip_scale;
+    if abs(base_clip.x) > 1. + gust_margin.x || abs(base_clip.y) > 1. + gust_margin.y {
+        return Streak(vec4f(2., 2., 2., 1.), vec3f(0.), vec2f(0.));
+    }
     if windy() {
         lean *= 1. + 0.5 * gust(lands + scene.origin, scene.seconds - fract(clock) * turn);
     }
     let path = vec3f(-lean.x, 1., -lean.y);
-    let up = high * (1. - fract(clock));
-    let at = array(vec2f(-1., 0.), vec2f(1., 0.), vec2f(1., 1.),
-                   vec2f(-1., 0.), vec2f(1., 1.), vec2f(-1., 1.))[corner];
     let foot = vec3f(lands.x, floor_y, lands.y) + path * up;
+    let foot_clip = clip(scene.view, foot);
+    if abs(foot_clip.x) > 1. + foot_margin.x || abs(foot_clip.y) > 1. + foot_margin.y {
+        return Streak(vec4f(2., 2., 2., 1.), vec3f(0.), vec2f(0.));
+    }
+    let at = array(vec2f(-1., 0.), vec2f(1., 0.), vec2f(1., 1.), vec2f(-1., 1.))[corner];
     // As wide to the eye whichever way it leans.
     let side = normalize(cross(path, eye));
     let p = foot + side * (at.x * span * 0.0007)
-        + normalize(path) * (at.y * min(span * 0.028, 1.6));
+        + normalize(path) * (at.y * streak_len);
     let key = lighting();
     let day = key.ambient * 1.15 + key.direct * 0.25;
     return Streak(clip(scene.view, p), (day + drop_light(foot) * 0.5) * scene.exposure, at);

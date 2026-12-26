@@ -125,7 +125,7 @@ fn exact_seams_and_fractional_positions_survive_churn() {
 #[test]
 fn a_baked_deck_carries_streamed_walkers_like_the_resident_deck() {
     use glam::Vec3Swizzles;
-    let pkg = Package::with(include_str!("../../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let mut r = pkg.resident();
     let field = r.world.relief.as_ref().unwrap();

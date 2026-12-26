@@ -11,10 +11,14 @@ use crate::{
     regions::{Action, Viewer},
     script::{Ask, Broken, Known, News, ScriptOrder, Struck, Turned, Voice, Whereabouts},
     sightings::{Account, Around, Sighting},
-    traffic::{Agent, Denied, Traffic, build::Build, employ::Opening, walk::Place},
+    traffic::{
+        Agent, Denied, Traffic,
+        build::Build,
+        employ::Opening,
+        walk::{Place, Ways},
+    },
 };
 use glam::DVec2;
-use std::borrow::Cow;
 
 /// The valley as one voice knows it.
 pub(crate) struct Asker<'v, 'a> {
@@ -143,7 +147,32 @@ impl<'v, 'a> Asker<'v, 'a> {
             }
             Err(_) => return Err(format!("{from} is neither a person nor a building here")),
         };
-        Ok((self.valley.way(&self.own_traffic(), start, to)).map_err(|why| self.told(why)))
+        let result = if self.valley.traffic.agents.iter().all(|a| self.own_agent(a)) {
+            self.valley.way(&self.valley.traffic, start, to)
+        } else {
+            self.way_filtered(start, to)
+        };
+        Ok(result.map_err(|why| self.told(why)))
+    }
+
+    fn way_filtered(
+        &self,
+        (kind, start, seat): (Kind, End, usize),
+        to: &Place,
+    ) -> Result<f64, Denied> {
+        let Some(land) = &self.valley.land else {
+            return Err("No way is looked for while a script is tried".into());
+        };
+        let t = &self.valley.traffic;
+        let own = |a: &Agent| self.own_agent(a);
+        let mut land = land.borrow_mut();
+        let mut map = land.map(&self.valley.nav);
+        let goal = map.stop(kind, to, &t.claims_where(seat, own))?;
+        if goal == start {
+            return Ok(0.);
+        }
+        let way = t.way_of_where(kind, seat, [&start, &goal], &mut map, own)?;
+        Ok(way.metres())
     }
 
     /// Every order for work, with whoever of its own people is at it and who
@@ -164,19 +193,6 @@ impl<'v, 'a> Asker<'v, 'a> {
             ..place
         });
         Ok(places.collect())
-    }
-
-    /// The delivery with nobody out in it but its own people.
-    fn own_traffic(&self) -> Cow<'_, Traffic> {
-        let traffic = &self.valley.traffic;
-        if traffic.agents.iter().all(|a| self.own_agent(a)) {
-            return Cow::Borrowed(traffic);
-        }
-        let mut own = traffic.clone();
-        for a in own.agents.iter_mut().filter(|a| !self.own_agent(a)) {
-            (a.walk, a.recall, a.position) = (None, None, None);
-        }
-        Cow::Owned(own)
     }
 
     /// Whether an order is this voice's to give, by what it knows alone. Only

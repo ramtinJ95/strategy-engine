@@ -93,7 +93,14 @@ pub(super) fn prelude() -> String {
 
 /// Every solid surface, in every pass.
 pub(super) fn settlement() -> String {
-    [&prelude(), COMMON, SURFACE, include_str!("settlement.wgsl")].concat()
+    [
+        &prelude(),
+        "const IS_WATER = false;\n",
+        COMMON,
+        SURFACE,
+        include_str!("settlement.wgsl"),
+    ]
+    .concat()
 }
 
 pub(super) fn settlement_module() -> gpu::ShaderModuleDescriptor<'static> {
@@ -111,6 +118,7 @@ pub(super) fn water(samples: u32) -> String {
         .collect();
     [
         &prelude(),
+        "const IS_WATER = true;\n",
         COMMON,
         SURFACE,
         &format!("const WATER_EXTINCTION = {:?};\n", super::water::EXTINCTION),

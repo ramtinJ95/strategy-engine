@@ -29,6 +29,7 @@ pub(super) struct Flue {
 
 impl Flue {
     /// How thickly it smokes while its fire burns, if any of it can be seen.
+    #[cfg(any(test, feature = "viewer"))]
     pub fn level(&self, lamps: Lamps, view: Mat4) -> f32 {
         let at = view.project_point3(self.at);
         let reach = REACH * view.row(0).truncate().length();
@@ -92,11 +93,68 @@ struct Record {
     pad: [f32; 2],
 }
 
+#[derive(Default)]
+struct SmokeKey {
+    valid: bool,
+    pages: Vec<u64>,
+    cutaway: Option<String>,
+    lamps: Option<Lamps>,
+    view: [u32; 16],
+    origin: [u32; 2],
+    puffs: u32,
+}
+
+impl SmokeKey {
+    fn matches(
+        &self,
+        scene: &impl super::Scene,
+        cutaway: Option<&str>,
+        lamps: Lamps,
+        view: [u32; 16],
+        origin: [u32; 2],
+    ) -> bool {
+        self.valid
+            && self.lamps == Some(lamps)
+            && self.view == view
+            && self.origin == origin
+            && self.cutaway.as_deref() == cutaway
+            && self
+                .pages
+                .iter()
+                .copied()
+                .eq(scene.pages().map(|p| p.serial))
+    }
+
+    fn set(
+        &mut self,
+        scene: &impl super::Scene,
+        cutaway: Option<&str>,
+        lamps: Lamps,
+        view: [u32; 16],
+        origin: [u32; 2],
+        puffs: u32,
+    ) {
+        self.valid = true;
+        self.pages.clear();
+        self.pages.extend(scene.pages().map(|p| p.serial));
+        self.cutaway = cutaway.map(str::to_owned);
+        self.lamps = Some(lamps);
+        self.view = view;
+        self.origin = origin;
+        self.puffs = puffs;
+    }
+}
+
 /// The flues that smoke in view, as the smoke pipeline reads them.
 pub(super) struct Flues {
     pub buffer: gpu::Buffer,
     /// What that holds.
+    held_valid: bool,
     held: (Room, Vec<Record>),
+    /// Reusable scratch storage to avoid per-frame allocations.
+    scratch_records: Vec<Record>,
+    upload_bytes: Vec<u8>,
+    key: SmokeKey,
 }
 
 impl Flues {
@@ -109,68 +167,91 @@ impl Flues {
         });
         Self {
             buffer,
+            held_valid: false,
             held: Default::default(),
+            scratch_records: Vec::with_capacity(MOST),
+            upload_bytes: Vec::with_capacity(size_of::<Room>() + MOST * size_of::<Record>()),
+            key: SmokeKey::default(),
         }
     }
 
     /// Upload the next flues whatever the last ones were.
     pub fn forget(&mut self) {
-        self.held = Default::default();
+        self.held_valid = false;
+        self.key.valid = false;
     }
 
     /// Upload what smokes in view, and the rooms of the site with its roof
     /// off, if they changed; returns the puffs to draw and the bytes.
-    pub fn write<'a>(
+    pub fn write(
         &mut self,
         queue: &gpu::Queue,
-        flues: impl Iterator<Item = &'a Flue>,
+        scene: &impl super::Scene,
         cutaway: Option<&str>,
         lamps: Lamps,
         view: Mat4,
         origin: [f32; 2],
     ) -> (u32, u64) {
+        let view_bits = view.to_cols_array().map(f32::to_bits);
+        let origin_bits = origin.map(f32::to_bits);
+        if self
+            .key
+            .matches(scene, cutaway, lamps, view_bits, origin_bits)
+        {
+            return (self.key.puffs, 0);
+        }
+        let reach = REACH * view.row(0).truncate().length();
+        let tall = REACH * view.row(1).truncate().length();
         let mut room = Room::default();
-        let mut found: Vec<_> = flues
-            .filter_map(|f| {
-                if cutaway == Some(&*f.site) {
-                    room = f.room;
-                }
-                let level = f.level(lamps, view);
-                (level > 0.).then_some((f, level))
-            })
-            .collect();
-        let far = |f: &Flue| view.project_point3(f.at).truncate().length_squared();
-        found.sort_by(|a, b| far(a.0).total_cmp(&far(b.0)));
+        let mut found: Vec<(f32, f32, &Flue, f32)> = Vec::new();
+        for f in scene.pages().flat_map(|p| &p.flues) {
+            if cutaway == Some(&*f.site) {
+                room = f.room;
+            }
+            let projected = view.project_point3(f.at);
+            if projected.x.abs() > 1. + reach || projected.y.abs() > 1. + tall {
+                continue;
+            }
+            let level = lamps.burns(f.smoke.hours, f.lit);
+            if level > 0. {
+                found.push((projected.truncate().length_squared(), projected.z, f, level));
+            }
+        }
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
         found.truncate(MOST);
         // Drawn from the back, as puffs lie over each other.
-        let deep = |f: &Flue| view.project_point3(f.at).z;
-        found.sort_by(|a, b| deep(b.0).total_cmp(&deep(a.0)));
-        let records: Vec<_> = found
-            .iter()
-            .map(|(f, level)| Record {
-                at: (f.at - Vec3::new(origin[0], 0., origin[1])).to_array(),
-                level: *level,
+        found.sort_by(|a, b| b.1.total_cmp(&a.1));
+        self.scratch_records.clear();
+        let shift = Vec3::new(origin[0], 0., origin[1]);
+        self.scratch_records
+            .extend(found.iter().map(|&(_, _, f, level)| Record {
+                at: (f.at - shift).to_array(),
+                level,
                 lead: f.lead,
                 width: f.smoke.width,
                 pad: [0.; 2],
-            })
-            .collect();
+            }));
         room.middle[0] -= origin[0];
         room.middle[2] -= origin[1];
-        let puffs = records.len() as u32 * PUFFS;
-        let next = (room, records);
-        if puffs == 0 || next == self.held {
+        let puffs = self.scratch_records.len() as u32 * PUFFS;
+        self.key
+            .set(scene, cutaway, lamps, view_bits, origin_bits, puffs);
+        if puffs == 0
+            || (self.held_valid && self.held.0 == room && self.held.1 == self.scratch_records)
+        {
             return (puffs, 0);
         }
-        self.held = next;
-        let bytes = [
-            bytemuck::bytes_of(&self.held.0),
-            bytemuck::cast_slice(&self.held.1),
-        ]
-        .concat();
-        queue.write_buffer(&self.buffer, 0, &bytes);
+        self.held.0 = room;
+        std::mem::swap(&mut self.held.1, &mut self.scratch_records);
+        self.held_valid = true;
+        self.upload_bytes.clear();
+        self.upload_bytes
+            .extend_from_slice(bytemuck::bytes_of(&self.held.0));
+        self.upload_bytes
+            .extend_from_slice(bytemuck::cast_slice(&self.held.1));
+        queue.write_buffer(&self.buffer, 0, &self.upload_bytes);
         #[cfg(test)]
-        super::submitted_bytes(bytes.len());
-        (puffs, bytes.len() as u64)
+        super::submitted_bytes(self.upload_bytes.len());
+        (puffs, self.upload_bytes.len() as u64)
     }
 }

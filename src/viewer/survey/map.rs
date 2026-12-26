@@ -22,6 +22,7 @@ pub(super) fn width(scene: f32) -> f32 {
 
 pub(super) type Mark = (Rect, String, String);
 
+#[derive(Clone)]
 pub(super) enum Thing {
     Site(String),
     Road(String),
@@ -29,6 +30,7 @@ pub(super) enum Thing {
     Ground,
 }
 
+#[derive(Clone)]
 pub(super) enum Sign {
     Closed,
     Breached,
@@ -51,6 +53,7 @@ impl Sign {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Place {
     pub name: String,
     pub at: Vec2,
@@ -101,7 +104,19 @@ impl Place {
 }
 
 impl Survey {
-    pub(super) fn places(&self) -> Vec<Place> {
+    pub(super) fn places(&self) -> std::sync::Arc<Vec<Place>> {
+        let key = self.places_key();
+        if let Some((cached_key, places)) = &self.derived.borrow().places
+            && *cached_key == key
+        {
+            return std::sync::Arc::clone(places);
+        }
+        let places = std::sync::Arc::new(self.build_places());
+        self.derived.borrow_mut().places = Some((key, std::sync::Arc::clone(&places)));
+        places
+    }
+
+    fn build_places(&self) -> Vec<Place> {
         if !self.kits.is_empty() {
             let place = |kit: &crate::showcase::Exhibit| Place {
                 name: kit.name.clone(),
@@ -168,8 +183,8 @@ impl Survey {
         {
             return Vec::new();
         }
-        let places = self.places().into_iter().filter(Place::breached);
-        let line = |place: Place| {
+        let places = self.places();
+        let line = |place: &Place| {
             let Thing::Site(id) = &place.thing else {
                 return None;
             };
@@ -178,10 +193,14 @@ impl Survey {
                 marks: Vec::new(),
                 text: "Broken open · Anyone can pass".into(),
                 go: self.show_site(id),
-                place: place.name,
+                place: place.name.clone(),
             })
         };
-        places.filter_map(line).collect()
+        places
+            .iter()
+            .filter(|place| place.breached())
+            .filter_map(line)
+            .collect()
     }
 
     pub(super) fn crossings(&self) -> Vec<Place> {
@@ -243,7 +262,25 @@ impl Survey {
             .or_else(short)
     }
 
-    pub(super) fn spots(&self) -> Vec<Place> {
+    pub(super) fn spots(&self) -> std::sync::Arc<Vec<Place>> {
+        let key = (
+            self.places_key(),
+            self.live.cache.now_stamp(),
+            self.live.roads.selected.clone(),
+            self.selected_site().cloned(),
+            self.picked_id().cloned(),
+        );
+        if let Some((cached_key, spots)) = &self.derived.borrow().spots
+            && *cached_key == key
+        {
+            return std::sync::Arc::clone(spots);
+        }
+        let spots = std::sync::Arc::new(self.build_spots());
+        self.derived.borrow_mut().spots = Some((key, std::sync::Arc::clone(&spots)));
+        spots
+    }
+
+    fn build_spots(&self) -> Vec<Place> {
         let roads = &self.live.roads;
         let mut spots = Vec::new();
         let road = |id: &String, sign| {
@@ -353,7 +390,7 @@ impl Survey {
         }
         spots.extend(self.work_places());
         spots.extend(self.last_seen());
-        spots.extend(places);
+        spots.extend(places.iter().cloned());
         spots
     }
 
@@ -432,6 +469,22 @@ impl Survey {
     }
 
     pub(super) fn extent(&self) -> [Vec2; 2] {
+        let key = (
+            self.live.cache.cache_id(),
+            self.live.cache.layout_gen(),
+            self.kits.len(),
+        );
+        if let Some((cached_key, bounds)) = self.derived.borrow().extent
+            && cached_key == key
+        {
+            return bounds;
+        }
+        let bounds = self.build_extent();
+        self.derived.borrow_mut().extent = Some((key, bounds));
+        bounds
+    }
+
+    fn build_extent(&self) -> [Vec2; 2] {
         let kits = (self.kits.iter())
             .map(|kit| [-0.5, 0.5].map(|side| (kit.at + kit.size * side).as_vec2()));
         if let Some([min, max]) = kits.reduce(|[a, b], [c, d]| [a.min(c), b.max(d)]) {
@@ -463,7 +516,8 @@ impl Survey {
                 self.navigation.frame(extent);
             }
             _ => {
-                let place = (self.spots().into_iter())
+                let spots = self.spots();
+                let place = (spots.iter())
                     .find(|p| p.name == name)
                     .ok_or_else(|| format!("no place called {name} in this valley"))?;
                 self.navigation.visit(place.at.into(), place.span);
@@ -490,7 +544,8 @@ impl Survey {
                         };
                         let first = views.len();
                         let views = views.iter().map(|name| (*name).to_owned());
-                        let places = self.places().into_iter().map(|p| p.name);
+                        let places_rc = self.places();
+                        let places = places_rc.iter().map(|p| p.name.clone());
                         for (i, name) in views.chain(places).enumerate() {
                             if i == first {
                                 ui.separator();
@@ -529,7 +584,7 @@ impl Survey {
             }
         }
         let mut places = self.last_seen();
-        places.extend(self.places());
+        places.extend(self.places().iter().cloned());
         let at: Vec<_> = places.iter().map(|place| point(place.at.into())).collect();
         let dots: Vec<_> = (at.iter().zip(apart(&at, 6.)))
             .map(|(at, room)| Rect::from_center_size(*at, egui::Vec2::splat(2. * room)))

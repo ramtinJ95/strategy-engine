@@ -430,6 +430,7 @@ fn waiting_goods_only_cite_a_gate_that_strands_all_their_working_carriers() {
         for (i, a) in t.agents.iter_mut().enumerate() {
             a.person = Some(format!("mill.{}", i + 1).parse().unwrap());
         }
+        t.rebuild_seats();
         t.advance(300).unwrap();
         t.lanes[0].barred = true;
         let r = &mut t.supply.as_mut().unwrap().requests[0];

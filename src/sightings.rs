@@ -224,11 +224,15 @@ impl Book {
         (self.carried.values().chain([&self.known])).all(|a| a.ground.fits(side))
     }
 
-    pub fn blank(&self, side: i32) -> Ground {
-        let any = (self.carried.values().chain([&self.known]))
+    pub fn square(&self) -> u16 {
+        (self.carried.values().chain([&self.known]))
             .map(|a| a.ground.square)
-            .find(|&square| square > 0);
-        Ground::new(side, any.unwrap_or(rules().ground.square))
+            .find(|&square| square > 0)
+            .unwrap_or(rules().ground.square)
+    }
+
+    pub fn blank(&self, side: i32) -> Ground {
+        Ground::new(side, self.square())
     }
 
     pub fn places(&self) -> Vec<[f64; 2]> {
@@ -245,7 +249,13 @@ impl Book {
         if glimpse.people.is_empty() && glimpse.empty.is_empty() && glimpse.ground.is_empty() {
             return;
         }
-        let (blank, places) = (self.blank(side), self.places());
+        let existing = self.carried.get(&glimpse.by);
+        let blank = existing
+            .is_none_or(|own| own.ground.seen.is_empty())
+            .then(|| self.blank(side));
+        let places = existing
+            .is_some_and(|own| !own.empty.is_empty())
+            .then(|| self.places());
         let Glimpse {
             by,
             people,
@@ -264,9 +274,11 @@ impl Book {
             own.people.insert(who, sighted);
         }
         // Of a place nobody was seen at last there is nothing to tell.
-        own.empty.retain(|(at, _)| places.contains(at));
+        if let Some(places) = places {
+            own.empty.retain(|(at, _)| places.contains(at));
+        }
         own.find_empty(empty.into_iter().map(|at| (at, seen.lived)));
-        if own.ground.seen.is_empty() {
+        if let Some(blank) = blank {
             own.ground = blank;
         }
         own.ground.see(&ground, seen.lived);
@@ -483,21 +495,65 @@ impl Account {
             false => &self.ground,
         };
         let own = ground.square_of(p);
-        let near = ground
-            .squares()
-            .filter(|(i, at, _)| *i == own || at.distance(p) <= metres);
-        let seen: Vec<_> = near.map(|(.., seen)| seen).collect();
-        let told = || seen.iter().flatten();
-        let mut people = self.list(now, called)?;
-        people.retain(|s| {
-            let at = DVec2::from(s.at);
-            at.distance(p) <= metres || ground.square_of(at) == own
-        });
+        let across = ground.across();
+        let sq = f64::from(ground.square);
+        let corner = ground.corner();
+        let (own_x, own_z) = (own % across, own / across);
+        let last = (across - 1) as f64;
+        let x0 = (((p.x - metres - corner) / sq - 0.5).floor().max(0.) as usize).min(own_x);
+        let x1 = (((p.x + metres - corner) / sq - 0.5).ceil().clamp(0., last) as usize).max(own_x);
+        let z0 = (((p.y - metres - corner) / sq - 0.5).floor().max(0.) as usize).min(own_z);
+        let z1 = (((p.y + metres - corner) / sq - 0.5).ceil().clamp(0., last) as usize).max(own_z);
+        let mut squares = 0usize;
+        let mut told = 0usize;
+        let mut newest_lived: Option<u64> = None;
+        let mut oldest_lived: Option<u64> = None;
+        for z in z0..=z1 {
+            let row = z * across;
+            for x in x0..=x1 {
+                let i = row + x;
+                let at = (DVec2::new(x as f64, z as f64) + 0.5) * sq + corner;
+                if i == own || at.distance(p) <= metres {
+                    squares += 1;
+                    let lived = ground.seen[i];
+                    if lived > 0 {
+                        told += 1;
+                        newest_lived = Some(newest_lived.map_or(lived, |m| m.max(lived)));
+                        oldest_lived = Some(oldest_lived.map_or(lived, |m| m.min(lived)));
+                    }
+                }
+            }
+        }
+        let mut people = self
+            .people
+            .iter()
+            .filter(|(_, s)| {
+                let at = DVec2::from(s.at);
+                at.distance(p) <= metres || ground.square_of(at) == own
+            })
+            .map(|(who, s)| {
+                let (name, kind) = called(who)?;
+                let by = s.by.as_ref().map(&called).transpose()?;
+                Ok(Sighting {
+                    who: who.clone(),
+                    name: name.into(),
+                    kind,
+                    at: s.at,
+                    by: s.by.clone(),
+                    by_name: by.map(|(name, _)| name.into()),
+                    seen: s.seen,
+                    reported: s.reported,
+                    age_minutes: now.since(s.seen.lived),
+                    gone_minutes: self.gone(s).map(|lived| now.since(lived)),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        people.sort_by_key(|s| std::cmp::Reverse(s.seen.lived));
         Ok(Around {
-            squares: seen.len(),
-            told: told().count(),
-            newest: told().max().map(|&lived| now.since(lived)),
-            oldest: told().min().map(|&lived| now.since(lived)),
+            squares,
+            told,
+            newest: newest_lived.map(|lived| now.since(lived)),
+            oldest: oldest_lived.map(|lived| now.since(lived)),
             people,
         })
     }

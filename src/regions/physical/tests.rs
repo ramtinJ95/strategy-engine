@@ -58,6 +58,20 @@ impl Drop for Package {
     }
 }
 
+fn river_valley() -> Package {
+    static BASE: std::sync::OnceLock<Package> = std::sync::OnceLock::new();
+    let base =
+        BASE.get_or_init(|| Package::with(include_str!("../../../scenes/river.jsonl"), |_| {}));
+    static COPY: AtomicUsize = AtomicUsize::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "physical-river-{}-{}.sqlite",
+        std::process::id(),
+        COPY.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::copy(&base.0, &path).unwrap();
+    Package(path, base.1, base.2.clone())
+}
+
 #[test]
 fn moved_roof_is_found_from_across_the_seam_but_not_at_its_old_address() {
     let package = Package::new(
@@ -126,7 +140,7 @@ fn a_streamed_road_is_refused_on_ground_a_baked_bed_moved() {
 
 #[test]
 fn streamed_door_approach_goes_round_the_abutment() {
-    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let (mut store, header) = Store::open(&pkg.0).unwrap();
     let mut sim = Simulation::new(&header).unwrap();
     let mut nav = store.navigation(&header).unwrap().unwrap();
@@ -172,7 +186,7 @@ fn streamed_door_approach_goes_round_the_abutment() {
 
 #[test]
 fn canopy_feet_on_a_slope_reach_the_ground_beside_the_stairs() {
-    let package = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let package = river_valley();
     let mut stream = package.stream();
     stream
         .execute(Action::PlaceSite {
@@ -1213,7 +1227,7 @@ fn generated_wings_keep_their_doors_and_stream_like_resident() {
 
 #[test]
 fn a_streamed_wall_lays_fits_and_comes_down_as_one_undoable_edit() {
-    let package = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let package = river_valley();
     let mut stream = package.stream();
     // The street's rows leave no gap a gate fits: clear one pair of homes.
     for id in ["plot8", "plot9"] {
@@ -1298,7 +1312,7 @@ fn a_streamed_wall_lays_fits_and_comes_down_as_one_undoable_edit() {
 /// The street's own houses, one road pinned and then let go, one lane drawn.
 #[test]
 fn links_and_roads_change_alone_and_an_unpinned_street_bends_round_a_house() {
-    let package = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let package = river_valley();
     let mut stream = package.stream();
     let run = |stream: &mut Stream, op: serde_json::Value| {
         let action = serde_json::from_value(op).unwrap();
@@ -1386,7 +1400,7 @@ fn links_and_roads_change_alone_and_an_unpinned_street_bends_round_a_house() {
 /// probed, reserved and served at the lane's angle.
 #[test]
 fn a_house_turned_to_a_slanted_lane_takes_a_delivery_and_turns_back_on_undo() {
-    let package = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let package = river_valley();
     let mut stream = package.stream();
     let run = |stream: &mut Stream, op: serde_json::Value| {
         let reply = stream.execute(serde_json::from_value(op).unwrap())?;
@@ -1460,7 +1474,7 @@ fn a_house_turned_to_a_slanted_lane_takes_a_delivery_and_turns_back_on_undo() {
 
 #[test]
 fn undoing_the_road_a_crew_jammed_on_lets_its_delivery_finish() {
-    let package = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let package = river_valley();
     let mut stream = package.stream();
     let mut run = |op: serde_json::Value| {
         let reply = stream.execute(serde_json::from_value(op).unwrap());
@@ -1492,7 +1506,7 @@ fn undoing_the_road_a_crew_jammed_on_lets_its_delivery_finish() {
 
 #[test]
 fn a_gate_on_the_streamed_cart_ramp_turns_a_delivery_up_the_stairs() {
-    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: serde_json::Value| {
         let reply = s.execute(serde_json::from_value(line).unwrap())?;
@@ -1550,7 +1564,7 @@ fn a_gate_on_the_streamed_cart_ramp_turns_a_delivery_up_the_stairs() {
 
 #[test]
 fn a_delivery_takes_the_way_through_a_breach_and_undo_closes_it() {
-    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: serde_json::Value| {
         let reply = s.execute(serde_json::from_value(line).unwrap())?;
@@ -1627,7 +1641,7 @@ fn a_delivery_takes_the_way_through_a_breach_and_undo_closes_it() {
 
 #[test]
 fn a_sign_falls_with_the_wall_it_hangs_on_and_a_stall_loses_what_a_post_held() {
-    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: serde_json::Value| {
         let reply = s.execute(serde_json::from_value(line).unwrap())?;
@@ -1684,7 +1698,7 @@ fn a_sign_falls_with_the_wall_it_hangs_on_and_a_stall_loses_what_a_post_held() {
 
 #[test]
 fn a_broken_building_still_takes_its_delivery_and_is_moved_only_once_mended() {
-    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: serde_json::Value| {
         let reply = s.execute(serde_json::from_value(line).unwrap())?;
@@ -1731,7 +1745,7 @@ fn a_broken_building_still_takes_its_delivery_and_is_moved_only_once_mended() {
 #[test]
 fn a_road_that_a_wreck_buries_carries_nobody_until_that_is_undone() {
     use crate::network::Routing;
-    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: serde_json::Value| {
         let reply = s.execute(serde_json::from_value(line).unwrap()).unwrap();
@@ -1789,7 +1803,7 @@ fn a_road_that_a_wreck_buries_carries_nobody_until_that_is_undone() {
 
 #[test]
 fn a_drawn_crossing_over_a_seam_carries_flour_while_its_regions_come_and_go() {
-    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: serde_json::Value| {
         let reply = s.execute(serde_json::from_value(line).unwrap())?;
@@ -1899,6 +1913,9 @@ fn a_drawn_crossing_over_a_seam_carries_flour_while_its_regions_come_and_go() {
 fn the_river_is_heard_less_from_afar_and_more_where_it_runs_faster() {
     use crate::sound::Levels;
     let valley = |seed, release_lps| {
+        if (seed, release_lps) == (73, 1450) {
+            return river_valley();
+        }
         Package::with(include_str!("../../../scenes/river.jsonl"), |recipe| {
             recipe.seed = seed;
             recipe.hydrology.as_mut().unwrap().spillway.release_lps = release_lps;
@@ -1944,7 +1961,7 @@ fn look(s: &mut Stream, from: [f64; 2], to: [f64; 2]) -> (Look, Option<String>) 
 
 #[test]
 fn a_palisade_hides_the_ground_behind_it_until_it_is_breached() {
-    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line| {
         s.execute(serde_json::from_value(line).unwrap()).unwrap();
@@ -1965,7 +1982,7 @@ fn a_palisade_hides_the_ground_behind_it_until_it_is_breached() {
 
 #[test]
 fn a_bridge_is_seen_at_night_by_its_lamps() {
-    let pkg = Package::with(include_str!("../../../scenes/river.jsonl"), |_| {});
+    let pkg = river_valley();
     let mut s = pkg.stream();
     let mut at = |minute, lamps| {
         for line in [
