@@ -6,10 +6,12 @@ use super::{
     controls::{Control, Stage},
     egui,
     hud::framed,
+    map::Sign,
 };
 use crate::{
     environment::hour,
     regions::{Broke, Fell, Stands},
+    sightings::Moment,
     traffic::still::{Still, Why},
     viewer::{
         format::{capital, shortened, title},
@@ -22,9 +24,12 @@ use std::sync::Arc;
 
 /// How far back the player can ask, in hours.
 const BACK: [u32; 3] = [6, 12, 24];
-/// Rows of one kind before the rest is a number.
-const ROWS: usize = 4;
-const WIDTH: f32 = 380.;
+/// A day of the valley's time, as `Moment::lived` counts it.
+const DAY: u64 = 1440 * MINUTE;
+const MINUTE: u64 = 60 * crate::TICK_HZ as u64;
+const WIDTH: f32 = 388.;
+/// What the scroll bar takes of it, beside the text.
+const BAR: f32 = 8.;
 /// Less than this is no room for the list, or for one line.
 const LIST: f32 = 170.;
 const LINE: f32 = 44.;
@@ -62,14 +67,25 @@ pub(super) struct Page {
     /// In one line, for when there is no room.
     brief: String,
     forgotten: Option<String>,
-    parts: Vec<(&'static str, Vec<Row>)>,
+    /// Each under its heading.
+    parts: Vec<(String, Vec<Row>)>,
 }
 
 struct Row {
     name: String,
     text: String,
     color: Color32,
+    /// Empty where there is nothing left to go to.
     go: Vec<Control>,
+}
+
+/// Which day it was so long ago, by what the clock shows now.
+fn day(ago: u64, clock: u64) -> String {
+    match ago.saturating_sub(clock).div_ceil(DAY) {
+        0 => " today".into(),
+        1 => " yesterday".into(),
+        days => format!(", {days} days ago"),
+    }
 }
 
 impl Survey {
@@ -87,83 +103,110 @@ impl Survey {
 
     fn build_losses(&self) -> Option<Page> {
         let lost = self.live.cache.losses_shown()?;
-        let hours = (lost.now.minutes() - lost.since).max(0.) / 60.;
-        let title = if lost.since <= 0. {
+        let clock = self.live.cache.environment.clock();
+        let from = (lost.since * MINUTE as f64).round() as u64;
+        let span = lost.now.lived.saturating_sub(from);
+        // The hour alone is enough while the list reaches back less than a day.
+        let when = |minute: u16, ago: u64| match span < DAY {
+            true => hour(minute),
+            false => hour(minute) + &day(ago, clock),
+        };
+        let at = |then: &Moment| when(then.minute, lost.now.lived - then.lived);
+        let title = if from == 0 {
             "Lost so far".into()
         } else {
-            format!("Lost in the last {} h", hours.ceil().max(1.))
+            let then = (clock + DAY - span % DAY) % DAY;
+            format!("Lost since {}", when((then / MINUTE) as u16, span))
         };
-        let count = |n: usize, one: &str, many: &str| match n {
-            0 => None,
-            1 => Some(one.to_owned()),
-            n => Some(format!("{n} {many}")),
+        // The latest first: that is what the player has not read yet. The
+        // valley's own are those with a house or work here.
+        let own = |f: &&Fell| f.home.is_some() || f.work.is_some();
+        let (own, others): (Vec<_>, Vec<_>) = lost.fallen.iter().rev().partition(own);
+        let fell = |all: Vec<&Fell>, color| -> Vec<_> {
+            (all.into_iter().map(|f| self.fell(f, &at(&f.at), color))).collect()
         };
-        let brief = [
-            count(lost.fallen.len(), "1 fell", "fell"),
-            count(lost.broken.len(), "1 broke", "broke"),
-            count(lost.still.len(), "1 stands still", "stand still"),
+        let broken = lost.broken.iter().rev();
+        let broken = broken.map(|b| self.broke(b, &at(&b.at))).collect();
+        let still = lost.still.iter().map(|s| self.still(s)).collect();
+        let (own, others) = (fell(own, BLOCKED), fell(others, Color32::WHITE));
+        let none = match lost.forgotten {
+            None => "none",
+            Some(_) => "none known",
+        };
+        let parts: [(_, _, Vec<Row>); 4] = [
+            ("Fallen", none, own),
+            ("Others who fell", "", others),
+            ("Broken", none, broken),
+            ("Stands still now", "none", still),
         ];
-        let brief = brief.into_iter().flatten().collect::<Vec<_>>().join(" · ");
-        let brief = match brief.is_empty() {
-            true => format!("{title} · Nothing"),
-            false => format!("{title} · {brief}"),
-        };
-        // The latest first: that is what the player has not read yet.
+        let full = (["Fallen", "Others", "Broken", "Still"].iter().zip(&parts))
+            .filter(|(_, (.., rows))| !rows.is_empty());
+        let mut brief = vec![title.clone()];
+        brief.extend(full.map(|(part, (.., rows))| format!("{part} {}", rows.len())));
+        if brief.len() == 1 {
+            brief.push(none.into());
+        }
+        let parts = parts.into_iter().filter_map(|(part, none, rows)| {
+            Some(match (rows.len(), none) {
+                (0, "") => return None,
+                (0, none) => (format!("{part} · {none}"), rows),
+                (n, _) => (format!("{part} · {n}"), rows),
+            })
+        });
         Some(Page {
             title,
-            brief,
+            brief: brief.join(" · "),
             forgotten: (lost.forgotten)
-                .map(|at| format!("Losses up to {} are too old to list", hour(at.minute))),
-            parts: vec![
-                (
-                    "Fallen",
-                    lost.fallen.iter().rev().map(|f| self.fell(f)).collect(),
-                ),
-                (
-                    "Broken",
-                    lost.broken.iter().rev().map(|b| self.broke(b)).collect(),
-                ),
-                (
-                    "Stands still now",
-                    lost.still.iter().map(|s| self.still(s)).collect(),
-                ),
-            ],
+                .map(|then| format!("What was lost up to {} is not known", at(&then))),
+            parts: parts.collect(),
         })
     }
 
-    fn fell(&self, f: &Fell) -> Row {
+    fn fell(&self, f: &Fell, at: &str, color: Color32) -> Row {
         let mut text = capital(f.kind.name());
         if let Some(home) = &f.home {
             text += &format!(" of {}", self.site_name(home));
         }
-        text += &format!(" · fell {}", hour(f.at.minute));
+        text += &format!(" · fell {at}");
         if let Some(site) = &f.work {
             text += &format!(" · {}", self.job_words(site, f.makes.as_deref()));
         }
         Row {
             name: f.name.clone(),
             text,
-            color: BLOCKED,
+            color,
             go: self.show_person(&f.person),
         }
     }
 
-    fn broke(&self, b: &Broke) -> Row {
+    fn broke(&self, b: &Broke, at: &str) -> Row {
         let site = self.live.cache.loaded_site(&b.site);
         let called = |part: &String| site.map_or_else(|| part.clone(), |s| s.part_called(part));
         let parts = std::iter::once(&b.part).chain(&b.with).map(called);
         let parts = title(&shortened(parts.collect(), 2));
+        let stalled =
+            |order: &String| match self.work_sign(self.live.works().find(|w| w.id == *order)?) {
+                Sign::Goes(_) => None,
+                sign => Some(format!("repair ordered · {}", sign.says())),
+            };
         let (now, color) = match (b.now, &b.order) {
-            (Stands::Up, _) => ("stands again", MUTED),
-            (Stands::Gone, _) => ("taken away since", MUTED),
-            (Stands::Down, Some(_)) => ("repair ordered", Color32::WHITE),
-            (Stands::Down, None) => ("no repair ordered", GOLD),
+            (Stands::Up, _) => ("stands again".into(), MUTED),
+            (Stands::Gone, _) => ("taken away since".into(), MUTED),
+            (Stands::Down, None) => ("no repair ordered".into(), GOLD),
+            (Stands::Down, Some(order)) => match stalled(order) {
+                Some(why) => (why, GOLD),
+                None => ("repair ordered".into(), Color32::WHITE),
+            },
+        };
+        let go = match self.stands_at(&b.site) {
+            Some(_) => self.show_site(&b.site),
+            None => Vec::new(),
         };
         Row {
             name: self.site_name(&b.site),
-            text: format!("{parts} · broke {} · {now}", hour(b.at.minute)),
+            text: format!("{parts} · broke {at} · {now}"),
             color,
-            go: self.show_site(&b.site),
+            go,
         }
     }
 
@@ -226,7 +269,7 @@ impl Survey {
     fn losses_rows(&self, ui: &mut Ui, page: &Page) -> Vec<Control> {
         let mut go = Vec::new();
         ui.spacing_mut().interact_size.y = 26.;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.strong(&page.title);
             go.extend(self.losses_choice(ui));
             if ui.button("Close").clicked() {
@@ -235,26 +278,22 @@ impl Survey {
         });
         let list = egui::ScrollArea::vertical().max_height(ui.available_height());
         list.show(ui, |ui| {
+            ui.set_max_width(ui.available_width() - BAR);
+            if let Some(forgotten) = &page.forgotten {
+                ui.colored_label(GOLD, forgotten);
+            }
             for (part, rows) in &page.parts {
-                if rows.is_empty() {
-                    ui.colored_label(MUTED, format!("{part} · none"));
-                    continue;
-                }
-                ui.colored_label(MUTED, *part);
-                for row in rows.iter().take(ROWS) {
+                ui.colored_label(MUTED, part);
+                for row in rows {
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button(&row.name).clicked() {
+                        if row.go.is_empty() {
+                            ui.label(&row.name);
+                        } else if ui.button(&row.name).clicked() {
                             go.clone_from(&row.go);
                         }
                         ui.colored_label(row.color, &row.text);
                     });
                 }
-                if rows.len() > ROWS {
-                    ui.colored_label(MUTED, format!("{} more", rows.len() - ROWS));
-                }
-            }
-            if let Some(forgotten) = &page.forgotten {
-                ui.colored_label(MUTED, forgotten);
             }
         });
         go
