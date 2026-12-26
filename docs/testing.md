@@ -1831,12 +1831,38 @@ open a private copy with `"$bin" --viewer --slot "$root" mill grain` or
 
 These slots don't restore an applied script.
 
+### Start a game with its own people, stock and script
+
+What a new game starts with is data. **Scenario → New game** lists the starts
+of [`starts.json`](../assets/starts.json), then the published valleys. The first
+start is what the viewer opens on. Each has a name, a script as in
+`apply_script`, and an opening: commands of the live valley that are carried
+out once, in their order, before the first tick. A name that could be the id of
+a revision is refused.
+
+An opening takes the orders of a player, such as `put_person`, `restock`,
+`set_need`, `duty`, `send` and `gate_closure`, and `set_time` and
+`set_day_length`. It takes no `hold`, no script and no change of the layout.
+Somebody whom it sends somewhere counts as told by the player. If one of its
+commands is refused, the game does not start, and the message names it. A load
+does not carry out an opening. The weather is the same for every start.
+
+`tests/traces/live-siege.jsonl` picks **A siege on the river** in the panel,
+sends a scout and plays to the night. It puts nobody on the ground, and sets no
+stock, hour, weather or script:
+
+```sh
+STRATEGY_DRIVE_HZ=4 "$bin" --drive < tests/traces/live-siege.jsonl > target/live-siege.jsonl
+jq -c 'select(.people) | [.minute, .script.running.name, (.people | map(select(.kind == "stranger").at.ground))]' target/live-siege.jsonl
+```
+
 ### Publish a valley with its script
 
 A revision of a valley is a directory with a `generate` recipe in `plan.jsonl`,
 the script a new game starts on in `rules.luau`, and a manifest. Without a
-script it starts on the built-in rule. `describe_scenario` runs the strict
-checker, so a script that fails it is not published:
+script it starts on the built-in rule. The lines after the recipe in
+`plan.jsonl` are its opening. `describe_scenario` runs the strict checker, so a
+script that fails it is not published:
 
 ```sh
 export STRATEGY_DRIVE_CACHE=$(mktemp -d)
@@ -1858,10 +1884,10 @@ In the viewer: **Scenario**, **New game**, a revision, **Start new game…**. It
 asks first: the valley being played is left, and what was not saved of it is
 lost. The script panel names the rule in force and what it came from: the
 revision, or the save that was loaded. As a control: `{"op":"control","control":"new_game","revision":"one-carrier"}`,
-with null for the valley that comes with the game. The new game is built
-beside the running one, which goes on if a check fails. The viewer looks for
-revisions in `strategy-engine/revisions` under the user data directory, beside
-its saves. A revision only says what a new game starts on; it changes no save.
+or the name of a start that comes with the game, with null for the first. The
+new game is built beside the running one, which goes on if a check fails. The
+viewer looks for revisions in `strategy-engine/revisions` under the user data
+directory, beside its saves. A revision only says what a new game starts on; it changes no save.
 
 ### Save the live valley
 

@@ -171,6 +171,23 @@ fn a_revision_starts_on_its_script_or_not_at_all() {
     assert_eq!(Scenario::valleys(&root.0), ["r"]);
     assert!(scenario.candidate("r").is_err());
 
+    // Its opening is more lines of its plan, so the digest of that has it too.
+    let opens = |line: &str| {
+        let river = include_str!("../../scenes/river.jsonl");
+        write("plan.jsonl", &format!("{river}\n{line}\n"));
+    };
+    opens(r#"{"op":"set_time","minute":1200}"#);
+    assert!(scenario.start("r").is_err());
+    publish(None);
+    assert_eq!(scenario.start("r").unwrap().opening.0.len(), 1);
+    // What is held to be looked at is no rule of a game.
+    opens(r#"{"op":"hold","quantity":"rain","value":70}"#);
+    assert!(scenario.describe("r").is_err());
+    opens("");
+    publish(None);
+    // No revision can have the name of a start that comes with the game.
+    assert!(bundled(r#"[{"name":"r","script":"built_in"}]"#).is_err());
+
     // From here on each is that revision with one thing wrong.
     let refused = || scenario.start("r").is_err();
     // A script the manifest does not know of is not passed over.
