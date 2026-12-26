@@ -2,6 +2,66 @@ use super::*;
 use crate::environment::hour;
 
 #[test]
+#[ignore = "minimum-size live HUD pointer input; requires a wgpu adapter"]
+fn narrow_live_dock_keeps_store_clear_of_overlays() {
+    use crate::regions::view::SiteTool;
+    let mut driver = Driver::with_size(Source::Valley, 4, false, [790, 590]).unwrap();
+    let first = driver.frame(Action::Settle {}).unwrap();
+    let stock_right = first.view.size[0] as f32 * 0.5 - 203.;
+    for good in ["Grain", "Bread", "Timber", "Stone"] {
+        let at = first.view.labels.iter().find(|(s, _)| s == good).unwrap().1;
+        assert!(
+            at[0] < stock_right && at[1] < first.view.viewport[0][1],
+            "{good} must stay in the stock region"
+        );
+    }
+    let store = first
+        .view
+        .labels
+        .iter()
+        .find(|(s, _)| s == "Store")
+        .unwrap()
+        .1;
+    let click = |label: &str| Action::Click {
+        label: label.into(),
+    };
+    let key =
+        |key: &str| serde_json::from_value(serde_json::json!({"op":"key", "key":key})).unwrap();
+    // Both the physical button and the driver's label lookup must enter placement,
+    // rather than opening the later-painted Overlays button as before.
+    let pointer =
+        serde_json::from_value(serde_json::json!({"op":"pointer", "at":store, "action":"click"}))
+            .unwrap();
+    for action in [pointer, click("Store")] {
+        let placed = driver.frame(action).unwrap();
+        assert!(placed.view.drawer.is_none());
+        assert!(
+            matches!(&placed.view.roads.unwrap().tool, Some(SiteTool::Place { role, .. }) if role.entry().name == "Store")
+        );
+        let cancelled = driver.frame(key("Escape")).unwrap();
+        assert!(cancelled.view.roads.unwrap().tool.is_none());
+    }
+    // Pointer activation need not grant keyboard focus. Tab to Store using the
+    // actual focus chain, then continue across the wrapped row to the tools.
+    let mut store_focused = false;
+    for _ in 0..driver.controls.len() {
+        driver.frame(key("Tab")).unwrap();
+        let focused = driver.ctx.memory(|m| m.focused()).map(|id| id.value());
+        store_focused = driver
+            .controls
+            .iter()
+            .any(|w| Some(w.node.0) == focused && w.names.iter().any(|n| n == "Store"));
+        if store_focused {
+            break;
+        }
+    }
+    assert!(store_focused);
+    driver.frame(key("Tab")).unwrap();
+    let overlays = driver.frame(key("Enter")).unwrap();
+    assert_eq!(overlays.view.drawer, Some(super::super::Drawer::Overlays));
+}
+
+#[test]
 fn view_without_a_slot_omits_saved() {
     let view = View {
         result: "frame",

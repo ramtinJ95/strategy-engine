@@ -59,6 +59,7 @@ pub(super) struct Hud {
     pub(super) hidden: bool,
     pub(super) looked: std::collections::BTreeSet<String>,
     pub(super) hint_start: Option<f64>,
+    dock_height: f32,
 }
 
 pub(super) const CARD_WIDTH: f32 = 352.;
@@ -402,26 +403,62 @@ impl Survey {
             return;
         };
         let roles = self.live.cache.roles();
-        for good in crate::roles::goods() {
-            let keeps = |id: &str| {
-                let mut at = roles.iter().filter(|(site, _)| *site == id);
-                at.any(|(_, role)| role.entry().keeps.contains(&good.id))
-            };
-            let mut kept = (board.stock.iter())
-                .filter(|b| b.good == good.id && keeps(&b.site))
-                .peekable();
-            let starts = |(id, role): &(&str, crate::Role)| {
-                keeps(id) && role.entry().stock.iter().any(|a| a.good == good.id)
-            };
-            if kept.peek().is_none() && !roles.iter().any(starts) {
-                continue;
+        let height = ui.text_style_height(&egui::TextStyle::Body);
+        ui.spacing_mut().interact_size.y = height;
+        ui.horizontal_wrapped(|ui| {
+            for good in crate::roles::goods() {
+                let keeps = |id: &str| {
+                    let mut at = roles.iter().filter(|(site, _)| *site == id);
+                    at.any(|(_, role)| role.entry().keeps.contains(&good.id))
+                };
+                let mut kept = (board.stock.iter())
+                    .filter(|b| b.good == good.id && keeps(&b.site))
+                    .peekable();
+                let starts = |(id, role): &(&str, crate::Role)| {
+                    keeps(id) && role.entry().stock.iter().any(|a| a.good == good.id)
+                };
+                if kept.peek().is_none() && !roles.iter().any(starts) {
+                    continue;
+                }
+                let units: u32 = kept.map(|b| b.units).sum();
+                // Keep each good with its count when the stock strip wraps.
+                let width = ui.fonts_mut(|fonts| {
+                    fonts
+                        .layout_no_wrap(
+                            good.name.clone(),
+                            egui::FontId::proportional(hud::BODY),
+                            MUTED,
+                        )
+                        .size()
+                        .x
+                        + fonts
+                            .layout_no_wrap(
+                                units.to_string(),
+                                egui::FontId::monospace(hud::BODY),
+                                MUTED,
+                            )
+                            .size()
+                            .x
+                }) + ui.spacing().item_spacing.x;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, height),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&good.name).color(MUTED)).extend(),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(units.to_string()).strong().monospace(),
+                            )
+                            .extend(),
+                        )
+                        .on_hover_text(format!("{units} {} in storage", good.id));
+                    },
+                );
+                ui.add_space(6.);
             }
-            let units: u32 = kept.map(|b| b.units).sum();
-            ui.label(egui::RichText::new(&good.name).color(MUTED));
-            ui.label(egui::RichText::new(units.to_string()).strong().monospace())
-                .on_hover_text(format!("{units} {} in storage", good.id));
-            ui.add_space(6.);
-        }
+        });
     }
 
     fn compass(&mut self, ui: &mut Ui) {
@@ -501,8 +538,16 @@ impl Survey {
         }
         strip(egui::Panel::top("status"), ui, 66., |ui| {
             let r = ui.max_rect();
-            let stock = Rect::from_min_max(r.left_top(), r.center_bottom() - egui::vec2(203., 0.));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(stock), |ui| self.stock(ui));
+            let stock = Rect::from_min_max(
+                egui::pos2(r.left(), r.center().y - hud::BODY * 0.5),
+                r.center_bottom() - egui::vec2(203., 0.),
+            );
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(stock)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                |ui| self.stock(ui),
+            );
             let center = Rect::from_center_size(r.center(), egui::vec2(392., r.height()));
             ui.scope_builder(egui::UiBuilder::new().max_rect(center), |ui| {
                 let now = self.environment();
@@ -546,15 +591,39 @@ impl Survey {
                 self.compass(ui)
             });
         });
-        strip(egui::Panel::bottom("build dock"), ui, 72., |ui| {
-            if !self.live.roads.lines.is_empty() || self.live.locked.is_some() {
-                ui.add_enabled_ui(!self.busy() && !self.live.committing(), |ui| {
-                    self.build_bar(ui)
-                });
-            }
-            // Lay out in reading order so Tab follows the visible dock.
+        let dock_height = self.hud.dock_height.max(72.);
+        strip(egui::Panel::bottom("build dock"), ui, dock_height, |ui| {
             let r = ui.max_rect();
             let tools = Rect::from_min_max(r.right_top() - egui::vec2(270., 0.), r.right_bottom());
+            // A fixed tools column leaves wrapping build controls a disjoint region.
+            // Start with one button-high row, independent of the previous panel height,
+            // so resizing back to a wide window also restores the original framing.
+            let build = Rect::from_min_max(
+                r.left_top() + egui::vec2(0., MARGIN),
+                egui::pos2(
+                    tools.left() - ui.spacing().item_spacing.x,
+                    r.top() + MARGIN + 40.,
+                ),
+            );
+            let built = ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(build)
+                    .layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true)),
+                |ui| {
+                    if !self.live.roads.lines.is_empty() || self.live.locked.is_some() {
+                        ui.add_enabled_ui(!self.busy() && !self.live.committing(), |ui| {
+                            self.build_bar(ui)
+                        });
+                    }
+                },
+            );
+            let needed = (built.response.rect.height() + 2. * MARGIN).max(72.);
+            if needed != dock_height {
+                self.hud.dock_height = needed;
+                ui.ctx()
+                    .request_discard("fit the wrapped build dock before laying out the valley");
+            }
+            // Lay out in reading order so Tab follows the visible dock.
             ui.scope_builder(egui::UiBuilder::new().max_rect(tools), |ui| {
                 for (drawer, name) in [
                     (Drawer::Overlays, "Overlays".to_owned()),
