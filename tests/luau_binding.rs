@@ -1242,7 +1242,8 @@ fn a_save_brings_back_its_rule_and_plays_on_to_the_same_stock() {
 /// cards, a rule musters whoever carries it at dusk, and the player moves it
 /// by day to one who has no work. Each is told once. A save, the Apply of
 /// another rule and a load bring back the marks and the muster as they were
-/// saved, and at dawn the levy stands down.
+/// saved, and at dawn the levy stands down. With everybody marked the rule
+/// calls them in waves, inside the steps of a tick.
 #[cfg(feature = "viewer")]
 #[test]
 #[ignore = "live play in the viewer requires a wgpu adapter"]
@@ -1294,14 +1295,17 @@ fn a_rule_musters_whoever_the_player_marked_and_a_load_keeps_the_marks() {
     let loaded = &frames[after(load, r#""op":"inspect""#)];
     assert_eq!((levy(loaded), called(loaded)), (levy(saved), called(saved)));
     assert_eq!(loaded["script"]["running"]["name"], "marked_levy");
-    let dawn = frames.last().unwrap();
+    let everyone = at(r#""people":["plot12.1""#);
+    let dawn = &frames[everyone - 1];
     assert!(called(dawn).is_empty() && levy(dawn) == levy(saved));
     // Told again, they would be of a new group.
-    let groups = frames
-        .iter()
-        .flat_map(|f| f["groups"].as_array().into_iter().flatten());
+    let groups = frames[..everyone].iter();
+    let groups = groups.flat_map(|f| f["groups"].as_array().into_iter().flatten());
     let numbers: std::collections::BTreeSet<_> = groups.map(|g| g["group"].as_u64()).collect();
     assert_eq!(numbers.len(), 1, "{numbers:?}");
+    let night = frames.last().unwrap();
+    assert_eq!(night["script"]["running"]["name"], "marked_levy");
+    assert!(called(night).len() > 8, "{:?}", called(night));
 }
 
 /// A wall with a breach and a shut gate, and a house half built, stand after

@@ -46,3 +46,9 @@
 {"op":"control","control":"speed","rate":0}
 {"op":"advance","frames":1}
 {"op":"inspect"}
+{"op":"control","control":"mark","mark":"levy","set":true,"people":["plot12.1","plot12.2","plot4.1","plot4.2","plot4.3","plot4.4","plot5.1","plot5.2","plot10.1","plot10.2","plot10.3","plot11.1","plot11.2","plot11.3","plot6.1","plot6.2","plot7.1","plot7.2","plot8.1","plot8.2","plot8.3","plot9.1","plot9.2","plot9.3"]}
+{"op":"control","control":"set_time","minute":1075}
+{"op":"control","control":"speed","rate":4}
+{"op":"advance","frames":20}
+{"op":"control","control":"speed","rate":0}
+{"op":"inspect"}
