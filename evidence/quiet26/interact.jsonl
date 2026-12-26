@@ -1,0 +1,26 @@
+{"op":"settle"}
+{"op":"control","control":"speed","rate":0}
+{"op":"settle"}
+{"op":"click","label":"House 1 pin"}
+{"op":"capture"}
+{"op":"key","key":"Escape"}
+{"op":"click","label":"Store pin"}
+{"op":"capture"}
+{"op":"key","key":"Escape"}
+{"op":"world_pointer","id":"plot4","action":"hover"}
+{"op":"capture"}
+{"op":"world_pointer","id":"plot1","action":"hover"}
+{"op":"capture"}
+{"op":"pointer","at":[20,300],"action":"hover"}
+{"op":"control","control":"duty","carrier":"plot5.1","on":false}
+{"op":"settle"}
+{"op":"control","control":"speed","rate":4}
+{"op":"wait_for","until":{"state":"short","id":"plot4"},"max_frames":1500}
+{"op":"control","control":"speed","rate":0}
+{"op":"control","control":"set_time","minute":1260}
+{"op":"control","control":"break","id":"watch2-b3","part":"stakes"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"control","control":"gate","id":"watch-gate1","action":"close"}
+{"op":"settle"}
+{"op":"capture"}

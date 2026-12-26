@@ -1,0 +1,3753 @@
+{
+  "result": "frame",
+  "scene": "valley",
+  "backend": "Vulkan",
+  "size": [
+    1160,
+    740
+  ],
+  "frame": 1531,
+  "viewport": [
+    [
+      0.0,
+      66.0
+    ],
+    [
+      1160.0,
+      668.0
+    ]
+  ],
+  "camera": {
+    "target": [
+      138.30388,
+      -14.123589
+    ],
+    "target_y": 0.76,
+    "yaw": 247.5,
+    "span": 94.317444,
+    "tilt": 60.975155,
+    "size": [
+      1160,
+      602
+    ]
+  },
+  "regions": {
+    "side": 384,
+    "cells": 8,
+    "revision": 0,
+    "requested": [
+      138.30388,
+      -14.123589
+    ],
+    "pins": [
+      [
+        6,
+        2
+      ],
+      [
+        6,
+        3
+      ],
+      [
+        6,
+        4
+      ]
+    ],
+    "resident": [
+      [
+        4,
+        1
+      ],
+      [
+        4,
+        2
+      ],
+      [
+        4,
+        3
+      ],
+      [
+        4,
+        4
+      ],
+      [
+        4,
+        5
+      ],
+      [
+        5,
+        1
+      ],
+      [
+        5,
+        2
+      ],
+      [
+        5,
+        3
+      ],
+      [
+        5,
+        4
+      ],
+      [
+        5,
+        5
+      ],
+      [
+        6,
+        1
+      ],
+      [
+        6,
+        2
+      ],
+      [
+        6,
+        3
+      ],
+      [
+        6,
+        4
+      ],
+      [
+        6,
+        5
+      ],
+      [
+        7,
+        1
+      ],
+      [
+        7,
+        2
+      ],
+      [
+        7,
+        3
+      ],
+      [
+        7,
+        4
+      ],
+      [
+        7,
+        5
+      ]
+    ],
+    "missing": [],
+    "pending": null,
+    "published": 24,
+    "discarded": 0,
+    "evicted": 4,
+    "gpu_bytes": 2649944,
+    "peak_resident": 20,
+    "peak_gpu_bytes": 2675776,
+    "uncovered_frames": 16,
+    "covered": true,
+    "ready": true
+  },
+  "roads": {
+    "preview": null,
+    "lines": {
+      "bridge": {
+        "native_width": 1.2,
+        "cart": true,
+        "points": [
+          [
+            136.0,
+            -45.0
+          ],
+          [
+            127.0,
+            -45.0
+          ],
+          [
+            127.0,
+            -79.0
+          ]
+        ],
+        "deck": {
+          "kit": "arch"
+        }
+      },
+      "pass": [
+        [
+          136.0,
+          19.0
+        ],
+        [
+          136.0,
+          -27.0
+        ]
+      ],
+      "ramp": {
+        "native_width": 1.2,
+        "cart": true,
+        "points": [
+          [
+            136.0,
+            -45.0
+          ],
+          [
+            136.0,
+            -37.0
+          ],
+          [
+            142.0,
+            -37.0
+          ],
+          [
+            142.0,
+            -36.0
+          ],
+          [
+            142.0,
+            -28.0
+          ],
+          [
+            142.0,
+            -27.0
+          ],
+          [
+            136.0,
+            -27.0
+          ]
+        ]
+      },
+      "stairs": {
+        "native_width": 1.2,
+        "points": [
+          [
+            136.0,
+            -45.0
+          ],
+          [
+            136.0,
+            -37.0
+          ],
+          [
+            136.0,
+            -27.0
+          ]
+        ],
+        "deck": {
+          "kit": "steps"
+        }
+      }
+    },
+    "draft": null,
+    "width": 2.0,
+    "width_preview": null,
+    "send_preview": null,
+    "put_preview": null,
+    "group_preview": null,
+    "pinned": [
+      "bridge",
+      "pass",
+      "ramp",
+      "stairs"
+    ],
+    "reaches": {
+      "plot1": 11,
+      "plot10": 11,
+      "plot11": 11,
+      "plot12": 11,
+      "plot2": 11,
+      "plot3": 11,
+      "plot4": 11,
+      "plot5": 11,
+      "plot6": 11,
+      "plot7": 11,
+      "plot8": 11,
+      "plot9": 11
+    },
+    "last_link": null,
+    "crossing": {},
+    "closed_road": null,
+    "selected": null,
+    "hovered": null,
+    "gates": {
+      "watch-gate1": false
+    },
+    "tool": null,
+    "checking": false,
+    "confirming": false,
+    "vacancy": null,
+    "last_place": null,
+    "last_move": null,
+    "last_refit": null,
+    "last_edit": null,
+    "added": false,
+    "road_preview": null,
+    "last_wall": null,
+    "last_repair": {
+      "id": "watch2-b3",
+      "part": "stakes",
+      "raised": [
+        "rails"
+      ],
+      "rerouted": []
+    },
+    "as_work": false,
+    "wall_preview": null,
+    "undo_depth": 4,
+    "undone": null,
+    "undone_edit": null
+  },
+  "selected": null,
+  "cutaway": null,
+  "minute": 404,
+  "environment": {
+    "minute": 404,
+    "day_length": 24,
+    "quantities": {
+      "sun": {
+        "value": 49,
+        "held": false
+      },
+      "sky": {
+        "value": 56,
+        "held": false
+      },
+      "lamps": {
+        "value": 67,
+        "held": false
+      },
+      "exposure": {
+        "value": 135,
+        "held": false
+      },
+      "mist": {
+        "value": 100,
+        "held": false
+      },
+      "haze": {
+        "value": 100,
+        "held": false
+      },
+      "cloud": {
+        "value": 5,
+        "held": false
+      },
+      "rain": {
+        "value": 0,
+        "held": false
+      },
+      "wet": {
+        "value": 3,
+        "held": false
+      },
+      "wind": {
+        "value": 20,
+        "held": false
+      },
+      "wind_from": {
+        "value": 247,
+        "held": false
+      },
+      "gusts": {
+        "value": 28,
+        "held": false
+      },
+      "river": {
+        "value": 100,
+        "held": false
+      }
+    }
+  },
+  "sound": {
+    "on": true,
+    "volume": 80,
+    "output": "No sound output",
+    "faults": 0,
+    "levels_db": {
+      "river": -27.459032
+    }
+  },
+  "playing": false,
+  "speed": 4,
+  "left_work": [],
+  "groups": [
+    {
+      "group": 1,
+      "people": [
+        {
+          "resident": "plot4.1",
+          "kind": "villager",
+          "doing": "idle",
+          "holds": false,
+          "stopped": false,
+          "fallen": true,
+          "site": "plot2",
+          "makes": null,
+          "waits": []
+        }
+      ],
+      "parted": []
+    },
+    {
+      "group": 2,
+      "people": [
+        {
+          "resident": "stranger#1",
+          "kind": "stranger",
+          "doing": "waiting",
+          "holds": true,
+          "stopped": false,
+          "fallen": false,
+          "site": null,
+          "makes": null,
+          "waits": []
+        },
+        {
+          "resident": "stranger#2",
+          "kind": "stranger",
+          "doing": "waiting",
+          "holds": true,
+          "stopped": false,
+          "fallen": false,
+          "site": null,
+          "makes": null,
+          "waits": []
+        },
+        {
+          "resident": "stranger#3",
+          "kind": "stranger",
+          "doing": "waiting",
+          "holds": true,
+          "stopped": false,
+          "fallen": false,
+          "site": null,
+          "makes": null,
+          "waits": []
+        }
+      ],
+      "parted": []
+    }
+  ],
+  "profiler": false,
+  "editor_error": null,
+  "slot": {
+    "did": "saved",
+    "slot": "slot1",
+    "plan": "fca936cc5d13b711a9ef7d2c377129acc584f027e8d2ce7d3ec9855205a404b7",
+    "seed": 73,
+    "tick": 87556,
+    "minute": 379,
+    "written": 1
+  },
+  "script": {
+    "running": {
+      "name": "siege_day",
+      "source": "--!strict\n-- One day on the river. By day households eat, and a site that goes short is\n-- sent what it lacked. From dusk on, once a scout has told of the raiders, the\n-- levy leaves its work and stands at the gate by one order. At night the\n-- raiders leave the hollow, break one part of the palisade, pass the breach and\n-- strike whom they see. Once one has fallen they are done for that night. At\n-- dawn they go back, and the levy goes back to its work.\n-- A script remembers nothing from one call to the next: it goes by the hour,\n-- by where people are and by who told them last. Whoever had their last order\n-- from the player is left alone, the levy until they are found at work by day.\n\n-- Civil minutes: when each part of the day begins.\nlocal DAWN, DUSK, NIGHT = 360, 1080, 1320\n-- What each person of a house eats by day: so many units, every so many ticks.\n-- With 0 they eat nothing. They take turns: four who eat every 21600 ticks take\n-- a loaf every 5400. House 1 lives on what the mill and the bakery make that\n-- day, the others on what they have. A change here holds from the next dawn on.\nlocal MEAL = \"bread\"\nlocal EATS = {\n\t{ site = \"plot4\", units = 1, ticks = 21600 },\n\t{ site = \"plot5\", units = 1, ticks = 21600 },\n\t{ site = \"plot6\", units = 1, ticks = 21600 },\n\t{ site = \"plot7\", units = 1, ticks = 21600 },\n\t{ site = \"plot8\", units = 1, ticks = 32400 },\n\t{ site = \"plot9\", units = 1, ticks = 32400 },\n\t{ site = \"plot10\", units = 1, ticks = 32400 },\n\t{ site = \"plot11\", units = 1, ticks = 32400 },\n\t{ site = \"plot12\", units = 1, ticks = 21600 },\n}\n-- Once one of a house went short, each who lives there eats this often.\nlocal HUNGRY = 7200\n-- The last meal is this many minutes before dusk.\nlocal LAST = 10\n-- Who musters, and where. News calls them until it is this many minutes old:\n-- what is told at dawn holds until the night begins.\nlocal LEVY = { \"plot4.1\", \"plot4.3\", \"plot5.2\" }\nlocal GATE = { x = 134, z = -31, within = 10 }\nlocal STALE = 960\n-- Who comes at night, from where, through what and how far.\nlocal RAIDERS = \"stranger\"\n-- `within` so many metres they are there. The palisade is further from the\n-- hollow than that, so whoever strikes it is not taken for one still there.\nlocal HOLLOW = { x = 108, z = 2, within = 7 }\nlocal SITE, PART = \"watch2-b3\", \"stakes\"\n-- Where they go once they are through, the far side of the gate, and whom they\n-- strike if they see any on the way or there.\nlocal BEYOND = { x = 138, z = -28, within = 10 }\nlocal PREY = { \"villager\" }\n-- Where they go when they are done. Only from the hollow does anyone set out,\n-- so whoever is here stays until the next day, whatever is put up again.\nlocal CAMP = { x = 94, z = 12, within = 7 }\n\n-- A tick has steps for few ways: these many blows are ordered in one, and a\n-- group of this many is ordered twice. The others are next.\nlocal STRIKERS, WAVE = 4, 8\n-- Ticks between two looks at the levy, and at raiders who are not yet there.\nlocal AGAIN = 300\n\n-- The gate that is shut from dusk to dawn while there is news of raiders.\nlocal WATCH = \"watch-gate1\"\n\ntype House = { site: string, units: number, ticks: number }\ntype Spot = { x: number, z: number, within: number }\n\nlocal function by_day(minute: number): boolean\n\treturn minute >= DAWN and minute < DUSK\nend\n\nlocal function by_night(minute: number): boolean\n\treturn minute >= NIGHT or minute < DAWN\nend\n\n-- Only a meal that is set can be ended, so it is set first.\nlocal function feed(order: Order, house: House, units: number)\n\torder.set_need(house.site, MEAL, if units > 0 then units else 1, house.ticks)\n\tif units == 0 then\n\t\torder.set_need(house.site, MEAL, 0, house.ticks)\n\tend\nend\n\nlocal function near(now: { x: number, z: number }, spot: Spot): boolean\n\tlocal x, z = now.x - spot.x, now.z - spot.z\n\treturn x * x + z * z <= spot.within * spot.within\nend\n\n-- One order to all of them, or to the others if some have no way.\nlocal function go(order: Order, names: { string }, to: Spot)\n\tif #names == 0 then\n\t\treturn\n\tend\n\tlocal kept: { [string]: boolean } = {}\n\tfor _, one in order.group(names, \"go\", to.x, to.z) do\n\t\tkept[one.person] = true\n\tend\n\tlocal rest = {}\n\tfor _, id in names do\n\t\tif not kept[id] then\n\t\t\trest[#rest + 1] = id\n\t\tend\n\tend\n\tif #rest > 0 and #rest < #names then\n\t\torder.group(rest, \"go\", to.x, to.z)\n\tend\nend\n\nlocal function stand_down(order: Order, names: { string })\n\tif #names > 0 then\n\t\torder.group(names, \"stand_down\")\n\tend\nend\n\nlocal function told(ask: Ask): boolean\n\tfor _, seen in ask.sightings() do\n\t\tif seen.kind == RAIDERS and seen.age <= STALE and not seen.gone then\n\t\t\treturn true\n\t\tend\n\tend\n\treturn false\nend\n\n-- Those of the levy who are at work, or those who were called from it, by the\n-- player's order or by another.\nlocal function levy(ask: Ask, called: boolean, player: boolean?): { string }\n\tlocal names = {}\n\tfor _, id in LEVY do\n\t\tlocal now = ask.person(id)\n\t\t-- Once a delivery has ended nobody has work to be off.\n\t\tlocal came = now.off or now.doing == \"waiting\" and near(now, GATE)\n\t\t-- Between deliveries they are at home and have no work to leave.\n\t\tif\n\t\t\tnot now.fallen\n\t\t\tand came == called\n\t\t\tand now.doing ~= \"home\"\n\t\t\tand (now.told_by == \"player\") == (player == true)\n\t\tthen\n\t\t\tnames[#names + 1] = id\n\t\tend\n\tend\n\treturn names\nend\n\n-- What the player did to the gate stays until the next dusk or dawn. It is tried\n-- again if somebody stood in it.\nlocal function watch(ask: Ask, order: Order, minute: number, time: number)\n\tlocal day, gate = by_day(minute), ask.passage(WATCH)\n\tif not gate or gate.open == day or not (day or told(ask)) then\n\t\treturn\n\tend\n\tlocal began = (minute - (if day then DAWN else DUSK)) % 1440\n\tif gate.told_by ~= \"player\" or time - (gate.since or 0) > began then\n\t\torder.gate(WATCH, day)\n\tend\nend\n\n-- What the raiders do is up to a voice of their own. It knows nobody but them:\n-- no levy, no news and no place where a villager is.\n\n-- Those who are near a place, or are not, and are not on the way anywhere.\n-- With no place everyone. Whom the player told something is left alone.\nlocal function raiders(ask: Ask, at: Spot?, there: boolean?): { string }\n\tlocal names = {}\n\tfor _, one in ask.people() do\n\t\tlocal now = ask.person(one.id)\n\t\tlocal stays = at == nil or now.doing ~= \"walking\" and near(now, at) == there\n\t\tif #names < WAVE and not now.fallen and now.told_by ~= \"player\" and stays then\n\t\t\tnames[#names + 1] = one.id\n\t\tend\n\tend\n\treturn names\nend\n\n-- Through the breach to the far side of the gate, and at whomever they see.\nlocal function through(order: Order, names: { string })\n\tgo(order, names, BEYOND)\n\tfor _, id in names do\n\t\torder.strike(id, PREY)\n\tend\nend\n\nlocal raid: Voice = {\n\tkinds = { RAIDERS },\n\tstrike = function(event, ask, order)\n\t\tif event.site == SITE and event.part == PART and event.outcome == \"breaks\" then\n\t\t\tthrough(order, raiders(ask))\n\t\telseif event.outcome == \"falls\" and event.by then\n\t\t\t-- That is enough for one night.\n\t\t\tgo(order, raiders(ask), CAMP)\n\t\tend\n\tend,\n\ttick = function(event, ask, order)\n\t\tlocal turn = event.tick % AGAIN == 60\n\t\tif not by_night(event.minute) then\n\t\t\tif turn then\n\t\t\t\tgo(order, raiders(ask, HOLLOW, false), HOLLOW)\n\t\t\tend\n\t\telseif ask.part(SITE, PART) then\n\t\t\tfor n, id in raiders(ask, HOLLOW, true) do\n\t\t\t\tif n <= STRIKERS then\n\t\t\t\t\torder.strike(id, SITE, PART)\n\t\t\t\tend\n\t\t\tend\n\t\telseif turn then\n\t\t\tthrough(order, raiders(ask, HOLLOW, true))\n\t\tend\n\tend,\n}\n\nreturn {\n\tversion = 2,\n\t-- A civil minute, in a day of 24 minutes at normal speed.\n\tevery = 60,\n\tunmet_need = function(event, ask, order)\n\t\tlocal request = event.request\n\t\tif request and event.coming < event.units then\n\t\t\torder.reorder(request, event.units - event.coming)\n\t\tend\n\t\tfor _, house in EATS do\n\t\t\tif house.site == event.site and event.good == MEAL then\n\t\t\t\torder.set_need(house.site, MEAL, house.units, HUNGRY)\n\t\t\tend\n\t\tend\n\tend,\n\tsighting = function(event, ask, order)\n\t\tif not by_day(event.minute) and told(ask) then\n\t\t\tgo(order, levy(ask, false), GATE)\n\t\tend\n\tend,\n\tstrike = function(event, ask, order)\n\t\tif not by_day(event.minute) then\n\t\t\t-- The blows call whom no news has called.\n\t\t\tgo(order, levy(ask, false), GATE)\n\t\tend\n\tend,\n\ttick = function(event, ask, order)\n\t\tif event.minute == DAWN or event.minute == DUSK - LAST then\n\t\t\tfor _, house in EATS do\n\t\t\t\tfeed(order, house, if event.minute == DAWN then house.units else 0)\n\t\t\tend\n\t\telseif event.minute == DAWN + 2 then\n\t\t\tfor _, one in ask.broken() do\n\t\t\t\tif one.site == SITE and one.part == PART and one.order == nil then\n\t\t\t\t\torder.repair(SITE, PART)\n\t\t\t\tend\n\t\t\tend\n\t\telseif event.tick % AGAIN == 120 then\n\t\t\twatch(ask, order, event.minute, event.time)\n\t\tend\n\t\tif event.tick % AGAIN == 0 then\n\t\t\tif by_day(event.minute) then\n\t\t\t\tstand_down(order, levy(ask, true))\n\t\t\t\t-- Whom the player told something and who is at work again.\n\t\t\t\tstand_down(order, levy(ask, false, true))\n\t\t\telseif told(ask) then\n\t\t\t\tgo(order, levy(ask, false), GATE)\n\t\t\tend\n\t\tend\n\tend,\n\tvoices = { raid },\n}\n",
+      "identity": "94e74d3505ff577b4e3413e49a390bb2158cf1ddbc8871ccaea61f82c96bd543",
+      "tick": 16
+    },
+    "began": {
+      "revision": "Riverside Valley",
+      "rule": "built_in"
+    },
+    "as_began": false,
+    "checking": false,
+    "orders": [
+      {
+        "tick": 86460,
+        "order": {
+          "op": "set_need",
+          "site": "plot9",
+          "good": "bread",
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          }
+        },
+        "by": {
+          "script": "siege_day",
+          "identity": "94e74d3505ff577b4e3413e49a390bb2158cf1ddbc8871ccaea61f82c96bd543",
+          "on": {
+            "tick": {
+              "tick": 86460,
+              "minute": 360,
+              "time": 1441.0
+            }
+          }
+        }
+      },
+      {
+        "tick": 86460,
+        "order": {
+          "op": "set_need",
+          "site": "plot10",
+          "good": "bread",
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          }
+        },
+        "by": {
+          "script": "siege_day",
+          "identity": "94e74d3505ff577b4e3413e49a390bb2158cf1ddbc8871ccaea61f82c96bd543",
+          "on": {
+            "tick": {
+              "tick": 86460,
+              "minute": 360,
+              "time": 1441.0
+            }
+          }
+        }
+      },
+      {
+        "tick": 86460,
+        "order": {
+          "op": "set_need",
+          "site": "plot11",
+          "good": "bread",
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          }
+        },
+        "by": {
+          "script": "siege_day",
+          "identity": "94e74d3505ff577b4e3413e49a390bb2158cf1ddbc8871ccaea61f82c96bd543",
+          "on": {
+            "tick": {
+              "tick": 86460,
+              "minute": 360,
+              "time": 1441.0
+            }
+          }
+        }
+      },
+      {
+        "tick": 86460,
+        "order": {
+          "op": "set_need",
+          "site": "plot12",
+          "good": "bread",
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          }
+        },
+        "by": {
+          "script": "siege_day",
+          "identity": "94e74d3505ff577b4e3413e49a390bb2158cf1ddbc8871ccaea61f82c96bd543",
+          "on": {
+            "tick": {
+              "tick": 86460,
+              "minute": 360,
+              "time": 1441.0
+            }
+          }
+        }
+      },
+      {
+        "tick": 86460,
+        "order": {
+          "op": "group",
+          "people": [
+            "stranger#1",
+            "stranger#2",
+            "stranger#3"
+          ],
+          "order": {
+            "go": {
+              "ground": [
+                108.0,
+                2.0
+              ]
+            }
+          }
+        },
+        "by": {
+          "script": "siege_day",
+          "identity": "94e74d3505ff577b4e3413e49a390bb2158cf1ddbc8871ccaea61f82c96bd543",
+          "voice": [
+            "stranger"
+          ],
+          "on": {
+            "tick": {
+              "tick": 86460,
+              "minute": 360,
+              "time": 1441.0
+            }
+          }
+        }
+      },
+      {
+        "tick": 86520,
+        "order": {
+          "op": "gate_closure",
+          "id": "watch-gate1",
+          "action": "open"
+        },
+        "by": {
+          "script": "siege_day",
+          "identity": "94e74d3505ff577b4e3413e49a390bb2158cf1ddbc8871ccaea61f82c96bd543",
+          "on": {
+            "tick": {
+              "tick": 86520,
+              "minute": 361,
+              "time": 1442.0
+            }
+          }
+        }
+      },
+      {
+        "tick": 86580,
+        "order": {
+          "op": "order_work",
+          "work": {
+            "kind": "repair",
+            "id": "watch2-b3",
+            "part": "stakes"
+          },
+          "worker": "plot9.1",
+          "takes": {
+            "goods": [
+              {
+                "good": "timber",
+                "units": 2
+              }
+            ],
+            "ticks": 1200
+          },
+          "from": [
+            "plot1"
+          ]
+        },
+        "by": {
+          "script": "siege_day",
+          "identity": "94e74d3505ff577b4e3413e49a390bb2158cf1ddbc8871ccaea61f82c96bd543",
+          "on": {
+            "tick": {
+              "tick": 86580,
+              "minute": 362,
+              "time": 1443.0
+            }
+          }
+        }
+      },
+      {
+        "tick": 86700,
+        "order": {
+          "op": "group",
+          "people": [
+            "plot4.3",
+            "plot5.2"
+          ],
+          "order": "stand_down"
+        },
+        "by": {
+          "script": "siege_day",
+          "identity": "94e74d3505ff577b4e3413e49a390bb2158cf1ddbc8871ccaea61f82c96bd543",
+          "on": {
+            "tick": {
+              "tick": 86700,
+              "minute": 364,
+              "time": 1445.0
+            }
+          }
+        }
+      }
+    ]
+  },
+  "unmet": {
+    "older": 0,
+    "latest": [
+      {
+        "tick": 32340,
+        "person": "plot4.2",
+        "site": "plot4",
+        "good": "bread",
+        "units": 1,
+        "order": 3,
+        "stopped": 1,
+        "cause": "no_worker",
+        "cause_good": "flour",
+        "cause_site": "plot2"
+      },
+      {
+        "tick": 34140,
+        "person": "plot4.3",
+        "site": "plot4",
+        "good": "bread",
+        "units": 1,
+        "order": 3,
+        "stopped": 1,
+        "cause": "on_the_way",
+        "cause_good": "flour",
+        "cause_site": "plot3"
+      },
+      {
+        "tick": 35940,
+        "person": "plot4.4",
+        "site": "plot4",
+        "good": "bread",
+        "units": 1,
+        "order": 3,
+        "stopped": 2,
+        "cause": "on_the_way",
+        "cause_good": "bread",
+        "cause_site": "plot1"
+      },
+      {
+        "tick": 37740,
+        "person": "plot4.1",
+        "site": "plot4",
+        "good": "bread",
+        "units": 1,
+        "order": 3,
+        "stopped": 2,
+        "cause": "on_the_way",
+        "cause_good": "bread",
+        "cause_site": "plot1"
+      },
+      {
+        "tick": 39540,
+        "person": "plot4.2",
+        "site": "plot4",
+        "good": "bread",
+        "units": 1,
+        "order": 3,
+        "stopped": 3,
+        "cause": "on_the_way",
+        "cause_good": "bread",
+        "cause_site": "plot4"
+      }
+    ]
+  },
+  "valley": {
+    "draft": {
+      "hydrology": {
+        "runoff_mm_day": 20,
+        "spillway": {
+          "at": [
+            48,
+            -40
+          ],
+          "id": 1,
+          "release_lps": 1450
+        }
+      },
+      "relief": {
+        "half_pass": 10,
+        "peak": 14.0,
+        "seed": 73,
+        "side": 384
+      }
+    },
+    "error": null,
+    "harm": [],
+    "land": {
+      "hydrology": {
+        "runoff_mm_day": 20,
+        "spillway": {
+          "at": [
+            48,
+            -40
+          ],
+          "id": 1,
+          "release_lps": 1450
+        }
+      },
+      "relief": {
+        "half_pass": 10,
+        "peak": 14.0,
+        "seed": 73,
+        "side": 384
+      }
+    },
+    "notice": null,
+    "phase": "idle",
+    "river_lps": 1458.24072265625,
+    "undo": null
+  },
+  "labels": [
+    [
+      "Grain",
+      [
+        32.421875,
+        33.0
+      ]
+    ],
+    [
+      "0",
+      [
+        59.0625,
+        33.0
+      ]
+    ],
+    [
+      "Bread",
+      [
+        93.796875,
+        33.0
+      ]
+    ],
+    [
+      "0",
+      [
+        122.53125,
+        33.0
+      ]
+    ],
+    [
+      "Timber",
+      [
+        160.82812,
+        33.0
+      ]
+    ],
+    [
+      "22",
+      [
+        197.32812,
+        33.0
+      ]
+    ],
+    [
+      "Stone",
+      [
+        235.96875,
+        33.0
+      ]
+    ],
+    [
+      "24",
+      [
+        268.60938,
+        33.0
+      ]
+    ],
+    [
+      "06:44 \u00b7 Dawn  F6",
+      [
+        511.0,
+        33.0
+      ]
+    ],
+    [
+      "Play  Space",
+      [
+        594.0,
+        33.0
+      ]
+    ],
+    [
+      "Step  N",
+      [
+        687.0,
+        33.0
+      ]
+    ],
+    [
+      "4x",
+      [
+        750.0,
+        33.0
+      ]
+    ],
+    [
+      "Map",
+      [
+        1044.0,
+        33.0
+      ]
+    ],
+    [
+      "Home",
+      [
+        1106.0,
+        33.0
+      ]
+    ],
+    [
+      "At once",
+      [
+        48.90625,
+        704.0
+      ]
+    ],
+    [
+      "As work",
+      [
+        121.5625,
+        704.0
+      ]
+    ],
+    [
+      "Draw road",
+      [
+        219.3125,
+        704.0
+      ]
+    ],
+    [
+      "Wall",
+      [
+        297.3125,
+        704.0
+      ]
+    ],
+    [
+      "Gate",
+      [
+        355.3125,
+        704.0
+      ]
+    ],
+    [
+      "House",
+      [
+        419.3125,
+        704.0
+      ]
+    ],
+    [
+      "Production",
+      [
+        500.85938,
+        704.0
+      ]
+    ],
+    [
+      "Store",
+      [
+        582.40625,
+        704.0
+      ]
+    ],
+    [
+      "Overlays",
+      [
+        917.0,
+        704.0
+      ]
+    ],
+    [
+      "View  F8",
+      [
+        1009.0,
+        704.0
+      ]
+    ],
+    [
+      "Scenario",
+      [
+        1101.0,
+        704.0
+      ]
+    ],
+    [
+      "Watermill \u00b7 needs grain",
+      [
+        265.21542,
+        361.144
+      ]
+    ],
+    [
+      "Stranger Clemens and 2 more were here \u00b7 1 d 0 h ago",
+      [
+        872.2834,
+        510.42767
+      ]
+    ],
+    [
+      "Store",
+      [
+        950.0053,
+        233.3454
+      ]
+    ],
+    [
+      "Watch gate",
+      [
+        489.98346,
+        369.0052
+      ]
+    ],
+    [
+      "Stairs",
+      [
+        378.62903,
+        448.38092
+      ]
+    ],
+    [
+      "House 1",
+      [
+        534.6267,
+        278.15585
+      ]
+    ],
+    [
+      "House 2",
+      [
+        581.6925,
+        375.30447
+      ]
+    ],
+    [
+      "House 3",
+      [
+        625.5282,
+        236.0423
+      ]
+    ],
+    [
+      "House 4",
+      [
+        672.594,
+        340.4114
+      ]
+    ],
+    [
+      "House 5",
+      [
+        716.4298,
+        204.84908
+      ]
+    ],
+    [
+      "House 6",
+      [
+        763.49554,
+        306.4732
+      ]
+    ],
+    [
+      "House 7",
+      [
+        807.33136,
+        167.86751
+      ]
+    ],
+    [
+      "House 8",
+      [
+        854.39716,
+        278.5022
+      ]
+    ],
+    [
+      "Group 2",
+      [
+        510.90625,
+        105.0
+      ]
+    ],
+    [
+      "3 Strangers hold",
+      [
+        631.8281,
+        105.0
+      ]
+    ],
+    [
+      "Watch 2 wall \u00b7 Stakes repaired \u00b7 With it: rails",
+      [
+        909.09375,
+        108.0
+      ]
+    ],
+    [
+      "Undo",
+      [
+        1062.0781,
+        108.0
+      ]
+    ],
+    [
+      "Ctrl+Z",
+      [
+        1106.2188,
+        108.0
+      ]
+    ]
+  ],
+  "stats": {
+    "draw_calls": 141,
+    "passes": 4,
+    "bind_group_sets": 15,
+    "triangles": 210124,
+    "last_static": {
+      "uploaded": 131087,
+      "camera": 86612,
+      "shadow": 119064
+    },
+    "last_upload": {
+      "terrain_bytes": 229768,
+      "ribbon_bytes": 0,
+      "site_bytes": 292332,
+      "site_pages": 3,
+      "rerouted": false
+    },
+    "dynamic_upload_bytes": 700,
+    "lamp_upload_bytes": 0,
+    "smoke_upload_bytes": 0,
+    "scene_vertex_bytes": 1318004,
+    "scene_index_bytes": 1331940,
+    "atlas": {
+      "width": 64,
+      "height": 64,
+      "layers": 26,
+      "mip_count": 7,
+      "format": "Rgba8Unorm",
+      "estimated_resident_bytes": 567944
+    },
+    "estimated_renderer_bytes": 81577876,
+    "sky": {
+      "draw_calls": 4,
+      "bind_group_sets": 3,
+      "triangles": 2928
+    },
+    "lamps": {
+      "burning": 35,
+      "drawn": 35,
+      "budget": 255,
+      "crowd": 10
+    }
+  },
+  "surface_current_mps": 0.7060062,
+  "turning_pieces": 82,
+  "motion": null,
+  "traffic": {
+    "tick": 89056,
+    "supply": {
+      "right_of_way": true,
+      "fair": true,
+      "stock": [
+        {
+          "site": "plot1",
+          "good": "grain",
+          "units": 0
+        },
+        {
+          "site": "plot2",
+          "good": "grain",
+          "units": 0
+        },
+        {
+          "site": "plot2",
+          "good": "flour",
+          "units": 0
+        },
+        {
+          "site": "plot3",
+          "good": "flour",
+          "units": 0
+        },
+        {
+          "site": "plot3",
+          "good": "bread",
+          "units": 0
+        },
+        {
+          "site": "plot1",
+          "good": "bread",
+          "units": 0
+        },
+        {
+          "site": "plot4",
+          "good": "bread",
+          "units": 0
+        },
+        {
+          "site": "plot5",
+          "good": "bread",
+          "units": 3
+        },
+        {
+          "site": "plot6",
+          "good": "bread",
+          "units": 2
+        },
+        {
+          "site": "plot7",
+          "good": "bread",
+          "units": 2
+        },
+        {
+          "site": "plot8",
+          "good": "bread",
+          "units": 2
+        },
+        {
+          "site": "plot9",
+          "good": "bread",
+          "units": 2
+        },
+        {
+          "site": "plot10",
+          "good": "bread",
+          "units": 2
+        },
+        {
+          "site": "plot11",
+          "good": "bread",
+          "units": 2
+        },
+        {
+          "site": "plot12",
+          "good": "bread",
+          "units": 2
+        },
+        {
+          "site": "plot3",
+          "good": "fuel",
+          "units": 0
+        },
+        {
+          "site": "plot1",
+          "good": "timber",
+          "units": 22
+        },
+        {
+          "site": "plot1",
+          "good": "stone",
+          "units": 24
+        },
+        {
+          "site": "build#1",
+          "good": "timber",
+          "units": 0
+        }
+      ],
+      "requests": [
+        {
+          "from": "plot1",
+          "to": "plot2",
+          "good": "grain",
+          "units": 8,
+          "unclaimed": 4,
+          "delivered": 4
+        },
+        {
+          "from": "plot2",
+          "to": "plot3",
+          "good": "flour",
+          "units": 4,
+          "unclaimed": 2,
+          "delivered": 2
+        },
+        {
+          "from": "plot3",
+          "to": "plot1",
+          "good": "bread",
+          "units": 25,
+          "unclaimed": 23,
+          "delivered": 2
+        },
+        {
+          "from": "plot1",
+          "to": "plot4",
+          "good": "bread",
+          "units": 5,
+          "unclaimed": 4,
+          "delivered": 1
+        },
+        {
+          "from": "plot1",
+          "to": "plot5",
+          "good": "bread",
+          "units": 2,
+          "unclaimed": 1,
+          "delivered": 1
+        },
+        {
+          "from": "plot1",
+          "to": "plot6",
+          "good": "bread",
+          "units": 2,
+          "unclaimed": 2,
+          "delivered": 0
+        },
+        {
+          "from": "plot1",
+          "to": "plot7",
+          "good": "bread",
+          "units": 2,
+          "unclaimed": 2,
+          "delivered": 0
+        },
+        {
+          "from": "plot1",
+          "to": "plot8",
+          "good": "bread",
+          "units": 3,
+          "unclaimed": 3,
+          "delivered": 0
+        },
+        {
+          "from": "plot1",
+          "to": "plot9",
+          "good": "bread",
+          "units": 3,
+          "unclaimed": 3,
+          "delivered": 0
+        },
+        {
+          "from": "plot1",
+          "to": "plot10",
+          "good": "bread",
+          "units": 3,
+          "unclaimed": 3,
+          "delivered": 0
+        },
+        {
+          "from": "plot1",
+          "to": "plot11",
+          "good": "bread",
+          "units": 3,
+          "unclaimed": 3,
+          "delivered": 0
+        },
+        {
+          "from": "plot1",
+          "to": "plot12",
+          "good": "bread",
+          "units": 2,
+          "unclaimed": 2,
+          "delivered": 0
+        },
+        {
+          "from": "plot1",
+          "to": "build#1",
+          "good": "timber",
+          "units": 2,
+          "unclaimed": 0,
+          "delivered": 2,
+          "closed": true
+        }
+      ],
+      "production": [
+        {
+          "site": "plot2",
+          "inputs": [
+            {
+              "good": "grain",
+              "units": 2
+            }
+          ],
+          "output": {
+            "good": "flour",
+            "units": 1
+          },
+          "batches": 2,
+          "ticks": 300,
+          "workers": 1,
+          "finished": 2,
+          "due": null
+        },
+        {
+          "site": "plot3",
+          "inputs": [
+            {
+              "good": "flour",
+              "units": 1
+            },
+            {
+              "good": "fuel",
+              "units": 1
+            }
+          ],
+          "output": {
+            "good": "bread",
+            "units": 2
+          },
+          "batches": 2,
+          "ticks": 480,
+          "workers": 1,
+          "finished": 1,
+          "due": 89158
+        }
+      ],
+      "needs": [
+        {
+          "site": "plot10",
+          "good": "bread",
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          },
+          "homes": true,
+          "due": 97260,
+          "met": 3,
+          "missed": 0,
+          "used": 3,
+          "lacked": false
+        },
+        {
+          "site": "plot11",
+          "good": "bread",
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          },
+          "homes": true,
+          "due": 97260,
+          "met": 3,
+          "missed": 0,
+          "used": 3,
+          "lacked": false
+        },
+        {
+          "site": "plot12",
+          "good": "bread",
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          },
+          "homes": true,
+          "due": 97260,
+          "met": 3,
+          "missed": 0,
+          "used": 3,
+          "lacked": false
+        },
+        {
+          "site": "plot4",
+          "good": "bread",
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          },
+          "homes": true,
+          "due": 93660,
+          "met": 6,
+          "missed": 5,
+          "used": 6,
+          "lacked": false
+        },
+        {
+          "site": "plot5",
+          "good": "bread",
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          },
+          "homes": true,
+          "due": 97260,
+          "met": 3,
+          "missed": 0,
+          "used": 3,
+          "lacked": false
+        },
+        {
+          "site": "plot6",
+          "good": "bread",
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          },
+          "homes": true,
+          "due": 97260,
+          "met": 3,
+          "missed": 0,
+          "used": 3,
+          "lacked": false
+        },
+        {
+          "site": "plot7",
+          "good": "bread",
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          },
+          "homes": true,
+          "due": 97260,
+          "met": 3,
+          "missed": 0,
+          "used": 3,
+          "lacked": false
+        },
+        {
+          "site": "plot8",
+          "good": "bread",
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          },
+          "homes": true,
+          "due": 97260,
+          "met": 3,
+          "missed": 0,
+          "used": 3,
+          "lacked": false
+        },
+        {
+          "site": "plot9",
+          "good": "bread",
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          },
+          "homes": true,
+          "due": 97260,
+          "met": 3,
+          "missed": 0,
+          "used": 3,
+          "lacked": false
+        }
+      ],
+      "eaters": [
+        {
+          "person": "plot10.1",
+          "good": "bread",
+          "at": 0,
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          },
+          "keeps": 1,
+          "due": 97260,
+          "met": 1,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot10.2",
+          "good": "bread",
+          "at": 0,
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          },
+          "keeps": 1,
+          "due": 108060,
+          "met": 1,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot10.3",
+          "good": "bread",
+          "at": 0,
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          },
+          "keeps": 1,
+          "due": 118860,
+          "met": 1,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot11.1",
+          "good": "bread",
+          "at": 1,
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          },
+          "keeps": 1,
+          "due": 97260,
+          "met": 1,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot11.2",
+          "good": "bread",
+          "at": 1,
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          },
+          "keeps": 1,
+          "due": 108060,
+          "met": 1,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot11.3",
+          "good": "bread",
+          "at": 1,
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          },
+          "keeps": 1,
+          "due": 118860,
+          "met": 1,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot12.1",
+          "good": "bread",
+          "at": 2,
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          },
+          "keeps": 1,
+          "due": 97260,
+          "met": 2,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot12.2",
+          "good": "bread",
+          "at": 2,
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          },
+          "keeps": 1,
+          "due": 108060,
+          "met": 1,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot4.1",
+          "good": "bread",
+          "at": null,
+          "schedule": null,
+          "keeps": 0,
+          "due": 49500,
+          "met": 2,
+          "missed": 1,
+          "short": null
+        },
+        {
+          "person": "plot4.2",
+          "good": "bread",
+          "at": 3,
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          },
+          "keeps": 1,
+          "due": 93660,
+          "met": 1,
+          "missed": 2,
+          "short": null
+        },
+        {
+          "person": "plot4.3",
+          "good": "bread",
+          "at": 3,
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          },
+          "keeps": 1,
+          "due": 100860,
+          "met": 2,
+          "missed": 1,
+          "short": null
+        },
+        {
+          "person": "plot4.4",
+          "good": "bread",
+          "at": 3,
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          },
+          "keeps": 1,
+          "due": 108060,
+          "met": 1,
+          "missed": 1,
+          "short": null
+        },
+        {
+          "person": "plot5.1",
+          "good": "bread",
+          "at": 4,
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          },
+          "keeps": 1,
+          "due": 97260,
+          "met": 2,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot5.2",
+          "good": "bread",
+          "at": 4,
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          },
+          "keeps": 1,
+          "due": 108060,
+          "met": 1,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot6.1",
+          "good": "bread",
+          "at": 5,
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          },
+          "keeps": 1,
+          "due": 97260,
+          "met": 2,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot6.2",
+          "good": "bread",
+          "at": 5,
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          },
+          "keeps": 1,
+          "due": 108060,
+          "met": 1,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot7.1",
+          "good": "bread",
+          "at": 6,
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          },
+          "keeps": 1,
+          "due": 97260,
+          "met": 2,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot7.2",
+          "good": "bread",
+          "at": 6,
+          "schedule": {
+            "units": 1,
+            "ticks": 21600
+          },
+          "keeps": 1,
+          "due": 108060,
+          "met": 1,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot8.1",
+          "good": "bread",
+          "at": 7,
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          },
+          "keeps": 1,
+          "due": 97260,
+          "met": 1,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot8.2",
+          "good": "bread",
+          "at": 7,
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          },
+          "keeps": 1,
+          "due": 108060,
+          "met": 1,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot8.3",
+          "good": "bread",
+          "at": 7,
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          },
+          "keeps": 1,
+          "due": 118860,
+          "met": 1,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot9.1",
+          "good": "bread",
+          "at": 8,
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          },
+          "keeps": 1,
+          "due": 97260,
+          "met": 1,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot9.2",
+          "good": "bread",
+          "at": 8,
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          },
+          "keeps": 1,
+          "due": 108060,
+          "met": 1,
+          "missed": 0,
+          "short": null
+        },
+        {
+          "person": "plot9.3",
+          "good": "bread",
+          "at": 8,
+          "schedule": {
+            "units": 1,
+            "ticks": 32400
+          },
+          "keeps": 1,
+          "due": 118860,
+          "met": 1,
+          "missed": 0,
+          "short": null
+        }
+      ],
+      "works": [
+        {
+          "id": "build#1",
+          "work": {
+            "kind": "repair",
+            "id": "watch2-b3",
+            "part": "stakes"
+          },
+          "takes": {
+            "goods": [
+              {
+                "good": "timber",
+                "units": 2
+              }
+            ],
+            "ticks": 1200
+          },
+          "from": [
+            "plot1"
+          ],
+          "drop": {
+            "side": [
+              123.1,
+              -1.7734375
+            ]
+          },
+          "spot": [
+            120.6,
+            -1.7734375
+          ],
+          "worker": "plot9.1",
+          "ordered": 86580,
+          "phase": "stands",
+          "tick": 88726,
+          "resting": false,
+          "crowded": false
+        }
+      ]
+    },
+    "status": "running",
+    "arrived": 0,
+    "agents": [
+      {
+        "lane": 0,
+        "release": 88461,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot12.1"
+      },
+      {
+        "lane": 0,
+        "release": 88491,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot12.2"
+      },
+      {
+        "lane": 1,
+        "release": 45683,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "called": {
+          "group": 1
+        },
+        "person": "plot4.1",
+        "fallen": {
+          "at": [
+            131.0,
+            1.8799999976158142,
+            -31.0
+          ],
+          "facing": [
+            0.7071067811865475,
+            -0.0,
+            0.7071067811865475
+          ],
+          "look": 135391250
+        }
+      },
+      {
+        "lane": 1,
+        "release": 45683,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot4.2"
+      },
+      {
+        "lane": 2,
+        "release": 44148,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot4.3"
+      },
+      {
+        "lane": 2,
+        "release": 44148,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot4.4"
+      },
+      {
+        "lane": 3,
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot5.1"
+      },
+      {
+        "lane": 4,
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "person": "plot5.2"
+      },
+      {
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands"
+        },
+        "person": "plot10.1"
+      },
+      {
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands"
+        },
+        "person": "plot10.2"
+      },
+      {
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands"
+        },
+        "person": "plot10.3"
+      },
+      {
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands"
+        },
+        "person": "plot11.1"
+      },
+      {
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands"
+        },
+        "person": "plot11.2"
+      },
+      {
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands"
+        },
+        "person": "plot11.3"
+      },
+      {
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands"
+        },
+        "person": "plot6.1"
+      },
+      {
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands"
+        },
+        "person": "plot6.2"
+      },
+      {
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands"
+        },
+        "person": "plot7.1"
+      },
+      {
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands"
+        },
+        "person": "plot7.2"
+      },
+      {
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands"
+        },
+        "person": "plot8.1"
+      },
+      {
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands"
+        },
+        "person": "plot8.2"
+      },
+      {
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands"
+        },
+        "person": "plot8.3"
+      },
+      {
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "walks",
+          "position": [
+            131.16224107019156,
+            1.8799999976158142,
+            -4.629137896687952
+          ]
+        },
+        "person": "plot9.1"
+      },
+      {
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands"
+        },
+        "person": "plot9.2"
+      },
+      {
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands"
+        },
+        "person": "plot9.3"
+      },
+      {
+        "kind": "stranger",
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands",
+          "to": {
+            "ground": [
+              108.0,
+              2.0
+            ]
+          },
+          "position": [
+            108.0,
+            2.4015628123283386,
+            2.0
+          ]
+        },
+        "called": {
+          "group": 2,
+          "left": {
+            "at": [
+              126.01105135206672,
+              -26.8686848405261
+            ]
+          },
+          "was_off": true
+        },
+        "person": "stranger#1",
+        "ready": 58059
+      },
+      {
+        "kind": "stranger",
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands",
+          "to": {
+            "ground": [
+              108.0,
+              2.0
+            ]
+          },
+          "position": [
+            108.0,
+            2.3447425389289855,
+            -0.5
+          ]
+        },
+        "called": {
+          "group": 2,
+          "left": {
+            "beside": {
+              "road": [
+                140.0,
+                -27.000000000000004
+              ],
+              "side": [
+                140.0,
+                -25.750000000000004
+              ]
+            }
+          },
+          "was_off": true
+        },
+        "person": "stranger#2",
+        "ready": 58082
+      },
+      {
+        "kind": "stranger",
+        "release": 0,
+        "state": "idle",
+        "position": null,
+        "wait_ticks": 0,
+        "arrived_at": null,
+        "off": true,
+        "walk": {
+          "phase": "stands",
+          "to": {
+            "ground": [
+              108.0,
+              2.0
+            ]
+          },
+          "position": [
+            110.5,
+            2.4987950348854064,
+            2.0
+          ]
+        },
+        "called": {
+          "group": 2,
+          "left": {
+            "at": [
+              129.5,
+              -29.5
+            ]
+          },
+          "was_off": true
+        },
+        "person": "stranger#3",
+        "ready": 59123
+      }
+    ],
+    "lanes": [
+      {
+        "from": "plot1",
+        "to": "plot2",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "forecast": {
+          "tick": 2222,
+          "speed": 2.0,
+          "size": [
+            0.8,
+            1.8,
+            0.8
+          ],
+          "between": [
+            "plot1",
+            "plot2"
+          ],
+          "points": [
+            [
+              133.0,
+              1.8799999976158142,
+              15.0
+            ],
+            [
+              133.5,
+              1.8799999976158142,
+              15.0
+            ],
+            [
+              135.75,
+              1.8799999976158142,
+              15.0
+            ],
+            [
+              136.0,
+              1.8799999976158142,
+              15.0
+            ],
+            [
+              136.0,
+              1.8799999976158142,
+              -27.0
+            ],
+            [
+              137.0,
+              1.8799999976158142,
+              -27.0
+            ],
+            [
+              138.0,
+              1.8799999976158142,
+              -27.000000000000004
+            ],
+            [
+              139.0,
+              1.8799999976158142,
+              -27.0
+            ],
+            [
+              140.0,
+              1.8799999976158142,
+              -27.0
+            ],
+            [
+              141.0,
+              1.8799999976158142,
+              -27.0
+            ],
+            [
+              142.0,
+              1.8799999976158142,
+              -27.0
+            ],
+            [
+              142.0,
+              1.8799999976158142,
+              -28.0
+            ],
+            [
+              142.0,
+              1.7849999690055847,
+              -29.0
+            ],
+            [
+              142.0,
+              1.69,
+              -30.0
+            ],
+            [
+              142.0,
+              1.5950000011920928,
+              -31.0
+            ],
+            [
+              142.0,
+              1.5000000023841857,
+              -32.0
+            ],
+            [
+              142.0,
+              1.4050000035762786,
+              -33.0
+            ],
+            [
+              142.0,
+              1.3100000047683715,
+              -34.0
+            ],
+            [
+              142.0,
+              1.2150000059604644,
+              -35.0
+            ],
+            [
+              142.0,
+              1.1200000071525573,
+              -36.0
+            ],
+            [
+              142.0,
+              1.1200000071525573,
+              -37.0
+            ],
+            [
+              136.0,
+              1.1200000071525573,
+              -37.0
+            ],
+            [
+              136.0,
+              1.1200000071525573,
+              -41.0
+            ],
+            [
+              137.75,
+              1.1200000071525573,
+              -41.0
+            ],
+            [
+              138.5,
+              1.1200000071525573,
+              -41.0
+            ],
+            [
+              139.0,
+              1.1200000071525573,
+              -41.0
+            ]
+          ],
+          "position": [
+            139.0,
+            1.1200000071525573,
+            -41.0
+          ],
+          "distance": 74.03601891395886,
+          "status": "arrived"
+        },
+        "active": 0,
+        "held": false,
+        "trip": 1,
+        "returning": false,
+        "started_at": 88461,
+        "arrived": 0
+      },
+      {
+        "from": "plot2",
+        "to": "plot3",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "forecast": {
+          "tick": 1534,
+          "speed": 2.0,
+          "size": [
+            0.8,
+            1.8,
+            0.8
+          ],
+          "between": [
+            "plot2",
+            "plot3"
+          ],
+          "points": [
+            [
+              139.0,
+              1.1200000071525573,
+              -41.0
+            ],
+            [
+              138.5,
+              1.1200000071525573,
+              -41.0
+            ],
+            [
+              137.75,
+              1.1200000071525573,
+              -41.0
+            ],
+            [
+              136.0,
+              1.1200000071525573,
+              -41.0
+            ],
+            [
+              136.0,
+              1.1200000071525573,
+              -45.0
+            ],
+            [
+              127.0,
+              1.1200000071525573,
+              -45.0
+            ],
+            [
+              127.0,
+              1.1200000071525573,
+              -46.493806572407806
+            ],
+            [
+              127.0,
+              1.1449851718351225,
+              -46.74365821923346
+            ],
+            [
+              127.0,
+              1.1699703365176874,
+              -46.99350986605911
+            ],
+            [
+              127.0,
+              1.1949555012002526,
+              -47.24336151288475
+            ],
+            [
+              127.0,
+              1.2199406658828178,
+              -47.49321315971041
+            ],
+            [
+              127.0,
+              1.244925830565383,
+              -47.74306480653607
+            ],
+            [
+              127.00000000000001,
+              1.269910995247948,
+              -47.992916453361715
+            ],
+            [
+              126.99999999999999,
+              1.2948961599305133,
+              -48.24276810018736
+            ],
+            [
+              127.0,
+              1.3198813246130783,
+              -48.492619747013016
+            ],
+            [
+              127.0,
+              1.3448664892956432,
+              -48.74247139383867
+            ],
+            [
+              127.0,
+              1.3698516539782086,
+              -48.99232304066432
+            ],
+            [
+              126.99999999999999,
+              1.3948368186607738,
+              -49.242174687489964
+            ],
+            [
+              127.0,
+              1.4198219833433388,
+              -49.49202633431562
+            ],
+            [
+              127.0,
+              1.444807148025904,
+              -49.74187798114127
+            ],
+            [
+              127.0,
+              1.469792312708469,
+              -49.99172962796692
+            ],
+            [
+              127.00000000000001,
+              1.4947774773910343,
+              -50.24158127479258
+            ],
+            [
+              127.0,
+              1.5197626420735992,
+              -50.49143292161823
+            ],
+            [
+              127.0,
+              1.5447478067561644,
+              -50.74128456844388
+            ],
+            [
+              127.0,
+              1.5697329714387296,
+              -50.99113621526953
+            ],
+            [
+              127.0,
+              1.5947181361212945,
+              -51.240987862095174
+            ],
+            [
+              127.0,
+              1.61970330080386,
+              -51.49083950892083
+            ],
+            [
+              127.0,
+              1.6446884654864249,
+              -51.74069115574649
+            ],
+            [
+              127.0,
+              1.6696736301689903,
+              -51.990542802572136
+            ],
+            [
+              127.0,
+              1.6946587948515552,
+              -52.24039444939778
+            ],
+            [
+              127.0,
+              1.7196439595341202,
+              -52.49024609622343
+            ],
+            [
+              126.99999999999999,
+              1.7446291242166856,
+              -52.74009774304909
+            ],
+            [
+              127.0,
+              1.7696142888992505,
+              -52.98994938987474
+            ],
+            [
+              127.0,
+              1.7945994535818157,
+              -53.239801036700385
+            ],
+            [
+              127.0,
+              1.819584618264381,
+              -53.489652683526046
+            ],
+            [
+              127.0,
+              1.844569782946946,
+              -53.73950433035169
+            ],
+            [
+              127.0,
+              1.869554947629511,
+              -53.98935597717734
+            ],
+            [
+              127.0,
+              1.8945401123120762,
+              -54.239207624002994
+            ],
+            [
+              127.0,
+              1.9195252769946414,
+              -54.48905927082865
+            ],
+            [
+              127.0,
+              1.9445104416772063,
+              -54.738910917654295
+            ],
+            [
+              127.0,
+              1.9694956063597715,
+              -54.98876256447995
+            ],
+            [
+              127.0,
+              1.9944807710423367,
+              -55.2386142113056
+            ],
+            [
+              127.0,
+              2.019465935724902,
+              -55.48846585813125
+            ],
+            [
+              126.99999999999999,
+              2.044451100407467,
+              -55.738317504956896
+            ],
+            [
+              127.0,
+              2.069436265090032,
+              -55.98816915178256
+            ],
+            [
+              127.0,
+              2.094421429772597,
+              -56.238020798608204
+            ],
+            [
+              127.0,
+              2.119406594455162,
+              -56.48787244543385
+            ],
+            [
+              127.00000000000001,
+              2.1443917591377275,
+              -56.73772409225951
+            ],
+            [
+              127.0,
+              2.169376923820293,
+              -56.98757573908516
+            ],
+            [
+              127.0,
+              2.1889485989193487,
+              -57.237427385910806
+            ],
+            [
+              127.0,
+              2.2006626489838634,
+              -57.48727903273647
+            ],
+            [
+              127.0,
+              2.2045536221935773,
+              -57.737130679562114
+            ],
+            [
+              127.0,
+              2.205840554237366,
+              -57.98698232638776
+            ],
+            [
+              127.0,
+              2.205840554237366,
+              -58.236833973213415
+            ],
+            [
+              127.0,
+              2.201934745710217,
+              -58.48668562003907
+            ],
+            [
+              127.0,
+              2.1902058603282675,
+              -58.736537266864715
+            ],
+            [
+              127.0,
+              2.1706193499117767,
+              -58.98638891369036
+            ],
+            [
+              127.0,
+              2.146995293860175,
+              -59.23624056051602
+            ],
+            [
+              127.0,
+              2.1220101291776094,
+              -59.48609220734167
+            ],
+            [
+              127.0,
+              2.0970249644950445,
+              -59.73594385416732
+            ],
+            [
+              127.0,
+              2.0720397998124795,
+              -59.98579550099298
+            ],
+            [
+              127.0,
+              2.047054635129914,
+              -60.235647147818625
+            ],
+            [
+              127.0,
+              2.022069470447349,
+              -60.48549879464427
+            ],
+            [
+              127.0,
+              1.997084305764784,
+              -60.73535044146993
+            ],
+            [
+              127.0,
+              1.9720991410822188,
+              -60.98520208829557
+            ],
+            [
+              127.0,
+              1.9471139763996537,
+              -61.235053735121234
+            ],
+            [
+              127.0,
+              1.9221288117170887,
+              -61.484905381946874
+            ],
+            [
+              127.0,
+              1.8971436470345233,
+              -61.734757028772535
+            ],
+            [
+              127.0,
+              1.8721584823519581,
+              -61.98460867559818
+            ],
+            [
+              127.0,
+              1.8471733176693932,
+              -62.234460322423836
+            ],
+            [
+              127.0,
+              1.8221881529868282,
+              -62.48431196924949
+            ],
+            [
+              127.0,
+              1.797202988304263,
+              -62.734163616075136
+            ],
+            [
+              127.0,
+              1.772217823621698,
+              -62.98401526290079
+            ],
+            [
+              127.0,
+              1.7472326589391327,
+              -63.233866909726444
+            ],
+            [
+              127.0,
+              1.7222474942565675,
+              -63.48371855655209
+            ],
+            [
+              127.0,
+              1.6972623295740026,
+              -63.73357020337774
+            ],
+            [
+              127.0,
+              1.6722771648914376,
+              -63.98342185020339
+            ],
+            [
+              127.0,
+              1.6472920002088722,
+              -64.23327349702905
+            ],
+            [
+              127.0,
+              1.622306835526307,
+              -64.48312514385469
+            ],
+            [
+              127.0,
+              1.5973216708437419,
+              -64.73297679068034
+            ],
+            [
+              127.0,
+              1.572336506161177,
+              -64.982828437506
+            ],
+            [
+              127.0,
+              1.5473513414786115,
+              -65.23268008433166
+            ],
+            [
+              127.0,
+              1.5223661767960466,
+              -65.4825317311573
+            ],
+            [
+              127.0,
+              1.4973810121134816,
+              -65.73238337798296
+            ],
+            [
+              127.0,
+              1.4723958474309164,
+              -65.9822350248086
+            ],
+            [
+              127.0,
+              1.447410682748351,
+              -66.23208667163425
+            ],
+            [
+              127.0,
+              1.4224255180657859,
+              -66.48193831845991
+            ],
+            [
+              127.0,
+              1.397440353383221,
+              -66.73178996528556
+            ],
+            [
+              127.0,
+              1.372455188700656,
+              -66.9816416121112
+            ],
+            [
+              127.0,
+              1.347470024018091,
+              -67.23149325893685
+            ],
+            [
+              127.0,
+              1.3224848593355256,
+              -67.48134490576251
+            ],
+            [
+              127.0,
+              1.2974996946529604,
+              -67.73119655258816
+            ],
+            [
+              127.0,
+              1.2725145299703953,
+              -67.9810481994138
+            ],
+            [
+              127.0,
+              1.2475293652878303,
+              -68.23089984623947
+            ],
+            [
+              127.0,
+              1.222544200605265,
+              -68.48075149306511
+            ],
+            [
+              127.0,
+              1.1975590359227,
+              -68.73060313989077
+            ],
+            [
+              127.0,
+              1.172573871240135,
+              -68.98045478671642
+            ],
+            [
+              127.0,
+              1.1475887065575698,
+              -69.23030643354207
+            ],
+            [
+              127.0,
+              1.1318709883466362,
+              -70.0
+            ],
+            [
+              127.0,
+              1.1200000071525573,
+              -71.0
+            ],
+            [
+              127.0,
+              1.1200000071525573,
+              -77.0
+            ],
+            [
+              128.75,
+              1.1200000071525573,
+              -77.0
+            ],
+            [
+              129.5,
+              1.1200000071525573,
+              -77.0
+            ],
+            [
+              130.0,
+              1.1200000071525573,
+              -77.0
+            ]
+          ],
+          "position": [
+            130.0,
+            1.1200000071525573,
+            -77.0
+          ],
+          "distance": 51.10567530241498,
+          "status": "arrived"
+        },
+        "active": 0,
+        "held": false,
+        "trip": 1,
+        "returning": false,
+        "started_at": 45683,
+        "arrived": 0
+      },
+      {
+        "from": "plot3",
+        "to": "plot1",
+        "count": 2,
+        "interval_ticks": 30,
+        "trips": 1,
+        "cargo": "crate",
+        "forecast": {
+          "tick": 3575,
+          "speed": 2.0,
+          "size": [
+            0.8,
+            1.8,
+            0.8
+          ],
+          "between": [
+            "plot3",
+            "plot1"
+          ],
+          "points": [
+            [
+              130.0,
+              1.1200000071525573,
+              -77.0
+            ],
+            [
+              129.5,
+              1.1200000071525573,
+              -77.0
+            ],
+            [
+              128.75,
+              1.1200000071525573,
+              -77.0
+            ],
+            [
+              127.0,
+              1.1200000071525573,
+              -77.0
+            ],
+            [
+              127.0,
+              1.1200000071525573,
+              -71.0
+            ],
+            [
+              127.0,
+              1.1318709883466362,
+              -70.0
+            ],
+            [
+              127.0,
+              1.1475887065575698,
+              -69.23030643354207
+            ],
+            [
+              127.0,
+              1.172573871240135,
+              -68.98045478671642
+            ],
+            [
+              127.0,
+              1.1975590359227,
+              -68.73060313989077
+            ],
+            [
+              127.0,
+              1.222544200605265,
+              -68.48075149306511
+            ],
+            [
+              127.0,
+              1.2475293652878303,
+              -68.23089984623947
+            ],
+            [
+              127.0,
+              1.2725145299703953,
+              -67.9810481994138
+            ],
+            [
+              127.0,
+              1.2974996946529604,
+              -67.73119655258816
+            ],
+            [
+              127.0,
+              1.3224848593355256,
+              -67.48134490576251
+            ],
+            [
+              127.0,
+              1.347470024018091,
+              -67.23149325893685
+            ],
+            [
+              127.0,
+              1.372455188700656,
+              -66.9816416121112
+            ],
+            [
+              127.0,
+              1.397440353383221,
+              -66.73178996528556
+            ],
+            [
+              127.0,
+              1.4224255180657859,
+              -66.48193831845991
+            ],
+            [
+              127.0,
+              1.447410682748351,
+              -66.23208667163425
+            ],
+            [
+              127.0,
+              1.4723958474309164,
+              -65.9822350248086
+            ],
+            [
+              127.0,
+              1.4973810121134816,
+              -65.73238337798296
+            ],
+            [
+              127.0,
+              1.5223661767960466,
+              -65.4825317311573
+            ],
+            [
+              127.0,
+              1.5473513414786115,
+              -65.23268008433166
+            ],
+            [
+              127.0,
+              1.572336506161177,
+              -64.982828437506
+            ],
+            [
+              127.0,
+              1.5973216708437419,
+              -64.73297679068034
+            ],
+            [
+              127.0,
+              1.622306835526307,
+              -64.48312514385469
+            ],
+            [
+              127.0,
+              1.6472920002088722,
+              -64.23327349702905
+            ],
+            [
+              127.0,
+              1.6722771648914376,
+              -63.98342185020339
+            ],
+            [
+              127.0,
+              1.6972623295740026,
+              -63.73357020337774
+            ],
+            [
+              127.0,
+              1.7222474942565675,
+              -63.48371855655209
+            ],
+            [
+              127.0,
+              1.7472326589391327,
+              -63.233866909726444
+            ],
+            [
+              127.0,
+              1.772217823621698,
+              -62.98401526290079
+            ],
+            [
+              127.0,
+              1.797202988304263,
+              -62.734163616075136
+            ],
+            [
+              127.0,
+              1.8221881529868282,
+              -62.48431196924949
+            ],
+            [
+              127.0,
+              1.8471733176693932,
+              -62.234460322423836
+            ],
+            [
+              126.99999999999999,
+              1.8721584823519581,
+              -61.98460867559818
+            ],
+            [
+              127.0,
+              1.8971436470345233,
+              -61.734757028772535
+            ],
+            [
+              127.0,
+              1.9221288117170887,
+              -61.484905381946874
+            ],
+            [
+              127.0,
+              1.9471139763996537,
+              -61.235053735121234
+            ],
+            [
+              127.0,
+              1.9720991410822188,
+              -60.98520208829558
+            ],
+            [
+              127.0,
+              1.997084305764784,
+              -60.73535044146993
+            ],
+            [
+              127.0,
+              2.022069470447349,
+              -60.48549879464427
+            ],
+            [
+              127.0,
+              2.047054635129914,
+              -60.235647147818625
+            ],
+            [
+              127.0,
+              2.0720397998124795,
+              -59.98579550099297
+            ],
+            [
+              127.0,
+              2.0970249644950445,
+              -59.73594385416732
+            ],
+            [
+              127.0,
+              2.1220101291776094,
+              -59.48609220734167
+            ],
+            [
+              127.0,
+              2.146995293860175,
+              -59.23624056051602
+            ],
+            [
+              127.0,
+              2.1706193499117767,
+              -58.98638891369038
+            ],
+            [
+              127.0,
+              2.1902058603282675,
+              -58.736537266864715
+            ],
+            [
+              127.0,
+              2.201934745710217,
+              -58.48668562003907
+            ],
+            [
+              127.0,
+              2.205840554237366,
+              -58.236833973213415
+            ],
+            [
+              127.0,
+              2.205840554237366,
+              -57.98698232638776
+            ],
+            [
+              127.0,
+              2.2045536221935773,
+              -57.737130679562114
+            ],
+            [
+              127.0,
+              2.2006626489838634,
+              -57.48727903273646
+            ],
+            [
+              127.0,
+              2.1889485989193487,
+              -57.237427385910806
+            ],
+            [
+              127.0,
+              2.169376923820293,
+              -56.98757573908516
+            ],
+            [
+              127.0,
+              2.1443917591377275,
+              -56.737724092259505
+            ],
+            [
+              127.0,
+              2.119406594455162,
+              -56.48787244543386
+            ],
+            [
+              127.0,
+              2.094421429772597,
+              -56.238020798608204
+            ],
+            [
+              127.0,
+              2.069436265090032,
+              -55.98816915178255
+            ],
+            [
+              127.0,
+              2.044451100407467,
+              -55.7383175049569
+            ],
+            [
+              127.0,
+              2.019465935724902,
+              -55.48846585813125
+            ],
+            [
+              127.0,
+              1.9944807710423367,
+              -55.2386142113056
+            ],
+            [
+              127.0,
+              1.9694956063597715,
+              -54.98876256447995
+            ],
+            [
+              127.0,
+              1.9445104416772063,
+              -54.738910917654295
+            ],
+            [
+              127.0,
+              1.9195252769946414,
+              -54.48905927082865
+            ],
+            [
+              127.0,
+              1.8945401123120762,
+              -54.239207624002994
+            ],
+            [
+              127.0,
+              1.869554947629511,
+              -53.98935597717734
+            ],
+            [
+              127.0,
+              1.844569782946946,
+              -53.73950433035169
+            ],
+            [
+              127.0,
+              1.819584618264381,
+              -53.489652683526046
+            ],
+            [
+              127.0,
+              1.7945994535818157,
+              -53.239801036700385
+            ],
+            [
+              127.0,
+              1.7696142888992505,
+              -52.98994938987474
+            ],
+            [
+              127.0,
+              1.7446291242166856,
+              -52.74009774304909
+            ],
+            [
+              127.0,
+              1.7196439595341202,
+              -52.49024609622344
+            ],
+            [
+              127.0,
+              1.6946587948515552,
+              -52.24039444939778
+            ],
+            [
+              127.0,
+              1.6696736301689903,
+              -51.99054280257213
+            ],
+            [
+              127.0,
+              1.6446884654864249,
+              -51.74069115574649
+            ],
+            [
+              127.0,
+              1.61970330080386,
+              -51.49083950892083
+            ],
+            [
+              127.0,
+              1.5947181361212945,
+              -51.24098786209518
+            ],
+            [
+              127.0,
+              1.5697329714387296,
+              -50.99113621526952
+            ],
+            [
+              127.0,
+              1.5447478067561644,
+              -50.74128456844388
+            ],
+            [
+              127.0,
+              1.5197626420735992,
+              -50.49143292161823
+            ],
+            [
+              127.0,
+              1.4947774773910343,
+              -50.24158127479257
+            ],
+            [
+              127.0,
+              1.469792312708469,
+              -49.99172962796692
+            ],
+            [
+              127.0,
+              1.444807148025904,
+              -49.74187798114127
+            ],
+            [
+              127.0,
+              1.4198219833433388,
+              -49.492026334315625
+            ],
+            [
+              127.0,
+              1.3948368186607738,
+              -49.242174687489964
+            ],
+            [
+              127.0,
+              1.3698516539782086,
+              -48.99232304066432
+            ],
+            [
+              127.0,
+              1.3448664892956432,
+              -48.74247139383867
+            ],
+            [
+              127.0,
+              1.3198813246130783,
+              -48.492619747013016
+            ],
+            [
+              127.0,
+              1.2948961599305133,
+              -48.24276810018736
+            ],
+            [
+              127.0,
+              1.269910995247948,
+              -47.99291645336171
+            ],
+            [
+              127.0,
+              1.244925830565383,
+              -47.74306480653606
+            ],
+            [
+              127.0,
+              1.2199406658828178,
+              -47.49321315971041
+            ],
+            [
+              127.0,
+              1.1949555012002526,
+              -47.24336151288476
+            ],
+            [
+              127.0,
+              1.1699703365176874,
+              -46.9935098660591
+            ],
+            [
+              127.0,
+              1.1449851718351225,
+              -46.74365821923346
+            ],
+            [
+              127.0,
+              1.1200000071525573,
+              -46.493806572407806
+            ],
+            [
+              127.0,
+              1.1200000071525573,
+              -45.0
+            ],
+            [
+              136.0,
+              1.1200000071525573,
+              -45.0
+            ],
+            [
+              136.0,
+              1.1200000071525573,
+              -37.0
+            ],
+            [
+              142.0,
+              1.1200000071525573,
+              -37.0
+            ],
+            [
+              142.0,
+              1.1200000071525573,
+              -36.0
+            ],
+            [
+              142.0,
+              1.2150000059604644,
+              -35.0
+            ],
+            [
+              142.0,
+              1.3100000047683715,
+              -34.0
+            ],
+            [
+              142.0,
+              1.4050000035762786,
+              -33.0
+            ],
+            [
+              142.0,
+              1.5000000023841857,
+              -32.0
+            ],
+            [
+              142.0,
+              1.5950000011920928,
+              -31.0
+            ],
+            [
+              142.0,
+              1.69,
+              -30.0
+            ],
+            [
+              142.0,
+              1.7849999690055847,
+              -29.0
+            ],
+            [
+              142.0,
+              1.8799999976158142,
+              -28.0
+            ],
+            [
+              142.0,
+              1.8799999976158142,
+              -27.0
+            ],
+            [
+              141.0,
+              1.8799999976158142,
+              -27.0
+            ],
+            [
+              140.0,
+              1.8799999976158142,
+              -27.000000000000004
+            ],
+            [
+              139.0,
+              1.8799999976158142,
+              -27.0
+            ],
+            [
+              138.0,
+              1.8799999976158142,
+              -27.0
+            ],
+            [
+              137.0,
+              1.8799999976158142,
+              -27.0
+            ],
+            [
+              136.0,
+              1.8799999976158142,
+              -27.0
+            ],
+            [
+              136.0,
+              1.8799999976158142,
+              15.0
+            ],
+            [
+              135.75,
+              1.8799999976158142,
+              15.0
+            ],
+            [
+              133.5,
+              1.8799999976158142,
+              15.0
+            ],
+            [
+              133.0,
+              1.8799999976158142,
+              15.0
+            ]
+          ],
+          "position": [
+            133.0,
+            1.8799999976158142,
+            15.0
+          ],
+          "distance": 119.14169421637382,
+          "status": "arrived"
+        },
+        "active": 0,
+        "held": false,
+        "trip": 1,
+        "returning": false,
+        "started_at": 44148,
+        "arrived": 0
+      },
+      {
+        "from": "plot2",
+        "to": "plot2",
+        "count": 1,
+        "interval_ticks": 30,
+        "trips": 1,
+        "forecast": {
+          "tick": 90,
+          "speed": 2.0,
+          "size": [
+            0.6,
+            1.8,
+            0.6
+          ],
+          "between": [
+            "plot2",
+            "plot2"
+          ],
+          "points": [
+            [
+              136.0,
+              1.1200000071525573,
+              -41.0
+            ],
+            [
+              137.75,
+              1.1200000071525573,
+              -41.0
+            ],
+            [
+              138.5,
+              1.1200000071525573,
+              -41.0
+            ],
+            [
+              139.0,
+              1.1200000071525573,
+              -41.0
+            ]
+          ],
+          "position": [
+            139.0,
+            1.1200000071525573,
+            -41.0
+          ],
+          "distance": 3.0,
+          "status": "arrived"
+        },
+        "active": 0,
+        "held": false,
+        "trip": 1,
+        "returning": false,
+        "started_at": 0,
+        "arrived": 0
+      },
+      {
+        "from": "plot3",
+        "to": "plot3",
+        "count": 1,
+        "interval_ticks": 30,
+        "trips": 1,
+        "forecast": {
+          "tick": 90,
+          "speed": 2.0,
+          "size": [
+            0.6,
+            1.8,
+            0.6
+          ],
+          "between": [
+            "plot3",
+            "plot3"
+          ],
+          "points": [
+            [
+              127.0,
+              1.1200000071525573,
+              -77.0
+            ],
+            [
+              128.75,
+              1.1200000071525573,
+              -77.0
+            ],
+            [
+              129.5,
+              1.1200000071525573,
+              -77.0
+            ],
+            [
+              130.0,
+              1.1200000071525573,
+              -77.0
+            ]
+          ],
+          "position": [
+            130.0,
+            1.1200000071525573,
+            -77.0
+          ],
+          "distance": 3.0,
+          "status": "arrived"
+        },
+        "active": 0,
+        "held": false,
+        "trip": 1,
+        "returning": false,
+        "started_at": 0,
+        "arrived": 0
+      }
+    ]
+  },
+  "comparison": null
+}

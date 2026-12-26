@@ -1,0 +1,8 @@
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.11s
+     Running tests/luau_binding.rs (target/debug/build/strategy-engine/95977611cf2ca880/out/luau_binding-95977611cf2ca880)
+
+running 1 test
+test one_script_runs_a_siege_day_from_the_report_to_the_repair ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 11.60s
+

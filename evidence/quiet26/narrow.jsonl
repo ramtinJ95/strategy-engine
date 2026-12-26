@@ -1,0 +1,17 @@
+{"op":"settle"}
+{"op":"control","control":"speed","rate":0}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Store"}
+{"op":"key","key":"Escape"}
+{"op":"click","label":"Overlays"}
+{"op":"key","key":"Escape"}
+{"op":"click","label":"Production"}
+{"op":"click","label":"Workshop"}
+{"op":"world_pointer","at":[124,6],"action":"hover"}
+{"op":"settle"}
+{"op":"world_pointer","at":[124,6],"action":"click"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"Escape"}
+{"op":"capture"}

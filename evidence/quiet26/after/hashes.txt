@@ -1,0 +1,2 @@
+e25e7f46feae541643bb72973fef08c5f5ef35f29e2d504ff1befc5e34ad16b1  /home/ramtinj/hands-on-quiet26/after/strategy-engine
+f2291af6c0c543bab144a160a48e83ff6dc454505b006456d6214b12cd4a7f69  /home/ramtinj/hands-on-quiet26/after/dispatch-check

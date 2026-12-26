@@ -1,0 +1,15 @@
+Code head: 14bc55dc9f1fd6d511ea6a4e9a517e268977b256
+All cargo commands used LANE=quiet26 and the prescribed light/heavy lock.
+cargo fmt --check: PASS
+cargo clippy --locked --all-targets -- -D warnings: PASS
+cargo check --locked --no-default-features: PASS (existing headless dead-code warnings)
+cargo build --locked --release --bins: PASS
+narrow_live_dock_keeps_store_clear_of_overlays: PASS (1 passed, 2.19 s)
+full-test: PASS; 873 passed, 0 failed, 223 ignored
+targeted-test: PASS; 6 passed, 0 failed, 0 ignored
+needs-test: PASS; 2 passed, 0 failed, 0 ignored
+siege-test: PASS; 1 passed, 0 failed, 0 ignored
+Targeted names: live_roof_marker_selects_by_name_and_status_row; live_places_reach_the_whole_valley_a_named_bridge_and_home; live_returning_carrier_explains_the_current_crew_trip; live_crew_passage_shows_a_waiting_dependency; live_mill_waits_for_its_miller_and_goes_on_with_them; live_night_says_who_is_who_who_strikes_and_where_the_wall_is_open; scripts_take_over_during_live_play_and_a_broken_one_does_not; a_house_asks_for_its_people_and_whoever_has_none_goes_short_by_name; one_script_runs_a_siege_day_from_the_report_to_the_repair
+Manual release evidence: opening/interact/narrow at 10 Hz; siege day at 4 Hz. 168 identical, error-free replies between exact base and candidate. See verification.json.
+H-hidden upper 1160x650 scene pixels: identical. Return-interface hint colour intentionally differs.
+No implementation commits after the first runnable head; only the separate evidence artifact branch was authorized.

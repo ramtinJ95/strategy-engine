@@ -1,0 +1,13 @@
+{"op":"settle"}
+{"op":"control","control":"speed","rate":0}
+{"op":"settle"}
+{"op":"pointer","at":[20,300],"action":"hover"}
+{"op":"capture"}
+{"op":"key","key":"H"}
+{"op":"capture"}
+{"op":"key","key":"H"}
+{"op":"control","control":"speed","rate":4}
+{"op":"wait_for","until":{"state":"working","id":"plot2"},"max_frames":1500}
+{"op":"control","control":"speed","rate":0}
+{"op":"settle"}
+{"op":"capture"}

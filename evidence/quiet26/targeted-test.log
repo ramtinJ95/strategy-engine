@@ -1,0 +1,13 @@
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.42s
+     Running unittests src/lib.rs (target/debug/build/strategy-engine/3380222417651fa4/out/strategy_engine-3380222417651fa4)
+
+running 6 tests
+test viewer::drive::survey::live_crew_passage_shows_a_waiting_dependency ... ok
+test viewer::drive::survey::live_mill_waits_for_its_miller_and_goes_on_with_them ... ok
+test viewer::drive::survey::live_night_says_who_is_who_who_strikes_and_where_the_wall_is_open ... ok
+test viewer::drive::survey::live_places_reach_the_whole_valley_a_named_bridge_and_home ... ok
+test viewer::drive::survey::live_returning_carrier_explains_the_current_crew_trip ... ok
+test viewer::drive::tests::live_roof_marker_selects_by_name_and_status_row ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 718 filtered out; finished in 62.88s
+

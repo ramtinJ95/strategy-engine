@@ -1,0 +1,9 @@
+    Finished `test` profile [optimized + debuginfo] target(s) in 0.11s
+     Running tests/luau_binding.rs (target/debug/build/strategy-engine/95977611cf2ca880/out/luau_binding-95977611cf2ca880)
+
+running 2 tests
+test a_house_asks_for_its_people_and_whoever_has_none_goes_short_by_name ... ok
+test scripts_take_over_during_live_play_and_a_broken_one_does_not ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 23 filtered out; finished in 21.60s
+
