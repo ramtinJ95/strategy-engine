@@ -8,7 +8,7 @@ use crate::{
     Command, Recipe, Script, Session,
     fingerprint::{Canonical, Section, VERSION},
     regions::{
-        Stream,
+        Action, Stream,
         identity::{self, Bake},
     },
     script,
@@ -94,6 +94,31 @@ fn present_script<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Rules
         .map_err(|e| serde::de::Error::custom(format!("invalid script identity: {e}")))
 }
 
+/// What a new game does once, in this order, before its first tick: orders of
+/// the player, by the commands they have for them, and the clock.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(try_from = "Vec<Action>")]
+pub(crate) struct Opening(Vec<Action>);
+
+impl TryFrom<Vec<Action>> for Opening {
+    type Error = String;
+
+    /// The land is its recipe's, the rule its script's, and what is held to be
+    /// looked at is no part of a game.
+    fn try_from(orders: Vec<Action>) -> Result<Self, String> {
+        let clock = |a: &Action| matches!(a, Action::SetTime { .. } | Action::SetDayLength { .. });
+        match orders.iter().find(|&a| !a.logged() && !clock(a)) {
+            None => Ok(Self(orders)),
+            Some(other) => Err(format!("an opening cannot have {}", written(other))),
+        }
+    }
+}
+
+/// A command as it is written in a plan.
+fn written(action: &Action) -> String {
+    serde_json::to_string(action).unwrap_or_else(|_| format!("{action:?}"))
+}
+
 /// A valley's recipe, from the text of its plan.
 fn valley(command: &Command) -> Option<Recipe> {
     match command {
@@ -141,7 +166,7 @@ impl Scenario {
 
     pub fn describe_with_bake(&self, revision: &str, bake: bool) -> Result<Manifest, String> {
         let dir = self.directory(revision)?;
-        let (command, source) = load(&dir, None)?;
+        let (command, _, source) = load(&dir, None)?;
         if let Some(recipe) = valley(&command).filter(|_| !bake) {
             let script = rules(&dir)?;
             let described = script.as_deref().map(Rules::of).transpose()?;
@@ -198,7 +223,7 @@ impl Scenario {
         baked: bool,
         expected: Option<&Manifest>,
     ) -> Result<(Candidate, Manifest), String> {
-        let (command, source) = load(dir, expected.map(|m| m.source.as_str()))?;
+        let (command, _, source) = load(dir, expected.map(|m| m.source.as_str()))?;
         // These sessions hear no news and keep no script with their journal.
         if rules(dir)?.is_some() {
             return Err(format!("only a valley's revision can have {RULES}"));
@@ -276,7 +301,8 @@ fn read(dir: &Path, name: &str, limit: u64) -> Result<String, String> {
     read_regular(&dir.join(name), name, limit)
 }
 
-fn load(dir: &Path, expected: Option<&str>) -> Result<(Command, String), String> {
+/// A plan is one command. After the recipe of a valley its opening follows.
+fn load(dir: &Path, expected: Option<&str>) -> Result<(Command, Opening, String), String> {
     let text = read(dir, "plan.jsonl", 1 << 20)?;
     let mut source = Section::new("source");
     text.feed(&mut source);
@@ -290,6 +316,14 @@ fn load(dir: &Path, expected: Option<&str>) -> Result<(Command, String), String>
     if count(b'{') > 1024 || count(b'[') > 4096 || count(b',') > 32768 {
         return Err("plan exceeds collection limits".into());
     }
-    let command = serde_json::from_str(&text).map_err(|e| format!("invalid plan: {e}"))?;
-    Ok((command, source))
+    let invalid = |e| format!("invalid plan: {e}");
+    let mut json = serde_json::Deserializer::from_str(&text);
+    let command = Command::deserialize(&mut json).map_err(invalid)?;
+    if valley(&command).is_none() {
+        json.end().map_err(invalid)?;
+        return Ok((command, Opening::default(), source));
+    }
+    let orders: Result<Vec<_>, _> = json.into_iter().collect();
+    let opening = Opening::try_from(orders.map_err(invalid)?)?;
+    Ok((command, opening, source))
 }

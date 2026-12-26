@@ -98,6 +98,10 @@ pub struct SlotReport {
 pub(crate) trait Retake: AsMut<Cache> + Send + 'static {
     fn over(cache: Cache) -> Self;
     fn take(&mut self, action: Action) -> Result<(), String>;
+    /// Let at most so many of the newest edits be undone.
+    fn keep_undos(&mut self, kept: usize) -> Result<(), String> {
+        self.as_mut().worker.keep_undos(kept)
+    }
 }
 
 impl Retake for Cache {

@@ -1303,6 +1303,137 @@ fn a_town_stands_in_another_process_as_it_was_saved() {
     assert_eq!([saved, end].map(house), ["runs", "stands"]);
 }
 
+#[cfg(feature = "viewer")]
+const RIVER: &str = include_str!("../scenes/river.jsonl");
+
+/// Write a revision of a valley, and have the engine describe it.
+#[cfg(feature = "viewer")]
+fn describe(root: &Path, name: &str, plan: &str, script: Option<&str>) -> Value {
+    let dir = root.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("plan.jsonl"), plan).unwrap();
+    if let Some(script) = script {
+        fs::write(dir.join("rules.luau"), script).unwrap();
+    }
+    let mut engine = Command::new(ENGINE)
+        .env_remove("STRATEGY_DISPATCH_CHECK")
+        .env("STRATEGY_DISPATCH_CACHE", dispatch_cache())
+        .arg("--scenario")
+        .arg(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ask = json!({"op":"describe_scenario","revision":name});
+    writeln!(engine.stdin.take().unwrap(), "{ask}").unwrap();
+    let reply = engine.wait_with_output().unwrap().stdout;
+    serde_json::from_slice(&reply).unwrap()
+}
+
+/// The game that the player picks brings its raiders, its stock, its hour and
+/// its rule, and its night comes with nothing set by hand. A load does not bring
+/// them again. Another start is a plan and a script, and one whose opening is
+/// refused leaves the valley as it is.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn a_new_game_opens_on_what_its_start_brings() {
+    let cache = seeded_cache("starts");
+    let root = cache.0.join("strategy-engine/revisions");
+    let one_carrier = include_str!("../assets/scripts/one-carrier.luau");
+    for (name, site) in [("evening", "plot3"), ("nowhere", "plot99")] {
+        let opening = [
+            json!({"op":"set_time","minute":1200}),
+            json!({"op":"put_person","kind":"villager","at":[120,-20]}),
+            json!({"op":"restock","stock":{"site":site,"good":"fuel","units":3}}),
+            json!({"op":"gate_closure","id":"watch-gate1","action":"close"}),
+        ];
+        let plan = format!("{RIVER}\n{}\n", opening.map(|o| o.to_string()).join("\n"));
+        let manifest = &describe(&root, name, &plan, Some(one_carrier))["manifest"];
+        fs::write(root.join(name).join("manifest.json"), manifest.to_string()).unwrap();
+    }
+    let trace = include_str!("traces/live-siege.jsonl");
+    for by_hand in ["put_person", "restock", "set_time", "hold", "apply_script"] {
+        assert!(!trace.contains(&format!("\"{by_hand}\"")), "{by_hand}");
+    }
+    let mut viewer = Viewer::with(None, 4, |engine| {
+        engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
+    });
+    let frames = send_lines(&mut viewer, &Vec::from_iter(trace.lines()));
+    for (line, f) in trace.lines().zip(&frames) {
+        let script = &f["script"];
+        let wrong = [
+            &f["editor_error"],
+            &script["order_refused"],
+            &script["failed"],
+        ];
+        assert!(wrong.iter().all(|w| w.is_null()), "{line}: {wrong:?}");
+    }
+    let put = |f: &Value| {
+        let mut people = f["people"].as_array().unwrap().clone();
+        people.retain(|p| p["id"].as_str().unwrap().contains('#'));
+        people
+    };
+    let units = |f: &Value, good: &str| {
+        let stock = f["traffic"]["supply"]["stock"].as_array().unwrap();
+        let here = |s: &&Value| s["site"] == "plot3" && s["good"] == good;
+        stock.iter().find(here).unwrap()["units"].as_u64().unwrap()
+    };
+    let minute = |f: &Value| f["minute"].as_u64().unwrap();
+    let began = |f: &Value| f["script"]["began"]["revision"].clone();
+
+    let parts: Vec<_> = frames.iter().filter(|f| f["people"].is_array()).collect();
+    let [morning, dusk, broken, loaded, again] = parts[..] else {
+        panic!("{} parts", parts.len());
+    };
+    assert_eq!(began(morning), "A siege on the river");
+    assert_eq!(morning["script"]["running"]["name"], "siege_day");
+    assert!((360..365).contains(&minute(morning)));
+    assert!(units(morning, "fuel") > units(&frames[0], "fuel"));
+    let raiders = put(morning);
+    assert!(!raiders.is_empty());
+    for one in &raiders {
+        assert_eq!(one["kind"], "stranger");
+        let at = |i: usize| one["at"]["ground"][i].as_f64().unwrap();
+        assert!((at(0) - 108.).hypot(at(1) - 2.) < 7., "{one}");
+    }
+    assert!(minute(broken) >= 1320);
+    for part in ["traffic", "people", "minute"] {
+        assert!(loaded[part] == dusk[part], "{part} after the load");
+        assert!(
+            again[part] == broken[part],
+            "{part} at night after the load"
+        );
+    }
+
+    let mut begin = |name: &str| {
+        viewer.send(json!({"op":"control","control":"new_game","revision":name}));
+        let told = viewer.send(json!({"op":"settle"}))["editor_error"].clone();
+        (told, viewer.send(json!({"op":"inspect"})))
+    };
+    let (told, evening) = begin("evening");
+    assert!(told.is_null(), "{told}");
+    assert_eq!(evening["script"]["running"]["name"], "one_carrier");
+    assert!((1200..1205).contains(&minute(&evening)));
+    assert_eq!(units(&evening, "fuel"), units(&frames[0], "fuel") + 3);
+    let [guest] = &put(&evening)[..] else {
+        panic!("{:?}", put(&evening));
+    };
+    assert_eq!(
+        (&guest["kind"], &guest["home"]),
+        (&json!("villager"), &Value::Null)
+    );
+    let (told, still) = begin("nowhere");
+    assert!(told.as_str().unwrap().contains("plot99"), "{told}");
+    assert_eq!((began(&still), put(&still).len()), (json!("evening"), 1));
+    // The gate that the opening shut is no edit that the player can undo.
+    viewer.send(json!({"op":"key","key":"Ctrl+Z"}));
+    let undone = viewer.send(json!({"op":"settle"}));
+    for f in [&evening, &undone] {
+        assert_eq!(f["roads"]["gates"]["watch-gate1"], true);
+    }
+}
+
 /// A new game starts on the rule of its revision. One that has changed since
 /// it was published leaves the valley as it is, a save brings back its own,
 /// and one without a script starts on the built-in rule.
@@ -1312,31 +1443,7 @@ fn a_town_stands_in_another_process_as_it_was_saved() {
 fn a_new_game_starts_on_the_rule_of_its_revision() {
     let cache = seeded_cache("revisions");
     let root = cache.0.join("strategy-engine/revisions");
-    let describe = |name: &str, script: Option<&str>| {
-        let dir = root.join(name);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            dir.join("plan.jsonl"),
-            include_str!("../scenes/river.jsonl"),
-        )
-        .unwrap();
-        if let Some(script) = script {
-            fs::write(dir.join("rules.luau"), script).unwrap();
-        }
-        let mut engine = Command::new(ENGINE)
-            .env_remove("STRATEGY_DISPATCH_CHECK")
-            .env("STRATEGY_DISPATCH_CACHE", dispatch_cache())
-            .arg("--scenario")
-            .arg(&root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let ask = json!({"op":"describe_scenario","revision":name});
-        writeln!(engine.stdin.take().unwrap(), "{ask}").unwrap();
-        let reply = engine.wait_with_output().unwrap().stdout;
-        serde_json::from_slice::<Value>(&reply).unwrap()
-    };
+    let describe = |name: &str, script: Option<&str>| describe(&root, name, RIVER, script);
     let one_carrier = include_str!("../assets/scripts/one-carrier.luau");
     for (name, script) in [
         ("one-carrier", Some(one_carrier)),
