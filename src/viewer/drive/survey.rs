@@ -1768,6 +1768,8 @@ fn live_returning_carrier_explains_the_current_crew_trip() {
     use crate::traffic::State;
     let mut driver = Driver::at_rate(None, 10).unwrap();
     let (mut outbound, mut returning, mut passage, mut reloaded) = (false, false, false, false);
+    let mut passing_crews = std::collections::BTreeSet::new();
+    let mut passage_link = None;
     for line in include_str!("../../../tests/traces/live-returning-carrier.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert!(f.view.editor_error.is_none(), "{line}");
@@ -1778,6 +1780,19 @@ fn live_returning_carrier_explains_the_current_crew_trip() {
         let seat = t.seat(&"plot12.1".parse().unwrap()).unwrap();
         let a = &t.agents[seat];
         let says = |text: &str| f.view.labels.iter().any(|l| l.0.contains(text));
+        if let Some(p) = t.passage(seat) {
+            assert!(p.shared_road && says("Trips share a road"));
+            assert!(p.apart > 1. && says("m apart"));
+            passing_crews.insert(t.agents[p.passing].lane.unwrap());
+            passage_link = f
+                .view
+                .labels
+                .iter()
+                .find(|l| l.0.contains("m apart"))
+                .cloned();
+        } else {
+            assert!(!says("m apart"), "an old wait must not survive its grant");
+        }
         if a.off {
             assert!(says("Off the job") && !says("crew's current trip"));
         } else if a.state == State::Idle {
@@ -1798,7 +1813,7 @@ fn live_returning_carrier_explains_the_current_crew_trip() {
             outbound |= !crew.returning && crew.agent.state == State::Walking;
             returning |= crew.returning && crew.agent.state == State::Walking;
             if let Some(other) = crew.yield_to {
-                assert!(says("Passage") && says("Lets the crew of"));
+                assert!(says("Passage") && says("crew first"));
                 let granted = t.resident(t.first_of(other).unwrap()).unwrap();
                 assert!(granted.agent.state != State::Idle);
                 passage = true;
@@ -1813,6 +1828,44 @@ fn live_returning_carrier_explains_the_current_crew_trip() {
         }
     }
     assert!(outbound && returning && passage && reloaded);
+    assert!(
+        passing_crews.len() >= 2,
+        "a later wait names its new holder"
+    );
+    // The existing GoTo control locates a distant holder without selecting
+    // them or changing who has passage. This is a real click on the card.
+    let pause = serde_json::from_value(serde_json::json!({
+        "op":"control", "control":"speed", "rate":0
+    }))
+    .unwrap();
+    let before = driver.frame(pause).unwrap();
+    let camera = serde_json::to_value(before.view.camera).unwrap();
+    let selected = serde_json::to_value(before.view.carrier).unwrap();
+    let click = serde_json::from_value(serde_json::json!({
+        "op":"click", "label":passage_link.unwrap().0
+    }))
+    .unwrap();
+    let after = driver.frame(click).unwrap();
+    assert!(after.view.editor_error.is_none());
+    let after = driver.frame(Action::Settle {}).unwrap();
+    assert_ne!(serde_json::to_value(after.view.camera).unwrap(), camera);
+    assert_eq!(serde_json::to_value(after.view.carrier).unwrap(), selected);
+    for action in [
+        serde_json::json!({"op":"control", "control":"speed", "rate":4}),
+        serde_json::json!({"op":"advance", "frames":800}),
+    ] {
+        driver
+            .frame(serde_json::from_value(action).unwrap())
+            .unwrap();
+    }
+    let end = driver.frame(Action::Inspect {}).unwrap();
+    let board = end.traffic.unwrap().supply.as_ref().unwrap();
+    assert!(
+        board
+            .requests
+            .iter()
+            .any(|r| { r.demand.good == "bread" && r.demand.to == "plot4" && r.delivered > 0 })
+    );
 }
 
 /// Only the player pauses: with no delivery, over a delivery that is done or

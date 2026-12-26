@@ -315,6 +315,31 @@ impl Survey {
             let sign = Sign::Waits(format!("waits for {} to pass", self.carrier_name(by)));
             spots.extend(self.crew_spot(id, sign));
         }
+        // Road queues stay quiet in normal play. Selecting a member shows
+        // just their current crew and the crew it actually lets through.
+        if let Some(passage) = self.carrier().and_then(|id| delivery?.passage(id)) {
+            let heads = [passage.waiting, passage.passing];
+            spots.retain(|p| {
+                !heads.iter().any(
+                    |&id| matches!(&p.thing, Thing::Carrier(who) if Some(who) == self.person(id)),
+                )
+            });
+            let waits = Sign::Waits(format!(
+                "crew waits for {}",
+                self.person_name(self.person(passage.passing).expect("crew member")),
+            ));
+            spots.extend(self.crew_spot(passage.waiting, waits));
+            let goes = Sign::Goes(format!(
+                "crew passes first · {} to {}",
+                self.site_name(passage.from),
+                self.site_name(passage.to),
+            ));
+            spots.extend(self.crew_spot(passage.passing, goes).map(|mut place| {
+                // GoTo keeps the context signs visible at settlement scale.
+                place.span = 56.;
+                place
+            }));
+        }
         let stopped = |t: &crate::Traffic, id| t.crew_ahead(id).is_some_and(|a| a.stopped);
         if let Some(t) = delivery {
             for id in (0..t.agents.len()).filter(|&id| stopped(t, id)) {
