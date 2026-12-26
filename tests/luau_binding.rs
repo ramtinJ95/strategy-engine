@@ -762,6 +762,58 @@ fn whom_the_player_sends_strikes_the_raiders_and_keeps_their_place() {
     assert!(back);
 }
 
+/// Raiders struck in the hollow by day strike back, and then stand in the
+/// hollow again with no order to strike: nobody else falls that day, they
+/// break in that night, and an hour after dawn they are all back. What was
+/// lost reads both sides' fallen and the breach.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn raiders_who_struck_back_by_day_go_back_and_raid_that_night() {
+    let cache = seeded_cache("live-fight-day");
+    let viewer = Viewer::with(None, 4, |engine| {
+        engine.env("STRATEGY_DRIVE_CACHE", &cache.0);
+    });
+    let trace = include_str!("traces/live-fight-day.jsonl");
+    let frames = show(viewer, trace);
+    for (line, f) in trace.lines().zip(&frames) {
+        assert!(f["editor_error"].is_null(), "{line}: {}", f["editor_error"]);
+        assert!(f["script"]["failed"].is_null() && f["script"]["refused"].is_null());
+    }
+    let seen: Vec<_> = frames.iter().filter(|f| f["people"].is_array()).collect();
+    let [fought, after, night, _, morning] = seen[..] else {
+        panic!("{} inspections", seen.len());
+    };
+    let fallen = |f: &Value, kind: &str| {
+        let people = f["people"].as_array().unwrap().iter();
+        let lies = |p: &&Value| p["kind"] == kind && p["condition"]["left"] == 0;
+        people.filter(lies).count()
+    };
+    // Every raider on their feet stands in the hollow and strikes nobody.
+    let home = |f: &Value| {
+        let agents = f["traffic"]["agents"].as_array().unwrap().iter();
+        let raiders = agents.filter(|a| a["person"].as_str().unwrap().starts_with("stranger"));
+        raiders.filter(|a| a["walk"].is_object()).all(|a| {
+            let at = &a["walk"]["position"];
+            let off = (at[0].as_f64().unwrap() - 108.).hypot(at[2].as_f64().unwrap() - 2.);
+            a["walk"]["phase"] == "stands" && off <= 7. && a["strike"].is_null()
+        })
+    };
+    let minute = |f: &Value| f["minute"].as_u64().unwrap() % 1440;
+    assert!(fallen(fought, "villager") == 1 && minute(fought) < 1080);
+    assert!(home(after) && minute(after) < 1080);
+    assert!(minute(night) >= 1320 && fallen(night, "villager") == 1);
+    assert!(home(morning) && (390..=480).contains(&minute(morning)));
+    // What was lost since the start names the fallen of both sides and the
+    // breach.
+    let lost = |key: &str, field: &str, of: &str| {
+        let all = morning["losses"][key].as_array().unwrap().iter();
+        all.filter(|l| l[field] == of).count() == 1
+    };
+    assert!(lost("fallen", "person", "plot6.1") && lost("fallen", "person", "stranger#1"));
+    assert!(lost("broken", "site", "watch2-b3"));
+}
+
 /// A script orders a broken panel up again, and shuts a gate on a scout's news
 /// until that is old. Keep stocked adds nothing to a repair, orders that cannot
 /// be followed change nothing, and without a script nothing is ordered.

@@ -5,8 +5,10 @@
 -- dawn, and goes back to that place once they are down or gone.
 -- At night the raiders leave the hollow, break one part of the palisade, pass
 -- the breach and strike whom they see for as long as they stand. Whenever one
--- of them is struck they all strike back. At dawn they go back, and whoever
--- held for the rule goes back to their work.
+-- of them is struck they all strike back. By day they fight only while they
+-- are struck: at dawn and at every look after, whoever is in the hollow holds
+-- there and the others go back to it. Whoever held for the rule goes back to
+-- their work at dawn.
 -- A script remembers nothing from one call to the next: it goes by the hour,
 -- by where people are and by who told them last.
 
@@ -190,6 +192,26 @@ local function through(order: Order, names: { string })
 	end
 end
 
+-- Whoever stands in the hollow holds there, which ends a strike, and the others
+-- go back to it, also from a chase.
+local function home(ask: Ask, order: Order)
+	local there = raiders(ask, HOLLOW, true)
+	local kept: { [string]: boolean } = {}
+	for _, id in there do
+		kept[id] = true
+	end
+	if #there > 0 then
+		order.group(there, "hold")
+	end
+	local away = {}
+	for _, id in raiders(ask) do
+		if not kept[id] then
+			away[#away + 1] = id
+		end
+	end
+	go(order, away, HOLLOW)
+end
+
 local raid: Voice = {
 	kinds = { RAIDERS },
 	strike = function(event, ask, order)
@@ -208,10 +230,8 @@ local raid: Voice = {
 	tick = function(event, ask, order)
 		local turn = event.tick % AGAIN == 60
 		if not by_night(event.minute) then
-			-- At dawn they go back. By day they stay where they are, and
-			-- whoever fights by day is not called off.
-			if event.minute == DAWN then
-				go(order, raiders(ask, HOLLOW, false), HOLLOW)
+			if event.minute == DAWN or turn then
+				home(ask, order)
 			end
 		elseif ask.part(SITE, PART) then
 			for n, id in raiders(ask, HOLLOW, true) do
