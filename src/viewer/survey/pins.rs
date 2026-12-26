@@ -1,14 +1,17 @@
 use super::{
-    GOLD, INK, Rect, Survey, Ui,
+    GOLD, INK, PlacesKey, Rect, Survey, Ui,
     controls::{Control, Stage},
     egui,
     map::{Place, Sign, Thing, apart},
+    needs::Roof,
     preview::BLOCKED,
 };
 use crate::harm::Target;
 use crate::viewer::hud::{ACCENT, BODY, MARGIN, PARCHMENT, PIN_INK, QUIET, SMALL};
+use crate::{Camera, PersonId};
 use egui::{Color32, Pos2, Stroke, Vec2};
 use glam::Vec3Swizzles;
+use std::sync::Arc;
 
 const NEAR: f32 = 40.;
 const STEMS: [f32; 3] = [12., 30., 48.];
@@ -21,6 +24,59 @@ pub(super) type RoofPoints = (
     [u64; 4],
     std::collections::BTreeMap<String, Option<glam::Vec3>>,
 );
+
+#[derive(PartialEq)]
+pub(super) struct PinLayoutKey {
+    camera: Camera,
+    rect: [u32; 4],
+    pixels_per_point: u32,
+    subject_seen: bool,
+    places_key: PlacesKey,
+    now_stamp: (u64, u64, u16),
+    selected_road: Option<String>,
+    selected_site: Option<String>,
+    picked_id: Option<PersonId>,
+    panels: Vec<[u32; 4]>,
+    draft_count: usize,
+}
+
+struct EdgeArrow {
+    center: Pos2,
+    hit: Rect,
+    way: Vec2,
+    name: String,
+}
+
+struct LaidPin {
+    at: Pos2,
+    anchor: Pos2,
+    ink: Ink,
+    selected: bool,
+    place: Place,
+    text: Arc<egui::Galley>,
+    lead: f32,
+    hit: Vec2,
+    roof: Option<Roof>,
+    size: Vec2,
+    plate: Option<Rect>,
+    collapsed_roof: Option<Rect>,
+    dot_room: Option<f32>,
+}
+
+pub(super) struct PinLayout {
+    edge_arrow: Option<EdgeArrow>,
+    items: Vec<LaidPin>,
+    taken: Vec<Rect>,
+}
+
+fn rect_bits(r: Rect) -> [u32; 4] {
+    [
+        r.min.x.to_bits(),
+        r.min.y.to_bits(),
+        r.max.x.to_bits(),
+        r.max.y.to_bits(),
+    ]
+}
 
 pub(super) fn arrowhead(p: &egui::Painter, at: Pos2, way: Vec2, size: f32, color: Color32) {
     let v = |along: f32, across: f32| at + (way * along + way.rot90() * across) * size;
@@ -176,7 +232,7 @@ struct Neighbourhood<'a> {
     urgent: bool,
 }
 
-struct Walkway {
+pub(super) struct Walkway {
     ends: [Pos2; 2],
     half: Vec2,
     bounds: Rect,
@@ -396,15 +452,83 @@ impl Survey {
         }
     }
 
-    pub(super) fn pins(&mut self, ui: &Ui, rect: Rect, subject: Rect) {
-        let mut pins: Vec<Pin> = Vec::new();
-        self.hud.pins.clear();
-        let Some(camera) = self.displayed else { return };
-        let roads = &self.live.roads;
-        let trying = roads.preview.is_some() || roads.width_preview.is_some();
-        if roads.tool.is_some() || roads.draft.is_some() || trying {
-            return;
+    fn cached_corridors(
+        &self,
+        camera: Camera,
+        rect: Rect,
+        projector: &crate::viewer::geometry::ViewportProjector,
+    ) -> Arc<Vec<Walkway>> {
+        let profile_key = (
+            self.live.cache.cache_id(),
+            self.live.cache.revision(),
+            self.live.cache.layout_gen(),
+            self.live.cache.published(),
+            self.live.cache.evicted(),
+        );
+        let corridors_key = (camera, rect_bits(rect), profile_key);
+        if let Some((cached_key, corridors)) = &self.derived.borrow().corridors
+            && *cached_key == corridors_key
+        {
+            return Arc::clone(corridors);
         }
+        let segments = {
+            let cached = self
+                .derived
+                .borrow()
+                .road_profiles
+                .as_ref()
+                .filter(|(k, _)| *k == profile_key)
+                .map(|(_, s)| Arc::clone(s));
+            match cached {
+                Some(s) => s,
+                None => {
+                    let mut segs = Vec::new();
+                    for line in self.live.roads.lines.values() {
+                        let profile = self.live.cache.ground_line(line, 0.);
+                        for pair in profile.windows(2) {
+                            let [(a, Some(ay)), (b, Some(by))] = pair else {
+                                continue;
+                            };
+                            segs.push([(*a, *ay), (*b, *by)]);
+                        }
+                    }
+                    let segs = Arc::new(segs);
+                    self.derived.borrow_mut().road_profiles =
+                        Some((profile_key, Arc::clone(&segs)));
+                    segs
+                }
+            }
+        };
+        // Reserve stable walk corridors, not a moving box that makes labels
+        // chase each passing carrier. Include the body's height above the
+        // painted road as well as its loaded width.
+        let height = crate::traffic::BODY.y + crate::traffic::LOADED_WIDTH;
+        let radius = rect.width() / camera.span * crate::traffic::LOADED_WIDTH as f32 * 0.5 + 2.;
+        let mut corridors = Vec::new();
+        for &[(a, ay), (b, by)] in segments.iter() {
+            let feet = [(a, ay), (b, by)].map(|(at, y)| projector.at_d(glam::dvec3(at.x, y, at.y)));
+            let head = projector.at_d(glam::dvec3(a.x, ay + height, a.y));
+            let rise = head - feet[0];
+            let ends = feet.map(|at| at + 0.5 * rise);
+            let half = Vec2::new(radius, radius + 0.5 * rise.y.abs());
+            let bounds = Rect::from_two_pos(ends[0], ends[1]).expand2(half);
+            if bounds.intersects(rect) {
+                corridors.push(Walkway { ends, half, bounds });
+            }
+        }
+        let corridors = Arc::new(corridors);
+        self.derived.borrow_mut().corridors = Some((corridors_key, Arc::clone(&corridors)));
+        corridors
+    }
+
+    fn build_pin_layout(
+        &mut self,
+        p: &egui::Painter,
+        camera: Camera,
+        rect: Rect,
+        subject_seen: bool,
+    ) -> PinLayout {
+        let roads = &self.live.roads;
         let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
         let pixel = |at: glam::Vec2, y: f32| projector.at(glam::vec3(at.x, y, at.y));
         let point = |place: &Place| {
@@ -433,7 +557,7 @@ impl Survey {
                 })
             })
         });
-        let seen = road_seen || subject.intersects(rect);
+        let seen = road_seen || subject_seen;
         let spots_rc = self.spots();
         let mut spots: Vec<_> = (spots_rc.iter())
             .map(|place| {
@@ -447,10 +571,7 @@ impl Survey {
             })
             .collect();
         spots.sort_by_key(|(_, selected, place)| (!selected, place.rank(), place.minor()));
-        let p = ui.painter_at(rect);
         let safe = rect.shrink(MARGIN);
-        let hover = ui.input(|i| i.pointer.hover_pos());
-        let over = |r: Rect| hover.is_some_and(|at| r.contains(at));
         let mut taken = self.hud.panels.clone();
         // A caption must never replace a site's central scene drag target.
         // Apply the same exclusion to every site, including off-screen names
@@ -489,22 +610,21 @@ impl Survey {
         let moving = moving_start..taken.len();
         let indoors = self.indoors();
 
-        if let Some((at, _, place)) = spots
+        let edge_arrow = spots
             .first()
             .filter(|(at, on, _)| *on && !seen && !rect.contains(*at))
-        {
-            let c = edge(safe.shrink(MARGIN), *at, &taken);
-            let hit = Rect::from_center_size(c, Vec2::splat(2. * MARGIN));
-            let way = (*at - c).normalized();
-            p.circle_filled(c, MARGIN, INK);
-            p.circle_stroke(c, MARGIN - 1., Stroke::new(1.5, ACCENT));
-            arrowhead(&p, c, way, 11., ACCENT);
-            taken.push(hit);
-            let control = Control::GoTo {
-                place: place.name.clone(),
-            };
-            pins.push((hit, format!("{} arrow", place.name), control));
-        }
+            .map(|(at, _, place)| {
+                let center = edge(safe.shrink(MARGIN), *at, &taken);
+                let hit = Rect::from_center_size(center, Vec2::splat(2. * MARGIN));
+                let way = (*at - center).normalized();
+                taken.push(hit);
+                EdgeArrow {
+                    center,
+                    hit,
+                    way,
+                    name: place.name.clone(),
+                }
+            });
 
         spots.retain(|(at, selected, place)| {
             let picked = *selected && matches!(place.thing, Thing::Carrier(_));
@@ -545,30 +665,7 @@ impl Survey {
             })
             .collect();
         scenery.extend(bodies.iter().copied().filter(Rect::is_positive));
-        // Reserve stable walk corridors, not a moving box that makes labels
-        // chase each passing carrier. Include the body's height above the
-        // painted road as well as its loaded width.
-        let height = crate::traffic::BODY.y + crate::traffic::LOADED_WIDTH;
-        let radius = rect.width() / camera.span * crate::traffic::LOADED_WIDTH as f32 * 0.5 + 2.;
-        let mut corridors = Vec::new();
-        for line in roads.lines.values() {
-            let profile = self.live.cache.ground_line(line, 0.);
-            for pair in profile.windows(2) {
-                let [(a, Some(ay)), (b, Some(by))] = pair else {
-                    continue;
-                };
-                let feet =
-                    [(a, ay), (b, by)].map(|(at, y)| projector.at_d(glam::dvec3(at.x, *y, at.y)));
-                let head = projector.at_d(glam::dvec3(a.x, ay + height, a.y));
-                let rise = head - feet[0];
-                let ends = feet.map(|at| at + 0.5 * rise);
-                let half = Vec2::new(radius, radius + 0.5 * rise.y.abs());
-                let bounds = Rect::from_two_pos(ends[0], ends[1]).expand2(half);
-                if bounds.intersects(rect) {
-                    corridors.push(Walkway { ends, half, bounds });
-                }
-            }
-        }
+        let corridors = self.cached_corridors(camera, rect, &projector);
         // Planned work is pickable before it has a visible standing model.
         // Use the very same drafts that paint and hit-test its outline.
         for work in self.live.works() {
@@ -622,17 +719,29 @@ impl Survey {
                     place.sign,
                     Some(Sign::Breached | Sign::Short(_) | Sign::Waits(_) | Sign::Blocked(_))
                 );
-                let font = egui::FontId::proportional(if urgent { BODY } else { SMALL });
-                let text = p.layout_no_wrap(place.label(), font, PARCHMENT);
-                let target =
-                    p.layout_no_wrap(place.label(), egui::FontId::proportional(BODY), PARCHMENT);
+                let label = place.label();
+                let (text, target_size) = if urgent {
+                    let text = p.layout_no_wrap(label, egui::FontId::proportional(BODY), PARCHMENT);
+                    let target_size = text.size();
+                    (text, target_size)
+                } else {
+                    let text = p.layout_no_wrap(
+                        label.clone(),
+                        egui::FontId::proportional(SMALL),
+                        PARCHMENT,
+                    );
+                    let target_size = p
+                        .layout_no_wrap(label, egui::FontId::proportional(BODY), PARCHMENT)
+                        .size();
+                    (text, target_size)
+                };
                 let lead = if place.sign.is_some() { GLYPH } else { 0. };
                 let roof = match &place.thing {
                     Thing::Site(id) => self.roof(id, &indoors),
                     _ => None,
                 };
                 let mut size = text.size() + 2. * PADDING + Vec2::new(lead, 0.);
-                let mut hit = target.size() + Vec2::new(14. + lead, 6.);
+                let mut hit = target_size + Vec2::new(14. + lead, 6.);
                 if let Some(roof) = roof {
                     size.x = size.x.max(roof.size().x + 2. * PADDING.x);
                     size.y += roof.size().y + 2. * PADDING.y;
@@ -642,11 +751,6 @@ impl Survey {
                 (*at, text, lead, hit, roof, size)
             })
             .collect();
-        let half = |size: Vec2| Rect::from_min_max(safe.min + 0.5 * size, safe.max - 0.5 * size);
-        let plate = |at: Pos2, way: Vec2, stem: f32, size: Vec2| {
-            let off = way * (Vec2::splat(stem) + 0.5 * size);
-            Rect::from_center_size(half(size).clamp(at + off), size)
-        };
         let free = |taken: &[Rect], r: &Rect| !taken.iter().any(|t| t.intersects(r.expand(1.)));
         let ink = |i: usize| Ink {
             title: names[i].1.size() + 2. * PADDING + Vec2::new(names[i].2, 0.),
@@ -700,42 +804,192 @@ impl Survey {
         }
         // At very distant zoom a name may collapse to a dot. Keep its roof
         // information visible, just as when the two markers were independent.
-        for (i, (_, _, _, _, roof, _)) in names.iter().enumerate() {
-            if plates[i].is_none()
-                && let Some(roof) = roof
-                && let Some(plate) = place_pin(
-                    roofs[i],
-                    anchors[i],
-                    roof.size() + 2. * PADDING,
-                    Ink {
-                        title: roof.size() + 2. * PADDING,
-                        status: Vec2::ZERO,
-                    },
-                    safe,
-                    &Neighbourhood {
-                        hard: &taken,
-                        corridors: &corridors,
-                        scenery: &scenery,
-                        own_body: bodies[i],
-                        roofs: &roofs,
-                        anchors: &anchors,
-                        moving: moving.clone(),
-                        placed: &placed,
-                        urgent: urgent(i),
-                    },
-                )
-            {
+        let collapsed_roofs: Vec<_> = names
+            .iter()
+            .enumerate()
+            .map(|(i, (_, _, _, _, roof, _))| {
+                if plates[i].is_none()
+                    && let Some(roof) = roof
+                    && let Some(plate) = place_pin(
+                        roofs[i],
+                        anchors[i],
+                        roof.size() + 2. * PADDING,
+                        Ink {
+                            title: roof.size() + 2. * PADDING,
+                            status: Vec2::ZERO,
+                        },
+                        safe,
+                        &Neighbourhood {
+                            hard: &taken,
+                            corridors: &corridors,
+                            scenery: &scenery,
+                            own_body: bodies[i],
+                            roofs: &roofs,
+                            anchors: &anchors,
+                            moving: moving.clone(),
+                            placed: &placed,
+                            urgent: urgent(i),
+                        },
+                    )
+                {
+                    taken.push(plate);
+                    Some(plate)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let inks: Vec<_> = (0..names.len()).map(&ink).collect();
+        let items = spots
+            .into_iter()
+            .zip(names)
+            .zip(anchors)
+            .zip(inks)
+            .zip(plates)
+            .zip(collapsed_roofs)
+            .zip(room)
+            .map(
+                |(
+                    (
+                        (
+                            (
+                                (((_, selected, place), (at, text, lead, hit, roof, size)), anchor),
+                                ink,
+                            ),
+                            plate,
+                        ),
+                        collapsed_roof,
+                    ),
+                    r,
+                )| {
+                    let shown = Rect::from_center_size(at, Vec2::splat(2. * DOT + 1.));
+                    let dot_room = (plate.is_none() && free(&taken, &shown)).then_some(r);
+                    LaidPin {
+                        at,
+                        anchor,
+                        ink,
+                        selected,
+                        place: place.clone(),
+                        text,
+                        lead,
+                        hit,
+                        roof,
+                        size,
+                        plate,
+                        collapsed_roof,
+                        dot_room,
+                    }
+                },
+            )
+            .collect();
+        PinLayout {
+            edge_arrow,
+            items,
+            taken,
+        }
+    }
+
+    pub(super) fn pins(&mut self, ui: &Ui, rect: Rect, subject: Rect) {
+        let mut pins: Vec<Pin> = Vec::new();
+        self.hud.pins.clear();
+        let Some(camera) = self.displayed else { return };
+        let roads = &self.live.roads;
+        let trying = roads.preview.is_some() || roads.width_preview.is_some();
+        if roads.tool.is_some() || roads.draft.is_some() || trying {
+            return;
+        }
+        let p = ui.painter_at(rect);
+        let safe = rect.shrink(MARGIN);
+        let rect_b = rect_bits(rect);
+        let ppp = ui.ctx().pixels_per_point().to_bits();
+        let subject_seen = subject.intersects(rect);
+        let places_key = self.places_key();
+        let now_stamp = self.live.cache.now_stamp();
+        let selected_road = self.live.roads.selected.as_deref();
+        let selected_site = self.selected_site().map(String::as_str);
+        let picked_id = self.picked_id();
+        let draft_count: usize = self
+            .live
+            .works()
+            .map(|work| self.live.drafts(&work.id).len())
+            .sum();
+
+        let cached = self
+            .derived
+            .borrow()
+            .pin_layout
+            .as_ref()
+            .filter(|(k, _)| {
+                k.camera == camera
+                    && k.rect == rect_b
+                    && k.pixels_per_point == ppp
+                    && k.subject_seen == subject_seen
+                    && k.places_key == places_key
+                    && k.now_stamp == now_stamp
+                    && k.selected_road.as_deref() == selected_road
+                    && k.selected_site.as_deref() == selected_site
+                    && k.picked_id.as_ref() == picked_id
+                    && k.draft_count == draft_count
+                    && k.panels.len() == self.hud.panels.len()
+                    && k.panels
+                        .iter()
+                        .zip(&self.hud.panels)
+                        .all(|(kb, r)| *kb == rect_bits(*r))
+            })
+            .map(|(_, layout)| Arc::clone(layout));
+
+        let layout = match cached {
+            Some(layout) => layout,
+            None => {
+                let selected_road_owned = selected_road.map(str::to_owned);
+                let selected_site_owned = selected_site.map(str::to_owned);
+                let picked_id_owned = picked_id.cloned();
+                let panels_owned: Vec<_> = self.hud.panels.iter().copied().map(rect_bits).collect();
+                let built = Arc::new(self.build_pin_layout(&p, camera, rect, subject_seen));
+                let key = PinLayoutKey {
+                    camera,
+                    rect: rect_b,
+                    pixels_per_point: ppp,
+                    subject_seen,
+                    places_key,
+                    now_stamp,
+                    selected_road: selected_road_owned,
+                    selected_site: selected_site_owned,
+                    picked_id: picked_id_owned,
+                    panels: panels_owned,
+                    draft_count,
+                };
+                self.derived.borrow_mut().pin_layout = Some((key, Arc::clone(&built)));
+                built
+            }
+        };
+
+        let hover = ui.input(|i| i.pointer.hover_pos());
+        let over = |r: Rect| hover.is_some_and(|at| r.contains(at));
+
+        if let Some(arrow) = &layout.edge_arrow {
+            p.circle_filled(arrow.center, MARGIN, INK);
+            p.circle_stroke(arrow.center, MARGIN - 1., Stroke::new(1.5, ACCENT));
+            arrowhead(&p, arrow.center, arrow.way, 11., ACCENT);
+            let control = Control::GoTo {
+                place: arrow.name.clone(),
+            };
+            pins.push((arrow.hit, format!("{} arrow", arrow.name), control));
+        }
+
+        for item in &layout.items {
+            if let (Some(plate), Some(roof)) = (item.collapsed_roof, item.roof) {
                 p.rect_filled(plate, 2., PIN_INK);
                 roof.paint(&p, plate.shrink2(PADDING));
-                taken.push(plate);
             }
         }
-        let named = plates.iter().flatten().any(|r| over(*r));
+
+        let named = layout.items.iter().filter_map(|it| it.plate).any(&over);
         let mut asked = None;
-        for (i, plate) in plates.iter().enumerate() {
-            if let Some(plate) = plate {
-                let color = if spots[i].1 { ACCENT } else { QUIET };
-                let line = leader(anchors[i], *plate, ink(i));
+        for item in &layout.items {
+            if let Some(plate) = item.plate {
+                let color = if item.selected { ACCENT } else { QUIET };
+                let line = leader(item.anchor, plate, item.ink);
                 p.line_segment(line, Stroke::new(1., color));
                 p.circle_filled(line[0], 2., color);
             }
@@ -745,40 +999,42 @@ impl Survey {
             Thing::Carrier(id) => !self.sending_group() && sent.as_ref() != Some(id),
             _ => true,
         };
-        for (i, (at, _, place)) in spots.iter().enumerate() {
-            let shown = Rect::from_center_size(*at, Vec2::splat(2. * DOT + 1.));
-            if plates[i].is_some() || !free(&taken, &shown) {
+        for (i, item) in layout.items.iter().enumerate() {
+            let Some(room) = item.dot_room else {
                 continue;
-            }
-            let dot = Rect::from_center_size(*at, Vec2::splat(2. * room[i]));
-            p.circle(*at, DOT, super::map::ROAD, Stroke::new(1., INK));
+            };
+            let dot = Rect::from_center_size(item.at, Vec2::splat(2. * room));
+            p.circle(item.at, DOT, super::map::ROAD, Stroke::new(1., INK));
             if over(dot) && !named {
                 asked = Some(i);
             }
-            if takes(place) {
-                pins.push((dot, format!("{} pin", place.name), self.pick(place)));
+            if takes(&item.place) {
+                pins.push((
+                    dot,
+                    format!("{} pin", item.place.name),
+                    self.pick(&item.place),
+                ));
             }
         }
-        let paint = |i: usize, plate: Rect, lit: bool| {
-            let (_, selected, place) = &spots[i];
-            let lit = lit || matches!(&place.thing, Thing::Site(id) if self.hovered() == Some(id));
-            let (_, text, lead, _, roof, size) = &names[i];
-            let visible = Rect::from_center_size(plate.center(), *size);
-            let title_size = text.size() + 2. * PADDING + Vec2::new(*lead, 0.);
+        let paint = |item: &LaidPin, plate: Rect, lit: bool| {
+            let lit =
+                lit || matches!(&item.place.thing, Thing::Site(id) if self.hovered() == Some(id));
+            let visible = Rect::from_center_size(plate.center(), item.size);
+            let title_size = item.text.size() + 2. * PADDING + Vec2::new(item.lead, 0.);
             let title = Rect::from_center_size(
                 egui::pos2(visible.center().x, visible.top() + 0.5 * title_size.y),
                 title_size,
             );
-            let fill = if lit || *selected { INK } else { PIN_INK };
+            let fill = if lit || item.selected { INK } else { PIN_INK };
             p.rect_filled(title, 2., fill);
-            if *selected {
+            if item.selected {
                 let line = Stroke::new(2., ACCENT);
                 p.rect_stroke(plate, 2., line, egui::StrokeKind::Inside);
             } else if lit {
                 let line = Stroke::new(1., PARCHMENT);
                 p.rect_stroke(plate, 2., line, egui::StrokeKind::Inside);
             }
-            let alert = match place.sign {
+            let alert = match item.place.sign {
                 Some(Sign::Breached | Sign::Blocked(_)) => Some(BLOCKED),
                 Some(Sign::Short(_) | Sign::Waits(_)) => Some(GOLD),
                 Some(Sign::Closed) => Some(QUIET),
@@ -788,16 +1044,16 @@ impl Survey {
                 let edge = Rect::from_min_size(title.min, Vec2::new(2., title.height()));
                 p.rect_filled(edge, 0., color);
             }
-            if let Some(sign) = &place.sign {
+            if let Some(sign) = &item.place.sign {
                 glyph(
                     &p,
-                    title.min + PADDING + Vec2::new(5., 0.5 * text.size().y),
+                    title.min + PADDING + Vec2::new(5., 0.5 * item.text.size().y),
                     sign,
                 );
             }
-            let at = title.min + PADDING + Vec2::new(*lead, 0.);
-            p.galley(at, text.clone(), PARCHMENT);
-            if let Some(roof) = roof {
+            let at = title.min + PADDING + Vec2::new(item.lead, 0.);
+            p.galley(at, item.text.clone(), PARCHMENT);
+            if let Some(roof) = item.roof {
                 let at = egui::pos2(
                     visible.center().x,
                     visible.bottom() - PADDING.y - 0.5 * roof.size().y,
@@ -807,27 +1063,37 @@ impl Survey {
                 roof.paint(&p, status);
             }
         };
-        for (i, plate) in plates.iter().enumerate() {
-            if let Some(plate) = plate {
-                paint(i, *plate, over(*plate));
-                let place = &spots[i].2;
-                if takes(place) {
-                    pins.push((*plate, format!("{} pin", place.name), self.pick(place)));
+        for item in &layout.items {
+            if let Some(plate) = item.plate {
+                paint(item, plate, over(plate));
+                if takes(&item.place) {
+                    pins.push((
+                        plate,
+                        format!("{} pin", item.place.name),
+                        self.pick(&item.place),
+                    ));
                 }
             }
         }
         if let Some(i) = asked {
-            let (at, _, _, size, _, _) = names[i];
+            let item = &layout.items[i];
+            let half =
+                |size: Vec2| Rect::from_min_max(safe.min + 0.5 * size, safe.max - 0.5 * size);
+            let plate = |at: Pos2, way: Vec2, stem: f32, size: Vec2| {
+                let off = way * (Vec2::splat(stem) + 0.5 * size);
+                Rect::from_center_size(half(size).clamp(at + off), size)
+            };
+            let free = |taken: &[Rect], r: &Rect| !taken.iter().any(|t| t.intersects(r.expand(1.)));
             let ways = [-Vec2::Y, Vec2::Y, Vec2::X, -Vec2::X];
             let mut around = STEMS.iter().flat_map(|&stem| ways.map(|way| (way, stem)));
             let spot = around
                 .find_map(|(way, stem)| {
-                    let r = plate(at, way, stem, size);
-                    (free(&taken, &r) && !r.contains(at)).then_some(r)
+                    let r = plate(item.at, way, stem, item.hit);
+                    (free(&layout.taken, &r) && !r.contains(item.at)).then_some(r)
                 })
-                .unwrap_or_else(|| plate(at, -Vec2::Y, STEMS[0], size));
-            p.line_segment([at, spot.clamp(at)], Stroke::new(0.75, QUIET));
-            paint(i, spot, true);
+                .unwrap_or_else(|| plate(item.at, -Vec2::Y, STEMS[0], item.hit));
+            p.line_segment([item.at, spot.clamp(item.at)], Stroke::new(0.75, QUIET));
+            paint(item, spot, true);
         }
         self.hud.pins = pins;
     }

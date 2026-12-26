@@ -73,10 +73,10 @@ pub(crate) fn faces(fir: bool) -> impl Iterator<Item = ([usize; 3], bool)> {
         std::array::from_fn(|i| {
             let (a, b) = edge(i / 4);
             [
-                [a, 0, b],
-                [a, b, b + SPOKES],
-                [a, b + SPOKES, a + SPOKES],
-                [a + SPOKES, b + SPOKES, 1],
+                [a, b, 0],
+                [a, b + SPOKES, b],
+                [a, a + SPOKES, b + SPOKES],
+                [a + SPOKES, 1, b + SPOKES],
             ][i % 4]
         })
     });

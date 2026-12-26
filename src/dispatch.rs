@@ -88,15 +88,58 @@ fn strict(module: &str) -> Result<(), String> {
     if let Some(cached) = cache.lock().unwrap().get(&key) {
         return cached.clone();
     }
+    let disk_entry = std::env::var_os(DISK_CACHE)
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_dir())
+        .map(|dir| {
+            let mut hex = String::with_capacity(64);
+            for byte in key {
+                use std::fmt::Write;
+                let _ = write!(&mut hex, "{byte:02x}");
+            }
+            (dir, hex)
+        });
+    if let Some((dir, hex)) = &disk_entry
+        && let Ok(text) = std::fs::read_to_string(dir.join(hex))
+    {
+        let cached = if text == "ok" {
+            Some(Ok(()))
+        } else {
+            text.strip_prefix("err:").map(|msg| Err(msg.to_owned()))
+        };
+        if let Some(cached) = cached {
+            cache.lock().unwrap().insert(key, cached.clone());
+            return cached;
+        }
+    }
     let result = check::check(&mut Command::new(&bin), &input, Duration::from_secs(10));
     if result.as_ref().map_err(String::as_str) != Err("checker timed out") {
         cache.lock().unwrap().insert(key, result.clone());
+        if let Some((dir, hex)) = &disk_entry {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let payload = match &result {
+                Ok(()) => "ok".to_owned(),
+                Err(msg) => format!("err:{msg}"),
+            };
+            let tmp = dir.join(format!(
+                "{hex}.tmp.{}.{}",
+                std::process::id(),
+                SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            if std::fs::write(&tmp, payload).is_ok()
+                && std::fs::rename(&tmp, dir.join(hex)).is_err()
+            {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
     }
     result
 }
 
 /// Names a checker to use instead of the one beside the engine.
 const NAMED: &str = "STRATEGY_DISPATCH_CHECK";
+/// Optional directory for sharing strict-checker outcomes across subprocesses.
+const DISK_CACHE: &str = "STRATEGY_DISPATCH_CACHE";
 
 /// Why there is no strict checker to run.
 pub(crate) enum NoChecker {

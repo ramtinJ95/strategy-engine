@@ -7,10 +7,12 @@ use super::{
     frame::SceneUniform,
     lamps,
     mesh::{self, BodyVertex, Rigid, Vertex},
-    passes::{ShadowKey, SharedParts, SkyKey},
+    passes::{ShadowKey, SharedParts, SkyKey, SkyMoversKey, UploadedTrianglesCache},
     shaders::{self, binding},
     smoke, timestamps, trees, water,
 };
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
 use wgpu::{self as gpu, util::DeviceExt};
 
 const INITIAL_WALKERS: usize = 128;
@@ -131,10 +133,12 @@ pub(crate) struct Renderer {
     pub(super) sky_map: gpu::TextureView,
     pub(super) sky_still: gpu::TextureView,
     pub(super) rain_map: gpu::TextureView,
-    /// What `sky_still`, `rain_map`, and `shadow` hold.
+    /// What `sky_still`, `sky_map`, `rain_map`, and `shadow` hold.
     pub(super) sky_key: SkyKey,
+    pub(super) sky_movers_key: SkyMoversKey,
     pub(super) rain_key: SkyKey,
     pub(super) shadow_key: ShadowKey,
+    pub(super) uploaded_triangles: UploadedTrianglesCache,
     /// Redraw the still sky map every frame, the reference the cache must
     /// match byte for byte.
     #[cfg(test)]
@@ -203,6 +207,7 @@ pub(super) fn pipeline(
     shadow: bool,
     input: Input,
     samples: u32,
+    cache: Option<&gpu::PipelineCache>,
 ) -> gpu::RenderPipeline {
     let entry = match (shadow, input) {
         (true, Input::Static) => "shadow",
@@ -300,9 +305,11 @@ pub(super) fn pipeline(
         },
         primitive: gpu::PrimitiveState {
             // Camera pass uses standard right-handed CCW; instanced blocks
-            // carry verified outward CCW faces (`BLOCK_CUBE`). Depth-only
-            // passes include `Camera::sky` whose top-down projection flips Y.
-            cull_mode: (!shadow && matches!(input, Input::Blocks)).then_some(gpu::Face::Back),
+            // (`BLOCK_CUBE`) and trees (`BLOCK_FACES`, `SKIRT`, `CLUSTER`)
+            // carry verified outward CCW faces. Depth-only passes include
+            // `Camera::sky` whose top-down projection flips Y.
+            cull_mode: (!shadow && matches!(input, Input::Blocks | Input::Trees))
+                .then_some(gpu::Face::Back),
             ..Default::default()
         },
         depth_stencil: Some(gpu::DepthStencilState {
@@ -336,7 +343,7 @@ pub(super) fn pipeline(
             targets: &targets,
         }),
         multiview_mask: None,
-        cache: None,
+        cache,
     };
     device.create_render_pipeline(&descriptor)
 }
@@ -377,6 +384,73 @@ fn create_directions(device: &gpu::Device) -> gpu::Buffer {
     })
 }
 
+fn pipeline_cache_dir() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("STRATEGY_DRIVE_CACHE") {
+        let root = PathBuf::from(path);
+        return root
+            .is_absolute()
+            .then(|| root.join("strategy-engine").join("pipeline-cache"));
+    }
+    if cfg!(test) {
+        return None;
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME") {
+        let root = PathBuf::from(xdg);
+        if root.is_absolute() {
+            return Some(root.join("strategy-engine").join("pipeline-cache"));
+        }
+    }
+    let home = std::env::var_os("HOME")?;
+    let root = PathBuf::from(home);
+    if !root.is_absolute() {
+        return None;
+    }
+    let sub = if cfg!(target_os = "macos") {
+        "Library/Caches"
+    } else {
+        ".cache"
+    };
+    Some(
+        root.join(sub)
+            .join("strategy-engine")
+            .join("pipeline-cache"),
+    )
+}
+
+fn pipeline_cache_path(
+    adapter_key: Option<&str>,
+    samples: u32,
+    settlement_hash: [u8; 32],
+    sources: &[&str],
+) -> Option<PathBuf> {
+    let adapter_key = adapter_key?;
+    let dir = pipeline_cache_dir()?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"strategy-engine/pipeline-cache/v1\0");
+    hasher.update(adapter_key.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(samples.to_le_bytes());
+    hasher.update(settlement_hash);
+    for src in sources {
+        hasher.update(b"\0");
+        hasher.update(src.as_bytes());
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Some(dir.join(format!("pipelines-{hex}.bin")))
+}
+
+fn hash_wgsl(source: &gpu::ShaderSource<'_>) -> Option<[u8; 32]> {
+    match source {
+        gpu::ShaderSource::Wgsl(wgsl) => Some(Sha256::digest(wgsl.as_bytes()).into()),
+        _ => None,
+    }
+}
+
 struct Pipelines {
     sun: [gpu::RenderPipeline; 6],
     color: [gpu::RenderPipeline; 6],
@@ -386,20 +460,68 @@ struct Pipelines {
 }
 
 impl Pipelines {
-    fn new(device: &gpu::Device, shader: &gpu::ShaderModule, samples: u32) -> Self {
-        let sun = PASS_INPUTS.map(|input| pipeline(device, shader, true, input, samples));
-        let color = PASS_INPUTS.map(|input| pipeline(device, shader, false, input, samples));
+    fn new(
+        device: &gpu::Device,
+        shader: &gpu::ShaderModule,
+        samples: u32,
+        adapter_key: Option<&str>,
+        settlement_hash: Option<[u8; 32]>,
+    ) -> Self {
+        let water_src = shaders::water(samples);
+        let rain_src = shaders::rain();
+        let smoke_src = shaders::smoke();
+        let supported = device.features().contains(gpu::Features::PIPELINE_CACHE);
+        let cache_path = if supported {
+            settlement_hash.and_then(|hash| {
+                pipeline_cache_path(
+                    adapter_key,
+                    samples,
+                    hash,
+                    &[&water_src, &rain_src, &smoke_src],
+                )
+            })
+        } else {
+            None
+        };
+        let initial = cache_path.as_ref().and_then(|p| std::fs::read(p).ok());
+        // SAFETY: `fallback: true` lets wgpu/Vulkan ignore stale or mismatched
+        // cache data safely, and cache files are keyed by wgpu's adapter key
+        // plus a SHA-256 hash of all WGSL shader sources and sample count.
+        let cache = supported.then(|| unsafe {
+            device.create_pipeline_cache(&gpu::PipelineCacheDescriptor {
+                label: Some("render pipelines"),
+                data: initial.as_deref(),
+                fallback: true,
+            })
+        });
+        let cache_ref = cache.as_ref();
+        let sun =
+            PASS_INPUTS.map(|input| pipeline(device, shader, true, input, samples, cache_ref));
+        let color =
+            PASS_INPUTS.map(|input| pipeline(device, shader, false, input, samples, cache_ref));
         let over = |label, source, input| {
             let module = shaders::module(device, label, source);
-            pipeline(device, &module, false, input, samples)
+            pipeline(device, &module, false, input, samples, cache_ref)
         };
-        Self {
+        let built = Self {
             sun,
             color,
-            water: over("water", shaders::water(samples), Input::Water),
-            rain: over("rain", shaders::rain(), Input::Rain),
-            smoke: over("smoke", shaders::smoke(), Input::Smoke),
+            water: over("water", water_src, Input::Water),
+            rain: over("rain", rain_src, Input::Rain),
+            smoke: over("smoke", smoke_src, Input::Smoke),
+        };
+        if let (Some(cache), Some(path)) = (cache_ref, cache_path)
+            && let Some(bytes) = cache.get_data()
+            && initial.as_deref() != Some(bytes.as_slice())
+            && let Some(dir) = path.parent()
+            && std::fs::create_dir_all(dir).is_ok()
+        {
+            let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+            if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
         }
+        built
     }
 }
 
@@ -665,19 +787,31 @@ impl GpuShared {
             .map_err(|e| format!("no offscreen adapter: {e}"))?;
         let desc = gpu::DeviceDescriptor {
             required_features: adapter.features()
-                & (gpu::Features::TIMESTAMP_QUERY | MULTISAMPLE_FEATURES),
+                & (gpu::Features::TIMESTAMP_QUERY
+                    | MULTISAMPLE_FEATURES
+                    | gpu::Features::PIPELINE_CACHE),
             ..Default::default()
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&desc))
             .map_err(|e| format!("cannot open GPU device: {e}"))?;
-        let backend = format!("{:?}", adapter.get_info().backend);
+        let info = adapter.get_info();
+        let backend = format!("{:?}", info.backend);
+        let cache_key = gpu::util::pipeline_cache_key(&info);
         let msaa = Multisample::choose(&adapter, &device);
         let (paint, atlas) = atlas::upload(&device, &queue)?;
         let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
-        let shader = device.create_shader_module(shaders::settlement_module());
+        let settlement_source = shaders::settlement_module();
+        let settlement_hash = hash_wgsl(&settlement_source.source);
+        let shader = device.create_shader_module(settlement_source);
         let (sampler, brush) = create_samplers(&device);
         let directions = create_directions(&device);
-        let pipelines = Pipelines::new(&device, &shader, msaa.samples);
+        let pipelines = Pipelines::new(
+            &device,
+            &shader,
+            msaa.samples,
+            cache_key.as_deref(),
+            settlement_hash,
+        );
         let templates = Templates::new(&device);
         if let Some(err) = pollster::block_on(scope.pop()) {
             return Err(err.to_string());
@@ -723,14 +857,25 @@ impl Renderer {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .map_err(|e| format!("no offscreen adapter: {e}"))?;
         let desc = gpu::DeviceDescriptor {
-            required_features: adapter.features() & (optional | MULTISAMPLE_FEATURES),
+            required_features: adapter.features()
+                & (optional | MULTISAMPLE_FEATURES | gpu::Features::PIPELINE_CACHE),
             ..Default::default()
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&desc))
             .map_err(|e| format!("cannot open GPU device: {e}"))?;
-        let backend = format!("{:?}", adapter.get_info().backend);
+        let info = adapter.get_info();
+        let backend = format!("{:?}", info.backend);
+        let cache_key = gpu::util::pipeline_cache_key(&info);
         let msaa = Multisample::choose(&adapter, &device);
-        Self::with_device(device, queue, backend, msaa)
+        Self::with_shader_cached(
+            device,
+            queue,
+            backend,
+            msaa,
+            shaders::settlement_module(),
+            SHADOW_SIDE,
+            cache_key.as_deref(),
+        )
     }
 
     #[cfg(test)]
@@ -806,8 +951,10 @@ impl Renderer {
             sky_still: frame.sky_still,
             rain_map: frame.rain_map,
             sky_key: SkyKey::default(),
+            sky_movers_key: SkyMoversKey::default(),
             rain_key: SkyKey::default(),
             shadow_key: ShadowKey::default(),
+            uploaded_triangles: UploadedTrianglesCache::default(),
             uncached_sky: false,
             uniform: frame.uniform,
             lamplight: frame.lamplight,
@@ -842,16 +989,30 @@ impl Renderer {
         source: gpu::ShaderModuleDescriptor<'_>,
         shadow_side: u32,
     ) -> Result<Self, String> {
+        Self::with_shader_cached(device, queue, backend, msaa, source, shadow_side, None)
+    }
+
+    fn with_shader_cached(
+        device: gpu::Device,
+        queue: gpu::Queue,
+        backend: String,
+        msaa: Multisample,
+        source: gpu::ShaderModuleDescriptor<'_>,
+        shadow_side: u32,
+        adapter_key: Option<&str>,
+    ) -> Result<Self, String> {
         let (paint, atlas) = atlas::upload(&device, &queue)?;
         #[cfg(test)]
         let _validation_lock = VALIDATION_SCOPE_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+        let settlement_hash = hash_wgsl(&source.source);
         let shader = device.create_shader_module(source);
         let (sampler, brush) = create_samplers(&device);
         let directions = create_directions(&device);
-        let pipelines = Pipelines::new(&device, &shader, msaa.samples);
+        let pipelines =
+            Pipelines::new(&device, &shader, msaa.samples, adapter_key, settlement_hash);
         let frame = FramePasses::new(
             &device,
             shadow_side,
@@ -909,8 +1070,10 @@ impl Renderer {
             sky_still: frame.sky_still,
             rain_map: frame.rain_map,
             sky_key: SkyKey::default(),
+            sky_movers_key: SkyMoversKey::default(),
             rain_key: SkyKey::default(),
             shadow_key: ShadowKey::default(),
+            uploaded_triangles: UploadedTrianglesCache::default(),
             #[cfg(test)]
             uncached_sky: false,
             uniform: frame.uniform,

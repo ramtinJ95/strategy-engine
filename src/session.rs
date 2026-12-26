@@ -404,6 +404,8 @@ pub struct Session {
     pub(crate) closed_road: Option<String>,
     pub(crate) trial: Option<Trial>,
     pub(crate) renderer: Option<render::Renderer>,
+    #[cfg(any(feature = "viewer", test))]
+    pub(crate) geometry: Option<render::Geometry>,
     pub(crate) recorder: Option<Box<journal::Recorder>>,
     pub(crate) dispatcher: traffic::Dispatcher,
 }
@@ -690,9 +692,19 @@ impl Session {
         self.world.commit(candidate).map(|()| made)
     }
 
+    fn invalidate_geometry(&mut self) {
+        #[cfg(any(feature = "viewer", test))]
+        {
+            self.geometry = None;
+        }
+    }
+
     fn settle(&mut self, edit: Edit) {
         if edit.drops_closure() {
             self.closed_road = None;
+        }
+        if !matches!(edit, Edit::ClearMotion) {
+            self.invalidate_geometry();
         }
         self.end_trial();
     }
@@ -911,7 +923,11 @@ impl Session {
                 return self.road_closure(id, action).map(Reply::RoadClosure);
             }
             Command::GateClosure { id, action } => {
-                return self.gate_closure(id, action).map(Reply::GateClosure);
+                let reply = self.gate_closure(id, action)?;
+                if reply.stranded.is_empty() {
+                    self.invalidate_geometry();
+                }
+                return Ok(Reply::GateClosure(reply));
             }
             Command::Wall {
                 id,
@@ -1159,18 +1175,31 @@ impl Session {
                     .pick_resolved(camera.resolve()?, pixel, cutaway.as_deref());
             }
             Command::Capture { camera, cutaway } => {
-                let world = &self.world;
                 let camera = camera.resolve()?;
-                world.validate_cutaway(cutaway.as_deref())?;
+                self.world.validate_cutaway(cutaway.as_deref())?;
                 let mut frame = render::Frame::default();
-                self.prepare_frame(&mut frame, camera, world.height_bounds()[0]);
+                self.prepare_frame(&mut frame, camera, self.world.height_bounds()[0]);
                 let renderer = match &mut self.renderer {
                     Some(renderer) => renderer,
                     None => self.renderer.insert(render::Renderer::new()?),
                 };
-                return renderer
-                    .capture(world, camera, cutaway, &frame)
-                    .map(Reply::Capture);
+                #[cfg(any(feature = "viewer", test))]
+                {
+                    let _ = render::Renderer::capture;
+                    let geometry = match &self.geometry {
+                        Some(geometry) => geometry,
+                        None => self.geometry.insert(renderer.upload(&self.world, None)?),
+                    };
+                    return renderer
+                        .capture_scene(geometry, camera, cutaway, &frame)
+                        .map(Reply::Capture);
+                }
+                #[cfg(not(any(feature = "viewer", test)))]
+                {
+                    return renderer
+                        .capture(&self.world, camera, cutaway, &frame)
+                        .map(Reply::Capture);
+                }
             }
         }
         // Only edits reach here; `apply` settles the session once admitted.

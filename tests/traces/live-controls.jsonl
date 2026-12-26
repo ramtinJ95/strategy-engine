@@ -14,7 +14,7 @@
 {"op":"capture"}
 {"op":"click","label":"bakery"}
 {"op":"control","control":"focus","id":"bakery"}
-{"op":"advance","frames":20}
+{"op":"advance","frames":8}
 {"op":"key","key":"L"}
 {"op":"key","key":"F6"}
 {"op":"set","label":"Time","value":1320}
@@ -30,6 +30,6 @@
 {"op":"key","key":"F6"}
 {"op":"set","label":"Mist","value":150}
 {"op":"control","control":"set_time","minute":1000}
-{"op":"advance","frames":40}
+{"op":"advance","frames":16}
 {"op":"settle"}
 {"op":"capture"}

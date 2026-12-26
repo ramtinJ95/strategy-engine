@@ -18,7 +18,7 @@
 {"op":"key","key":"Enter"}
 {"op":"settle"}
 {"op":"control","control":"select","id":null}
-{"op":"advance","frames":70}
+{"op":"advance","frames":28}
 {"op":"capture"}
 {"op":"control","control":"select","id":"plot3"}
 {"op":"key","key":"M"}

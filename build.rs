@@ -5,16 +5,59 @@ fn valley_build() {
     use sha2::{Digest, Sha256};
     use std::{fs, path::Path};
 
-    const TEST_ONLY: &[&str] = &[
+    // Provably non-bake directories and files under src/ and assets/.
+    // Keeping an exclusion-based walk ensures any brand-new generator, terrain,
+    // kit, geometry, or bake module automatically hashes into VALLEY_BUILD.
+    const NON_BAKE: &[&str] = &[
+        // Non-bake src/ directories
+        "src/viewer",
+        "src/render",
+        "src/traffic",
+        "src/regions/physical",
+        "src/dispatch",
+        "src/environment",
+        "src/scenario",
+        "src/journal",
+        "src/candidate",
+        "src/bin",
+        // Non-bake src/regions/ files
+        "src/regions/session.rs",
+        "src/regions/view.rs",
+        "src/regions/protocol.rs",
+        "src/regions/worker.rs",
+        "src/regions/harm.rs",
+        "src/regions/sight.rs",
+        "src/regions/sightings.rs",
+        "src/regions/rules.rs",
+        "src/regions/saves.rs",
+        "src/regions/decode.rs",
+        "src/regions/window.rs",
+        // Non-bake src/ files
+        "src/traffic.rs",
+        "src/dispatch.rs",
+        "src/script.rs",
+        "src/sound.rs",
+        "src/sight.rs",
+        "src/sightings.rs",
+        "src/people.rs",
+        "src/showcase.rs",
+        "src/slot_store.rs",
+        "src/candidate.rs",
+        "src/closure.rs",
+        "src/harm.rs",
+        "src/preview.rs",
+        "src/authored.rs",
+        "src/main.rs",
         "src/test_alloc.rs",
-        "src/viewer/drive/tests.rs",
-        "src/viewer/drive/survey.rs",
-        "src/viewer/drive/effects.rs",
-        "src/viewer/drive/streaming.rs",
-        "src/viewer/drive/night.rs",
-        "src/viewer/drive/custody.rs",
-        "src/viewer/drive/uploads.rs",
-        "src/viewer/drive/profile.rs",
+        // Non-bake assets/ directory and runtime-only JSONs (scripts.rs watches assets/scripts separately)
+        "assets/scripts",
+        "assets/sounds.json",
+        "assets/weather.json",
+        "assets/sightings.json",
+        "assets/names.json",
+        "assets/villagers.json",
+        "assets/vehicles.json",
+        "assets/finishes.json",
     ];
 
     fn excluded(path: &Path) -> bool {
@@ -24,7 +67,7 @@ fn valley_build() {
         if path.file_name().is_some_and(|name| name == "tests.rs") {
             return true;
         }
-        TEST_ONLY.iter().any(|skip| path == Path::new(skip))
+        NON_BAKE.iter().any(|skip| path == Path::new(skip))
     }
 
     fn feed(hash: &mut Sha256, path: &Path, watch_files: bool) {
@@ -53,16 +96,11 @@ fn valley_build() {
     }
 
     let mut hash = Sha256::new();
-    for path in [
-        "build.rs",
-        "Cargo.toml",
-        "Cargo.lock",
-        "assets",
-        "scenes/river.jsonl",
-    ] {
+    for path in ["build.rs", "Cargo.toml", "Cargo.lock", "scenes/river.jsonl"] {
         println!("cargo::rerun-if-changed={path}");
         feed(&mut hash, Path::new(path), false);
     }
+    feed(&mut hash, Path::new("assets"), true);
     feed(&mut hash, Path::new("src"), true);
     let mut config: Vec<_> = std::env::vars_os()
         .filter(|(k, _)| {

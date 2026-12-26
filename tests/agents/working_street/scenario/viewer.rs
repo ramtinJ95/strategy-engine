@@ -128,7 +128,7 @@ fn camera_stop(driver: &mut Agent, agent: &mut Agent, frame: &Value, target: [f3
 #[test]
 #[ignore = "requires a wgpu adapter"]
 fn compact_viewer_frames_resume_slot_on_the_working_street() {
-    for hz in [30, 120] {
+    let run = |hz: u32| {
         let root = fixture(STREET, false);
         let mut live = scene(STREET);
         let mut writer = Agent::new(&root);
@@ -281,5 +281,10 @@ fn compact_viewer_frames_resume_slot_on_the_working_street() {
         stop(&mut view, &mut agent, &mut live, 30, &direct);
         drop(view);
         assert!(snapshot() == updated);
-    }
+    };
+    std::thread::scope(|s| {
+        let fast = s.spawn(|| run(120));
+        run(30);
+        fast.join().unwrap();
+    });
 }

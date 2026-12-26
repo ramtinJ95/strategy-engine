@@ -673,7 +673,11 @@ fn supply_sections_and_custody_match_at_one_and_four_workers() {
             assert_eq!(stops.len(), 6, "{stdout}");
             stops
         };
-        assert_eq!(run("1"), run("4"));
+        let (one, four) = std::thread::scope(|s| {
+            let four = s.spawn(|| run("4"));
+            (run("1"), four.join().unwrap())
+        });
+        assert_eq!(one, four);
         return;
     };
     let pkg = Package::new(RANGE);
@@ -712,11 +716,12 @@ fn supply_sections_and_custody_match_at_one_and_four_workers() {
             let mut t = t.clone();
             let (status, mut board) = (t.status, t.supply.clone());
             let crews = crew(&t);
+            let crew_set: std::collections::HashSet<&crate::PersonId> = crews.iter().collect();
             let trace = serde_json::to_value(t.custody_trace(Some(0), None).unwrap()).unwrap();
             let all = board.as_mut().unwrap();
             // What the crews eat is in one only. Sites come before people.
             let own = |e: &crate::traffic::needs::Eater| {
-                e.person.as_ref().is_none_or(|p| !crews.contains(p))
+                e.person.as_ref().is_none_or(|p| !crew_set.contains(p))
             };
             (all.misses).retain(|m| m.by.is_none_or(|id| own(&all.eaters[id])));
             if all.misses.is_empty() {
@@ -1085,15 +1090,10 @@ fn a_good_is_ordered_for_a_place_that_nothing_served_or_the_order_says_what_lack
 fn custody_wrap_after_restock_or_reorder_needs_no_allocations_or_page_reads() {
     use crate::traffic::custody::Stage;
 
-    let pkg = Package::new(RANGE);
-    for (stock, demand, edit) in [
-        (
-            0,
-            4095,
-            json!({"op":"restock","stock":{"site":"plot1","good":"ore","units":4095}}),
-        ),
-        (4095, 0, json!({"op":"reorder","request":0,"units":4095})),
-    ] {
+    // Prime the shared template once before fanning out across threads.
+    let _ = Package::new(RANGE);
+    let run = |stock: u32, demand: u32, edit: Value| {
+        let pkg = Package::new(RANGE);
         let mut s = pkg.stream();
         let mut r = pkg.resident();
         let order = json!({"op":"supply","plan":{
@@ -1165,7 +1165,18 @@ fn custody_wrap_after_restock_or_reorder_needs_no_allocations_or_page_reads() {
                 (Some(4103), 6, Stage::Carried),
             ]
         );
-    }
+    };
+    std::thread::scope(|s| {
+        let reorder = s.spawn(|| {
+            run(4095, 0, json!({"op":"reorder","request":0,"units":4095}));
+        });
+        run(
+            0,
+            4095,
+            json!({"op":"restock","stock":{"site":"plot1","good":"ore","units":4095}}),
+        );
+        reorder.join().unwrap();
+    });
 }
 
 #[test]
@@ -1893,197 +1904,260 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             step(2400),
         ],
     ];
-    let play = |s: &mut Stream, part: &[Value]| {
+    fn play(s: &mut Stream, part: &[Value]) {
         for line in part {
             let done = s.execute(action(line.clone())).map(drop);
             done.unwrap_or_else(|e| panic!("{line}: {e}"));
         }
-    };
+    }
     let package = std::fs::read(&pkg.0).unwrap();
+    let saves_dir = slots.0.join("saves");
+    let copy_slot = |task_dir: &std::path::Path, slot: &str| {
+        std::fs::create_dir_all(task_dir).unwrap();
+        let name = format!("{slot}.sqlite");
+        std::fs::copy(saves_dir.join(&name), task_dir.join(&name)).unwrap();
+    };
     let hut = |s: &Stream| s.cache.harm().parts.keys().any(|(site, _)| site == "hut");
     let mut hit = 0;
-    let saved: Vec<_> = (["one", "two", "three", "four", "five"]
-        .into_iter()
-        .zip(&mut parts))
-    .map(|(slot, part)| {
-        play(&mut s, part);
-        // The very tick, before the crew sets out again: they came by the
-        // way round, longer than the road there is now.
-        while slot == "five" && s.cache.traffic().unwrap().agents[1].arrived_at.is_none() {
-            assert!(part.len() < 2400, "they are not in");
-            part.push(step(1));
-            play(&mut s, &part[part.len() - 1..]);
+    let (undo, undo_after) = std::thread::scope(|scope| {
+        let mut block_c_handles = Vec::new();
+        let mut spawn_block_c =
+            |slot: &'static str, held: [String; 4], next: [String; 4], part: Vec<Value>| {
+                let task_slots = crate::regions::storage::Temporary::new().unwrap();
+                copy_slot(&task_slots.0.join("saves"), slot);
+                block_c_handles.push(scope.spawn(move || {
+                    let task_pkg = river_valley();
+                    let mut s = task_pkg.stream();
+                    s.cache.saves = Some(task_slots.0.join("saves"));
+                    s.execute(action(json!({"op":"load_slot","slot":slot})))
+                        .unwrap();
+                    // How many threads moved them last is nothing a save holds.
+                    same_whole(slot, &whole(&mut s)[..3], &held[..3]);
+                    play(&mut s, &part);
+                    same_whole(slot, &whole(&mut s), &next);
+                    drop(s);
+                    drop(task_pkg);
+                    drop(task_slots);
+                }));
+            };
+
+        let mut saved: Vec<(&'static str, [String; 4])> = Vec::with_capacity(5);
+        for (slot, part) in ["one", "two", "three", "four", "five"]
+            .into_iter()
+            .zip(&mut parts)
+        {
+            play(&mut s, part);
+            // The very tick, before the crew sets out again: they came by the
+            // way round, longer than the road there is now.
+            while slot == "five" && s.cache.traffic().unwrap().agents[1].arrived_at.is_none() {
+                assert!(part.len() < 2400, "they are not in");
+                part.push(step(1));
+                play(&mut s, &part[part.len() - 1..]);
+            }
+            let held = whole(&mut s);
+            s.execute(action(json!({"op":"save_slot","slot":slot})))
+                .unwrap();
+            assert!(whole(&mut s) == held, "{slot}: a save changed something");
+            let rule = s.cache.rule().source.unwrap();
+            let failed = s.cache.slot.failed().map(|f| f.text.source.clone());
+            match slot {
+                "one" | "two" => assert!(rule == second && failed.is_none(), "{slot}"),
+                _ => assert!(rule == first && failed.as_ref() == Some(&second), "{slot}"),
+            }
+            assert_eq!(s.cache.slot.refused().is_some(), slot == "two");
+            assert_eq!(hut(&s), slot == "three", "{slot}: what was hit of the hut");
+            hit = hit.max(s.cache.harm().parts.len());
+            if let Some((prev_slot, prev_held)) = saved.last() {
+                let replay_part = if slot == "five" && !part.is_empty() {
+                    vec![step(part.len() as u32)]
+                } else {
+                    part.clone()
+                };
+                spawn_block_c(prev_slot, prev_held.clone(), held.clone(), replay_part);
+            }
+            saved.push((slot, held));
         }
-        let held = whole(&mut s);
-        s.execute(action(json!({"op":"save_slot","slot":slot})))
-            .unwrap();
-        assert!(whole(&mut s) == held, "{slot}: a save changed something");
-        let rule = s.cache.rule().source.unwrap();
-        let failed = s.cache.slot.failed().map(|f| f.text.source.clone());
-        match slot {
-            "one" | "two" => assert!(rule == second && failed.is_none(), "{slot}"),
-            _ => assert!(rule == first && failed.as_ref() == Some(&second), "{slot}"),
+        let moves = |s: &mut Stream| s.cache.traffic().unwrap().agents[1].moves;
+        assert_eq!(moves(&mut s), Some(6));
+        let opened = s.cache.orders().filter(|o| {
+            o.by.is_some()
+                && matches!(
+                    o.order,
+                    Action::RoadClosure {
+                        action: crate::ClosureAction::Open,
+                        ..
+                    }
+                )
+        });
+        assert_eq!(opened.count(), 2, "an Undo gives the word back");
+        // There was something to lose.
+        let given: std::collections::BTreeSet<_> = (s.cache.orders())
+            .filter(|o| o.by.is_some())
+            .map(|o| serde_json::to_value(o.order).unwrap()["op"].to_string())
+            .collect();
+        for op in [
+            "reorder",
+            "set_need",
+            "duty",
+            "send",
+            "strike",
+            "group",
+            "order_work",
+            "cancel_work",
+            "gate_closure",
+            "road_closure",
+        ] {
+            assert!(given.contains(&format!("{op:?}")), "{op}: {given:?}");
         }
-        assert_eq!(s.cache.slot.refused().is_some(), slot == "two");
-        assert_eq!(hut(&s), slot == "three", "{slot}: what was hit of the hut");
-        hit = hit.max(s.cache.harm().parts.len());
-        (slot, held)
-    })
-    .collect();
-    let moves = |s: &mut Stream| s.cache.traffic().unwrap().agents[1].moves;
-    assert_eq!(moves(&mut s), Some(6));
-    let opened = s.cache.orders().filter(|o| {
-        o.by.is_some()
-            && matches!(
-                o.order,
-                Action::RoadClosure {
-                    action: crate::ClosureAction::Open,
-                    ..
-                }
-            )
+        assert!(saved.iter().any(|(_, held)| held[3].contains("Tail {")));
+        // A crew was out on a way that an edit had led round over open ground.
+        assert!(
+            saved
+                .iter()
+                .any(|(_, held)| held[3].contains("cause: Some("))
+        );
+        let news = s.cache.told(Some(scout), None).unwrap().sightings.len();
+        let fallen = s.cache.people.get(struck).unwrap().fallen();
+        let groups = s.cache.groups().len();
+        assert!(
+            fallen && [news, hit, groups].iter().all(|&n| n > 0),
+            "{fallen} {news} {hit} {groups}"
+        );
+        // One half built, and one whose goods are still to come.
+        let phases = |s: &mut Stream| -> Vec<_> {
+            (s.cache.traffic().unwrap().builds().iter())
+                .map(|b| b.phase.clone())
+                .collect()
+        };
+        use crate::traffic::build::Phase;
+        let half = phases(&mut s);
+        assert!(
+            matches!(
+                half[..],
+                [Phase::Runs { .. }, Phase::Cancelled { .. }, Phase::Gathers]
+            ),
+            "{half:?}"
+        );
+        play(&mut s, &parts[5]);
+        assert_eq!(moves(&mut s), None);
+        assert!(hut(&s), "an undo brings the house back as it was hit");
+        let first = phases(&mut s).swap_remove(0);
+        assert!(matches!(first, Phase::Stands { .. }), "{first:?}");
+        let end = whole(&mut s);
+        let (last_slot, last_held) = saved.last().unwrap();
+        spawn_block_c(last_slot, last_held.clone(), end, parts[5].clone());
+
+        // Work starts again, a house joins it, and then the house is undone.
+        let lies = |s: &mut Stream| {
+            let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
+            board.stock.iter().map(|bin| bin.units).sum::<u32>()
+        };
+        play(
+            &mut s,
+            &[
+                json!({"op":"start_work"}),
+                json!({"op":"place_site","id":"new1","role":"house","center":[125.2,6.9],"turn":0.0}),
+            ],
+        );
+        let with = lies(&mut s);
+        play(&mut s, &[json!({"op":"undo_layout"})]);
+        assert_eq!(lies(&mut s), with, "nothing goes with an undo");
+        let undone = whole(&mut s);
+        play(&mut s, &[json!({"op":"save_slot","slot":"undone"})]);
+
+        // Run Block A, Block B, and Phase 1's `undo_all` in parallel, each
+        // with its own package copy and per-task saves directory.
+        let block_a_slots = crate::regions::storage::Temporary::new().unwrap();
+        copy_slot(&block_a_slots.0.join("saves"), "undone");
+        copy_slot(&block_a_slots.0.join("saves"), "three");
+        let undone_a = undone.clone();
+        let block_a = scope.spawn(move || {
+            let task_pkg = river_valley();
+            let mut s = task_pkg.stream();
+            let dir = block_a_slots.0.join("saves");
+            s.cache.saves = Some(dir.clone());
+            play(&mut s, &[json!({"op":"load_slot","slot":"undone"})]);
+            same_whole("undone", &whole(&mut s)[..3], &undone_a[..3]);
+            let after = undo_all(&mut s);
+            // Data that has another name for a broken part has no breach to show.
+            let (_, head, state) = crate::slot_store::fetch(&dir, "undone").unwrap();
+            let mut state: Value = serde_json::from_slice(&state).unwrap();
+            let town = state["town"].to_string().replace("\"stakes\"", "\"poles\"");
+            state["town"] = serde_json::from_str(&town).unwrap();
+            let state = serde_json::to_vec(&state).unwrap();
+            crate::slot_store::store(&dir, "renamed", &head, &state).unwrap();
+            s.execute(action(json!({"op":"load_slot","slot":"renamed"})))
+                .unwrap_err();
+            // Once, a house that went left behind what was hit of it.
+            let (_, head, state) = crate::slot_store::fetch(&dir, "three").unwrap();
+            let mut state: Value = serde_json::from_slice(&state).unwrap();
+            let harm = state["harm"].to_string().replace("\"hut\"", "\"gone\"");
+            assert!(harm.contains("gone"), "{harm}");
+            state["harm"] = serde_json::from_str(&harm).unwrap();
+            let state = serde_json::to_vec(&state).unwrap();
+            crate::slot_store::store(&dir, "stale", &head, &state).unwrap();
+            play(&mut s, &[json!({"op":"load_slot","slot":"stale"})]);
+            let mut left = s.cache.harm().parts.keys();
+            assert!(left.all(|(site, _)| site != "gone"));
+            drop(s);
+            drop(task_pkg);
+            drop(block_a_slots);
+            after
+        });
+
+        let block_b_slots = crate::regions::storage::Temporary::new().unwrap();
+        copy_slot(&block_b_slots.0.join("saves"), "fresh");
+        copy_slot(&block_b_slots.0.join("saves"), "undone");
+        let undone_b = undone;
+        let block_b = scope.spawn(move || {
+            let task_pkg = river_valley();
+            // Where the package and the save differ, the saved town stands, also once
+            // every edit is undone.
+            let other = block_b_slots.0.join("other.sqlite");
+            baked_otherwise(&task_pkg.0, &other, "plot5");
+            let mut s = Stream::open_with_navigation(&other).unwrap();
+            s.cache.saves = Some(block_b_slots.0.join("saves"));
+            let place = |s: &Stream| s.navigation().unwrap().paths["plot5"].center;
+            let baked = place(&s);
+            // What the view draws of a town that nobody has changed: the loaded
+            // page of the house, and the ground's paths, laid out anew.
+            let load = (s.cache).load_slot::<crate::regions::view::Live>("fresh", false);
+            let (live, _) = load.unwrap()().unwrap();
+            let nav = live.cache.worker.navigation().unwrap();
+            let (key, center) = (nav.paths["plot5"].owner, nav.paths["plot5"].center);
+            let page = (live.cache.worker).run(move |_, store, _| store.load(key).unwrap());
+            assert!(center != baked && page.sites["plot5"].plan.center == center);
+            assert!(live.publish_road, "the package's own paths are drawn");
+            drop(live);
+            play(&mut s, &[json!({"op":"load_slot","slot":"undone"})]);
+            assert_ne!(place(&s), baked);
+            same_whole("other", &whole(&mut s)[1..3], &undone_b[1..3]);
+            undo_all(&mut s);
+            let nav = s.navigation().unwrap();
+            let (key, center) = (nav.paths["plot5"].owner, place(&s));
+            assert_ne!(center, baked);
+            let stands = s.cache.worker.run(move |_, store, _| {
+                let sites = store.load(key).unwrap().sites;
+                sites["plot5"].plan.center
+            });
+            assert_eq!(stands, center);
+            drop(s);
+            drop(task_pkg);
+            drop(block_b_slots);
+        });
+
+        let undo = undo_all(&mut s);
+        assert!(undo.len() >= 3 * 9, "{} {:?}", undo.len(), undo.last());
+        drop(s);
+
+        let undo_after = block_a.join().unwrap();
+        block_b.join().unwrap();
+        for handle in block_c_handles {
+            handle.join().unwrap();
+        }
+        (undo, undo_after)
     });
-    assert_eq!(opened.count(), 2, "an Undo gives the word back");
-    // There was something to lose.
-    let given: std::collections::BTreeSet<_> = (s.cache.orders())
-        .filter(|o| o.by.is_some())
-        .map(|o| serde_json::to_value(o.order).unwrap()["op"].to_string())
-        .collect();
-    for op in [
-        "reorder",
-        "set_need",
-        "duty",
-        "send",
-        "strike",
-        "group",
-        "order_work",
-        "cancel_work",
-        "gate_closure",
-        "road_closure",
-    ] {
-        assert!(given.contains(&format!("{op:?}")), "{op}: {given:?}");
-    }
-    assert!(saved.iter().any(|(_, held)| held[3].contains("Tail {")));
-    // A crew was out on a way that an edit had led round over open ground.
-    assert!(
-        saved
-            .iter()
-            .any(|(_, held)| held[3].contains("cause: Some("))
-    );
-    let news = s.cache.told(Some(scout), None).unwrap().sightings.len();
-    let fallen = s.cache.people.get(struck).unwrap().fallen();
-    let groups = s.cache.groups().len();
-    assert!(
-        fallen && [news, hit, groups].iter().all(|&n| n > 0),
-        "{fallen} {news} {hit} {groups}"
-    );
-    // One half built, and one whose goods are still to come.
-    let phases = |s: &mut Stream| -> Vec<_> {
-        (s.cache.traffic().unwrap().builds().iter())
-            .map(|b| b.phase.clone())
-            .collect()
-    };
-    use crate::traffic::build::Phase;
-    let half = phases(&mut s);
-    assert!(
-        matches!(
-            half[..],
-            [Phase::Runs { .. }, Phase::Cancelled { .. }, Phase::Gathers]
-        ),
-        "{half:?}"
-    );
-    play(&mut s, &parts[5]);
-    assert_eq!(moves(&mut s), None);
-    assert!(hut(&s), "an undo brings the house back as it was hit");
-    let first = phases(&mut s).swap_remove(0);
-    assert!(matches!(first, Phase::Stands { .. }), "{first:?}");
-    let end = ("end", whole(&mut s));
-    // Work starts again, a house joins it, and then the house is undone.
-    let lies = |s: &mut Stream| {
-        let board = s.cache.traffic().unwrap().supply.as_ref().unwrap();
-        board.stock.iter().map(|bin| bin.units).sum::<u32>()
-    };
-    play(
-        &mut s,
-        &[
-            json!({"op":"start_work"}),
-            json!({"op":"place_site","id":"new1","role":"house","center":[125.2,6.9],"turn":0.0}),
-        ],
-    );
-    let with = lies(&mut s);
-    play(&mut s, &[json!({"op":"undo_layout"})]);
-    assert_eq!(lies(&mut s), with, "nothing goes with an undo");
-    let undone = whole(&mut s);
-    play(&mut s, &[json!({"op":"save_slot","slot":"undone"})]);
-    let undo = undo_all(&mut s);
-    assert!(undo.len() >= 3 * 9, "{} {:?}", undo.len(), undo.last());
-    drop(s);
-    let mut s = open();
-    play(&mut s, &[json!({"op":"load_slot","slot":"undone"})]);
-    same_whole("undone", &whole(&mut s)[..3], &undone[..3]);
-    same_whole("undo after a load", &undo_all(&mut s), &undo);
-    // Data that has another name for a broken part has no breach to show.
-    let dir = slots.0.join("saves");
-    let (_, head, state) = crate::slot_store::fetch(&dir, "undone").unwrap();
-    let mut state: Value = serde_json::from_slice(&state).unwrap();
-    let town = state["town"].to_string().replace("\"stakes\"", "\"poles\"");
-    state["town"] = serde_json::from_str(&town).unwrap();
-    let state = serde_json::to_vec(&state).unwrap();
-    crate::slot_store::store(&dir, "renamed", &head, &state).unwrap();
-    s.execute(action(json!({"op":"load_slot","slot":"renamed"})))
-        .unwrap_err();
-    // Once, a house that went left behind what was hit of it.
-    let (_, head, state) = crate::slot_store::fetch(&dir, "three").unwrap();
-    let mut state: Value = serde_json::from_slice(&state).unwrap();
-    let harm = state["harm"].to_string().replace("\"hut\"", "\"gone\"");
-    assert!(harm.contains("gone"), "{harm}");
-    state["harm"] = serde_json::from_str(&harm).unwrap();
-    let state = serde_json::to_vec(&state).unwrap();
-    crate::slot_store::store(&dir, "stale", &head, &state).unwrap();
-    play(&mut s, &[json!({"op":"load_slot","slot":"stale"})]);
-    let mut left = s.cache.harm().parts.keys();
-    assert!(left.all(|(site, _)| site != "gone"));
-    drop(s);
-    // Where the package and the save differ, the saved town stands, also once
-    // every edit is undone.
-    let other = slots.0.join("other.sqlite");
-    baked_otherwise(&pkg.0, &other, "plot5");
-    let mut s = Stream::open_with_navigation(&other).unwrap();
-    s.cache.saves = Some(slots.0.join("saves"));
-    let place = |s: &Stream| s.navigation().unwrap().paths["plot5"].center;
-    let baked = place(&s);
-    // What the view draws of a town that nobody has changed: the loaded
-    // page of the house, and the ground's paths, laid out anew.
-    let load = (s.cache).load_slot::<crate::regions::view::Live>("fresh", false);
-    let (live, _) = load.unwrap()().unwrap();
-    let nav = live.cache.worker.navigation().unwrap();
-    let (key, center) = (nav.paths["plot5"].owner, nav.paths["plot5"].center);
-    let page = (live.cache.worker).run(move |_, store, _| store.load(key).unwrap());
-    assert!(center != baked && page.sites["plot5"].plan.center == center);
-    assert!(live.publish_road, "the package's own paths are drawn");
-    play(&mut s, &[json!({"op":"load_slot","slot":"undone"})]);
-    assert_ne!(place(&s), baked);
-    same_whole("other", &whole(&mut s)[1..3], &undone[1..3]);
-    undo_all(&mut s);
-    let nav = s.navigation().unwrap();
-    let (key, center) = (nav.paths["plot5"].owner, place(&s));
-    assert_ne!(center, baked);
-    let stands = s.cache.worker.run(move |_, store, _| {
-        let sites = store.load(key).unwrap().sites;
-        sites["plot5"].plan.center
-    });
-    assert_eq!(stands, center);
-    drop(s);
-    // From each save on to the moment of the next one.
-    let then = saved.iter().skip(1).chain([&end]);
-    for (((slot, held), (_, next)), part) in saved.iter().zip(then).zip(&parts[1..]) {
-        let mut s = open();
-        s.execute(action(json!({"op":"load_slot","slot":slot})))
-            .unwrap();
-        // How many threads moved them last is nothing a save holds.
-        same_whole(slot, &whole(&mut s)[..3], &held[..3]);
-        play(&mut s, part);
-        same_whole(slot, &whole(&mut s), next);
-    }
+    same_whole("undo after a load", &undo_after, &undo);
     assert_eq!(std::fs::read(&pkg.0).unwrap(), package);
 }
 
@@ -6116,21 +6190,32 @@ fn whereabouts(t: &crate::traffic::Traffic) -> Vec<Option<DVec3>> {
     t.agents.iter().map(|a| a.at()).collect()
 }
 
+fn record_whereabouts(t: &crate::traffic::Traffic, dst: &mut Vec<Option<DVec3>>) {
+    dst.clear();
+    dst.extend(t.agents.iter().map(|a| a.at()));
+}
+
 /// Who got further from where they were than these ticks allow. A step aside
 /// onto open ground is up to twice as quick as a walk.
 fn jumps(t: &crate::traffic::Traffic, last: &[Option<DVec3>], ticks: u32) -> Option<String> {
     let most = f64::from(ticks) * 2. * crate::traffic::SPEED / f64::from(crate::TICK_HZ);
-    let moved = |(i, (a, b)): (usize, (&Option<DVec3>, &Option<DVec3>))| {
-        let far = a.as_ref()?.xz().distance(b.as_ref()?.xz());
-        (far > most + 1e-6).then(|| format!("{} jumps {far} m", t.agents[i].who(i)))
-    };
-    let now = whereabouts(t);
-    last.iter().zip(&now).enumerate().find_map(moved)
+    last.iter()
+        .zip(&t.agents)
+        .enumerate()
+        .find_map(|(i, (a, agent))| {
+            let far = a.as_ref()?.xz().distance(agent.at()?.xz());
+            (far > most + 1e-6).then(|| format!("{} jumps {far} m", agent.who(i)))
+        })
 }
 
 /// What is wrong with how people walk or stand just now, if anything.
-fn amiss(t: &crate::traffic::Traffic, shut: &[crate::spatial::Rect]) -> Option<String> {
-    let out = Vec::from_iter((0..t.agents.len()).filter_map(|i| Some((i, t.agents[i].at()?))));
+fn amiss_with(
+    t: &crate::traffic::Traffic,
+    shut: &[crate::spatial::Rect],
+    out: &mut Vec<(usize, DVec3)>,
+) -> Option<String> {
+    out.clear();
+    out.extend((0..t.agents.len()).filter_map(|i| Some((i, t.agents[i].at()?))));
     for (n, &(i, p)) in out.iter().enumerate() {
         if shut.iter().any(|b| b.contains(p.xz())) {
             return Some(format!("{} goes through a wall at {p}", t.agents[i].who(i)));
@@ -6142,6 +6227,10 @@ fn amiss(t: &crate::traffic::Traffic, shut: &[crate::spatial::Rect]) -> Option<S
         }
     }
     None
+}
+
+fn amiss(t: &crate::traffic::Traffic, shut: &[crate::spatial::Rect]) -> Option<String> {
+    amiss_with(t, shut, &mut Vec::new())
 }
 
 /// How many of this group are not at the place they were all sent to, and how
@@ -6244,106 +6333,128 @@ impl March {
             Option<crate::regions::physical::Prepared>,
             crate::people::People,
         );
-        let run_chunk = |s: &mut Stream, chunk: Vec<Snapshot>| {
-            let mut runs = Vec::new();
+        struct Scratch {
+            last_before_edit: Vec<Option<DVec3>>,
+            last: Vec<Option<DVec3>>,
+            amiss_buf: Vec<(usize, DVec3)>,
+        }
+        let run_one = |s: &mut Stream, scratch: &mut Scratch, (n, tick, base, people): Snapshot| {
+            let mut runs = Vec::with_capacity(2);
             let mut bad = Vec::new();
             let mut refused = [0usize; 2];
-            for (n, tick, base, people) in chunk {
-                s.cache.people = people;
-                s.cache.prepared = base.clone();
-                let last_before_edit = whereabouts(s.cache.traffic().unwrap());
-                // A gate that cannot close is an answer, not an error.
-                let taken = (s.execute(action(edit.clone()))).is_ok_and(|r| {
+            s.cache.people = people;
+            s.cache.prepared = base.clone();
+            record_whereabouts(s.cache.traffic().unwrap(), &mut scratch.last_before_edit);
+            // A gate that cannot close is an answer, not an error.
+            let taken =
+                (s.execute(action(edit.clone()))).is_ok_and(|r| {
                     match serde_json::to_value(&r).unwrap().get("stranded") {
                         Some(who) => who == &json!([]),
                         None => true,
                     }
                 });
-                if !taken {
-                    refused[0] += 1;
-                    s.cache.prepared = base;
-                    continue;
-                }
-                let after_edit = s.cache.prepared.clone();
+            if !taken {
+                refused[0] += 1;
+                s.cache.prepared = base;
+                return (runs, bad, refused);
+            }
+            let after_edit = s.cache.prepared.clone();
 
-                // undone = false
-                let again_keep = n % 3 == 0;
-                let name_keep = format!("{march_name} at {tick}, undone false, again {again_keep}");
-                if again_keep {
-                    for id in &group {
-                        let _ = send_all(s, std::slice::from_ref(id), to);
-                    }
+            // undone = false
+            let again_keep = n % 3 == 0;
+            let name_keep = format!("{march_name} at {tick}, undone false, again {again_keep}");
+            if again_keep {
+                for id in &group {
+                    let _ = send_all(s, std::slice::from_ref(id), to);
                 }
-                match jumps(s.cache.traffic().unwrap(), &last_before_edit, 0) {
-                    Some(what) => bad.push(format!("{name_keep}: {what}")),
-                    None => runs.push((name_keep, s.cache.traffic().unwrap().clone(), true)),
-                }
+            }
+            match jumps(s.cache.traffic().unwrap(), &scratch.last_before_edit, 0) {
+                Some(what) => bad.push(format!("{name_keep}: {what}")),
+                None => runs.push((name_keep, s.cache.traffic().unwrap().clone(), true)),
+            }
 
-                // undone = true (reuses the edit already in force on the layout)
-                s.cache.prepared = after_edit;
-                let again_undo = (n + 1) % 3 == 0;
-                let name_undo = format!("{march_name} at {tick}, undone true, again {again_undo}");
-                if again_undo {
-                    for id in &group {
-                        let _ = send_all(s, std::slice::from_ref(id), to);
-                    }
+            // undone = true (reuses the edit already in force on the layout)
+            s.cache.prepared = after_edit;
+            let again_undo = (n + 1) % 3 == 0;
+            let name_undo = format!("{march_name} at {tick}, undone true, again {again_undo}");
+            if again_undo {
+                for id in &group {
+                    let _ = send_all(s, std::slice::from_ref(id), to);
                 }
-                let mut wrong = jumps(s.cache.traffic().unwrap(), &last_before_edit, 0);
-                let ticks = 120 * (1 + n as u32 % 3);
-                wrong = wrong.or_else(|| {
-                    (0..ticks / 5).find_map(|_| {
-                        let last = whereabouts(s.cache.traffic().unwrap());
-                        s.execute(Action::Step { ticks: 5 }).unwrap();
-                        let t = s.cache.traffic().unwrap();
-                        jumps(t, &last, 5).or_else(|| amiss(t, &solid[1]))
-                    })
-                });
-                let last = whereabouts(s.cache.traffic().unwrap());
-                let stays = s.execute(undo()).is_err();
-                let t = s.cache.traffic().unwrap();
-                wrong = wrong.or_else(|| jumps(t, &last, 0));
-                refused[1] += usize::from(stays);
-                if again_undo {
-                    for id in &group {
-                        let _ = send_all(s, std::slice::from_ref(id), to);
-                    }
+            }
+            let mut wrong = jumps(s.cache.traffic().unwrap(), &scratch.last_before_edit, 0);
+            let ticks = 120 * (1 + n as u32 % 3);
+            wrong = wrong.or_else(|| {
+                (0..ticks / 5).find_map(|_| {
+                    record_whereabouts(s.cache.traffic().unwrap(), &mut scratch.last);
+                    s.execute(Action::Step { ticks: 5 }).unwrap();
+                    let t = s.cache.traffic().unwrap();
+                    jumps(t, &scratch.last, 5)
+                        .or_else(|| amiss_with(t, &solid[1], &mut scratch.amiss_buf))
+                })
+            });
+            record_whereabouts(s.cache.traffic().unwrap(), &mut scratch.last);
+            let stays = s.execute(undo()).is_err();
+            let t = s.cache.traffic().unwrap();
+            wrong = wrong.or_else(|| jumps(t, &scratch.last, 0));
+            refused[1] += usize::from(stays);
+            if again_undo {
+                for id in &group {
+                    let _ = send_all(s, std::slice::from_ref(id), to);
                 }
-                match wrong {
-                    Some(what) => bad.push(format!("{name_undo}: {what}")),
-                    None => runs.push((name_undo, s.cache.traffic().unwrap().clone(), stays)),
-                }
-                s.cache.prepared = base.clone();
-                if stays {
-                    s.execute(undo()).unwrap();
-                    s.cache.prepared = base;
-                }
+            }
+            match wrong {
+                Some(what) => bad.push(format!("{name_undo}: {what}")),
+                None => runs.push((name_undo, s.cache.traffic().unwrap().clone(), stays)),
+            }
+            s.cache.prepared = base.clone();
+            if stays {
+                s.execute(undo()).unwrap();
+                s.cache.prepared = base;
             }
             (runs, bad, refused)
         };
 
-        let workers = (snapshots.len() / 12).clamp(1, 4);
-        let results: Vec<_> = if workers == 1 {
+        let results: Vec<_> = if snapshots.len() <= 4 {
             let mut s = initial_stream;
-            vec![run_chunk(&mut s, snapshots)]
+            let mut scratch = Scratch {
+                last_before_edit: Vec::new(),
+                last: Vec::new(),
+                amiss_buf: Vec::new(),
+            };
+            snapshots
+                .into_iter()
+                .map(|snap| run_one(&mut s, &mut scratch, snap))
+                .collect()
         } else {
             drop(initial_stream);
-            let mut buckets: Vec<Vec<_>> = (0..workers).map(|_| Vec::new()).collect();
-            for (i, snap) in snapshots.into_iter().enumerate() {
-                buckets[i % workers].push(snap);
+            struct Worker {
+                // Drop `s` before `_pkg` so SQLite closes before the temp file is removed.
+                s: Stream,
+                _pkg: Package,
+                scratch: Scratch,
             }
-            buckets
+            snapshots
                 .into_par_iter()
-                .map(|chunk| {
-                    let pkg = river_valley();
-                    let mut s = pkg.stream();
-                    for line in &first {
-                        s.execute(action(line.clone())).unwrap();
-                    }
-                    let out = run_chunk(&mut s, chunk);
-                    drop(s);
-                    drop(pkg);
-                    out
-                })
+                .map_init(
+                    || {
+                        let pkg = river_valley();
+                        let mut s = pkg.stream();
+                        for line in &first {
+                            s.execute(action(line.clone())).unwrap();
+                        }
+                        Worker {
+                            s,
+                            _pkg: pkg,
+                            scratch: Scratch {
+                                last_before_edit: Vec::new(),
+                                last: Vec::new(),
+                                amiss_buf: Vec::new(),
+                            },
+                        }
+                    },
+                    |worker, snap| run_one(&mut worker.s, &mut worker.scratch, snap),
+                )
                 .collect()
         };
         let mut runs = Vec::new();
@@ -6359,15 +6470,17 @@ impl March {
         let on: Vec<_> = (runs.into_par_iter())
             .filter_map(|(name, mut t, stays)| {
                 let end = t.tick + 30_000;
+                let mut last = Vec::new();
+                let mut out = Vec::new();
                 while astray(&t, &group, to) > 0 && t.tick < end {
                     for _ in 0..5 {
-                        let last = whereabouts(&t);
+                        record_whereabouts(&t, &mut last);
                         t.advance(1).unwrap();
                         if let Some(what) = jumps(&t, &last, 1) {
                             return Some(format!("{name}: {what} at {}", t.tick));
                         }
                     }
-                    if let Some(what) = amiss(&t, &solid[usize::from(stays)]) {
+                    if let Some(what) = amiss_with(&t, &solid[usize::from(stays)], &mut out) {
                         return Some(format!("{name}: {what} at {}", t.tick));
                     }
                 }

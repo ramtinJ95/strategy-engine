@@ -1,5 +1,5 @@
 {"op":"settle"}
-{"op":"advance","frames":60}
+{"op":"advance","frames":24}
 {"op":"key","key":"P"}
 {"op":"settle"}
 {"op":"control","control":"select","id":"plot5"}
