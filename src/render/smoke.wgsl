@@ -25,7 +25,7 @@ struct Smoking {
 
 // How much of the smoke at p to draw: none where the eye looks through it
 // into the open room, all where it misses the room.
-fn clear_of_room(p: vec3f) -> f32 {
+fn clear_of_room(p: vec3f, sight: vec3f) -> f32 {
     let room = smoking.room;
     if room.width == 0. {
         return 1.;
@@ -33,8 +33,6 @@ fn clear_of_room(p: vec3f) -> f32 {
     let half = vec3f(room.width, room.height, room.depth);
     let across = vec2f(-room.along.y, room.along.x);
     let q = p - room.middle;
-    let rows = transpose(scene.view.columns);
-    let sight = normalize(rows[2].xyz);
     let start = vec3f(dot(q.xz, room.along), q.y, dot(q.xz, across));
     var way = vec3f(dot(sight.xz, room.along), sight.y, dot(sight.xz, across));
     way = select(way, vec3f(1e-6), abs(way) < vec3f(1e-6));
@@ -54,6 +52,9 @@ struct Puff {
     // How much of it is left, then what sets it apart from the others.
     @location(1) @interpolate(flat) own: vec2f,
     @location(2) p: vec3f,
+    @location(3) @interpolate(flat) right: vec3f,
+    @location(4) @interpolate(flat) up: vec3f,
+    @location(5) @interpolate(flat) sight: vec3f,
 }
 
 @vertex fn puff(@builtin(vertex_index) corner: u32,
@@ -85,11 +86,13 @@ struct Puff {
     }
     let size = flue.width * 0.8 + (0.34 + 0.12 * own.x) * pow(age, 0.72);
     let rows = transpose(scene.view.columns);
-    let at = array(vec2f(-1., -1.), vec2f(1., -1.), vec2f(1., 1.),
-                   vec2f(-1., -1.), vec2f(1., 1.), vec2f(-1., 1.))[corner];
-    p += (normalize(rows[0].xyz) * at.x + normalize(rows[1].xyz) * at.y) * size;
+    let right = normalize(rows[0].xyz);
+    let up = normalize(rows[1].xyz);
+    let sight = normalize(rows[2].xyz);
+    let at = array(vec2f(-1., -1.), vec2f(1., -1.), vec2f(1., 1.), vec2f(-1., 1.))[corner];
+    p += (right * at.x + up * at.y) * size;
     let left = smoothstep(0., 0.05, turn) * pow(1. - turn, 1.4) / (1. + thin * age);
-    return Puff(clip(scene.view, p), at, vec2f(flue.level * left, own.x * 40. + own.y), p);
+    return Puff(clip(scene.view, p), at, vec2f(flue.level * left, own.x * 40. + own.y), p, right, up, sight);
 }
 
 @fragment fn shade_smoke(s: Puff) -> @location(0) vec4f {
@@ -97,12 +100,13 @@ struct Puff {
     let lump = noise(s.at * 1.7 + s.own.y) * 0.6 + noise(s.at * 4.1 - s.own.y) * 0.4;
     let d = length(s.at) + (lump - 0.5) * 0.7;
     let thick = 1. - smoothstep(0.25, 0.95, d);
-    let rows = transpose(scene.view.columns);
+    if thick <= 0. {
+        discard;
+    }
     let round = sqrt(max(1. - dot(s.at, s.at), 0.));
-    let n = normalize(rows[0].xyz) * s.at.x + normalize(rows[1].xyz) * s.at.y
-        - normalize(rows[2].xyz) * round;
+    let n = s.right * s.at.x + s.up * s.at.y - s.sight * round;
     let key = lighting();
     let sun = 0.4 + 0.6 * dot(n, key.direction);
     let lit = vec3f(0.62, 0.61, 0.6) * (key.ambient * (0.85 + 0.3 * n.y) + key.direct * max(sun, 0.) * 0.55);
-    return vec4f(tone_map(lit * scene.exposure), 0.54 * thick * s.own.x * clear_of_room(s.p));
+    return vec4f(tone_map(lit * scene.exposure), 0.54 * thick * s.own.x * clear_of_room(s.p, s.sight));
 }

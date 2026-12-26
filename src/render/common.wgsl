@@ -58,6 +58,9 @@ struct Lamp {
     // The walls of the building it is in: the first, and how many.
     first: u32,
     walls: u32,
+    // Precomputed 1 / max(light) and FAINT / max(light).
+    inv_strongest: f32,
+    faint: f32,
 }
 // A wall round a room: its ends on the ground, its top, and whether it
 // still stands.
@@ -118,6 +121,18 @@ fn noise(p: vec2f) -> f32 {
                mix(hash(a + vec2f(0,1)), hash(a + 1.), b.x), b.y);
 }
 
+const INV_SQRT2 = 0.70710678;
+const OCTANTS = array<vec2f, 8>(
+    vec2f(1., 0.),
+    vec2f(INV_SQRT2, INV_SQRT2),
+    vec2f(0., 1.),
+    vec2f(-INV_SQRT2, INV_SQRT2),
+    vec2f(-1., 0.),
+    vec2f(-INV_SQRT2, -INV_SQRT2),
+    vec2f(0., -1.),
+    vec2f(INV_SQRT2, -INV_SQRT2),
+);
+
 fn windy() -> bool {
     return effect(EFFECT_WIND) && any(scene.wind.xy != vec2f(0.));
 }
@@ -128,22 +143,24 @@ fn windy() -> bool {
 // So when the wind turns or drops nothing jumps, however far out or late it
 // is: neither place nor time is multiplied by the wind.
 fn wave(at: vec2f, metres: f32, turns: f32, seconds: f32) -> f32 {
-    const EIGHTH = 0.7853982;
     const FULL = 6.2831853;
-    let turn = atan2(scene.wind.y, scene.wind.x) / EIGHTH;
+    let turn = scene.wind.w;
+    let inv_metres = 1. / metres;
     // Bent crests, or the ground looks combed.
-    let phase = 0.7 * noise(at * 1.1 / metres + turns) - fract(turns * seconds / MOTION_PERIOD);
-    var sum = 0.;
-    for (var i = 0.; i < 2.; i += 1.) {
-        let way = floor(turn) + i;
-        let along = dot(at, vec2f(cos(way * EIGHTH), sin(way * EIGHTH))) / metres;
-        sum += (1. - abs(turn - way)) * sin(FULL * (fract(along) + phase));
-    }
-    return sum;
+    let phase = 0.7 * noise(at * (1.1 * inv_metres) + turns) - fract(turns * seconds / MOTION_PERIOD);
+    let base = i32(floor(turn));
+    let w1 = turn - f32(base);
+    let along0 = dot(at, OCTANTS[base & 7]) * inv_metres;
+    let along1 = dot(at, OCTANTS[(base + 1) & 7]) * inv_metres;
+    return (1. - w1) * sin(FULL * (fract(along0) + phase))
+        + w1 * sin(FULL * (fract(along1) + phase));
 }
 
 // What a gust makes of the wind at a place in the world, as a share of it.
 fn gust(at: vec2f, seconds: f32) -> f32 {
+    if scene.wind.z == 0. {
+        return 0.;
+    }
     return scene.wind.z * (0.6 * wave(at, 34., 230., seconds) + 0.4 * wave(at, 13., 560., seconds));
 }
 

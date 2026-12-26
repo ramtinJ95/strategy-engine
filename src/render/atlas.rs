@@ -286,16 +286,20 @@ fn bake(finishes: &[Finish]) -> Vec<u8> {
     data
 }
 
+static BAKED: LazyLock<Result<(Vec<u8>, u32), String>> = LazyLock::new(|| {
+    let finishes = FINISHES.as_ref().map_err(Clone::clone)?;
+    Ok((bake(finishes), 2 * finishes.len() as u32))
+});
+
 pub(super) fn upload(
     device: &gpu::Device,
     queue: &gpu::Queue,
 ) -> Result<(gpu::TextureView, AtlasStats), String> {
-    let finishes = FINISHES.as_ref().map_err(Clone::clone)?;
-    let data = bake(finishes);
+    let (data, layers) = BAKED.as_ref().map_err(Clone::clone)?;
     let stats = AtlasStats {
         width: SIDE as u32,
         height: SIDE as u32,
-        layers: 2 * finishes.len() as u32,
+        layers: *layers,
         mip_count: LEVELS,
         format: "Rgba8Unorm",
         estimated_resident_bytes: data.len() as u64,
@@ -317,7 +321,7 @@ pub(super) fn upload(
             view_formats: &[],
         },
         gpu::util::TextureDataOrder::LayerMajor,
-        &data,
+        data,
     );
     Ok((texture.create_view(&Default::default()), stats))
 }
