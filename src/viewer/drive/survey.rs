@@ -2438,8 +2438,22 @@ fn live_harm_opens_a_wall_and_outlasts_a_load_and_a_delivery() {
     let mut driver = Driver::at_rate(None, 5).unwrap();
     let (mut shots, mut left, mut ways) = (Vec::new(), Vec::new(), Vec::new());
     let (mut census, mut lost, mut last) = (Vec::new(), false, None);
+    let (mut undos, mut told) = (0, std::collections::BTreeSet::new());
     for line in include_str!("../../../tests/traces/live-harm.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        // The player opened the gate since the wall broke, and can undo that.
+        // The break is not theirs: each further undo is refused and names it.
+        undos += usize::from(line.contains("Ctrl+Z"));
+        if undos > 1 && f.view.editor_error.is_some() {
+            let names = |l: &str| l.contains("undo") && l.contains("Wall 1");
+            if f.view.labels.iter().any(|l| names(&l.0)) {
+                told.insert(undos);
+            }
+            let roads = f.view.roads.as_ref().unwrap();
+            assert!(roads.gates["wall1-gate1"] && roads.undo_depth == 0);
+            assert!(roads.undone.is_none(), "an old note waits behind it");
+            continue;
+        }
         if let Some(aim) = f.view.roads.as_ref().and_then(|r| r.send_preview.as_ref()) {
             // Only the wall across the tongue of land keeps anybody out.
             ways.extend(aim.found.then(|| aim.way.refusal.is_none()));
@@ -2476,7 +2490,9 @@ fn live_harm_opens_a_wall_and_outlasts_a_load_and_a_delivery() {
     assert!(shots[2].1.is_empty() && shots[3].1.len() == 1);
     assert!(shots[4..].iter().all(|s| s.1 == shots[3].1));
     assert!(ways.first() == Some(&true) && ways.last() == Some(&false));
-    // Through the breach, to where there was no way.
+    // Through the breach, which Ctrl+Z left, to where there was no way.
+    // The last of them came once the note of the one before had faded.
+    assert!(undos == 3 && told.into_iter().eq([2, 3]));
     let (who, x) = last.unwrap();
     assert!(who.to_string() == "stranger#5" && x < 100., "{who} {x}");
 }

@@ -1865,17 +1865,16 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             step(374),
             // The script opened the stairs, and has to find that it was the
             // player who closed them to open them once more.
-            json!({"op":"undo_layout"}),
+            json!({"op":"road_closure","id":"stairs","action":"close"}),
             step(1529),
         ],
         vec![
             // The script closed them before the save.
-            json!({"op":"undo_layout"}),
+            json!({"op":"road_closure","id":"stairs","action":"open"}),
             json!({"op":"gate_closure","id":"w1-gate1","action":"open"}),
             json!({"op":"break","id":"watch2-b6","part":"stakes"}),
             put([110., 30.]),
             json!({"op":"send","resident":"stranger#4","to":{"site":"plot2"}}),
-            strike("stranger#2", panel("watch2-b3")),
             json!({"op":"order_work","takes":{"goods":[{"good":"grain","units":1}],"ticks":60},
                 "work":{"kind":"building","id":"yard1","role":"house","center":[112,-42]}}),
             json!({"op":"place_site","id":"hut","role":"house","center":[156,-34]}),
@@ -1898,8 +1897,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
         vec![
             json!({"op":"group","people":two,"order":"stand_down"}),
             json!({"op":"send","resident":scout,"to":{"site":"plot1"}}),
-            // A panel that broke meanwhile, and the house that went.
-            json!({"op":"undo_layout"}),
+            // The house that went.
             json!({"op":"undo_layout"}),
             step(2400),
         ],
@@ -1989,7 +1987,7 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
                     }
                 )
         });
-        assert_eq!(opened.count(), 2, "an Undo gives the word back");
+        assert_eq!(opened.count(), 2, "the player closed them again");
         // There was something to lose.
         let given: std::collections::BTreeSet<_> = (s.cache.orders())
             .filter(|o| o.by.is_some())
@@ -2146,8 +2144,9 @@ fn a_busy_valley_plays_on_from_a_save_as_if_it_had_never_been_saved() {
             drop(block_b_slots);
         });
 
+        // All that the player did since the script closed the stairs.
         let undo = undo_all(&mut s);
-        assert!(undo.len() >= 3 * 9, "{} {:?}", undo.len(), undo.last());
+        assert!(undo.len() >= 3 * 5, "{} {:?}", undo.len(), undo.last());
         drop(s);
 
         let undo_after = block_a.join().unwrap();
@@ -5640,10 +5639,88 @@ fn two_strike_a_panel_until_it_breaks_and_a_load_between_blows_ends_the_same() {
     run(&mut s, json!({"op":"load_slot","slot":"blows"}));
     assert_eq!((left(&s), told(&mut s)), saved);
     assert_eq!(down(&mut s), tick);
-    // Undone like a break by hand, and whole again.
+    // It is no break by hand, and an undo leaves it.
+    assert!(s.execute(action(json!({"op":"undo_layout"}))).is_err());
+    assert_eq!(on_foot(&mut s, seat, within).unwrap(), through);
+}
+
+/// A break by a blow, a gate that a rule shuts and a repair that it orders end
+/// the undo history, also through a load. What the player does next is theirs
+/// to undo, and no more than that.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn an_undo_takes_back_only_what_the_player_did() {
+    let pkg = river_valley();
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let broken = |s: &Stream| {
+        let passages = &s.navigation().unwrap().passages;
+        let down = |id| (passages.get(id)).is_some_and(|site| !site.broken.is_empty());
+        ["watch2-b3", "watch2-b7", "watch2-b8"].map(down)
+    };
+    let wreck = |id: &str| json!({"op":"break","id":id,"part":"stakes"});
+    let refused = |s: &mut Stream, since: &str| {
+        assert_eq!(s.cache.worker.undos, 0);
+        let before = broken(s);
+        let why = s.execute(Action::UndoLayout {}).map(drop).unwrap_err();
+        assert!(why.contains(since), "{why}");
+        assert_eq!(broken(s), before);
+    };
+    run(&mut s, json!({"op":"start_work"}));
+    run(&mut s, wreck("watch2-b8"));
+    assert_eq!(s.cache.worker.undos, 1);
+    let foe = striker(&mut s, [112., 0.]);
+    let panel = crate::harm::Target::Part {
+        site: "watch2-b3".into(),
+        part: "stakes".into(),
+    };
+    strike(&mut s, &foe, panel).unwrap();
+    for _ in 0..200 {
+        if broken(&s)[0] {
+            break;
+        }
+        run(&mut s, json!({"op":"step","ticks":60}));
+    }
+    assert_eq!(broken(&s), [true, false, true]);
+    refused(&mut s, "watch2-b3");
+    run(&mut s, json!({"op":"save_slot","slot":"breach"}));
+    run(&mut s, json!({"op":"load_slot","slot":"breach"}));
+    refused(&mut s, "watch2-b3");
+
+    run(&mut s, wreck("watch2-b7"));
     run(&mut s, json!({"op":"undo_layout"}));
-    assert_eq!(left(&s), None);
-    assert!(on_foot(&mut s, seat, within).unwrap() > through + 20.);
+    assert_eq!(broken(&s), [true, false, true]);
+    refused(&mut s, "watch2-b3");
+
+    run(&mut s, wreck("watch2-b7"));
+    let since = s.cache.traffic().unwrap().tick;
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+        "return {{ version = 2, every = 60, tick = function(event, ask, order)
+            local at = event.tick - {since}
+            if at > 0 and at <= 60 then order.gate('watch-gate1', false) end
+            if at > 60 and at <= 120 then order.repair('watch2-b8', 'stakes') end
+        end }}"
+    )));
+    run(&mut s, json!({"op":"step","ticks":60}));
+    assert!(s.navigation().unwrap().passages["watch-gate1"].gate_closed());
+    refused(&mut s, "watch-gate1");
+    assert!(s.navigation().unwrap().passages["watch-gate1"].gate_closed());
+
+    run(&mut s, wreck("watch2-b9"));
+    run(
+        &mut s,
+        json!({"op":"restock","stock":{"site":"plot1","good":"timber","units":9}}),
+    );
+    step_until(&mut s, |t| {
+        t.builds()
+            .first()
+            .is_some_and(|b| b.phase.name() == "stands")
+    });
+    assert_eq!(broken(&s), [true, true, false]);
+    refused(&mut s, "watch2-b8");
+    assert!(s.cache.slot.refused().is_none() && s.cache.slot.failed().is_none());
 }
 
 #[test]
@@ -6263,7 +6340,10 @@ fn one_blow_breaks_a_part_and_a_new_order_brings_none_sooner() {
         (left(&s), &last[..]),
         (None, &[crate::harm::Outcome::Breaks][..])
     );
-    run(&mut s, json!({"op":"undo_layout"}));
+    run(
+        &mut s,
+        json!({"op":"repair","id":"watch2-b3","part":"stakes"}),
+    );
     assert_eq!(left(&s), None);
 
     // Whoever stops and strikes again, in this delivery or the next, does it

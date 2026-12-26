@@ -761,7 +761,10 @@ Send the inner command to commit, or discard the reply to cancel.
 
 Use the toast's **Undo** for six seconds after an edit, or **View → Undo layout**,
 **Cmd+Z** on macOS or **Ctrl+Z** even after it fades. The last 16 accepted site, road and gate changes are
-reversible in order. Undo restores the layout, not a save of the delivery:
+reversible in order, back to the last change that was not yours: a part that a
+blow broke, a gate or road that a script turned, or work that it ordered and
+builders finished. Undo then says what ended it. Work that you ordered is yours.
+Undo restores the layout, not a save of the delivery:
 the clock, stock and loads stay current. If a door is busy or a carrier
 would be stranded, finish the delivery and retry. A building still assigned
 to the order cannot be removed until you clear it.
@@ -1048,8 +1051,8 @@ to work**. As many as fit in reach take a place; the others wait close by and
 move up. Whoever only stands in such a place is sent aside. Whoever strikes
 somebody who goes indoors waits until they come out. A part takes what the kit
 says of the rubble it falls as (`takes`). One that can take no more breaks as by
-`break`, and Undo makes it whole. Undo takes no blow back from a part that
-stands, or from a person. Whoever takes no more falls: they lie there with their
+`break`, but Undo does not put it up again: that takes a repair. Undo takes no
+blow back, from a part or from a person. Whoever takes no more falls: they lie there with their
 load, keep their name, house and work, and take no orders, in this delivery and
 after it.
 
