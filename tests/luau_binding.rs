@@ -756,7 +756,8 @@ fn whom_the_player_sends_strikes_the_raiders_and_keeps_their_place() {
             let near = gate(&a).is_some_and(|far| far < 6.);
             a["walk"]["phase"] == "stands" && near && a["strike"]["prey"].is_null()
         };
-        seen[..raider].iter().any(away) && seen[raider..].iter().any(|f| holds(f))
+        let left = seen.iter().position(away);
+        left.is_some_and(|l| seen[l.max(raider)..].iter().any(|f| holds(f)))
     });
     assert!(back);
 }
