@@ -1,0 +1,306 @@
+[
+  {
+    "file": "base-settlement.png",
+    "sha256": "8aa8e137e5c0e547dee23df2fffa56e2b23ccf7a6af4997c7e76de9ac6c8818a",
+    "camera": {
+      "target": [
+        138.0,
+        -13.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720
+  },
+  {
+    "file": "runnable-settlement.png",
+    "sha256": "890d432515b88f04b302cc23b2f0dacff1289319ddbbddfc26f8af8fe6378494",
+    "camera": {
+      "target": [
+        138.0,
+        -13.0
+      ],
+      "target_y": 0.76,
+      "yaw": 247.5,
+      "span": 72.0,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720
+  },
+  {
+    "file": "base-bakery-front.png",
+    "sha256": "e8d57dff0aceb86389688e8334394f12499946444dfd4e70d564a716c63b1e60",
+    "camera": {
+      "target": [
+        132.08836,
+        -76.96337
+      ],
+      "target_y": 0.0,
+      "yaw": 247.5,
+      "span": 63.990574,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720
+  },
+  {
+    "file": "runnable-bakery-front.png",
+    "sha256": "872be799bebbf0962881d25632145c51e113aba4d3f2b8366a031184861087b8",
+    "camera": {
+      "target": [
+        132.08836,
+        -76.96337
+      ],
+      "target_y": 0.0,
+      "yaw": 247.5,
+      "span": 63.990574,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720
+  },
+  {
+    "file": "base-bakery-opposite.png",
+    "sha256": "7b8edd07c5891645268e272efb134234b187874ce2c7da6b8066775c334977b3",
+    "camera": {
+      "target": [
+        132.08836,
+        -76.96337
+      ],
+      "target_y": 0.0,
+      "yaw": 67.479004,
+      "span": 63.990574,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720
+  },
+  {
+    "file": "runnable-bakery-opposite.png",
+    "sha256": "bc15bc02cc4fdad37c3571d97c7730eb4b940f5900940bc505a7991f64eb7bab",
+    "camera": {
+      "target": [
+        132.08836,
+        -76.96337
+      ],
+      "target_y": 0.0,
+      "yaw": 67.479004,
+      "span": 63.990574,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720
+  },
+  {
+    "file": "base-store-front.png",
+    "sha256": "5479f55822f7a9d6754615ac45360316c7a9ed66a0ad02598867a7548d872254",
+    "camera": {
+      "target": [
+        129.91183,
+        14.963405
+      ],
+      "target_y": 0.76,
+      "yaw": 67.479004,
+      "span": 63.990574,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720
+  },
+  {
+    "file": "runnable-store-front.png",
+    "sha256": "6f6fa00bc79a396fa99bec433ee037943ac01c6ead3dad94883ad91a8b9045cf",
+    "camera": {
+      "target": [
+        129.91183,
+        14.963405
+      ],
+      "target_y": 0.76,
+      "yaw": 67.479004,
+      "span": 63.990574,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720
+  },
+  {
+    "file": "base-store-opposite.png",
+    "sha256": "e30e56d4e50bf1d383402297a883936a04ff4ef99ba7c3deb871622f4db8022a",
+    "camera": {
+      "target": [
+        129.91183,
+        14.963405
+      ],
+      "target_y": 0.76,
+      "yaw": 247.57764,
+      "span": 63.990574,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720
+  },
+  {
+    "file": "runnable-store-opposite.png",
+    "sha256": "d2e27eabbd21ea5442b19f726dcd02cf927dbfe45f002782cc5e473ddc367636",
+    "camera": {
+      "target": [
+        129.91183,
+        14.963405
+      ],
+      "target_y": 0.76,
+      "yaw": 247.57764,
+      "span": 63.990574,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 720
+  },
+  {
+    "file": "base-store-dusk.png",
+    "sha256": "27779f8cbb887b13cc90c6eafd320ae6300a3d27e210787b606078c6480210a9",
+    "camera": {
+      "target": [
+        129.91183,
+        14.963405
+      ],
+      "target_y": 0.76,
+      "yaw": 247.57764,
+      "span": 63.990574,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 1080
+  },
+  {
+    "file": "runnable-store-dusk.png",
+    "sha256": "63c29d8d95dbfdbfc14544aac38399d72cc17e3b3d70d356955c0a7a14dab1af",
+    "camera": {
+      "target": [
+        129.91183,
+        14.963405
+      ],
+      "target_y": 0.76,
+      "yaw": 247.57764,
+      "span": 63.990574,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        740
+      ]
+    },
+    "minute": 1080
+  },
+  {
+    "file": "base-bakery-ui.png",
+    "sha256": "f44b6db1a5e73879ab9aed1fe15c9147fca5788059be2297d335958a26bdb0c2",
+    "camera": {
+      "target": [
+        132.08836,
+        -76.96337
+      ],
+      "target_y": 0.0,
+      "yaw": 247.5,
+      "span": 63.990574,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "minute": 720
+  },
+  {
+    "file": "runnable-bakery-ui.png",
+    "sha256": "faf6c98e34879c6c4e4b8ff60c85e3b8e6fd6c4a28b2cb3362e0b16bfec0f2f8",
+    "camera": {
+      "target": [
+        132.08836,
+        -76.96337
+      ],
+      "target_y": 0.0,
+      "yaw": 247.5,
+      "span": 63.990574,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "minute": 720
+  },
+  {
+    "file": "base-store-ui.png",
+    "sha256": "9475fc3b338b0316559857b538206495bb1cd8906bd4484b0bb1a29666c7a9a5",
+    "camera": {
+      "target": [
+        129.91183,
+        14.963405
+      ],
+      "target_y": 0.76,
+      "yaw": 67.479004,
+      "span": 63.990574,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "minute": 720
+  },
+  {
+    "file": "runnable-store-ui.png",
+    "sha256": "dd4fd3b58e5136adc4df2937974c180aaa99c9358063ebc2e4857c4dab4c5f37",
+    "camera": {
+      "target": [
+        129.91183,
+        14.963405
+      ],
+      "target_y": 0.76,
+      "yaw": 67.479004,
+      "span": 63.990574,
+      "tilt": 60.0,
+      "size": [
+        1160,
+        602
+      ]
+    },
+    "minute": 720
+  }
+]

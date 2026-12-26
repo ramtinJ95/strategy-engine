@@ -1,0 +1,35 @@
+{
+  "base": "c4a60aeae33e99c18ed45ad882632b4dd5a0ac55",
+  "head": "6c86fe289ace45df2d03fac55af4dbca2ea44fd7",
+  "viewport": [
+    1160,
+    740
+  ],
+  "focused_span_m": 63.990574,
+  "base_engine_sha256": "8282b1bafd1477a88c7f9c57c19eed90c9173c6942ab5411bc52fb3ade6dacbd",
+  "head_engine_sha256": "7faf3c7fc7b24d8815396f846fc96d7a938a81825a296883b43bfd8079e5b966",
+  "dispatch_check_sha256": "f2291af6c0c543bab144a160a48e83ff6dc454505b006456d6214b12cd4a7f69",
+  "plan_bytes_equal": true,
+  "plan_sha256": "8e09e344787f69ccb964a28eeec7cdcad711972f19244b6e1de42ea450be5c25",
+  "matching_view_replies": 32,
+  "matching_fields": [
+    "camera",
+    "traffic",
+    "roads",
+    "minute",
+    "environment",
+    "script",
+    "valley",
+    "selected",
+    "cutaway"
+  ],
+  "resident_town_initial_bytes": {
+    "base": 4092192,
+    "head": 4104864,
+    "limit": 4200000
+  },
+  "restored_town_draws": {
+    "head": 44,
+    "limit": 85
+  }
+}
