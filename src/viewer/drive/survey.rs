@@ -230,7 +230,18 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
     assert!(at.as_vec2().distance(gate.0.target.into()) < 1. && gate.1.is_none());
     assert_eq!(far.0.target, sent);
     // At the land's edge a zoom gives up the pointer, not the land.
-    assert!(inland.0.span < whole.0.span * 0.5 && edge.0.span > start.0.span);
+    assert!(
+        inland.0.span < whole.0.span * 0.5,
+        "inland={:?}, whole={:?}",
+        inland.0,
+        whole.0
+    );
+    assert!(
+        edge.0.span > start.0.span,
+        "edge={:?}, start={:?}",
+        edge.0,
+        start.0
+    );
     for x in [inland, edge].iter().flat_map(|v| v.0.target) {
         assert!(x.abs() <= 192.);
     }
@@ -264,6 +275,41 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
     assert_eq!(*spans.last().unwrap(), whole.0.span);
     spans.dedup();
     assert!(spans.len() > 6, "{spans:?}");
+}
+
+#[test]
+#[ignore = "map jump and a subsequent wheel turn; requires a wgpu adapter"]
+fn live_map_jump_ends_its_own_wheel_turn() {
+    let mut driver = Driver::at_rate(None, 60).unwrap();
+    driver.execute(Action::Settle {}).unwrap();
+    // The helper widens the map to reach this point. Send the next scene
+    // turn at the same timestamp: streaming must not have to age it apart.
+    driver
+        .execute(Action::ClickMap { at: [-168., -184.] })
+        .unwrap();
+    driver
+        .execute(Action::Control(crate::viewer::Control::GoTo {
+            place: "Whole valley".into(),
+        }))
+        .unwrap();
+    let super::Mode::Survey(s) = &driver.viewer.mode else {
+        unreachable!()
+    };
+    let whole = s.navigation.goal();
+    driver
+        .execute(Action::Scroll {
+            at: [250., 150.],
+            delta: 600.,
+        })
+        .unwrap();
+    let frame = driver.frame(Action::Settle {}).unwrap();
+    let inland = frame.view.camera.unwrap();
+    let regions = frame.view.regions.unwrap();
+    assert!(regions.ready && regions.covered);
+    assert!(
+        inland.span < whole.span * 0.5,
+        "inland={inland:?}, whole={whole:?}"
+    );
 }
 
 #[test]
