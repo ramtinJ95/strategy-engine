@@ -148,7 +148,8 @@ impl Survey {
             })
         });
         let seen = road_seen || subject.intersects(rect);
-        let mut spots: Vec<_> = (self.spots().into_iter())
+        let spots_rc = self.spots();
+        let mut spots: Vec<_> = (spots_rc.iter())
             .map(|place| {
                 let selected = match &place.thing {
                     Thing::Site(id) => self.selected_site() == Some(id),
@@ -156,7 +157,7 @@ impl Survey {
                     Thing::Carrier(id) => self.picked_id() == Some(id),
                     Thing::Ground => false,
                 };
-                (point(&place), selected, place)
+                (point(place), selected, place)
             })
             .collect();
         spots.sort_by_key(|(_, selected, place)| (!selected, place.rank(), place.minor()));

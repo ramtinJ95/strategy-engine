@@ -40,6 +40,7 @@ impl Renderer {
         // A capture reports what it takes to draw it, whatever came before.
         self.lamplight.forget();
         self.flues.forget();
+        self.shadow_key.clear();
         let stats = self.draw(geometry, camera, &target, cutaway.as_deref(), frame);
         Ok(Capture {
             camera,

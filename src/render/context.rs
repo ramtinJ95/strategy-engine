@@ -7,7 +7,7 @@ use super::{
     frame::SceneUniform,
     lamps,
     mesh::{self, BodyVertex, Rigid, Vertex},
-    passes::{SharedParts, SkyKey},
+    passes::{ShadowKey, SharedParts, SkyKey},
     shaders::{self, binding},
     smoke, timestamps, trees, water,
 };
@@ -131,9 +131,10 @@ pub(crate) struct Renderer {
     pub(super) sky_map: gpu::TextureView,
     pub(super) sky_still: gpu::TextureView,
     pub(super) rain_map: gpu::TextureView,
-    /// What `sky_still` and `rain_map` hold; None until drawn.
-    pub(super) sky_key: Option<SkyKey>,
-    pub(super) rain_key: Option<SkyKey>,
+    /// What `sky_still`, `rain_map`, and `shadow` hold.
+    pub(super) sky_key: SkyKey,
+    pub(super) rain_key: SkyKey,
+    pub(super) shadow_key: ShadowKey,
     /// Redraw the still sky map every frame, the reference the cache must
     /// match byte for byte.
     #[cfg(test)]
@@ -146,6 +147,7 @@ pub(crate) struct Renderer {
     pub(super) bodies: Vec<std::ops::Range<u32>>,
     pub(super) carts: Vec<std::ops::Range<u32>>,
     pub(super) cube: gpu::Buffer,
+    pub(super) quad: gpu::Buffer,
     pub(super) parts: SharedParts,
     pub(super) trees: [trees::Template; 2],
     #[cfg(test)]
@@ -296,7 +298,13 @@ pub(super) fn pipeline(
                 Input::Rain | Input::Smoke => &[],
             },
         },
-        primitive: Default::default(),
+        primitive: gpu::PrimitiveState {
+            // Camera pass uses standard right-handed CCW; instanced blocks
+            // carry verified outward CCW faces (`BLOCK_CUBE`). Depth-only
+            // passes include `Camera::sky` whose top-down projection flips Y.
+            cull_mode: (!shadow && matches!(input, Input::Blocks)).then_some(gpu::Face::Back),
+            ..Default::default()
+        },
         depth_stencil: Some(gpu::DepthStencilState {
             format: DEPTH,
             depth_write_enabled: Some(!blended),
@@ -512,7 +520,12 @@ impl Renderer {
         let smoke = over("smoke", shaders::smoke(), Input::Smoke);
         let cube = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("shared building cube"),
-            contents: bytemuck::cast_slice(&*mesh::CUBE),
+            contents: bytemuck::cast_slice(&mesh::BLOCK_CUBE),
+            usage: gpu::BufferUsages::INDEX,
+        });
+        let quad = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+            label: Some("shared billboard quad"),
+            contents: bytemuck::cast_slice(&[0u16, 1, 2, 0, 2, 3]),
             usage: gpu::BufferUsages::INDEX,
         });
         let parts = SharedParts::new(&device);
@@ -543,6 +556,7 @@ impl Renderer {
             carts,
             cart_poses,
             cube,
+            quad,
             parts,
             trees,
             #[cfg(test)]
@@ -560,8 +574,9 @@ impl Renderer {
             sky_map,
             sky_still,
             rain_map,
-            sky_key: None,
-            rain_key: None,
+            sky_key: SkyKey::default(),
+            rain_key: SkyKey::default(),
+            shadow_key: ShadowKey::default(),
             #[cfg(test)]
             uncached_sky: false,
             uniform,
@@ -681,6 +696,7 @@ impl Renderer {
                 + self.flues.buffer.size()
                 + self.template.size()
                 + self.cube.size()
+                + self.quad.size()
                 + self.parts.vertices.size()
                 + self.parts.indices.size()
                 + size_of_val(&*crate::geometry::nature::DIRECTIONS) as u64

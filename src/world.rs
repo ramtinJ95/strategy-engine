@@ -504,6 +504,10 @@ impl World {
             return Err("retained fill would displace a plot".into());
         }
         let placed = if self.spans.is_empty() {
+            // Explicit levels are already rejected above when spans are empty,
+            // so plot checks do not depend on the assembled model; reject
+            // before building geometry.
+            self.check_plot(id, &site)?;
             self.assemble(id, site)
         } else {
             let support = self.surface_at(site.center, site.level.as_deref());
@@ -528,12 +532,12 @@ impl World {
                     cap: self.check_support(&placed, support.level)?,
                 }));
             }
+            if placed.level.is_some() && placed.owner() == terrain::GROUND {
+                self.check_door_aprons(id, &placed)?;
+            }
+            self.check_plot_with_model(id, &placed, Some(&placed))?;
             placed
         };
-        if placed.level.is_some() && placed.owner() == terrain::GROUND {
-            self.check_door_aprons(id, &placed)?;
-        }
-        self.check_plot_with_model(id, &placed, Some(&placed))?;
         if placed.door.is_some() || placed.defence() {
             let building = crate::spatial::projection(placed.model.bounds);
             if self.sites.iter().any(|(key, tree)| {

@@ -225,6 +225,7 @@ pub(crate) struct Live {
     after_hearing: std::collections::VecDeque<Action>,
     pub(super) publish_road: bool,
     displayed_layout: u64,
+    pub state_gen: u64,
     pub roads: Roads,
     pub entrances_changed: bool,
     /// Sites the last edit or undo took away.
@@ -304,6 +305,7 @@ impl Live {
             after_hearing: Default::default(),
             publish_road: false,
             displayed_layout: 0,
+            state_gen: 0,
             drafts: Default::default(),
             locked: None,
             entrances_changed: false,
@@ -527,11 +529,23 @@ impl Live {
         self.cache.waits()
     }
 
+    pub fn bump_state(&mut self) {
+        self.state_gen += 1;
+    }
+
     pub fn hear_out(&mut self, patience: Option<std::time::Duration>) {
+        let active = self.cache.waits() || self.cache.following.is_some() || self.cache.untold;
         match self.cache.hear_out(patience) {
-            Ok(true) => {}
+            Ok(true) => {
+                if active || self.cache.waits() || !self.cache.stood.is_empty() {
+                    self.state_gen += 1;
+                }
+            }
             Ok(false) => return,
-            Err(e) => self.error = Some(e),
+            Err(e) => {
+                self.state_gen += 1;
+                self.error = Some(e);
+            }
         }
         while self.idle() && !self.hearing() {
             let Some(action) = self.after_hearing.pop_front() else {
@@ -1205,7 +1219,11 @@ impl Live {
     pub fn execute(&mut self, action: Action) -> Result<(), String> {
         // Light never waits for a route check: it changes no page or trial.
         if let Action::SetTime { .. } | Action::SetDayLength { .. } | Action::Hold { .. } = action {
-            return self.cache.execute(action, None).map(|_| ());
+            let result = self.cache.execute(action, None).map(|_| ());
+            if result.is_ok() {
+                self.state_gen += 1;
+            }
+            return result;
         }
         if let Some(why) = self.locked {
             return Err(why.into());
@@ -1278,11 +1296,13 @@ impl Live {
                     return self.after_preview(rest);
                 }
                 self.cache.execute(action, None)?;
+                self.state_gen += 1;
                 self.clear_feedback();
             }
             Action::Step { .. } => {
                 let layout = self.cache.layout;
                 self.cache.execute(action, None)?;
+                self.state_gen += 1;
                 // Something came down while it played.
                 if self.cache.layout != layout {
                     self.refresh_layout();
@@ -1295,6 +1315,7 @@ impl Live {
             | Action::RemovePerson { .. }
             | Action::SetNeed { .. } => {
                 self.cache.execute(action, None)?;
+                self.state_gen += 1;
             }
             _ => return Err("unsupported viewer action".into()),
         }
@@ -1337,8 +1358,53 @@ impl Live {
         self.cache.window.fixed[1] = ribbon;
         // Every yard keeps clear of the new roads, paths and doorsteps.
         let clear = super::clearance(&self.cache.worker, &self.cache.baked);
+        let decks = self
+            .cache
+            .worker
+            .navigation
+            .as_deref()
+            .map_or(&[][..], |nav| nav.laid.decks());
         for resident in self.cache.window.residents.values_mut() {
-            resident.props = resident.chunk.props(&clear, &self.cache.worker);
+            let has_hosts = resident
+                .chunk
+                .sites
+                .values()
+                .any(|s| s.door.is_some() && s.support.is_none());
+            let (origin, stride) = resident.chunk.grid.extent();
+            let middle = origin + (stride - 1) as f64 * 0.5;
+            let region_bounds = crate::dressing::region(middle);
+            let has_junction = clear
+                .junctions
+                .iter()
+                .any(|&at| crate::dressing::region(at).contains(middle));
+            let has_deck = decks.iter().any(|d| {
+                let reach = 2. * d.half + 4.;
+                let lo = d.a.min(d.b) - reach;
+                let hi = d.a.max(d.b) + reach;
+                lo.x <= region_bounds.max.x
+                    && hi.x >= region_bounds.min.x
+                    && lo.y <= region_bounds.max.y
+                    && hi.y >= region_bounds.min.y
+            });
+            if !has_hosts && !has_junction && !has_deck {
+                if !resident.props.is_empty() || resident.dressing.is_some() {
+                    resident.props.clear();
+                    resident.dressing = None;
+                }
+                continue;
+            }
+            let next = resident.chunk.props(&clear, &self.cache.worker);
+            let same = next.len() == resident.props.len()
+                && next
+                    .iter()
+                    .zip(&resident.props)
+                    .all(|((k1, v1), (k2, v2))| {
+                        k1 == k2 && v1.plan == v2.plan && v1.support == v2.support
+                    });
+            if same {
+                continue;
+            }
+            resident.props = next;
             resident.dressing = renderer.dressing_page(&resident.props)?;
             uploaded += resident.dressing.as_ref().map_or(0, Page::bytes);
         }
@@ -1350,6 +1416,10 @@ impl Live {
     }
 
     fn show_stood(&mut self) {
+        if self.cache.stood.is_empty() {
+            return;
+        }
+        self.state_gen += 1;
         for reply in std::mem::take(&mut self.cache.stood) {
             self.clear_outcome();
             self.accept(reply);
@@ -1398,7 +1468,10 @@ impl Live {
             return;
         }
         let reply = match self.cache.apply_live(result) {
-            Ok(reply) => reply,
+            Ok(reply) => {
+                self.state_gen += 1;
+                reply
+            }
             Err(error) => {
                 self.clear_feedback();
                 self.error = Some(error);
@@ -1716,6 +1789,12 @@ pub(crate) enum Drawn {
     Carrier(usize),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PixelRay {
+    raw: crate::geometry::Cast,
+    depth: Option<f64>,
+}
+
 struct Near {
     id: usize,
     off: f64,
@@ -1776,27 +1855,68 @@ impl Cache {
             .map(|s| &s.plan)
     }
 
-    // Only the drawn window can be picked, by the same rule as the resident
-    // scene: any site under the pointer. Clip at the nearest drawn terrain
-    // surface, not a single plane through the pass.
-    pub(crate) fn pick_site(
-        &self,
-        camera: Camera,
-        pixel: DVec2,
-        cutaway: Option<&str>,
-    ) -> Option<String> {
-        self.site_before(self.land_ray(camera, pixel), cutaway)
+    pub(crate) fn cache_id(&self) -> u64 {
+        self.id
     }
 
-    /// What is drawn under a pixel, whichever stands in front: a building
-    /// or a carrier, on foot or by the cart they pull.
-    pub(crate) fn pick(
+    pub(crate) fn revision(&self) -> i64 {
+        self.revision
+    }
+
+    pub(crate) fn layout_gen(&self) -> u64 {
+        self.layout
+    }
+
+    pub(crate) fn published(&self) -> u64 {
+        self.published
+    }
+
+    pub(crate) fn evicted(&self) -> u64 {
+        self.evicted
+    }
+
+    pub(crate) fn now_stamp(&self) -> (u64, u64, u16) {
+        let now = self.now();
+        (now.tick, now.lived, now.minute)
+    }
+
+    pub(crate) fn pixel_ray(&self, camera: Camera, pixel: DVec2) -> PixelRay {
+        let raw = camera.ray(pixel, self.window.bounds);
+        let depth = self.ground_depth(raw);
+        PixelRay { raw, depth }
+    }
+
+    fn land_ray_from(&self, hit: PixelRay) -> crate::geometry::Cast {
+        let mut ray = hit.raw;
+        if let Some(depth) = hit.depth {
+            ray.limit = ray.limit.min(depth);
+        }
+        ray
+    }
+
+    pub(crate) fn ground_from(&self, hit: PixelRay) -> Option<DVec3> {
+        let ray = hit.raw;
+        if let Some(t) = hit.depth {
+            return Some(ray.start + ray.delta * t);
+        }
+        let p = ray.start + ray.delta * (-ray.start.y / ray.delta.y);
+        let key = super::owner(self.side, p.xz());
+        (super::check_point(self.side, p.xz()).is_ok() && self.window.draws(key))
+            .then_some(DVec3::new(p.x, 0., p.z))
+    }
+
+    pub(crate) fn pick_site_from(&self, hit: PixelRay, cutaway: Option<&str>) -> Option<String> {
+        self.site_before(self.land_ray_from(hit), cutaway)
+    }
+
+    pub(crate) fn pick_from(
         &self,
         camera: Camera,
         pixel: DVec2,
+        hit: PixelRay,
         cutaway: Option<&str>,
     ) -> Option<Drawn> {
-        let mut ray = self.land_ray(camera, pixel);
+        let mut ray = self.land_ray_from(hit);
         let body = (self.carriers_by(camera, pixel))
             .filter(|c| c.off <= 0.5 * crate::traffic::LOADED_WIDTH)
             .map(|c| (depth(ray, c.at), c.id))
@@ -1856,11 +1976,7 @@ impl Cache {
 
     /// The ray through a pixel as far as the drawn land.
     fn land_ray(&self, camera: Camera, pixel: DVec2) -> crate::geometry::Cast {
-        let mut ray = camera.ray(pixel, self.window.bounds);
-        if let Some(depth) = self.ground_depth(ray) {
-            ray.limit = ray.limit.min(depth);
-        }
-        ray
+        self.land_ray_from(self.pixel_ray(camera, pixel))
     }
 
     fn site_before(&self, ray: crate::geometry::Cast, cutaway: Option<&str>) -> Option<String> {
@@ -1873,14 +1989,7 @@ impl Cache {
     /// leave to the plane y = 0. Only a drawn page answers; elsewhere
     /// there is no point rather than a guessed one.
     pub(crate) fn ground_pick(&self, camera: Camera, pixel: DVec2) -> Option<DVec3> {
-        let ray = camera.ray(pixel, self.window.bounds);
-        if let Some(t) = self.ground_depth(ray) {
-            return Some(ray.start + ray.delta * t);
-        }
-        let p = ray.start + ray.delta * (-ray.start.y / ray.delta.y);
-        let key = super::owner(self.side, p.xz());
-        (super::check_point(self.side, p.xz()).is_ok() && self.window.draws(key))
-            .then_some(DVec3::new(p.x, 0., p.z))
+        self.ground_from(self.pixel_ray(camera, pixel))
     }
 
     fn ground_depth(&self, ray: crate::geometry::Cast) -> Option<f64> {

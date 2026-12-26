@@ -18,7 +18,7 @@ use crate::{
 use glam::{DVec2, IVec2};
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BinaryHeap, HashSet},
+    collections::{BinaryHeap, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -112,10 +112,10 @@ impl Known {
 
     /// All that was come to so near to one of these people that they may
     /// have barred the next step.
-    fn beside(&mut self, others: &[DVec2], roads: &[DVec2]) -> Vec<Id> {
+    fn beside(&mut self, others: &[DVec2], roads: &Stations) -> Vec<Id> {
         const REACH: f64 = traffic::walk::PAST + 2. * super::super::ground::CELL;
         let side = self.side;
-        let mut ids: Vec<Id> = (roads.iter().enumerate())
+        let mut ids: Vec<Id> = (roads.iter_at().enumerate())
             .filter(|(_, at)| (others.iter()).any(|p| (*at - p).abs().max_element() <= REACH))
             .map(|(i, _)| i as Id)
             .chain([roads.len() as Id])
@@ -188,7 +188,7 @@ impl Part {
         (others, works): (&[DVec2], &[Rect]),
     ) -> Self {
         let met = |k: &(f64, Id)| k.0 < f64::INFINITY;
-        let on = roads.at.iter().zip(&known.roads).filter(|(_, k)| met(k));
+        let on = roads.iter_at().zip(&known.roads).filter(|(_, k)| met(k));
         Self {
             gait,
             others: others.to_vec(),
@@ -235,9 +235,9 @@ impl<'a> Map<'a> {
         }
         let side = self.sim.side;
         let near = |spot: Spot, on: &[usize]| {
-            let next = on.iter().flat_map(|&i| &roads.next[i]);
-            let next: Vec<_> = next.map(|n| roads.at[n.0]).collect();
-            let stops: Vec<_> = on.iter().map(|&i| roads.at[i]).chain(spot.open).collect();
+            let next = on.iter().flat_map(|&i| roads.next(i));
+            let next: Vec<_> = next.map(|n| roads.at(n.0)).collect();
+            let stops: Vec<_> = on.iter().map(|&i| roads.at(i)).chain(spot.open).collect();
             (next, stops)
         };
         let ((leave, stops), (come, ends)) = (near(start, from), near(goal, to));
@@ -352,7 +352,7 @@ impl<'a> Map<'a> {
         {
             return Ok(Err(Lost::NoWay));
         }
-        let n = roads.at.len();
+        let n = roads.len();
         let (first, last) = (n as Id, n as Id + 1);
         let side = self.sim.side;
         let mut known = Known {
@@ -368,15 +368,37 @@ impl<'a> Map<'a> {
             land.pass(others, source);
             let open = gait.open.unwrap_or(f64::INFINITY);
             let least = open.min(1.);
+            let step_orth = super::super::ground::CELL * open;
+            let step_diag = std::f64::consts::FRAC_1_SQRT_2 * open;
             let square = |p: DVec2| cell(side, p - super::super::ground::CELL * 0.5).to_array();
             // The stations of the roads, and the goal, between four cells.
-            let mut between: BTreeMap<[i32; 2], Vec<Id>> = BTreeMap::new();
+            // Base road stations are indexed once per layout/gait; only the
+            // 0-2 extra query stations and `goal.open` are held per query.
+            let mut fallback_between: Option<HashMap<[i32; 2], Vec<Id>>> = None;
+            let base_between = if gait.open.is_some() {
+                if let Some(cached) = roads.base_between(side, square) {
+                    Some(cached)
+                } else {
+                    let mut map: HashMap<[i32; 2], Vec<Id>> = HashMap::new();
+                    for (i, p) in roads.iter_at().enumerate() {
+                        map.entry(square(p)).or_default().push(i as Id);
+                    }
+                    fallback_between = Some(map);
+                    fallback_between.as_ref()
+                }
+            } else {
+                None
+            };
+            let mut extra_between: Vec<([i32; 2], Id)> = Vec::new();
             if gait.open.is_some() {
-                for (i, &p) in roads.at.iter().enumerate() {
-                    between.entry(square(p)).or_default().push(i as Id);
+                if fallback_between.is_none() {
+                    let offset = roads.extra_offset();
+                    for (k, &p) in roads.extra_at().iter().enumerate() {
+                        extra_between.push((square(p), (offset + k) as Id));
+                    }
                 }
                 if let Some(p) = goal.open {
-                    between.entry(square(p)).or_default().push(last);
+                    extra_between.push((square(p), last));
                 }
             }
             let mut queue = BinaryHeap::new();
@@ -412,7 +434,7 @@ impl<'a> Map<'a> {
                     shut = stand.map(|others| Part::of(&known, &roads, gait, (others, works)));
                     past = true;
                     land.pass(&[], source);
-                    for id in known.beside(others, &roads.at) {
+                    for id in known.beside(others, &roads) {
                         let cost = known.at(id).0.to_bits();
                         queue.push(Reverse((cost, id, cost)));
                     }
@@ -462,19 +484,33 @@ impl<'a> Map<'a> {
                             if (x, z) == (0, 0) || !(free(x, z) && free(x, 0) && free(0, z)) {
                                 continue;
                             }
-                            let c = c + IVec2::new(x, z);
-                            let at = middle(side, c);
-                            let cost = cost + here.distance(at) * open;
-                            let to = known.id(c);
-                            reach(&mut known, &mut queue, id, to, at, cost);
+                            let next_c = c + IVec2::new(x, z);
+                            let at = middle(side, next_c);
+                            let step = if x == 0 || z == 0 {
+                                step_orth
+                            } else {
+                                step_diag
+                            };
+                            let to = known.id(next_c);
+                            reach(&mut known, &mut queue, id, to, at, cost + step);
                         }
                     }
                     for d in [[0, 0], [1, 0], [0, 1], [1, 1]] {
-                        let Some(places) = between.get(&(c - IVec2::from(d)).to_array()) else {
-                            continue;
-                        };
-                        for &to in places {
-                            let at = roads.at.get(to as usize).copied().unwrap_or(aim);
+                        let sq = (c - IVec2::from(d)).to_array();
+                        if let Some(places) = base_between.and_then(|m| m.get(&sq)) {
+                            for &to in places {
+                                let at = roads.at(to as usize);
+                                if land.round(sim, at)?.is_some() {
+                                    let cost = cost + here.distance(at) * open;
+                                    reach(&mut known, &mut queue, id, to, at, cost);
+                                }
+                            }
+                        }
+                        for &(esq, to) in &extra_between {
+                            if esq != sq {
+                                continue;
+                            }
+                            let at = roads.get_at(to as usize).unwrap_or(aim);
                             let room = match to == last {
                                 true => land.comes(sim, c, at)?,
                                 false => land.round(sim, at)?.is_some(),
@@ -487,10 +523,10 @@ impl<'a> Map<'a> {
                     }
                     continue;
                 }
-                let place = (id != first).then(|| roads.at[id as usize]);
+                let place = (id != first).then(|| roads.at(id as usize));
                 if let Some(here) = place {
-                    for &(to, price) in &roads.next[id as usize] {
-                        let at = roads.at[to];
+                    for &(to, price) in roads.next(id as usize) {
+                        let at = roads.at(to);
                         if !free(at) {
                             continue;
                         }
@@ -503,8 +539,8 @@ impl<'a> Map<'a> {
                         reach(&mut known, &mut queue, id, last, aim, cost);
                     }
                 } else {
-                    for &to in from.iter().filter(|&&to| free(roads.at[to])) {
-                        let at = roads.at[to];
+                    for &to in from.iter().filter(|&&to| free(roads.at(to))) {
+                        let at = roads.at(to);
                         let off = start.open.map_or(0., |p| p.distance(at));
                         let cost = if off > 0. { off * open } else { 0. };
                         reach(&mut known, &mut queue, id, to as Id, at, cost);
@@ -551,7 +587,7 @@ impl<'a> Map<'a> {
         gait: &Gait,
         (others, works): (&[DVec2], &[Rect]),
     ) -> Result<Vec<Turn>, String> {
-        let n = roads.at.len();
+        let n = roads.len();
         let road = |id: Id| (id as usize) < n;
         let (mut from, mut to) = (1, trail.len() - 1);
         // Whether they leave their start, and come to their goal, by the road.
@@ -560,7 +596,7 @@ impl<'a> Map<'a> {
         let trail = &trail[from..=to];
         let at = |id: Id| match known.cell(id) {
             Some(c) => middle(known.side, c),
-            None if road(id) => roads.at[id as usize],
+            None if road(id) => roads.at(id as usize),
             None if id as usize == n => source,
             None => aim,
         };

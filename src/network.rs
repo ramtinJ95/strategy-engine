@@ -6,7 +6,11 @@ use crate::{
     basis::{GROUND, Ribbon, segment_project},
 };
 use glam::DVec2;
-use std::{cmp::Reverse, collections::BinaryHeap};
+use std::{
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap},
+    sync::{Arc, Mutex, OnceLock},
+};
 
 mod preflight;
 
@@ -426,6 +430,9 @@ impl Inputs {
     }
 }
 
+type StationBuckets = HashMap<[i32; 2], Vec<u32>>;
+type StationsCache = Vec<((u64, u64), Arc<BaseStations>)>;
+
 // Shared by every query on this immutable layout (including all crew
 // forecasts). Keep the two query-specific path projections out of the
 // graph: unrelated doorsteps must not add waypoints or change tie breaks.
@@ -435,37 +442,214 @@ pub(crate) struct Network<'a> {
     pub(crate) edges: Vec<Vec<usize>>,
     pub(crate) segments: Vec<Segment<'a>>,
     index: Index,
+    stations_cache: Mutex<StationsCache>,
+}
+
+#[derive(Debug)]
+struct CutSpan {
+    u: usize,
+    v: usize,
+    price: f64,
+    parts: f64,
+    /// Base station IDs strictly between `u` and `v`: `first..first + count`.
+    first: usize,
+    count: usize,
+}
+
+#[derive(Debug)]
+struct BaseStations {
+    at: Vec<DVec2>,
+    nodes: usize,
+    offsets: Vec<usize>,
+    edges: Vec<(usize, f64)>,
+    seg_spans: Vec<std::ops::Range<usize>>,
+    spans: Vec<CutSpan>,
+    between: OnceLock<(i32, StationBuckets)>,
+}
+
+impl BaseStations {
+    fn next(&self, i: usize) -> &[(usize, f64)] {
+        &self.edges[self.offsets[i]..self.offsets[i + 1]]
+    }
 }
 
 /// The roads as points close enough together to leave them at, and the
-/// straight pieces of road between.
+/// straight pieces of road between. Borrows the cached base subdivision
+/// and overlays only the query's endpoints.
 pub(crate) struct Stations {
+    base: Arc<BaseStations>,
     /// The graph's own nodes come first.
-    pub at: Vec<DVec2>,
     pub nodes: usize,
-    /// Where each leads, and the price of a metre on the way there.
-    pub next: Vec<Vec<(usize, f64)>>,
+    extra_at: Vec<DVec2>,
+    extra_next: Vec<Vec<(usize, f64)>>,
+    patched: Vec<(usize, Vec<(usize, f64)>)>,
     /// Which stations each of the places asked for is.
     pub on: Vec<Vec<usize>>,
 }
 
+impl Stations {
+    pub(crate) fn len(&self) -> usize {
+        self.base.at.len() + self.extra_at.len()
+    }
+
+    pub(crate) fn at(&self, i: usize) -> DVec2 {
+        let base_len = self.base.at.len();
+        if i < base_len {
+            self.base.at[i]
+        } else {
+            self.extra_at[i - base_len]
+        }
+    }
+
+    pub(crate) fn get_at(&self, i: usize) -> Option<DVec2> {
+        let base_len = self.base.at.len();
+        if i < base_len {
+            Some(self.base.at[i])
+        } else {
+            self.extra_at.get(i - base_len).copied()
+        }
+    }
+
+    pub(crate) fn iter_at(&self) -> impl Iterator<Item = DVec2> + '_ {
+        self.base
+            .at
+            .iter()
+            .copied()
+            .chain(self.extra_at.iter().copied())
+    }
+
+    pub(crate) fn next(&self, i: usize) -> &[(usize, f64)] {
+        let base_len = self.base.at.len();
+        if i >= base_len {
+            return &self.extra_next[i - base_len];
+        }
+        if let Some((_, edges)) = self.patched.iter().find(|(id, _)| *id == i) {
+            return edges;
+        }
+        self.base.next(i)
+    }
+
+    pub(crate) fn extra_offset(&self) -> usize {
+        self.base.at.len()
+    }
+
+    pub(crate) fn extra_at(&self) -> &[DVec2] {
+        &self.extra_at
+    }
+
+    /// Cached spatial buckets for all base stations on this map `side`.
+    pub(crate) fn base_between(
+        &self,
+        side: i32,
+        square: impl Fn(DVec2) -> [i32; 2],
+    ) -> Option<&HashMap<[i32; 2], Vec<u32>>> {
+        let (cached_side, map) = self.base.between.get_or_init(|| {
+            let mut map: HashMap<[i32; 2], Vec<u32>> = HashMap::new();
+            for (i, &p) in self.base.at.iter().enumerate() {
+                map.entry(square(p)).or_default().push(i as u32);
+            }
+            (side, map)
+        });
+        (*cached_side == side).then_some(map)
+    }
+}
+
+/// Reachable graph nodes and segment attachments from one starting point.
+pub(crate) struct Reachable {
+    origins: Vec<(usize, usize)>,
+    visited: Vec<bool>,
+}
+
 impl<'a> Network<'a> {
+    fn base_stations(&self, step: f64, steps: f64) -> Arc<BaseStations> {
+        let key = (step.to_bits(), steps.to_bits());
+        {
+            let cache = self.stations_cache.lock().unwrap();
+            if let Some((_, base)) = cache.iter().find(|(k, _)| *k == key) {
+                return base.clone();
+            }
+        }
+        let mut at: Vec<_> = self.nodes.iter().map(|p| p.at).collect();
+        let mut adj: Vec<Vec<(usize, f64)>> = vec![Vec::new(); at.len()];
+        let mut seg_spans = Vec::with_capacity(self.segments.len());
+        let mut spans = Vec::new();
+        for s in &self.segments {
+            let price = if s.foot_only { steps } else { 1. };
+            let span_start = spans.len();
+            for pair in s.cuts.windows(2) {
+                let [u, v] = [pair[0], pair[1]];
+                let [a, b] = [self.nodes[u].at, self.nodes[v].at];
+                let length = a.distance(b);
+                let parts = (length / step).ceil().max(1.);
+                let first = at.len();
+                let count = (parts as usize).saturating_sub(1);
+                let mut last = u;
+                for i in 1..parts as usize {
+                    let id = at.len();
+                    at.push(a.lerp(b, i as f64 / parts));
+                    adj.push(vec![(last, price)]);
+                    adj[last].push((id, price));
+                    last = id;
+                }
+                adj[last].push((v, price));
+                adj[v].push((last, price));
+                spans.push(CutSpan {
+                    u,
+                    v,
+                    price,
+                    parts,
+                    first,
+                    count,
+                });
+            }
+            seg_spans.push(span_start..spans.len());
+        }
+        let mut offsets = Vec::with_capacity(adj.len() + 1);
+        let total_edges: usize = adj.iter().map(Vec::len).sum();
+        let mut edges = Vec::with_capacity(total_edges);
+        offsets.push(0);
+        for list in adj {
+            edges.extend(list);
+            offsets.push(edges.len());
+        }
+        let built = Arc::new(BaseStations {
+            at,
+            nodes: self.nodes.len(),
+            offsets,
+            edges,
+            seg_spans,
+            spans,
+            between: OnceLock::new(),
+        });
+        let mut cache = self.stations_cache.lock().unwrap();
+        if let Some((_, existing)) = cache.iter().find(|(k, _)| *k == key) {
+            return existing.clone();
+        }
+        cache.push((key, built.clone()));
+        built
+    }
+
     /// The ground's roads with a station at least every `step` metres and at
     /// each of these places on them. A metre of steps costs `steps`.
     pub(crate) fn stations(&self, step: f64, steps: f64, places: &[DVec2]) -> Stations {
-        let mut at: Vec<_> = self.nodes.iter().map(|p| p.at).collect();
-        let mut next = vec![Vec::new(); at.len()];
+        let base = self.base_stations(step, steps);
+        let base_len = base.at.len();
         let mut on = vec![Vec::new(); places.len()];
-        for s in &self.segments {
-            let price = if s.foot_only { steps } else { 1. };
-            for pair in s.cuts.windows(2) {
-                let [a, b] = [pair[0], pair[1]].map(|i| self.nodes[i].at);
-                let length = a.distance(b);
-                let parts = (length / step).ceil().max(1.);
-                let mut stops: Vec<(f64, Option<usize>)> = (1..parts as usize)
-                    .map(|i| (i as f64 / parts, None))
-                    .collect();
-                for (k, &p) in places.iter().enumerate() {
+        let mut extra_at = Vec::new();
+        let mut extra_next = Vec::new();
+        let mut patched: Vec<(usize, Vec<(usize, f64)>)> = Vec::new();
+        let mut span_hits: Vec<(usize, f64, usize)> = Vec::new();
+        let mut candidates = Vec::new();
+        for (k, &p) in places.iter().enumerate() {
+            candidates.clear();
+            candidates.extend(self.index.candidates(Bounds::segment(p, p).expanded(EPS)));
+            candidates.sort_unstable();
+            candidates.dedup();
+            for &seg_id in &candidates {
+                for span_idx in base.seg_spans[seg_id].clone() {
+                    let span = &base.spans[span_idx];
+                    let [a, b] = [self.nodes[span.u].at, self.nodes[span.v].at];
+                    let length = a.distance(b);
                     let v = b - a;
                     let t = if length > 0. {
                         (p - a).dot(v) / (length * length)
@@ -476,35 +660,105 @@ impl<'a> Network<'a> {
                         continue;
                     }
                     if p.distance(a) <= EPS {
-                        on[k].push(pair[0]);
+                        on[k].push(span.u);
                     } else if p.distance(b) <= EPS {
-                        on[k].push(pair[1]);
+                        on[k].push(span.v);
                     } else {
-                        stops.push((t, Some(k)));
+                        span_hits.push((span_idx, t, k));
                     }
                 }
-                stops.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let mut last = pair[0];
-                for (t, place) in stops {
-                    let id = at.len();
-                    at.push(place.map_or_else(|| a.lerp(b, t), |k| places[k]));
-                    next.push(vec![(last, price)]);
-                    next[last].push((id, price));
-                    on.iter_mut().enumerate().for_each(|(k, on)| {
-                        if place == Some(k) {
-                            on.push(id);
-                        }
-                    });
-                    last = id;
-                }
-                next[last].push((pair[1], price));
-                next[pair[1]].push((last, price));
             }
         }
+        if !span_hits.is_empty() {
+            span_hits.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.total_cmp(&b.1))
+                    .then(a.2.cmp(&b.2))
+            });
+            let mut i = 0;
+            while i < span_hits.len() {
+                let span_idx = span_hits[i].0;
+                let span = &base.spans[span_idx];
+                let mut end = i + 1;
+                while end < span_hits.len() && span_hits[end].0 == span_idx {
+                    end += 1;
+                }
+                let chain = |slot: usize| {
+                    if slot == 0 {
+                        span.u
+                    } else if slot <= span.count {
+                        span.first + slot - 1
+                    } else {
+                        span.v
+                    }
+                };
+                // Group hits by the base sub-interval they fall inside.
+                let mut g = i;
+                while g < end {
+                    let slot = ((span_hits[g].1 * span.parts).floor() as usize).min(span.count);
+                    let mut gend = g + 1;
+                    while gend < end
+                        && ((span_hits[gend].1 * span.parts).floor() as usize).min(span.count)
+                            == slot
+                    {
+                        gend += 1;
+                    }
+                    let left = chain(slot);
+                    let right = chain(slot + 1);
+                    let price = span.price;
+                    fn patch<'b>(
+                        patched: &'b mut Vec<(usize, Vec<(usize, f64)>)>,
+                        base: &BaseStations,
+                        node: usize,
+                    ) -> &'b mut Vec<(usize, f64)> {
+                        let pos = if let Some(pos) = patched.iter().position(|(id, _)| *id == node)
+                        {
+                            pos
+                        } else {
+                            patched.push((node, base.next(node).to_vec()));
+                            patched.len() - 1
+                        };
+                        &mut patched[pos].1
+                    }
+                    let remove_one = |list: &mut Vec<(usize, f64)>, target: usize| {
+                        if let Some(pos) = list.iter().position(|&(n, p)| n == target && p == price)
+                        {
+                            list.swap_remove(pos);
+                        }
+                    };
+                    remove_one(patch(&mut patched, &base, left), right);
+                    remove_one(patch(&mut patched, &base, right), left);
+                    let mut prev = left;
+                    for &(_, _, k) in &span_hits[g..gend] {
+                        let id = base_len + extra_at.len();
+                        extra_at.push(places[k]);
+                        extra_next.push(vec![(prev, price)]);
+                        if prev < base_len {
+                            patch(&mut patched, &base, prev).push((id, price));
+                        } else {
+                            extra_next[prev - base_len].push((id, price));
+                        }
+                        on[k].push(id);
+                        prev = id;
+                    }
+                    if prev < base_len {
+                        patch(&mut patched, &base, prev).push((right, price));
+                    } else {
+                        extra_next[prev - base_len].push((right, price));
+                    }
+                    patch(&mut patched, &base, right).push((prev, price));
+                    g = gend;
+                }
+                i = end;
+            }
+        }
+        let nodes = base.nodes;
         Stations {
-            at,
-            nodes: self.nodes.len(),
-            next,
+            base,
+            nodes,
+            extra_at,
+            extra_next,
+            patched,
             on,
         }
     }
@@ -516,8 +770,12 @@ impl<'a> Network<'a> {
         if length <= EPS {
             return true;
         }
-        let mut parts: Vec<(f64, f64)> = (self.segments.iter())
-            .filter_map(|s| {
+        let area = Bounds::segment(a, b).expanded(1e-6);
+        let mut parts: Vec<(f64, f64)> = self
+            .index
+            .candidates(area)
+            .filter_map(|id| {
+                let s = &self.segments[id];
                 let at = |p: DVec2| ((p - a).dot(line) / (length * length)).clamp(0., 1.);
                 let (u, v) = (at(s.a), at(s.b));
                 let on = |t: f64| {
@@ -537,6 +795,47 @@ impl<'a> Network<'a> {
             }
         });
         end >= 1. - slack
+    }
+
+    /// Single-pass BFS reachability from `start` over all open edges.
+    pub(crate) fn reachable(&self, start: RoutePoint<'a>) -> Reachable {
+        let origins = self.attach(start.at, start.level);
+        let mut visited = vec![false; self.nodes.len()];
+        let mut stack = Vec::new();
+        for &(id, at) in &origins {
+            let cuts = &self.segments[id].cuts;
+            for &node in &cuts[at.saturating_sub(1)..(at + 1).min(cuts.len())] {
+                if !visited[node] {
+                    visited[node] = true;
+                    stack.push(node);
+                }
+            }
+        }
+        while let Some(i) = stack.pop() {
+            for &j in &self.edges[i] {
+                if !visited[j] {
+                    visited[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+        Reachable { origins, visited }
+    }
+
+    pub(crate) fn can_reach(&self, reached: &Reachable, end: RoutePoint<'a>) -> bool {
+        if reached.origins.is_empty() {
+            return false;
+        }
+        let ends = self.attach(end.at, end.level);
+        if reached.origins.iter().any(|a| ends.contains(a)) {
+            return true;
+        }
+        ends.iter().any(|&(id, at)| {
+            let cuts = &self.segments[id].cuts;
+            cuts[at.saturating_sub(1)..(at + 1).min(cuts.len())]
+                .iter()
+                .any(|&node| reached.visited[node])
+        })
     }
 
     /// Ground points where streets leave in three or more directions, in
@@ -632,6 +931,7 @@ impl<'a> Network<'a> {
             edges,
             segments,
             index,
+            stations_cache: Mutex::new(Vec::new()),
         })
     }
 

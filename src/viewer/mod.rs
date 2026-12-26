@@ -455,6 +455,15 @@ impl Mode {
     }
 }
 
+struct DimLimits {
+    id: String,
+    world_gen: u64,
+    site: crate::Site,
+    size: [std::ops::RangeInclusive<f64>; 2],
+    wall: Option<std::ops::RangeInclusive<f64>>,
+    rise: Option<std::ops::RangeInclusive<f64>>,
+}
+
 struct Workbench {
     editor: Editor,
     navigation: Navigation,
@@ -466,6 +475,8 @@ struct Workbench {
     frame: Frame,
     last_frame: Frame,
     brush: Option<crate::Stroke>,
+    world_gen: u64,
+    dim_limits: Option<DimLimits>,
 }
 
 const SCENE_CONTROLS: f32 = 230.;
@@ -531,7 +542,21 @@ fn kit_limits(
     }
 }
 
+#[cfg(test)]
 fn dimensions(ui: &mut Ui, world: &crate::World, id: &str, site: &mut crate::Site) -> bool {
+    let mut cache = None;
+    dimensions_cached(ui, world, id, site, 0, true, &mut cache)
+}
+
+fn dimensions_cached(
+    ui: &mut Ui,
+    world: &crate::World,
+    id: &str,
+    site: &mut crate::Site,
+    world_gen: u64,
+    dirty: bool,
+    cache: &mut Option<DimLimits>,
+) -> bool {
     if site.defence() {
         ui.label(format!("{:.1} × {:.1} m · fixed", site.size.x, site.size.y));
         return false;
@@ -543,11 +568,48 @@ fn dimensions(ui: &mut Ui, world: &crate::World, id: &str, site: &mut crate::Sit
     } else {
         1.
     };
-    for (axis, name) in ["Width", "Depth"].into_iter().enumerate() {
-        let range = kit_limits(site, site.size[axis], minimum..=20., |trial, value| {
-            trial.size[axis] = value;
-            world.prepare_site(id, trial.clone()).is_ok()
+    let hit = !dirty
+        && cache
+            .as_ref()
+            .is_some_and(|c| c.id == id && c.world_gen == world_gen && c.site == *site);
+    let (size_ranges, wall_range, rise_range) = if hit {
+        let c = cache.as_ref().expect("just checked");
+        (c.size.clone(), c.wall.clone(), c.rise.clone())
+    } else {
+        let size_ranges = std::array::from_fn(|axis| {
+            kit_limits(site, site.size[axis], minimum..=20., |trial, value| {
+                trial.size[axis] = value;
+                world.prepare_site(id, trial.clone()).is_ok()
+            })
         });
+        let wall_range = site.door.is_some().then(|| {
+            let wall = f64::from(site.wall_height.unwrap_or(3.));
+            kit_limits(site, wall, 2.6..=6., |trial, value| {
+                trial.wall_height = Some(value as f32);
+                crate::validate_site(trial).is_ok()
+            })
+        });
+        let rise_range = (site.door.is_some() && !site.open_roof()).then(|| {
+            let rise = f64::from(site.rise());
+            kit_limits(site, rise, 0.5..=4., |trial, value| {
+                trial.roof_rise = Some(value as f32);
+                crate::validate_site(trial).is_ok()
+            })
+        });
+        if !dirty {
+            *cache = Some(DimLimits {
+                id: id.to_owned(),
+                world_gen,
+                site: site.clone(),
+                size: size_ranges.clone(),
+                wall: wall_range.clone(),
+                rise: rise_range.clone(),
+            });
+        }
+        (size_ranges, wall_range, rise_range)
+    };
+    for (axis, name) in ["Width", "Depth"].into_iter().enumerate() {
+        let range = &size_ranges[axis];
         // A hip changes ridge direction at a square. Let the thumb move
         // freely across that boundary but commit only once, on release.
         let hip = site
@@ -573,10 +635,7 @@ fn dimensions(ui: &mut Ui, world: &crate::World, id: &str, site: &mut crate::Sit
     }
     if site.door.is_some() {
         let mut wall = f64::from(site.wall_height.unwrap_or(3.));
-        let range = kit_limits(site, wall, 2.6..=6., |trial, value| {
-            trial.wall_height = Some(value as f32);
-            crate::validate_site(trial).is_ok()
-        });
+        let range = wall_range.expect("door has wall limits");
         if ui
             .add(
                 egui::Slider::new(&mut wall, range)
@@ -592,10 +651,7 @@ fn dimensions(ui: &mut Ui, world: &crate::World, id: &str, site: &mut crate::Sit
         }
         if !site.open_roof() {
             let mut rise = f64::from(site.rise());
-            let range = kit_limits(site, rise, 0.5..=4., |trial, value| {
-                trial.roof_rise = Some(value as f32);
-                crate::validate_site(trial).is_ok()
-            });
+            let range = rise_range.expect("closed roof has rise limits");
             if ui
                 .add(
                     egui::Slider::new(&mut rise, range)
@@ -703,6 +759,8 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
         navigation: nav,
         probe,
         playback,
+        world_gen,
+        dim_limits,
         ..
     } = workbench;
     let terrain_label;
@@ -886,7 +944,15 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
         control = controls::inspector(ui, &*editor, &id).or(control.take());
         if ui
             .add_enabled_ui(!editor.dragging(), |ui| {
-                dimensions(ui, &editor.session.world, &id, &mut candidate)
+                dimensions_cached(
+                    ui,
+                    &editor.session.world,
+                    &id,
+                    &mut candidate,
+                    *world_gen,
+                    editor.dirty,
+                    dim_limits,
+                )
             })
             .inner
         {
@@ -1263,8 +1329,7 @@ impl Viewer {
         viewport_limit: u32,
         host: scenes::Host,
     ) -> Result<Self, String> {
-        let scenes = matches!(source, Source::Valley)
-            .then(|| scenes::Scenes::new(Mode::Edit(Box::new(Workbench::new(Editor::terrace())))));
+        let scenes = matches!(source, Source::Valley).then(scenes::Scenes::new);
         let mode = match source {
             Source::Valley => Mode::Survey(Box::new(Survey::valley(&renderer, host)?)),
             Source::Editor(editor) => Mode::Edit(Box::new(Workbench::new(*editor))),
@@ -1583,6 +1648,8 @@ impl Workbench {
             last_frame: Frame::default(),
             brush: None,
             owed: None,
+            world_gen: 0,
+            dim_limits: None,
         }
     }
 
@@ -1621,6 +1688,7 @@ impl Workbench {
             }
             self.geometry = Some(geometry);
             self.editor.dirty = false;
+            self.world_gen += 1;
         }
         let cutaway = self.editor.cutaway.as_deref();
         let geometry = self.geometry.as_ref().unwrap();

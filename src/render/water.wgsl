@@ -15,7 +15,8 @@
     }
     // Both projections are orthographic, so clip depth grows linearly
     // along the parallel view rays and its gradient is per metre.
-    let depth_per_m = length(transpose(scene.view.columns)[2].xyz);
+    let view_z = vec3f(scene.view.columns[0].z, scene.view.columns[1].z, scene.view.columns[2].z);
+    let depth_per_m = length(view_z);
     let pixel = vec2i(s.clip.xy);
     // One colour is written to every sample this face covers in front of
     // the bed, so average what each of them lets through. At a waterline

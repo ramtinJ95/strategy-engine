@@ -180,17 +180,29 @@ impl Visibility {
         let links = cache.get_or_init(|| {
             let mut links: Vec<_> = corners.iter().copied().map(direct).collect();
             let mut settled = vec![false; corners.len()];
-            while let Some((i, distance)) = links
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| !settled[*i])
-                .filter_map(|(i, l)| Some((i, l.as_ref()?.distance)))
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-            {
+            let mut queue = std::collections::BinaryHeap::new();
+            for (i, link) in links.iter().enumerate() {
+                if let Some(link) = link {
+                    queue.push(std::cmp::Reverse((link.distance.to_bits(), i)));
+                }
+            }
+            while let Some(std::cmp::Reverse((bits, i))) = queue.pop() {
+                if settled[i] {
+                    continue;
+                }
+                let distance = f64::from_bits(bits);
                 settled[i] = true;
                 for (j, &point) in corners.iter().enumerate() {
                     if !settled[j] {
-                        improve(&mut links[j], point, via(point, i, distance));
+                        let candidate = via(point, i, distance);
+                        if links[j]
+                            .as_ref()
+                            .is_none_or(|old| candidate.distance < old.distance)
+                            && !self.blocked(point, candidate.next)
+                        {
+                            queue.push(std::cmp::Reverse((candidate.distance.to_bits(), j)));
+                            links[j] = Some(candidate);
+                        }
                     }
                 }
             }

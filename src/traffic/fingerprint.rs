@@ -241,6 +241,7 @@ impl Traffic {
             strikes,
             handed,
             gathers,
+            seats: _,
         } = self;
 
         let mut clock = Section::new("clock");

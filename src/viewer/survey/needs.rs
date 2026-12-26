@@ -110,13 +110,21 @@ impl Survey {
         uses.find(|u| u.short).map(|u| u.need.good.as_str())
     }
 
-    pub fn indoors(&self) -> BTreeMap<String, u32> {
+    pub fn indoors(&self) -> std::sync::Arc<BTreeMap<String, u32>> {
+        let key = self.state_key();
+        if let Some((cached_key, inside)) = &self.derived.borrow().indoors
+            && *cached_key == key
+        {
+            return std::sync::Arc::clone(inside);
+        }
         let mut inside = BTreeMap::new();
         for at in self.live.cache.whereabouts() {
             if let crate::people::At::Site(site) = at {
                 *inside.entry(site).or_default() += 1;
             }
         }
+        let inside = std::sync::Arc::new(inside);
+        self.derived.borrow_mut().indoors = Some((key, std::sync::Arc::clone(&inside)));
         inside
     }
 

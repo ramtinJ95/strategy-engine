@@ -131,8 +131,9 @@ impl Content {
 /// physical roof loss, walls and gates, valley previews and scene switches
 /// all arrive as different pages. Cutaways never reach the sky map, and
 /// light, effects and the clock move only shading and movers.
-#[derive(PartialEq)]
+#[derive(Default)]
 pub(super) struct SkyKey {
+    valid: bool,
     square: [u32; 16],
     origin: [u32; 2],
     limb_scale: u32,
@@ -140,13 +141,149 @@ pub(super) struct SkyKey {
 }
 
 impl SkyKey {
-    fn new(square: Mat4, origin: [f32; 2], limb_scale: f32, scene: &impl Scene) -> Self {
-        Self {
-            square: square.to_cols_array().map(f32::to_bits),
-            origin: origin.map(f32::to_bits),
-            limb_scale: limb_scale.to_bits(),
-            pages: scene.pages().map(|p| p.serial).collect(),
+    #[cfg(test)]
+    pub(super) fn clear(&mut self) {
+        self.valid = false;
+    }
+
+    /// Update the key in-place without allocating on cache hits. Returns true if changed.
+    fn update(
+        &mut self,
+        square: Mat4,
+        origin: [f32; 2],
+        limb_scale: f32,
+        scene: &impl Scene,
+    ) -> bool {
+        let square = square.to_cols_array().map(f32::to_bits);
+        let origin = origin.map(f32::to_bits);
+        let limb_scale = limb_scale.to_bits();
+        if self.valid
+            && self.square == square
+            && self.origin == origin
+            && self.limb_scale == limb_scale
+            && self
+                .pages
+                .iter()
+                .copied()
+                .eq(scene.pages().map(|p| p.serial))
+        {
+            return false;
         }
+        self.valid = true;
+        self.square = square;
+        self.origin = origin;
+        self.limb_scale = limb_scale;
+        self.pages.clear();
+        self.pages.extend(scene.pages().map(|p| p.serial));
+        true
+    }
+}
+
+/// Everything the sun shadow map depends on; when unchanged (e.g. flowing water
+/// or cutaway toggles with no wind/rotors moving), skip re-rendering the shadow pass.
+#[derive(Default)]
+pub(super) struct ShadowKey {
+    valid: bool,
+    light: [u32; 16],
+    origin: [u32; 2],
+    limb_scale: u32,
+    pages: Vec<u64>,
+    walkers: Vec<Walker>,
+    counts: Vec<usize>,
+    carts: Vec<Rigid>,
+    cart_counts: Vec<usize>,
+    animated: bool,
+    seconds: u32,
+    wind: [u32; 4],
+    #[cfg(test)]
+    disable_culling: bool,
+    #[cfg(test)]
+    tree_state: Option<[(u32, u32, gpu::Buffer); 2]>,
+    #[cfg(test)]
+    template: Option<gpu::Buffer>,
+}
+
+impl ShadowKey {
+    pub(super) fn clear(&mut self) {
+        self.valid = false;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update(
+        &mut self,
+        light: Mat4,
+        origin: [f32; 2],
+        limb_scale: f32,
+        scene: &impl Scene,
+        frame: &Frame,
+        animated: bool,
+        seconds: f32,
+        wind: [f32; 4],
+        #[cfg(test)] trees: &[trees::Template; 2],
+        #[cfg(test)] template: &gpu::Buffer,
+    ) -> bool {
+        let light = light.to_cols_array().map(f32::to_bits);
+        let origin = origin.map(f32::to_bits);
+        let limb_scale = limb_scale.to_bits();
+        let seconds = seconds.to_bits();
+        let wind = wind.map(f32::to_bits);
+        #[cfg(test)]
+        let disable_culling = scene.disable_culling();
+        let same = self.valid
+            && self.light == light
+            && self.origin == origin
+            && self.limb_scale == limb_scale
+            && self.animated == animated
+            && (!animated || (self.seconds == seconds && self.wind == wind))
+            && self.walkers == frame.walkers
+            && self.counts == frame.counts
+            && self.carts == frame.carts
+            && self.cart_counts == frame.cart_counts
+            && self
+                .pages
+                .iter()
+                .copied()
+                .eq(scene.pages().map(|p| p.serial));
+        #[cfg(test)]
+        let same = same
+            && self.disable_culling == disable_culling
+            && self.template.as_ref() == Some(template)
+            && self.tree_state.as_ref().is_some_and(|prev| {
+                prev.iter()
+                    .zip(trees)
+                    .all(|((n, c, buf), t)| *n == t.near && *c == t.coarse && *buf == t.indices)
+            });
+        if same {
+            return false;
+        }
+        self.valid = true;
+        self.light = light;
+        self.origin = origin;
+        self.limb_scale = limb_scale;
+        self.animated = animated;
+        self.seconds = seconds;
+        self.wind = wind;
+        self.pages.clear();
+        self.pages.extend(scene.pages().map(|p| p.serial));
+        self.walkers.clear();
+        self.walkers.extend_from_slice(&frame.walkers);
+        self.counts.clear();
+        self.counts.extend_from_slice(&frame.counts);
+        self.carts.clear();
+        self.carts.extend_from_slice(&frame.carts);
+        self.cart_counts.clear();
+        self.cart_counts.extend_from_slice(&frame.cart_counts);
+        #[cfg(test)]
+        {
+            self.disable_culling = disable_culling;
+            self.tree_state = Some(
+                trees
+                    .each_ref()
+                    .map(|t| (t.near, t.coarse, t.indices.clone())),
+            );
+            self.template = Some(template.clone());
+        }
+        true
     }
 }
 
@@ -205,13 +342,27 @@ impl SharedParts {
     pub(super) fn draws(
         &self,
         parts: &buffers::PartBatch,
-        cull: Option<Mat4>,
+        cull: Option<visibility::Frustum>,
         hidden: &[u32],
         content: Content,
         mut emit: impl FnMut(Range<u32>, Range<u32>, u32),
     ) {
         // Only the sky passes split still from moving, and they hide no roof.
         debug_assert!(content == Content::All || hidden.is_empty());
+        let cull = if let (Some(frustum), Some(bounds)) = (cull, parts.bounds)
+            && content != Content::Moving
+        {
+            if frustum.outside_bounds(bounds) {
+                return;
+            }
+            if frustum.inside_bounds(bounds) {
+                None
+            } else {
+                Some(frustum)
+            }
+        } else {
+            cull
+        };
         let hidden = match content {
             Content::Still => parts.moving.as_slice(),
             Content::All | Content::Moving => hidden,
@@ -232,7 +383,7 @@ impl SharedParts {
             }
             let mut draw = |range| shown(range, hidden).for_each(&mut emit);
             match cull {
-                Some(matrix) => visibility::runs(chunks, span, matrix, mesh.len() as u32, draw),
+                Some(frustum) => visibility::runs(chunks, span, frustum, mesh.len() as u32, draw),
                 None => draw(span),
             }
         }
@@ -267,17 +418,15 @@ fn draw_runs(
     pass: &mut gpu::RenderPass<'_>,
     stats: &mut DrawStats,
     instances: &gpu::Buffer,
-    stride: usize,
     runs: &[Range<u32>],
     counts: &[usize],
 ) -> usize {
+    pass.set_vertex_buffer(1, instances.slice(..));
     let mut first = 0;
     for (vertices, &count) in runs.iter().zip(counts) {
         if count > 0 {
-            let offset = (first * stride) as u64;
-            pass.set_vertex_buffer(1, instances.slice(offset..));
             stats.record(vertices.len(), count as u32);
-            pass.draw(vertices.clone(), 0..count as u32);
+            pass.draw(vertices.clone(), first as u32..(first + count) as u32);
             first += count;
         }
     }
@@ -378,7 +527,12 @@ impl Plan {
                 ((SKY_FADED_TEXEL - self.texel) / 0.2).clamp(0., 1.),
                 0.,
             ],
-            wind: [wind.velocity.x, wind.velocity.y, wind.gusts, 0.],
+            wind: [
+                wind.velocity.x,
+                wind.velocity.y,
+                wind.gusts,
+                wind.velocity.y.atan2(wind.velocity.x) / std::f32::consts::FRAC_PI_4,
+            ],
             lean: [
                 weather.lean.x,
                 weather.lean.y,
@@ -439,9 +593,11 @@ struct ScenePlan<'a> {
     batches: &'a Pass,
     depth: &'a gpu::TextureView,
     load: gpu::LoadOp<f32>,
+    store: gpu::StoreOp,
     colors: &'a [Option<gpu::RenderPassColorAttachment<'a>>],
     /// What the pass culls by.
     matrix: Mat4,
+    frustum: visibility::Frustum,
     sight: visibility::View,
     /// The site whose roof is off, for the eye alone. A cutaway must never
     /// remove a caster.
@@ -467,19 +623,22 @@ impl Renderer {
         stats.dynamic_upload_bytes += movers;
         let mut plan = Plan::new(camera, geometry, frame);
         let grid = lamps::Grid::new(plan.sky, plan.origin);
-        let lit = if plan.drawn.on(Effect::Lamps) {
-            let lights = geometry.pages().flat_map(|p| &p.lights);
-            lamps::burning(lights, frame.lamps, grid, plan.sky, plan.origin)
-        } else {
-            Vec::new()
-        };
-        if lit.is_empty() {
+        (stats.lamps, stats.lamp_upload_bytes) = self.lamplight.update(
+            &self.queue,
+            geometry,
+            plan.drawn.on(Effect::Lamps),
+            frame.lamps,
+            grid,
+            plan.sky,
+            plan.origin,
+            plan.mapped,
+        );
+        if stats.lamps.burning == 0 {
             plan.drawn.set(Effect::Lamps, false);
         }
-        (stats.lamps, stats.lamp_upload_bytes) =
-            (self.lamplight).write(&self.queue, &lit, grid, plan.origin, plan.mapped);
         let data = plan.uniform(camera, geometry, frame, target);
         let [view, light] = plan.world();
+        let view_frustum = visibility::Frustum::new(view);
         let leaning = plan.leaning(&data);
         let sky_data = above(&data, plan.sky, frame);
         for (buffer, data) in [(&self.uniform, &data), (&self.sky_frame, &sky_data)] {
@@ -501,10 +660,15 @@ impl Renderer {
             0
         };
         let puffs = if plan.drawn.on(Effect::Wind) {
-            let flues = geometry.pages().flat_map(|p| &p.flues);
             let puffs;
-            (puffs, stats.smoke_upload_bytes) =
-                (self.flues).write(&self.queue, flues, cutaway, frame.lamps, view, plan.origin);
+            (puffs, stats.smoke_upload_bytes) = (self.flues).write(
+                &self.queue,
+                geometry,
+                cutaway,
+                frame.lamps,
+                view,
+                plan.origin,
+            );
             puffs
         } else {
             0
@@ -514,7 +678,7 @@ impl Renderer {
             if geometry.disable_culling() {
                 return !p.water_run.is_empty();
             }
-            visibility::any_in_view(&p.chunks, &p.water_run, view)
+            visibility::any_in_view(&p.chunks, &p.water_run, p.water_bounds, view_frustum)
         });
         let over = water || puffs > 0 || drops > 0;
         let attachments = [Some(gpu::RenderPassColorAttachment {
@@ -537,26 +701,54 @@ impl Renderer {
         let room_sun = frame.light.direction;
         // Unlike shadows the sky runs at night, when it is the only light.
         // Lamplight is shadowed by the same heights, and rain stopped by them.
-        let sky_on = plan.drawn.on(Effect::Sky) || plan.mapped && (plan.damp() || !lit.is_empty());
-        let key = sky_on.then(|| SkyKey::new(plan.sky, plan.origin, data.limb_scale, geometry));
+        let sky_on =
+            plan.drawn.on(Effect::Sky) || plan.mapped && (plan.damp() || stats.lamps.burning > 0);
         #[cfg(test)]
         if self.uncached_sky {
-            self.sky_key = None;
+            self.sky_key.clear();
         }
-        let still = key.is_some() && key != self.sky_key;
-        if still {
-            self.sky_key = key;
-        }
-        let rain_key = (plan.mapped && plan.damp())
-            .then(|| SkyKey::new(leaning, plan.origin, data.limb_scale, geometry));
-        let rains = rain_key.is_some() && rain_key != self.rain_key;
+        let still = sky_on
+            && self
+                .sky_key
+                .update(plan.sky, plan.origin, data.limb_scale, geometry);
+        let rains = plan.mapped
+            && plan.damp()
+            && self
+                .rain_key
+                .update(leaning, plan.origin, data.limb_scale, geometry);
         if rains {
-            self.rain_key = rain_key;
             let data = above(&data, leaning, frame);
             self.queue
                 .write_buffer(&self.rain_frame, 0, bytemuck::bytes_of(&data));
             stats.dynamic_upload_bytes += self.rain_frame.size();
         }
+        let shadow_on = frame.shadow_direction().is_some() && plan.drawn.on(Effect::Shadows);
+        let shadow_redraw = if shadow_on {
+            let shadow_animated = plan.wind.velocity != glam::Vec2::ZERO
+                || geometry.pages().any(|p| {
+                    p.blocks
+                        .as_ref()
+                        .and_then(|b| b.parts.as_ref())
+                        .is_some_and(|parts| !parts.moving.is_empty())
+                });
+            self.shadow_key.update(
+                light,
+                plan.origin,
+                data.limb_scale,
+                geometry,
+                frame,
+                shadow_animated,
+                data.seconds,
+                data.wind,
+                #[cfg(test)]
+                &self.trees,
+                #[cfg(test)]
+                &self.template,
+            )
+        } else {
+            self.shadow_key.clear();
+            false
+        };
         let stock = Stock {
             parts: &self.parts,
             trees: &self.trees,
@@ -576,11 +768,9 @@ impl Renderer {
                 ScenePass::Shadow,
                 &self.sun,
                 &self.shadow,
+                gpu::StoreOp::Store,
                 &[][..],
-                frame
-                    .shadow_direction()
-                    .filter(|_| plan.drawn.on(Effect::Shadows))
-                    .map(|_| light),
+                shadow_redraw.then_some(light),
                 visibility::View::Sun(room_sun),
                 // Same physical pages as the eye: a missing roof is already
                 // absent.
@@ -590,6 +780,7 @@ impl Renderer {
                 ScenePass::SkyStill,
                 &self.sky,
                 &self.sky_still,
+                gpu::StoreOp::Store,
                 &[][..],
                 still.then_some(plan.sky * shift),
                 // Rooms open to the zenith. As for the sun, a cutaway is a
@@ -602,6 +793,7 @@ impl Renderer {
                 ScenePass::RainStill,
                 &self.leaning,
                 &self.rain_map,
+                gpu::StoreOp::Store,
                 &[][..],
                 rains.then_some(leaning * shift),
                 visibility::View::Sun(Vec3::new(-x, 1., -z).normalize()),
@@ -611,6 +803,7 @@ impl Renderer {
                 ScenePass::SkyMovers,
                 &self.sky,
                 &self.sky_map,
+                gpu::StoreOp::Store,
                 &[][..],
                 sky_on.then_some(plan.sky * shift),
                 visibility::View::Sun(Vec3::Y),
@@ -620,6 +813,11 @@ impl Renderer {
                 ScenePass::Camera,
                 &self.color,
                 &target.depth,
+                if over {
+                    gpu::StoreOp::Store
+                } else {
+                    gpu::StoreOp::Discard
+                },
                 &attachments[..],
                 Some(view),
                 visibility::View::Eye(camera.direction()),
@@ -628,7 +826,11 @@ impl Renderer {
         ];
         #[cfg(test)]
         let [mut eye_trees, mut sun_trees] = std::mem::take(&mut self.tree_draws);
-        for (role, batches, depth, colors, matrix, sight, skip) in passes {
+        for (role, batches, depth, store, colors, matrix, sight, skip) in passes {
+            // A pass that is off or cached is never encoded.
+            let Some(matrix) = matrix else {
+                continue;
+            };
             #[cfg(test)]
             let mut scratch = Vec::new();
             #[cfg(test)]
@@ -639,10 +841,6 @@ impl Renderer {
             };
             #[cfg(test)]
             draws.clear();
-            // A pass that is off is never encoded.
-            let Some(matrix) = matrix else {
-                continue;
-            };
             // Movers go over a copy of the still map, so it stays reusable.
             let load = if let ScenePass::SkyMovers = role {
                 let size = self.sky_map.texture().size();
@@ -655,13 +853,20 @@ impl Renderer {
             } else {
                 gpu::LoadOp::Clear(1.)
             };
+            let frustum = if matches!(role, ScenePass::Camera) {
+                view_frustum
+            } else {
+                visibility::Frustum::new(matrix)
+            };
             let spec = ScenePlan {
                 role,
                 batches,
                 depth,
                 load,
+                store,
                 colors,
                 matrix,
+                frustum,
                 sight,
                 skip,
                 bend: 0.15 * plan.wind.velocity.length() * (1. + plan.wind.gusts),
@@ -706,14 +911,23 @@ impl Renderer {
             });
             stats.passes += 1;
             if water {
-                submitted.camera +=
-                    draw_water(&mut pass, &mut stats, &self.water, target, geometry, view);
+                submitted.camera += draw_water(
+                    &mut pass,
+                    &mut stats,
+                    &self.water,
+                    target,
+                    geometry,
+                    view_frustum,
+                );
             }
-            for (batch, count) in [(&self.smoke, puffs), (&self.rain, drops)] {
-                if count > 0 {
-                    batch.bind(&mut pass, &mut stats);
-                    stats.record(6, count);
-                    pass.draw(0..6, 0..count);
+            if puffs > 0 || drops > 0 {
+                pass.set_index_buffer(self.quad.slice(..), gpu::IndexFormat::Uint16);
+                for (batch, count) in [(&self.smoke, puffs), (&self.rain, drops)] {
+                    if count > 0 {
+                        batch.bind(&mut pass, &mut stats);
+                        stats.record(6, count);
+                        pass.draw_indexed(0..6, 0, 0..count);
+                    }
                 }
             }
         }
@@ -759,7 +973,7 @@ impl Stock<'_> {
                 stencil_ops: None,
                 depth_ops: Some(gpu::Operations {
                     load: spec.load,
-                    store: gpu::StoreOp::Store,
+                    store: spec.store,
                 }),
             }),
             timestamp_writes,
@@ -769,16 +983,26 @@ impl Stock<'_> {
         let pass = &mut pass;
         let content = spec.role.content();
         let mut total = 0;
-        if content.still() {
-            total += draw_pages(pass, &mut stats, &spec, geometry);
-            total += self.draw_blocks(pass, &mut stats, &spec, geometry);
-        }
-        total += self.draw_parts(pass, &mut stats, &spec, geometry);
-        if content.still() {
-            total += self.draw_trees(pass, &mut stats, &mut spec, geometry);
-        }
-        if content.moving() {
+        if matches!(spec.role, ScenePass::Camera) {
+            // Front-to-back Early-Z order: opaque actors, trees, buildings and
+            // parts populate depth before terrain/road pages shade beneath them.
             self.draw_movers(pass, &mut stats, spec.batches, frame);
+            total += self.draw_trees(pass, &mut stats, &mut spec, geometry);
+            total += self.draw_blocks(pass, &mut stats, &spec, geometry);
+            total += self.draw_parts(pass, &mut stats, &spec, geometry);
+            total += draw_pages(pass, &mut stats, &spec, geometry);
+        } else {
+            if content.still() {
+                total += draw_pages(pass, &mut stats, &spec, geometry);
+                total += self.draw_blocks(pass, &mut stats, &spec, geometry);
+            }
+            total += self.draw_parts(pass, &mut stats, &spec, geometry);
+            if content.still() {
+                total += self.draw_trees(pass, &mut stats, &mut spec, geometry);
+            }
+            if content.moving() {
+                self.draw_movers(pass, &mut stats, spec.batches, frame);
+            }
         }
         (stats, total)
     }
@@ -794,20 +1018,33 @@ impl Stock<'_> {
         let mut bound = false;
         for blocks in geometry.pages().filter_map(|p| p.blocks.as_deref()) {
             let hidden = spec.skip.and_then(|id| blocks.roofs.get(id));
-            let chunks = blocks.chunks.as_slice();
             #[cfg(test)]
-            let chunks = if geometry.disable_culling() {
-                &[][..]
+            let (mut chunks, bounds) = if geometry.disable_culling() {
+                (&[][..], None)
             } else {
-                chunks
+                (blocks.chunks.as_slice(), blocks.bounds)
             };
-            visibility::ranges(chunks, blocks.count, spec.matrix, hidden, 36, |range| {
+            #[cfg(not(test))]
+            let (mut chunks, bounds) = (blocks.chunks.as_slice(), blocks.bounds);
+            if let Some(b) = bounds {
+                if spec.frustum.outside_bounds(b) {
+                    continue;
+                }
+                if spec.frustum.inside_bounds(b) {
+                    chunks = &[];
+                }
+            }
+            let mut page_bound = false;
+            visibility::ranges(chunks, blocks.count, spec.frustum, hidden, 36, |range| {
                 if !bound {
                     spec.batches.blocks.bind(pass, stats);
                     pass.set_index_buffer(self.cube.slice(..), gpu::IndexFormat::Uint32);
                     bound = true;
                 }
-                pass.set_vertex_buffer(0, blocks.poses.slice(..));
+                if !page_bound {
+                    pass.set_vertex_buffer(0, blocks.poses.slice(..));
+                    page_bound = true;
+                }
                 total += 12 * range.len() as u32;
                 stats.record(36, range.len() as u32);
                 pass.draw_indexed(0..36, 0, range);
@@ -833,21 +1070,25 @@ impl Stock<'_> {
             if content == Content::Moving && parts.moving.is_empty() {
                 continue;
             }
-            if !bound {
-                spec.batches.parts.bind(pass, stats);
-                pass.set_vertex_buffer(1, self.parts.vertices.slice(..));
-                pass.set_index_buffer(self.parts.indices.slice(..), gpu::IndexFormat::Uint32);
-                bound = true;
-            }
-            pass.set_vertex_buffer(0, parts.instances.slice(..));
             let hidden = (spec.skip)
                 .and_then(|id| parts.roofs.get(id))
                 .map_or(&[][..], Vec::as_slice);
             #[cfg(test)]
-            let cull = (!geometry.disable_culling()).then_some(spec.matrix);
+            let cull = (!geometry.disable_culling()).then_some(spec.frustum);
             #[cfg(not(test))]
-            let cull = Some(spec.matrix);
+            let cull = Some(spec.frustum);
+            let mut page_bound = false;
             let draw = |mesh: Range<u32>, instances: Range<u32>, triangles| {
+                if !bound {
+                    spec.batches.parts.bind(pass, stats);
+                    pass.set_vertex_buffer(1, self.parts.vertices.slice(..));
+                    pass.set_index_buffer(self.parts.indices.slice(..), gpu::IndexFormat::Uint32);
+                    bound = true;
+                }
+                if !page_bound {
+                    pass.set_vertex_buffer(0, parts.instances.slice(..));
+                    page_bound = true;
+                }
                 total += triangles;
                 stats.record(mesh.len(), instances.len() as u32);
                 pass.draw_indexed(mesh, 0, instances);
@@ -866,50 +1107,75 @@ impl Stock<'_> {
     ) -> u32 {
         let mut total = 0;
         let mut active = None;
-        for page in geometry.pages() {
-            let buffers::Kind::Trees { fir, max_radius } = page.kind else {
-                continue;
-            };
-            let template = &self.trees[usize::from(fir)];
-            let chunks = page.chunks.as_slice();
-            #[cfg(test)]
-            let chunks = if geometry.disable_culling() {
-                &[]
-            } else {
-                chunks
-            };
-            let detail = trees::Detail::for_page(fir, max_radius, spec.limb_scale);
-            let range = template.range(detail);
-            let matrix = visibility::widened(spec.matrix, spec.bend);
-            visibility::ranges(
-                chunks,
-                page.count,
-                matrix,
-                None,
-                template.near,
-                |instances| {
-                    if active.is_none() {
-                        spec.batches.trees.bind(pass, stats);
+        let frustum = if spec.bend > 0. {
+            visibility::Frustum::new(visibility::widened(spec.matrix, spec.bend))
+        } else {
+            spec.frustum
+        };
+        for target_fir in [false, true] {
+            let template = &self.trees[usize::from(target_fir)];
+            for page in geometry.pages() {
+                let buffers::Kind::Trees { fir, max_radius } = page.kind else {
+                    continue;
+                };
+                if fir != target_fir {
+                    continue;
+                }
+                #[cfg(test)]
+                let (mut chunks, bounds) = if geometry.disable_culling() {
+                    (&[][..], None)
+                } else {
+                    (page.chunks.as_slice(), page.bounds)
+                };
+                #[cfg(not(test))]
+                let (mut chunks, bounds) = (page.chunks.as_slice(), page.bounds);
+                if let Some(b) = bounds {
+                    if frustum.outside_bounds(b) {
+                        continue;
                     }
-                    if active != Some(fir) {
-                        active = Some(fir);
-                        pass.set_vertex_buffer(0, template.vertices.slice(..));
-                        pass.set_index_buffer(template.indices.slice(..), gpu::IndexFormat::Uint16);
+                    if frustum.inside_bounds(b) {
+                        chunks = &[];
                     }
-                    pass.set_vertex_buffer(1, page.vertices.slice(..));
-                    let count = instances.len() as u32;
-                    total += range.len() as u32 / 3 * count;
-                    stats.record(range.len(), count);
-                    #[cfg(test)]
-                    spec.draws.push(trees::Submission {
-                        page: page.vertices.clone(),
-                        fir,
-                        indices: range.clone(),
-                        instances: instances.clone(),
-                    });
-                    pass.draw_indexed(range.clone(), 0, instances);
-                },
-            );
+                }
+                let detail = trees::Detail::for_page(fir, max_radius, spec.limb_scale);
+                let range = template.range(detail);
+                let mut page_bound = false;
+                visibility::ranges(
+                    chunks,
+                    page.count,
+                    frustum,
+                    None,
+                    template.near,
+                    |instances| {
+                        if active.is_none() {
+                            spec.batches.trees.bind(pass, stats);
+                        }
+                        if active != Some(fir) {
+                            active = Some(fir);
+                            pass.set_vertex_buffer(0, template.vertices.slice(..));
+                            pass.set_index_buffer(
+                                template.indices.slice(..),
+                                gpu::IndexFormat::Uint16,
+                            );
+                        }
+                        if !page_bound {
+                            pass.set_vertex_buffer(1, page.vertices.slice(..));
+                            page_bound = true;
+                        }
+                        let count = instances.len() as u32;
+                        total += range.len() as u32 / 3 * count;
+                        stats.record(range.len(), count);
+                        #[cfg(test)]
+                        spec.draws.push(trees::Submission {
+                            page: page.vertices.clone(),
+                            fir,
+                            indices: range.clone(),
+                            instances: instances.clone(),
+                        });
+                        pass.draw_indexed(range.clone(), 0, instances);
+                    },
+                );
+            }
         }
         total
     }
@@ -924,29 +1190,13 @@ impl Stock<'_> {
         if !frame.walkers.is_empty() {
             batches.walkers.bind(pass, stats);
             pass.set_vertex_buffer(0, self.template.slice(..));
-            let stride = size_of::<Walker>();
-            let drawn = draw_runs(
-                pass,
-                stats,
-                self.instances,
-                stride,
-                self.bodies,
-                &frame.counts,
-            );
+            let drawn = draw_runs(pass, stats, self.instances, self.bodies, &frame.counts);
             debug_assert_eq!(drawn, frame.len());
         }
         if !frame.carts.is_empty() {
             batches.rigid.bind(pass, stats);
             pass.set_vertex_buffer(0, self.template.slice(..));
-            let stride = size_of::<Rigid>();
-            draw_runs(
-                pass,
-                stats,
-                self.cart_poses,
-                stride,
-                self.carts,
-                &frame.cart_counts,
-            );
+            draw_runs(pass, stats, self.cart_poses, self.carts, &frame.cart_counts);
         }
     }
 }
@@ -973,13 +1223,14 @@ fn draw_pages(
             continue;
         };
         let hidden = spec.skip.and_then(|id| roofs.get(id));
-        let chunks = page.chunks.as_slice();
         #[cfg(test)]
-        let (chunks, buildings) = if geometry.disable_culling() {
-            (&[][..], &visibility::Buildings::default())
+        let (chunks, bounds, buildings) = if geometry.disable_culling() {
+            (&[][..], None, &visibility::Buildings::default())
         } else {
-            (chunks, buildings)
+            (page.chunks.as_slice(), page.bounds, buildings)
         };
+        #[cfg(not(test))]
+        let (chunks, bounds) = (page.chunks.as_slice(), page.bounds);
         let mut bound = false;
         let mut draw = |range: Range<u32>| {
             if !bound {
@@ -999,7 +1250,8 @@ fn draw_pages(
         buildings.ranges(
             solid,
             water.start,
-            spec.matrix,
+            bounds,
+            spec.frustum,
             hidden,
             &spec.sight,
             &mut draw,
@@ -1016,7 +1268,7 @@ fn draw_water(
     batch: &Batch,
     target: &Target,
     geometry: &impl Scene,
-    view: Mat4,
+    frustum: visibility::Frustum,
 ) -> u32 {
     let mut total = 0;
     batch.bind(pass, stats);
@@ -1032,15 +1284,28 @@ fn draw_water(
             continue;
         };
         let water = page.water_run.clone();
+        if water.is_empty() {
+            continue;
+        }
         let [_, chunks, _] = visibility::around(&page.chunks, &water);
         #[cfg(test)]
-        let chunks = if geometry.disable_culling() {
-            &[][..]
+        let (mut chunks, bounds) = if geometry.disable_culling() {
+            (&[][..], None)
         } else {
-            chunks
+            (chunks, page.water_bounds)
         };
+        #[cfg(not(test))]
+        let (mut chunks, bounds) = (chunks, page.water_bounds);
+        if let Some(b) = bounds {
+            if frustum.outside_bounds(b) {
+                continue;
+            }
+            if frustum.inside_bounds(b) {
+                chunks = &[];
+            }
+        }
         let mut bound = false;
-        visibility::runs(chunks, water, view, 1, |range| {
+        visibility::runs(chunks, water, frustum, 1, |range| {
             if !bound {
                 pass.set_vertex_buffer(0, page.vertices.slice(..));
                 pass.set_index_buffer(indices.slice(..), gpu::IndexFormat::Uint32);

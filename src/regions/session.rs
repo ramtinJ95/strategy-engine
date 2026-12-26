@@ -547,18 +547,24 @@ impl Cache {
                 self.discarded += 1;
             } else {
                 let (chunk, meshes) = result?;
-                let clear = clearance(&self.worker, &self.baked);
-                let props = chunk.props(&clear, &self.worker);
+                #[cfg(feature = "viewer")]
+                let mut props = BTreeMap::new();
                 let (pages, dressing) = if let Some(renderer) = renderer {
+                    let clear = clearance(&self.worker, &self.baked);
+                    let chunk_props = chunk.props(&clear, &self.worker);
                     let (pages, upload) = renderer.region_pages(
                         meshes.expect("worker stages graphics for a rendering stream"),
                     )?;
-                    let dressing = renderer.dressing_page(&props)?;
+                    let dressing = renderer.dressing_page(&chunk_props)?;
                     if let Some(bytes) = region_bytes {
                         *bytes +=
                             upload.geometry_bytes() + dressing.as_ref().map_or(0, Page::bytes);
                     }
                     self.window.upload = upload;
+                    #[cfg(feature = "viewer")]
+                    {
+                        props = chunk_props;
+                    }
                     (pages, dressing)
                 } else {
                     (Vec::new(), None)

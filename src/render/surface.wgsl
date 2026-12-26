@@ -51,7 +51,11 @@ fn current(paint: vec4f, finish: u32) -> vec2f {
 // pixel spans a whole cell. Finer than that it can only flicker as the
 // view pans or zooms.
 fn grain(q: vec2f, cells: f32, footprint: f32) -> f32 {
-    return mix(noise(q), 0.5, smoothstep(0.5, 1., footprint * cells));
+    let fade = smoothstep(0.5, 1., footprint * cells);
+    if fade >= 1. {
+        return 0.5;
+    }
+    return mix(noise(q), 0.5, fade);
 }
 
 struct Mapping {
@@ -157,6 +161,8 @@ fn water(p: vec3f, current: vec2f, shade: f32, footprint: f32, n: vec3f) -> Wate
     let phase = fract(scene.seconds / FLOW_CYCLE + vec2f(0., 0.5));
     let weight = mix(0.5, 1. - abs(1. - 2. * phase.x), smoothstep(0., STILL, speed));
     let m = mapping(p, n, WATER);
+    let near = 1. - smoothstep(0.2, 0.7, footprint);
+    let need_streaks = agitation * near > 0.;
     var tint = vec4f(0.);
     var relief = vec4f(0.);
     var streak = 0.;
@@ -167,14 +173,18 @@ fn water(p: vec3f, current: vec2f, shade: f32, footprint: f32, n: vec3f) -> Wate
         let w = select(1. - weight, weight, i == 0);
         tint += mark.tint * w;
         relief += mark.relief * w;
-        streak += streaks(world + shift * 7. - travel, along) * w;
+        if need_streaks {
+            streak += streaks(world + shift * 7. - travel, along) * w;
+        }
     }
-    // Streak contrast collapses with the blend; restore its spread.
-    streak = 0.5 + (streak - 0.5) * (1. + 0.6 * (1. - abs(2. * weight - 1.)));
     var rgb = still_water(shade);
     rgb *= mix(vec3f(1.), tint.rgb * (255. / 128.), 0.3 + 0.7 * agitation);
-    let near = 1. - smoothstep(0.2, 0.7, footprint);
-    let crest = smoothstep(0.55, 0.8, streak) * agitation * near;
+    var crest = 0.;
+    if need_streaks {
+        // Streak contrast collapses with the blend; restore its spread.
+        streak = 0.5 + (streak - 0.5) * (1. + 0.6 * (1. - abs(2. * weight - 1.)));
+        crest = smoothstep(0.55, 0.8, streak) * agitation * near;
+    }
     rgb = mix(rgb, WATER_CREST, crest * CREST_STRENGTH + agitation * (1. - near) * 0.12);
     rgb = mix(rgb, WATER_SHEEN, (1. - agitation) * SHEEN_STRENGTH);
     let bump = (relief.rgb * 255. - 128.) * vec3f(vec2f(0.25 + 0.75 * agitation), 1.);
@@ -182,14 +192,25 @@ fn water(p: vec3f, current: vec2f, shade: f32, footprint: f32, n: vec3f) -> Wate
     if windy() {
         // The wind raises its own waves, whatever the current does under
         // them, and a gust darkens the water as it crosses it.
-        let blow = wind_at(world) / WIND_FULL;
+        let g = gust(world, scene.seconds);
+        let blow = scene.wind.xy * ((1. + g) / WIND_FULL);
         let force = length(blow);
+        let mid = 1. - smoothstep(0.4, 1.2, footprint);
         let fine = 1. - smoothstep(0.12, 0.45, footprint);
-        let swell = wave(world, 2.7, 700., scene.seconds) * (1. - smoothstep(0.4, 1.2, footprint))
-            + 0.6 * wave(world, 1.1, 1240., scene.seconds) * fine;
-        rgb *= 1. + 0.14 * force * swell - 0.12 * force * gust(world, scene.seconds);
-        rgb = mix(rgb, WATER_CREST, 0.35 * fine * force * smoothstep(0.9, 1.5, swell));
-        normal = normalize(normal + vec3f(blow.x, 0., blow.y) * (0.22 * swell));
+        var swell = 0.;
+        if mid > 0. {
+            swell += wave(world, 2.7, 700., scene.seconds) * mid;
+        }
+        if fine > 0. {
+            swell += 0.6 * wave(world, 1.1, 1240., scene.seconds) * fine;
+        }
+        rgb *= 1. + 0.14 * force * swell - 0.12 * force * g;
+        if fine > 0. {
+            rgb = mix(rgb, WATER_CREST, 0.35 * fine * force * smoothstep(0.9, 1.5, swell));
+        }
+        if swell != 0. {
+            normal = normalize(normal + vec3f(blow.x, 0., blow.y) * (0.22 * swell));
+        }
     }
     return Water(min(rgb, vec3f(1.)), normal);
 }
@@ -197,10 +218,13 @@ fn water(p: vec3f, current: vec2f, shade: f32, footprint: f32, n: vec3f) -> Wate
 // A small contact-hardening filter in light space. Work in metres: the fitted
 // orthographic map changes scale and aspect with the clock and camera.
 fn shadow_visibility(uv: vec2f, z: f32, n: vec3f, sun_dir: vec3f) -> f32 {
-    let rows = transpose(scene.light.columns);
-    let scale = vec2f(length(rows[0].xyz), length(rows[1].xyz));
+    let c = scene.light.columns;
+    let row0 = vec3f(c[0].x, c[1].x, c[2].x);
+    let row1 = vec3f(c[0].y, c[1].y, c[2].y);
+    let row2 = vec3f(c[0].z, c[1].z, c[2].z);
+    let scale = vec2f(length(row0), length(row1));
     let uv_per_m = 0.5 * scale;
-    let depth_per_m = length(rows[2].xyz);
+    let depth_per_m = length(row2);
     let size = vec2f(textureDimensions(shadow_map));
     // A shadow texel at a crease can belong to the neighbouring slope,
     // where the rasterizer's slope bias no longer covers this receiver.
@@ -213,17 +237,21 @@ fn shadow_visibility(uv: vec2f, z: f32, n: vec3f, sun_dir: vec3f) -> f32 {
 
     // Follow the receiver plane through each tap rather than widening the
     // caster bias (which would separate feet and eaves from their shadows).
-    let slope = vec2f(dot(n, rows[0].xyz), -dot(n, rows[1].xyz)) / (scale * facing);
+    let slope = vec2f(dot(n, row0), -dot(n, row1)) / (scale * facing);
     // At grazing incidence even a small kernel spans a long strip of wall.
     let reach = min(vec2f(0.13), 2.5 / (size * uv_per_m)) * smoothstep(0.1, 0.35, facing);
     let taps = array(vec2f(1,0), vec2f(0,1), vec2f(-1,0), vec2f(0,-1),
                      vec2f(0.53,0.53), vec2f(-0.53,0.53), vec2f(-0.53,-0.53), vec2f(0.53,-0.53));
+    let inv_depth_per_m = 1. / depth_per_m;
+    let reach_uv = reach * uv_per_m;
+    let slope_reach = slope * reach;
+    let max_pixel = size - 1.;
     var gap = 0.;
     for (var i = 0u; i < 4u; i++) {
-        let step = taps[i] * reach;
-        let pixel = clamp((uv + step * uv_per_m) * size, vec2f(0.), size - 1.);
+        let tap = taps[i];
+        let pixel = clamp((uv + tap * reach_uv) * size, vec2f(0.), max_pixel);
         let blocker = textureLoad(shadow_map, vec2i(pixel), 0);
-        gap = max(gap, (depth - blocker) / depth_per_m + dot(slope, step));
+        gap = max(gap, (depth - blocker) * inv_depth_per_m + dot(slope_reach, tap));
     }
     // Keep the original bilinear comparison at contact. Distant roofs and
     // crowns cast a broader penumbra; no per-frame jitter or history.
@@ -231,13 +259,57 @@ fn shadow_visibility(uv: vec2f, z: f32, n: vec3f, sun_dir: vec3f) -> f32 {
         return centre;
     }
     let radius = reach * smoothstep(0.15, 3.5, gap);
+    let radius_uv = radius * uv_per_m;
+    let slope_d = slope * (radius * depth_per_m);
     var sum = 2. * centre;
     for (var i = 0u; i < 8u; i++) {
-        let step = taps[i] * radius;
+        let tap = taps[i];
         sum += textureSampleCompareLevel(shadow_map, shadow_sampler,
-            uv + step * uv_per_m, depth + dot(slope, step) * depth_per_m);
+            uv + tap * radius_uv, depth + dot(slope_d, tap));
     }
     return sum * 0.1;
+}
+
+// Pre-unpacked orthographic top-down sky map transform (Camera::sky is pure
+// diagonal scale + translate). Shared across sky_visibility, wetting and lamplight.
+struct SkyInfo {
+    size: vec2f,
+    clip_scale: vec2f,
+    clip_bias: vec2f,
+    uv_scale: vec2f,
+    uv_bias: vec2f,
+    px_scale: vec2f,
+    px_bias: vec2f,
+    z_scale: f32,
+    z_bias: f32,
+    range: f32,
+    top: f32,
+}
+
+fn sky_info() -> SkyInfo {
+    let c = sky.light.columns;
+    let size = vec2f(textureDimensions(sky_map));
+    let clip_scale = vec2f(c[0].x, c[2].y);
+    let clip_bias = vec2f(c[3].x, c[3].y);
+    let uv_scale = clip_scale * vec2f(0.5, -0.5);
+    let uv_bias = clip_bias * vec2f(0.5, -0.5) + 0.5;
+    let z_scale = c[1].z;
+    let z_bias = c[3].z;
+    let range = -1. / z_scale;
+    let top = z_bias * range;
+    return SkyInfo(
+        size,
+        clip_scale,
+        clip_bias,
+        uv_scale,
+        uv_bias,
+        uv_scale * size,
+        uv_bias * size,
+        z_scale,
+        z_bias,
+        range,
+        top,
+    );
 }
 
 // The share of a face's cosine-weighted sky that no nearby surface hides,
@@ -252,39 +324,44 @@ fn shadow_visibility(uv: vec2f, z: f32, n: vec3f, sun_dir: vec3f) -> f32 {
 // the sky is open, faded over its outer rim, and the term fades out where a
 // texel grows too coarse to resolve a pace. Only the sky dims; light the
 // ground bounces up arrives from below.
-fn sky_visibility(p: vec3f, n: vec3f) -> f32 {
+fn sky_visibility(p: vec3f, n: vec3f, info: SkyInfo) -> f32 {
     // Sky visibility. Off, the sky pass isn't encoded and its map is stale.
     if !effect(EFFECT_SKY) {
         return 1.;
     }
-    let rows = transpose(sky.light.columns);
-    let size = vec2f(textureDimensions(sky_map));
-    let texel = 2. / (rows[0].x * size.x);
-    let range = -1. / rows[2].y;
-    let top = rows[2].w * range;
-    let rim = clip(sky.light, p).xy;
+    let texel = 2. / (info.clip_scale.x * info.size.x);
+    let rim = p.xz * info.clip_scale + info.clip_bias;
     let strength = (1. - smoothstep(0.25, SKY_FADED_TEXEL, texel))
         * (1. - smoothstep(0.85, 0.97, max(abs(rim.x), abs(rim.y))));
     if strength <= 0. {
         return 1.;
     }
-    let q = p + vec3f(n.x, 0., n.z) * 0.15;
+    let q_px = (p.xz + n.xz * 0.15) * info.px_scale + info.px_bias;
+    let base_y = info.top - p.y;
     var hidden = 0.;
     var total = 0.;
     for (var k = 0u; k < 8u; k++) {
-        let u = vec2f(cos(f32(k) * 0.7853982), sin(f32(k) * 0.7853982));
+        let u = OCTANTS[k];
         let w = max(0., 1. + 2. * dot(u, n.xz));
-        var s = 0.;
-        for (var r = 0u; r < 2u; r++) {
-            let reach = 0.5 + f32(r);
-            let tap = q.xz + u * reach;
-            let uv = clip(sky.light, vec3f(tap.x, p.y, tap.y)).xy * vec2f(0.5, -0.5) + 0.5;
-            if all(uv >= vec2f(0.)) && all(uv < vec2f(1.)) {
-                let rise = top - textureLoad(sky_map, vec2i(uv * size), 0) * range - p.y;
-                s = max(s, rise * inverseSqrt(rise * rise + reach * reach));
-            }
+        if w <= 0. {
+            continue;
         }
-        hidden += w * s * s;
+        let step_px = u * info.px_scale;
+        var t = 0.;
+        let px0 = q_px + step_px * 0.5;
+        if all(px0 >= vec2f(0.)) && all(px0 < info.size) {
+            let rise0 = base_y - textureLoad(sky_map, vec2i(px0), 0) * info.range;
+            t = max(t, rise0 * 2.);
+        }
+        let px1 = q_px + step_px * 1.5;
+        if all(px1 >= vec2f(0.)) && all(px1 < info.size) {
+            let rise1 = base_y - textureLoad(sky_map, vec2i(px1), 0) * info.range;
+            t = max(t, rise1 * (2. / 3.));
+        }
+        if t > 0. {
+            let t2 = t * t;
+            hidden += w * (t2 / (t2 + 1.));
+        }
         total += w;
     }
     return 1. - 0.5 * strength * hidden / total;
@@ -307,15 +384,11 @@ fn ground_bounce(key: Light, normal: vec3f, sun_dir: vec3f) -> vec3f {
 // with view depth behind the camera target. Past the land's edge there is
 // nothing to see, so the air closes over the ground that fills the view.
 // Every surface, water included, fades toward the same scattered light.
-fn through_air(p: vec3f, lit: vec3f) -> vec3f {
+fn through_air(p: vec3f, clip_z: f32, depth_per_m: f32, rise: f32, lit: vec3f) -> vec3f {
     let air = scene.air;
-    let depth_row = transpose(scene.view.columns)[2].xyz;
-    let depth_per_m = length(depth_row);
-    // The sine of the view's tilt; the ray rises toward the eye.
-    let rise = max(-depth_row.y / depth_per_m, 0.05);
     let above = max(0., p.y - air.x);
     let mist = air.z * air.y / rise * exp(-above / max(air.y, 1e-3));
-    let behind = max(0., (clip(scene.view, p).z - scene.scatter.w) / depth_per_m);
+    let behind = max(0., (clip_z - scene.scatter.w) / depth_per_m);
     var clear = exp(-(mist + air.w * behind));
     if scene.land > 0. {
         let at = abs(p.xz + scene.origin);
@@ -331,7 +404,7 @@ fn through_air(p: vec3f, lit: vec3f) -> vec3f {
 // metre or so under an eave at either end hides nothing. Beyond that a ray
 // is the darker the deeper it runs inside what covers it, which gives every
 // shadow a soft edge: a wide one far behind what casts it.
-fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
+fn lamp_shadow(p: vec3f, at: vec3f, from_px: vec2f, start_open: bool, info: SkyInfo) -> f32 {
     const EAVE = 1.1;
     // How wide the light itself is, for the soft edges.
     const SIZE = 1.;
@@ -342,21 +415,18 @@ fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
     if lamps.mapped == 0u || run < 0.3 {
         return 1.;
     }
-    let rows = transpose(sky.light.columns);
-    let size = vec2f(textureDimensions(sky_map));
-    let range = -1. / rows[2].y;
-    let top = rows[2].w * range;
     // The map is orthographic, so equal steps on the ground are equal there.
     // A lamp off the map shines unshadowed.
-    let from_uv = clip(sky.light, p).xy * vec2f(0.5, -0.5) + 0.5;
-    let at_uv = clip(sky.light, at).xy * vec2f(0.5, -0.5) + 0.5;
-    if any(at_uv < vec2f(0.)) || any(at_uv >= vec2f(1.)) {
+    let at_px = at.xz * info.px_scale + info.px_bias;
+    if any(at_px < vec2f(0.)) || any(at_px >= info.size) {
         return 1.;
     }
-    // One metre across the ray, on the map.
-    let across = vec2f(-way.z, -way.x) * (0.5 * rows[0].x / run);
+    // One metre across the ray, in texels on the map.
+    let across_px = vec2f(-way.z, -way.x) * (0.5 * info.clip_scale.x / run) * info.size;
+    let inv_range = -info.z_scale;
+    let solid_span = 0.22 * inv_range;
     // Whether the sky is open above the start of the run being crossed.
-    var open = top - textureLoad(sky_map, vec2i(from_uv * size), 0) * range - p.y <= 0.08;
+    var open = start_open;
     var dark = 0.;
     // The run of cover being crossed: how dark it is if the sky opens again
     // before the lamp, and if the lamp hangs under it.
@@ -364,12 +434,14 @@ fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
     var over_lamp = 0.;
     // Samples sit at set distances from the lamp, so what a ray hits depends
     // on its direction alone and a narrow thing's shadow keeps a clean edge.
+    let step_part = STEP / run;
     for (var i = min(floor(run / STEP + 0.5), 32.); i > 0.; i -= 1.) {
-        let part = 1. - (i - 0.5) * STEP / run;
-        let uv = mix(from_uv, at_uv, part);
+        let part = 1. - (i - 0.5) * step_part;
+        let uv_px = mix(from_px, at_px, part);
         let y = p.y + way.y * part;
-        let over = top - textureLoad(sky_map, vec2i(uv * size), 0) * range - y;
-        if over <= 0.08 {
+        let limit = info.z_bias + (y + 0.08) * info.z_scale;
+        let texel = textureLoad(sky_map, vec2i(uv_px), 0);
+        if texel >= limit {
             dark = max(dark, between);
             if dark > 0.98 {
                 return 0.;
@@ -386,14 +458,15 @@ fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
         // How far the ray is from open sky on its nearer side.
         var deep = EAVE;
         for (var s = -1.; s < 2.; s += 2.) {
+            let side_px = across_px * s;
             var near = 0.;
             var far = deep;
-            if top - textureLoad(sky_map, vec2i((uv + across * (s * far)) * size), 0) * range - y > 0.08 {
+            if textureLoad(sky_map, vec2i(uv_px + side_px * far), 0) < limit {
                 continue;
             }
             for (var k = 0; k < 4; k++) {
                 let mid = (near + far) * 0.5;
-                if top - textureLoad(sky_map, vec2i((uv + across * (s * mid)) * size), 0) * range - y > 0.08 {
+                if textureLoad(sky_map, vec2i(uv_px + side_px * mid), 0) < limit {
                     near = mid;
                 } else {
                     far = mid;
@@ -401,7 +474,7 @@ fn lamp_shadow(p: vec3f, at: vec3f) -> f32 {
             }
             deep = far;
         }
-        let solid = smoothstep(0.08, 0.3, over);
+        let solid = smoothstep(0., solid_span, limit - texel);
         let under = solid * smoothstep(0.5, 1., deep / EAVE);
         var here = solid * min(1., deep / (SIZE * part));
         var last = under * smoothstep(EAVE, EAVE + 0.6, (1. - part) * run);
@@ -459,7 +532,7 @@ fn way_out(p: vec3f, lamp: Lamp) -> Way {
 // The share of the rain that lands on a face at `p`: none where anything
 // still stands over it, with an edge as soft as a drip line. Taps follow the
 // face, so a pitched roof never shelters itself, and stand clear of a wall.
-fn rained_on(p: vec3f, n: vec3f) -> f32 {
+fn rained_on(p: vec3f, n: vec3f, info: SkyInfo) -> f32 {
     if scene.rain.z <= 0. {
         return 1.;
     }
@@ -468,16 +541,19 @@ fn rained_on(p: vec3f, n: vec3f) -> f32 {
     const EDGE = 0.22;
     let slope = -n.xz / max(n.y, 0.5);
     let q = p.xz + n.xz * 0.2;
+    let y0 = p.y + CLEAR;
+    let base_uv = (q + scene.lean.xy * (y0 - scene.lean.z)) * info.uv_scale + info.uv_bias;
+    let base_cz = info.z_scale * y0 + info.z_bias;
     let taps = array(vec2f(0.), vec2f(EDGE, 0.), vec2f(-EDGE, 0.), vec2f(0., EDGE), vec2f(0., -EDGE));
     var open = 0.;
     for (var i = 0u; i < 5u; i++) {
-        let at = q + taps[i];
-        let c = clip(sky.light, leaning(vec3f(at.x, p.y + dot(slope, taps[i]) + CLEAR, at.y)));
-        let uv = c.xy * vec2f(0.5, -0.5) + 0.5;
+        let off = taps[i];
+        let dy = dot(slope, off);
+        let uv = base_uv + (off + scene.lean.xy * dy) * info.uv_scale;
         if any(uv < vec2f(0.)) || any(uv > vec2f(1.)) {
             return 1.;
         }
-        open += textureSampleCompareLevel(rain_map, shadow_sampler, uv, c.z);
+        open += textureSampleCompareLevel(rain_map, shadow_sampler, uv, base_cz + info.z_scale * dy);
     }
     return mix(1., open * 0.2, scene.rain.z);
 }
@@ -485,24 +561,24 @@ fn rained_on(p: vec3f, n: vec3f) -> f32 {
 // How the ground lies at `p`, from the heights a pace away on each side: how
 // low it is among them in metres, then its slope. Heights run on across the
 // edges of the terrain's faces, where a face's own normal jumps.
-fn lie(p: vec3f) -> vec2f {
+fn lie(p: vec3f, info: SkyInfo) -> vec2f {
     const PACE = 1.2;
     if scene.rain.z <= 0. {
         return vec2f(0.);
     }
-    let rows = transpose(sky.light.columns);
-    let size = vec2f(textureDimensions(sky_still));
-    let ways = array(vec2f(PACE, 0.), vec2f(-PACE, 0.), vec2f(0., PACE), vec2f(0., -PACE));
+    let p_px = p.xz * info.px_scale + info.px_bias;
+    let dx = PACE * info.px_scale.x;
+    let dz = PACE * info.px_scale.y;
+    let steps = array(vec2f(dx, 0.), vec2f(-dx, 0.), vec2f(0., dz), vec2f(0., -dz));
+    let base_y = info.top - p.y;
     var rise = vec4f(0.);
     for (var i = 0u; i < 4u; i++) {
-        let at = p.xz + ways[i];
-        let uv = clip(sky.light, vec3f(at.x, p.y, at.y)).xy * vec2f(0.5, -0.5) + 0.5;
-        if any(uv < vec2f(0.)) || any(uv >= vec2f(1.)) {
+        let px = p_px + steps[i];
+        if any(px < vec2f(0.)) || any(px >= info.size) {
             return vec2f(0.);
         }
-        let y = (rows[2].w - textureLoad(sky_still, vec2i(uv * size), 0)) / -rows[2].y;
         // A wall beside it is no slope.
-        rise[i] = clamp(y - p.y, -0.3, 0.3);
+        rise[i] = clamp(base_y - textureLoad(sky_still, vec2i(px), 0) * info.range, -0.3, 0.3);
     }
     let low = dot(clamp(rise, vec4f(-0.1), vec4f(0.1)), vec4f(0.25));
     return vec2f(low, length(rise.xz - rise.yw) / (2. * PACE));
@@ -550,18 +626,24 @@ struct Wetting {
 
 // `bare` is how much of the surface is stone, tile, trodden earth or something
 // without a finish, which soak up the most.
-fn wetting(p: vec3f, n: vec3f, normal: vec3f, material: u32, bare: f32, footprint: f32) -> Wetting {
+fn wetting(p: vec3f, n: vec3f, normal: vec3f, material: u32, bare: f32, footprint: f32, info: SkyInfo) -> Wetting {
     var w = Wetting(1., 1., 0., 0., 200., 0.07, normal, 0., 0.);
     // Rain and wet ground.
     if !effect(EFFECT_RAIN) || (scene.rain.y <= 0. && scene.rain.x <= 0.) {
         return w;
     }
     let world = p.xz + scene.origin;
-    if material == WATER {
-        w.rings = rain_rings(world, footprint) * rained_on(p, n);
+    if IS_WATER {
+        let rings = rain_rings(world, footprint);
+        if rings > 0. {
+            w.rings = rings * rained_on(p, n, info);
+        }
         return w;
     }
-    let open = rained_on(p, n);
+    if scene.rain.y <= 0. {
+        return w;
+    }
+    let open = rained_on(p, n, info);
     if open <= 0. {
         return w;
     }
@@ -588,7 +670,7 @@ fn wetting(p: vec3f, n: vec3f, normal: vec3f, material: u32, bare: f32, footprin
         // They stand where flat ground is no higher than what is round it.
         // The ruts and hoofprints finer than the terrain's own relief are
         // grain, and the last of the water lies in the deepest.
-        let ground = lie(p);
+        let ground = lie(p, info);
         let dips = 0.65 * noise(world * 0.55) + 0.35 * noise(world * 1.7);
         // Laid stones differ by less than their joints, so water runs over them.
         let hollow = select(clamp(ground.x * 6., -0.4, 0.15), 0., material == STONE);
@@ -596,13 +678,15 @@ fn wetting(p: vec3f, n: vec3f, normal: vec3f, material: u32, bare: f32, footprin
             - 0.6 * smoothstep(0.08, 0.2, ground.y);
         let level = mix(0.95, 0.6, smoothstep(0.35, 1., scene.rain.y));
         w.pool = open * near * smoothstep(0., 0.2, scene.rain.y) * smoothstep(level, level + 0.1, low);
-        w.dark *= 1. - 0.55 * w.pool;
-        w.sky = mix(w.sky, 0.12, w.pool);
-        w.shine = mix(w.shine, 1.2, w.pool);
-        w.power = mix(w.power, 300., w.pool);
-        w.draw = mix(w.draw, 0.3, w.pool);
-        w.normal = normalize(mix(w.normal, vec3f(0., 1., 0.), w.pool));
-        w.rings = w.pool * rain_rings(world, footprint);
+        if w.pool > 0. {
+            w.dark *= 1. - 0.55 * w.pool;
+            w.sky = mix(w.sky, 0.12, w.pool);
+            w.shine = mix(w.shine, 1.2, w.pool);
+            w.power = mix(w.power, 300., w.pool);
+            w.draw = mix(w.draw, 0.3, w.pool);
+            w.normal = normalize(mix(w.normal, vec3f(0., 1., 0.), w.pool));
+            w.rings = w.pool * rain_rings(world, footprint);
+        }
     }
     return w;
 }
@@ -635,8 +719,7 @@ struct Lamplight {
 
 // Every lamp that reaches `p`, whose face looks along `n` and whose painted
 // relief is lit along `normal`.
-fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool, wet: Wetting) -> Lamplight {
-    const FAINT = 0.02;
+fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool, wet: Wetting, eye: vec3f, info: SkyInfo) -> Lamplight {
     var sum = Lamplight(vec3f(0.), vec3f(0.), vec3f(0.), vec3f(0.));
     // Off, or with none burning, the list is stale.
     if !effect(EFFECT_LAMPS) {
@@ -646,11 +729,19 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool, wet: Wetting) -> La
     if cell == LAMP_OFF_GRID {
         return sum;
     }
-    let depth_row = transpose(scene.view.columns)[2].xyz;
-    let eye = -normalize(depth_row);
+    if listed(cell, 0u) == LAMP_NONE {
+        return sum;
+    }
     let mist = scene.air.z * exp(-max(0., p.y - scene.air.x) / max(scene.air.y, 1e-3));
+    let has_halo = mist > 0. && effect(EFFECT_ATMOSPHERE);
     // Start clear of the face's own texel in the height map.
     let from_face = p + n * 0.12;
+    let from_px = from_face.xz * info.px_scale + info.px_bias;
+    var start_open = true;
+    if lamps.mapped != 0u {
+        let start_limit = info.z_bias + (from_face.y + 0.08) * info.z_scale;
+        start_open = textureLoad(sky_map, vec2i(from_px), 0) >= start_limit;
+    }
     for (var i = 0u; i < LAMP_CELL; i++) {
         let index = listed(cell, i);
         if index == LAMP_NONE {
@@ -659,19 +750,15 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool, wet: Wetting) -> La
         let lamp = lamps.lights[index];
         let way = lamp.at - p;
         let d2 = dot(way, way);
-        let reach2 = lamp.reach * lamp.reach;
-        let strongest = max(lamp.light.r, max(lamp.light.g, lamp.light.b));
         // A pane or a flame shows the light it stands by.
         if glows && d2 < 1. {
-            sum.own = max(sum.own, lamp.light / strongest * lamp.own * smoothstep(1., 0.6, d2));
+            sum.own = max(sum.own, lamp.light * (lamp.inv_strongest * lamp.own * smoothstep(1., 0.6, d2)));
         }
-        var within = false;
-        if lamp.walls > 0u {
-            let found = way_out(p, lamp);
-            if !found.open {
+        let reach2 = lamp.reach * lamp.reach;
+        if !has_halo {
+            if d2 >= reach2 || dot(normal, way) <= 0. {
                 continue;
             }
-            within = found.within;
         }
         // A window shines out of its wall, and neither lights nor shows in
         // the mist behind it.
@@ -684,14 +771,24 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool, wet: Wetting) -> La
                 continue;
             }
         }
-        // The nearest the view ray above this point passes to the lamp.
-        let along = max(0., dot(way, eye));
-        let aside = length(way - eye * along);
-        let edge = max(0., 1. - aside / (lamp.reach * 0.55));
-        let ahead = smoothstep(-0.6, 0.4, dot(way, eye));
-        sum.halo += lamp.light * (side * mist * ahead * edge * edge / (0.25 + aside));
-        if d2 >= reach2 {
-            continue;
+        var within = false;
+        if lamp.walls > 0u {
+            let found = way_out(p, lamp);
+            if !found.open {
+                continue;
+            }
+            within = found.within;
+        }
+        if has_halo {
+            // The nearest the view ray above this point passes to the lamp.
+            let along = max(0., dot(way, eye));
+            let aside = length(way - eye * along);
+            let edge = max(0., 1. - aside / (lamp.reach * 0.55));
+            let ahead = smoothstep(-0.6, 0.4, dot(way, eye));
+            sum.halo += lamp.light * (side * mist * ahead * edge * edge / (0.25 + aside));
+            if d2 >= reach2 {
+                continue;
+            }
         }
         let facing = dot(normal, to_lamp);
         if facing <= 0. {
@@ -703,16 +800,16 @@ fn lamplight(p: vec3f, n: vec3f, normal: vec3f, glows: bool, wet: Wetting) -> La
         if wet.shine > 0. {
             // The image of a flame is as bright from further off, only smaller.
             let image = side * rim * rim / (1. + 0.15 * d2);
-            mirrored = max(0., image * glint(wet, to_lamp, eye) - FAINT / strongest);
+            mirrored = max(0., image * glint(wet, to_lamp, eye) - lamp.faint);
         }
         // Let light too faint to see fade out before it costs a shadow.
-        let seen = max(0., facing * arrives - FAINT / strongest);
+        let seen = max(0., facing * arrives - lamp.faint);
         if seen + mirrored <= 0. {
             continue;
         }
         var open = 1.;
         if !within {
-            open = lamp_shadow(from_face, lamp.at);
+            open = lamp_shadow(from_face, lamp.at, from_px, start_open, info);
         }
         sum.lit += lamp.light * (seen * open);
         sum.glint += lamp.light * (mirrored * open);
@@ -745,17 +842,30 @@ fn lit_surface(s: Surface) -> vec4f {
     // How much of the surface soaks up rain as bare stone does (wetting).
     var bare = 0.;
     let finish = s.finish_flags & 255u;
-    let glows = finish == GLOW;
+    let glows = !IS_WATER && finish == GLOW;
     let material = select(finish, PLAIN, glows);
     // Painted materials: terrain grain and the stroke atlas.
     let painted = effect(EFFECT_MATERIALS);
-    if (material == GRASS || material == SCREE) && painted {
+    if IS_WATER {
+        // Water surface: ripples, current streaks and foam.
+        // The vertex paint carries current and depth, not colour.
+        if effect(EFFECT_WATER) {
+            let surface = water(p, s.current, s.pigment.b, footprint, n);
+            rgb = surface.rgb;
+            normal = surface.normal;
+        } else {
+            rgb = still_water(s.pigment.b);
+        }
+    } else if (material == GRASS || material == SCREE) && painted {
         let p = s.relative + vec3f(scene.origin.x, 0., scene.origin.y);
         // At regional zoom the small grass patches read as a grid.
         // Fade toward broader, rotated washes. Each grain fades on its own.
         let far = smoothstep(0.12, 0.32, footprint);
-        let wash = noise(vec2f(p.x + 0.52*p.z, p.z - 0.52*p.x) * 0.044);
-        let meadow = mix(noise(p.xz * 0.24), 0.1 + 0.72 * wash, far * 0.86);
+        var meadow = noise(p.xz * 0.24);
+        if far > 0. {
+            let wash = noise(vec2f(p.x + 0.52*p.z, p.z - 0.52*p.x) * 0.044);
+            meadow = mix(meadow, 0.1 + 0.72 * wash, far * 0.86);
+        }
         rgb += mix(vec3f(-0.15, -0.07, 0.02), vec3f(0.2, 0.09, -0.06), meadow);
         rgb += (grain(p.xz * 2.8, 2.8, footprint) - 0.5) * 0.08
             + (grain(p.xz * 8., 8., footprint) - 0.5) * 0.07;
@@ -779,19 +889,12 @@ fn lit_surface(s: Surface) -> vec4f {
             // Grass shows its pale side where it bends: in broad fronts as
             // gusts cross it, and in ripples of its own from close by.
             let force = length(scene.wind.xy) / WIND_FULL;
-            let ripple = wave(p.xz, 2.3, 1300., scene.seconds) * (1. - smoothstep(0.12, 0.4, footprint));
+            var ripple = 0.;
+            if footprint < 0.4 {
+                ripple = wave(p.xz, 2.3, 1300., scene.seconds) * (1. - smoothstep(0.12, 0.4, footprint));
+            }
             let bent = force * (gust(p.xz, scene.seconds) + 0.35 * ripple);
             rgb += vec3f(0.13, 0.12, 0.05) * bent * (1. - bare);
-        }
-    } else if material == WATER {
-        // Water surface: ripples, current streaks and foam.
-        // The vertex paint carries current and depth, not colour.
-        if effect(EFFECT_WATER) {
-            let surface = water(p, s.current, s.pigment.b, footprint, n);
-            rgb = surface.rgb;
-            normal = surface.normal;
-        } else {
-            rgb = still_water(s.pigment.b);
         }
     } else if material != PLAIN && painted {
         var m: Mapping;
@@ -826,34 +929,41 @@ fn lit_surface(s: Surface) -> vec4f {
     }
     // Decode the sRGB swatch before lighting. The sRGB attachment encodes once.
     var color = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
-    if material == DIRT || material == STONE || material == TILE || material == ROCK
-        || (material == PLAIN && !glows) {
+    if !IS_WATER
+        && (material == DIRT || material == STONE || material == TILE || material == ROCK
+            || (material == PLAIN && !glows))
+    {
         bare = 1.;
     }
-    let wet = wetting(p, n, normal, material, bare, footprint);
-    if wet.soak > 1. {
+    let info = sky_info();
+    let view_z = vec3f(scene.view.columns[0].z, scene.view.columns[1].z, scene.view.columns[2].z);
+    let view_depth_per_m = length(view_z);
+    let eye = -view_z / view_depth_per_m;
+    let wet = wetting(p, n, normal, material, bare, footprint, info);
+    if !IS_WATER && wet.soak > 1. {
         color = pow(color, vec3f(wet.soak)) * wet.dark;
     }
     let direct = max(0., dot(normal, sun_dir)) * visibility * sun;
-    let sky_open = sky_visibility(p, n);
+    let sky_open = sky_visibility(p, n, info);
     var indirect = key.ambient * (0.84 + 0.16 * normal.y) * sky_open;
     if effect(EFFECT_BOUNCE) {
         indirect += ground_bounce(key, normal, sun_dir);
     }
-    let lamp = lamplight(p, n, normal, glows, wet);
+    let lamp = lamplight(p, n, normal, glows, wet, eye, info);
     var lit = color * cavity * (indirect + direct * key.direct + lamp.lit) + lamp.own;
     if wet.shine > 0. || wet.rings > 0. {
         // A wet surface mirrors the sky the more the flatter it is seen, and
         // what burns near it. In this view all of a flat face would mirror
         // the sun or the moon at once, so only standing water does.
-        let eye = -normalize(transpose(scene.view.columns)[2].xyz);
         let grazing = pow(1. - max(dot(wet.normal, eye), 0.), 5.);
         let sheen = min(wet.sky * (1. + 20. * grazing) + 0.3 * wet.rings, 1.) * sky_open;
         lit += key.ambient * sheen + lamp.glint
             + key.direct * (visibility * wet.pool * glint(wet, sun_dir, eye));
     }
     if effect(EFFECT_ATMOSPHERE) {
-        lit = through_air(p, lit) + lamp.halo;
+        // The sine of the view's tilt; the ray rises toward the eye.
+        let rise = max(eye.y, 0.05);
+        lit = through_air(p, s.clip.z, view_depth_per_m, rise, lit) + lamp.halo;
     }
     lit *= scene.exposure;
     return vec4f(tone_map(lit), 1.);

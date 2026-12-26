@@ -271,8 +271,10 @@ impl Traffic {
 
     /// Say who the last one put on the ground is.
     pub(crate) fn introduce(&mut self, person: PersonId) {
+        let idx = self.agents.len() - 1;
         let last = self.agents.last_mut().expect("somebody was put");
         debug_assert!(last.lane.is_none() && last.person.is_none());
+        self.seats.0.entry(person.clone()).or_insert(idx);
         last.person = Some(person);
         self.follow_needs();
     }
@@ -284,6 +286,7 @@ impl Traffic {
         if let Some(custody) = &mut self.custody {
             custody.resize(n);
         }
+        self.rebuild_seats();
         self.settle_roads();
         self.status = TrafficStatus::Running;
     }

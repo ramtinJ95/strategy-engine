@@ -149,7 +149,7 @@ impl Cache {
         }))
     }
 
-    fn hearing(&self, told: Vec<Report>) -> Result<Option<worker::Hearing>, String> {
+    fn hearing(&mut self, told: Vec<Report>) -> Result<Option<worker::Hearing>, String> {
         let Some(Trial::Traffic(t)) = self.prepared.as_ref().map(|p| &p.trial) else {
             return Ok(None);
         };
@@ -182,16 +182,23 @@ impl Cache {
         if !news.last().is_some_and(|tick| self.slot.hears(tick)) {
             news.pop();
         }
+        let prepared = self.prepared.clone().expect("a delivery");
+        let people = self.people.clone();
+        let book = self.sightings.book.clone();
+        let tellers = self.tellers();
+        let harm = self.harm.left();
+        let asked = self.asked()?;
+        let slot = self.slot.lend()?;
         Ok(Some(worker::Hearing {
             news,
-            slot: self.slot.again()?,
-            prepared: self.prepared.clone().expect("a delivery"),
-            people: self.people.clone(),
+            slot,
+            prepared,
+            people,
             now,
-            book: self.sightings.book.clone(),
-            tellers: self.tellers(),
-            harm: self.harm.left(),
-            asked: self.asked()?,
+            book,
+            tellers,
+            harm,
+            asked,
         }))
     }
 

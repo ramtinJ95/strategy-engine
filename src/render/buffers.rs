@@ -3,7 +3,7 @@
 use super::{
     Mesh, Part, Renderer, gpu,
     trees::Stand,
-    visibility::{Buildings, Chunk},
+    visibility::{self, Bounds, Buildings, Chunk},
 };
 use crate::{PlacedSite, Relief, Side, Terrace, World, geometry::Model};
 use glam::{DVec2, DVec3};
@@ -31,6 +31,10 @@ pub(crate) struct Page {
     pub(super) blocks: Option<Box<BlockBatch>>,
     pub(super) count: u32,
     pub(super) chunks: Vec<Chunk>,
+    /// Coarse bounds of the solid (or tree) chunks, when chunks tile the full span.
+    pub(super) bounds: Option<Bounds>,
+    /// Coarse bounds of the water chunks, when chunks tile `water_run`.
+    pub(super) water_bounds: Option<Bounds>,
     /// The water surface's indices, which the camera draws in its own
     /// pass after every solid surface. Empty without water.
     pub(super) water_run: Range<u32>,
@@ -82,27 +86,39 @@ impl Water {
         // Each face joins the cell of its first corner, whole, so the boxes
         // enclose every moving face without padding. Water set aside until
         // the page closes counts the same as water already in its run.
-        let mut cells = BTreeMap::<[i64; 2], [glam::DVec3; 2]>::new();
-        for face in [indices, &mesh.wet].map(|s| s.as_chunks::<3>().0).concat() {
-            let corners = face.map(|i| &vertices[i as usize]);
-            if !corners
+        if water.vertices > 0 {
+            let mut cells = BTreeMap::<[i64; 2], [glam::DVec3; 2]>::new();
+            let water_indices = if !mesh.water.is_empty() {
+                &indices[mesh.water.start as usize..mesh.water.end as usize]
+            } else {
+                indices.as_slice()
+            };
+            for face in water_indices
+                .as_chunks::<3>()
+                .0
                 .iter()
-                .any(|v| current(v).is_some_and(|c| c != glam::Vec2::ZERO))
+                .chain(mesh.wet.as_chunks::<3>().0)
             {
-                continue;
+                let corners = face.map(|i| &vertices[i as usize]);
+                if !corners
+                    .iter()
+                    .any(|v| current(v).is_some_and(|c| c != glam::Vec2::ZERO))
+                {
+                    continue;
+                }
+                let [a, b, c] = corners.map(|v| glam::Vec3::from(v.position).as_dvec3());
+                let key = [a.x, a.z].map(|c| (c / Self::CELL).floor() as i64);
+                let bounds = cells.entry(key).or_insert([a, a]);
+                *bounds = [
+                    bounds[0].min(a).min(b).min(c),
+                    bounds[1].max(a).max(b).max(c),
+                ];
             }
-            let [a, b, c] = corners.map(|v| glam::Vec3::from(v.position).as_dvec3());
-            let key = [a.x, a.z].map(|c| (c / Self::CELL).floor() as i64);
-            let bounds = cells.entry(key).or_insert([a, a]);
-            *bounds = [
-                bounds[0].min(a).min(b).min(c),
-                bounds[1].max(a).max(b).max(c),
-            ];
+            water.moving = cells
+                .into_values()
+                .map(|bounds| Chunk::new(0, 0, bounds))
+                .collect();
         }
-        water.moving = cells
-            .into_values()
-            .map(|bounds| Chunk::new(0, 0, bounds))
-            .collect();
         // A turning rotor moves with the surface clock, wherever it stands.
         let parts = crate::kit::parts::parts();
         for bounds in mesh
@@ -121,11 +137,12 @@ impl Water {
     /// world-space view: a turning rotor, or a face that carries a current
     /// when the water surface is drawn.
     pub(super) fn moves_in(&self, view: glam::Mat4, surface: bool) -> bool {
+        let frustum = visibility::Frustum::new(view);
         let moving = if surface { &self.moving[..] } else { &[] };
         moving
             .iter()
             .chain(&self.rotors)
-            .any(|bounds| !bounds.outside(view))
+            .any(|bounds| !frustum.outside_chunk(bounds))
     }
 }
 
@@ -135,6 +152,7 @@ pub(super) struct BlockBatch {
     /// Shared part placements, if the page has any.
     pub parts: Option<PartBatch>,
     pub chunks: Vec<Chunk>,
+    pub bounds: Option<Bounds>,
     pub roofs: BTreeMap<String, Range<u32>>,
 }
 
@@ -143,6 +161,7 @@ pub(super) struct PartBatch {
     /// Contiguous instances of one part in one 16 m cell, with the
     /// bounds that every pass culls them by.
     pub chunks: Vec<Chunk>,
+    pub bounds: Option<Bounds>,
     /// Each part's run of `chunks`, which tile its instances in order.
     pub parts: Vec<(crate::kit::parts::PartId, Range<usize>)>,
     /// Sorted instance indices in each site's roof, hidden with it.
@@ -966,6 +985,8 @@ impl Renderer {
         debug_assert!(stand.trees.iter().all(|t| t.fir() == fir));
         #[cfg(test)]
         super::submitted_bytes(contents.len());
+        let count = stand.trees.len() as u32;
+        let bounds = Bounds::covering(&stand.chunks, 0..count);
         Ok(Page {
             blocks: None,
             serial: next_serial(),
@@ -979,6 +1000,8 @@ impl Renderer {
                     usage: gpu::BufferUsages::VERTEX,
                 }),
             chunks: stand.chunks,
+            bounds,
+            water_bounds: None,
             water_run: 0..0,
             kind: Kind::Trees {
                 fir,
@@ -988,7 +1011,7 @@ impl Renderer {
                     .map(|tree| tree.detail_radius())
                     .fold(0., f32::max),
             },
-            count: stand.trees.len() as u32,
+            count,
             #[cfg(any(test, feature = "viewer"))]
             water: Water::default(),
         })
@@ -1025,6 +1048,8 @@ impl Renderer {
         #[cfg(any(test, feature = "viewer"))]
         let water = Water::of(&mesh);
         let blocks = (!poses.is_empty() || !instances.is_empty()).then(|| {
+            let block_count = mesh.blocks.poses.len() as u32;
+            let block_bounds = Bounds::covering(&mesh.blocks.chunks, 0..block_count);
             Box::new(BlockBatch {
                 poses: self
                     .device
@@ -1033,10 +1058,11 @@ impl Renderer {
                         contents: poses,
                         usage: gpu::BufferUsages::VERTEX,
                     }),
-                count: mesh.blocks.poses.len() as u32,
+                count: block_count,
                 parts: (!instances.is_empty()).then(|| {
                     let (chunks, parts) =
                         part_chunks(&mesh.blocks.placed, &mesh.blocks.placed_bounds);
+                    let part_bounds = Bounds::covering(&chunks, 0..placed.len() as u32);
                     PartBatch {
                         instances: self.device.create_buffer_init(
                             &gpu::util::BufferInitDescriptor {
@@ -1046,6 +1072,7 @@ impl Renderer {
                             },
                         ),
                         chunks,
+                        bounds: part_bounds,
                         parts,
                         roofs: mesh.blocks.placed_roofs,
                         turning: mesh
@@ -1062,6 +1089,7 @@ impl Renderer {
                     }
                 }),
                 chunks: mesh.blocks.chunks,
+                bounds: block_bounds,
                 roofs: mesh.blocks.roofs,
             })
         });
@@ -1079,6 +1107,14 @@ impl Renderer {
                 contents: index_bytes,
                 usage: gpu::BufferUsages::INDEX,
             });
+        let [solid_chunks, water_chunks, _] = visibility::around(&mesh.chunks, &mesh.water);
+        let solid_end = mesh
+            .buildings
+            .rooms
+            .first()
+            .map_or(mesh.water.start, |r| r.range.start);
+        let bounds = Bounds::covering(solid_chunks, 0..solid_end);
+        let water_bounds = Bounds::covering(water_chunks, mesh.water.clone());
         Ok(Page {
             blocks,
             vertices,
@@ -1090,6 +1126,8 @@ impl Renderer {
             count: mesh.indices.len() as u32,
             water_run: mesh.water,
             chunks: mesh.chunks,
+            bounds,
+            water_bounds,
             kind: Kind::Indexed {
                 buildings: mesh.buildings,
                 first_moving: mesh.vertices.len() as u32 - mesh.moving_vertices,

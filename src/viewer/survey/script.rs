@@ -232,6 +232,7 @@ impl Survey {
         match admitted {
             Ok(rule) => {
                 let rule = self.live.cache.apply_rule(rule);
+                self.live.bump_state();
                 self.live.error = None;
                 let left = self.left_off();
                 self.note(format!(

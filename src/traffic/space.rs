@@ -94,11 +94,18 @@ pub(super) struct Districts {
     joined: bool,
 }
 
-#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug)]
 struct Part {
     lanes: usize,
     people: usize,
+    dirty: usize,
+}
+
+#[cfg(test)]
+impl PartialEq for Part {
+    fn eq(&self, other: &Self) -> bool {
+        self.lanes == other.lanes && self.people == other.people
+    }
 }
 
 pub(super) struct Group<'a> {
@@ -171,6 +178,7 @@ impl Districts {
         parts.push(Part {
             lanes: count,
             people: len,
+            dirty: 0,
         });
         Self {
             ids: (0..count).collect(),
@@ -225,11 +233,13 @@ impl Districts {
         }
         // Same order as grouping by minimum lane ID, then by input order.
         self.ids.sort_unstable_by_key(|&i| (labels[i], i));
+        self.storage.heads.fill(EMPTY);
         self.parts.clear();
         for ids in self.ids.chunk_by(|&a, &b| labels[a] == labels[b]) {
             self.parts.push(Part {
                 lanes: ids.len(),
                 people: ids.iter().map(|&i| usize::from(lanes[i].flow.count)).sum(),
+                dirty: 0,
             });
         }
         if lanes.is_empty() {
@@ -237,6 +247,7 @@ impl Districts {
             self.parts.push(Part {
                 lanes: 0,
                 people: 0,
+                dirty: 0,
             });
         }
     }
@@ -244,6 +255,9 @@ impl Districts {
     /// The grid is as large as the list of people.
     pub fn resize(&mut self, len: usize) {
         self.storage = Storage::new(len);
+        for part in self.parts.iter_mut() {
+            part.dirty = 0;
+        }
     }
 
     pub fn step(
@@ -275,7 +289,7 @@ impl Districts {
         // the districts are joined.
         debug_assert!(agents.is_empty() || self.parts.len() == 1);
         Self::run(
-            &self.parts,
+            &mut self.parts,
             self.storage.grid(),
             &mut ordered,
             agents,
@@ -285,7 +299,7 @@ impl Districts {
     }
 
     fn run(
-        districts: &[Part],
+        districts: &mut [Part],
         grid: Grid<'_>,
         groups: &mut [Group<'_>],
         loose: &mut [Agent],
@@ -293,7 +307,9 @@ impl Districts {
         parallel: bool,
     ) -> (usize, bool, u64) {
         if districts.len() == 1 {
-            let (n, p) = super::move_agents(&mut grid.for_district(), groups, loose, tick);
+            let mut grid = grid.for_district(districts[0].dirty);
+            let (n, p) = super::move_agents(&mut grid, groups, loose, tick);
+            districts[0].dirty = grid.dirty_len;
             return (n, p, worker_bit(parallel));
         }
         // Split near half the population, not half the number of streets.
@@ -309,7 +325,7 @@ impl Districts {
                 break;
             }
         }
-        let (left, right) = districts.split_at(mid);
+        let (left, right) = districts.split_at_mut(mid);
         let (a, b) = groups.split_at_mut(boundary);
         let (x, y) = grid.split(count);
         let l = || Self::run(left, x, a, &mut [], tick, parallel);
@@ -337,6 +353,7 @@ struct Entry {
 #[derive(Clone, Debug)]
 struct Storage {
     heads: Vec<usize>,
+    dirty: Vec<usize>,
     entries: Vec<Entry>,
 }
 
@@ -345,6 +362,7 @@ impl Storage {
         Self {
             // Each part uses next_power_of_two(2 * people) <= 4 * people.
             heads: vec![EMPTY; len * 4],
+            dirty: vec![0; len],
             entries: vec![
                 Entry {
                     body: None,
@@ -358,6 +376,8 @@ impl Storage {
     fn grid(&mut self) -> Grid<'_> {
         Grid {
             heads: &mut self.heads,
+            dirty: &mut self.dirty,
+            dirty_len: 0,
             entries: &mut self.entries,
         }
     }
@@ -365,25 +385,33 @@ impl Storage {
 
 pub(super) struct Grid<'a> {
     heads: &'a mut [usize],
+    dirty: &'a mut [usize],
+    dirty_len: usize,
     entries: &'a mut [Entry],
 }
 
 impl Grid<'_> {
-    fn for_district(mut self) -> Self {
+    fn for_district(mut self, dirty_len: usize) -> Self {
         self.heads = &mut self.heads[..(self.entries.len() * 2).next_power_of_two()];
+        self.dirty_len = dirty_len;
         self
     }
 
     fn split(self, people: usize) -> (Self, Self) {
         let (a, b) = self.entries.split_at_mut(people);
+        let (da, db) = self.dirty.split_at_mut(people);
         let (x, y) = self.heads.split_at_mut(people * 4);
         (
             Self {
                 heads: x,
+                dirty: da,
+                dirty_len: 0,
                 entries: a,
             },
             Self {
                 heads: y,
+                dirty: db,
+                dirty_len: 0,
                 entries: b,
             },
         )
@@ -395,7 +423,14 @@ impl Grid<'_> {
     }
 
     pub fn reset(&mut self, groups: &[Group<'_>], loose: &[Agent]) {
-        self.heads.fill(EMPTY);
+        if self.dirty_len * 4 < self.heads.len() {
+            for &b in &self.dirty[..self.dirty_len] {
+                self.heads[b] = EMPTY;
+            }
+        } else {
+            self.heads.fill(EMPTY);
+        }
+        self.dirty_len = 0;
         let mut i = 0;
         for g in groups {
             let size = g.lane.leg.forecast.size;
@@ -420,6 +455,10 @@ impl Grid<'_> {
             && self.entries[i].body.is_none()
         {
             let bucket = self.bucket((pos.x * 0.5).floor() as i32, (pos.z * 0.5).floor() as i32);
+            if self.heads[bucket] == EMPTY {
+                self.dirty[self.dirty_len] = bucket;
+                self.dirty_len += 1;
+            }
             self.entries[i].next = self.heads[bucket];
             self.heads[bucket] = i;
         }
@@ -469,7 +508,7 @@ fn lowest_span_separates_even_the_tallest_body_but_stair_feet_still_interact() {
     // Level names do not suppress physical conflicts. Both the shared
     // reservation grid and the district broad phase use the actual boxes.
     let mut storage = Storage::new(2);
-    let mut grid = storage.grid().for_district();
+    let mut grid = storage.grid().for_district(0);
     let (tall, y) = crate::geometry::body(0.8, crate::geometry::MAX_BODY_HEIGHT).unwrap();
     let (walker, centre) = crate::geometry::body(super::WIDTH, super::HEIGHT).unwrap();
     grid.set(0, Some(DVec3::Y * y), tall);
@@ -486,7 +525,7 @@ fn lowest_span_separates_even_the_tallest_body_but_stair_feet_still_interact() {
 #[test]
 fn grid_matches_full_scan_through_cell_edges_and_removals() {
     let mut storage = Storage::new(173);
-    let mut grid = storage.grid().for_district();
+    let mut grid = storage.grid().for_district(0);
     for i in 0..173 {
         let x = (i % 19) as f64 - 9.01;
         let z = (i / 19) as f64 - 4.99;

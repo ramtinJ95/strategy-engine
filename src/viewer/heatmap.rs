@@ -40,11 +40,13 @@ const FIELDS: [Row; 5] = [
 ];
 
 type Key = (&'static str, Vec<(u64, DVec2, usize)>, Option<Hydrology>);
+type MeshKey = (Key, Camera, [u32; 4]);
 
 #[derive(Default)]
 pub(super) struct Heatmap {
     pub field: Option<String>,
     scanned: std::cell::RefCell<Option<(Key, Option<[f64; 2]>)>>,
+    meshed: std::cell::RefCell<Option<(MeshKey, egui::Mesh)>>,
     #[cfg(test)]
     scans: std::cell::Cell<usize>,
 }
@@ -102,15 +104,19 @@ impl Land<'_> {
         found.map(|g| g.2)
     }
 
-    fn range(&self, row: &Row) -> Option<[f64; 2]> {
-        let key = (
+    fn key(&self, row: &Row) -> Key {
+        (
             row.0,
             self.grids
                 .iter()
                 .map(|&(min, side, g)| (g.stamp(), min, side))
                 .collect(),
             self.hydrology,
-        );
+        )
+    }
+
+    fn range(&self, row: &Row) -> Option<[f64; 2]> {
+        let key = self.key(row);
         let scanned = &self.heatmap.scanned;
         if let Some(range) = scanned
             .borrow()
@@ -164,27 +170,45 @@ impl Land<'_> {
         let Some([min, max]) = self.range(row) else {
             return;
         };
-        let scale = |v: f64| if row.3 { v.ln_1p() } else { v };
-        let span = scale(max - min).max(f64::EPSILON);
-        let projector = ViewportProjector::new(camera, rect);
-        let mut mesh = egui::Mesh::default();
-        for &(min_p, side, grid) in &self.grids {
-            let (first, n) = (mesh.vertices.len() as u32, (side / STEP + 1) as u32);
-            for i in 0..n * n {
-                let p = min_p + DVec2::new((i % n) as f64, (i / n) as f64) * STEP as f64;
-                let color = self
-                    .value(row, grid, p)
-                    .map_or(egui::Color32::TRANSPARENT, |v| {
-                        ramp((scale(v - min) / span) as f32)
-                    });
-                mesh.colored_vertex(projector.ground(p, grid.sample(p).0 + 0.05), color);
-                if !i.is_multiple_of(n) && i / n > 0 {
-                    let [a, b, c, d] = [i - n - 1, i - n, i - 1, i].map(|k| k + first);
-                    mesh.add_triangle(a, b, d);
-                    mesh.add_triangle(a, d, c);
+        let rect_bits = [
+            rect.min.x.to_bits(),
+            rect.min.y.to_bits(),
+            rect.max.x.to_bits(),
+            rect.max.y.to_bits(),
+        ];
+        let mesh_key = (self.key(row), camera, rect_bits);
+        let mesh = {
+            let mut meshed = self.heatmap.meshed.borrow_mut();
+            if let Some((cached_key, cached_mesh)) = meshed.as_ref()
+                && *cached_key == mesh_key
+            {
+                cached_mesh.clone()
+            } else {
+                let scale = |v: f64| if row.3 { v.ln_1p() } else { v };
+                let span = scale(max - min).max(f64::EPSILON);
+                let projector = ViewportProjector::new(camera, rect);
+                let mut mesh = egui::Mesh::default();
+                for &(min_p, side, grid) in &self.grids {
+                    let (first, n) = (mesh.vertices.len() as u32, (side / STEP + 1) as u32);
+                    for i in 0..n * n {
+                        let p = min_p + DVec2::new((i % n) as f64, (i / n) as f64) * STEP as f64;
+                        let color = self
+                            .value(row, grid, p)
+                            .map_or(egui::Color32::TRANSPARENT, |v| {
+                                ramp((scale(v - min) / span) as f32)
+                            });
+                        mesh.colored_vertex(projector.ground(p, grid.sample(p).0 + 0.05), color);
+                        if !i.is_multiple_of(n) && i / n > 0 {
+                            let [a, b, c, d] = [i - n - 1, i - n, i - 1, i].map(|k| k + first);
+                            mesh.add_triangle(a, b, d);
+                            mesh.add_triangle(a, d, c);
+                        }
+                    }
                 }
+                *meshed = Some((mesh_key, mesh.clone()));
+                mesh
             }
-        }
+        };
         painter.add(mesh);
         let label = format!("{}  {min:.2} – {max:.2} {}", row.1, row.2);
         let font = egui::FontId::proportional(super::hud::BODY);

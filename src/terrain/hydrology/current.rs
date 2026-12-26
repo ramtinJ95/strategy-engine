@@ -77,7 +77,9 @@ impl River {
             .map(|(i, f)| (f.key, i))
             .collect();
         let mut gates = vec![];
-        let mut tile = None;
+        let mut tile_origin = None;
+        let mut grid = super::super::Lattice::scratch(TILE as usize);
+        let mut local: Vec<Option<Option<usize>>> = vec![None; STRIDE * STRIDE];
         for (i, pair) in self.path.windows(2).enumerate() {
             work.flood()?;
             for slice in 0..SECTIONS {
@@ -93,22 +95,15 @@ impl River {
                     DVec2::splat(-f64::from(half)),
                     DVec2::splat(f64::from(half - TILE)),
                 );
-                if tile.as_ref().is_none_or(|(o, _, _)| *o != origin) {
-                    let mut bed = vec![0.; STRIDE * STRIDE];
-                    let water = self.carve(origin, STRIDE, &mut bed);
-                    tile = Some((
-                        origin,
-                        super::super::Lattice::with_water(
-                            origin,
-                            TILE as usize,
-                            0,
-                            bed,
-                            Some(water),
-                        ),
-                        vec![None; STRIDE * STRIDE],
-                    ));
+                if tile_origin != Some(origin) {
+                    grid.reset_scratch(origin, |bed, water| {
+                        bed.fill(0.);
+                        self.carve_into(origin, STRIDE, bed, water);
+                    });
+                    local.fill(None);
+                    tile_origin = Some(origin);
                 }
-                let (_, grid, local) = tile.as_mut().unwrap();
+                let grid = &grid;
                 let mut row = BTreeMap::new();
                 // Each sample contributes depth times its barycentric
                 // current weights. Never continue across a dry spit.

@@ -51,7 +51,7 @@ static SOUNDS: LazyLock<Sounds> = LazyLock::new(|| {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Water {
     at: DVec3,
-    area: f64,
+    rough: f64,
     watts: f64,
 }
 
@@ -84,13 +84,9 @@ impl Water {
         }
         out.extend(tiles.into_values().map(|(sum, area, watts)| Self {
             at: sum / area,
-            area,
+            rough: ((1. + watts / area).log10() / 4.).min(1.),
             watts,
         }));
-    }
-
-    fn rough(&self) -> f64 {
-        ((1. + self.watts / self.area).log10() / 4.).min(1.)
     }
 }
 
@@ -102,23 +98,26 @@ pub(crate) struct Levels {
 impl Levels {
     pub fn at(ear: DVec3, water: &[Water], share: f32) -> Self {
         let recipe = &SOUNDS.river;
-        let river = recipe.bands.iter().map(|band| {
-            let heard: f64 = (water.iter())
-                .map(|w| {
-                    // A tile is no point: nobody stands closer than its size.
-                    let far = ear.distance(w.at).hypot(TILE * 0.5);
-                    let part = band.calm + (band.rough - band.calm) * w.rough();
-                    // Sound from the ground spreads over half a sphere.
-                    let spread = w.watts * recipe.efficiency / (std::f64::consts::TAU * far * far);
-                    spread * part * 10f64.powf(-band.lost_db_m * far / 10.)
-                })
-                .sum();
-            // From watts a square metre to a share of full output.
-            let full = 10f64.powf(FULL_DB / 10.) * 1e-12;
-            (heard / full).sqrt() as f32 * share
-        });
+        let mut heard = vec![0f64; recipe.bands.len()];
+        let half_tile = TILE * 0.5;
+        let eff_over_tau = recipe.efficiency / std::f64::consts::TAU;
+        for w in water {
+            // A tile is no point: nobody stands closer than its size.
+            let far = ear.distance(w.at).hypot(half_tile);
+            // Sound from the ground spreads over half a sphere.
+            let spread = w.watts * eff_over_tau / (far * far);
+            for (sum, band) in heard.iter_mut().zip(&recipe.bands) {
+                let part = band.calm + (band.rough - band.calm) * w.rough;
+                *sum += spread * part * 10f64.powf(-band.lost_db_m * far / 10.);
+            }
+        }
+        // From watts a square metre to a share of full output.
+        let full = 10f64.powf(FULL_DB / 10.) * 1e-12;
         Self {
-            river: river.collect(),
+            river: heard
+                .into_iter()
+                .map(|h| (h / full).sqrt() as f32 * share)
+                .collect(),
         }
     }
 

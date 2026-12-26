@@ -26,11 +26,6 @@ enum Dock {
 }
 
 impl Survey {
-    pub(super) fn pick_road(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<String> {
-        let ground = self.live.cache.ground_pick(camera, pixel)?;
-        self.road_under(glam::dvec2(ground.x, ground.z))
-    }
-
     pub(super) fn road_under(&self, at: glam::DVec2) -> Option<String> {
         self.live
             .roads

@@ -30,6 +30,23 @@ impl Site {
         std::borrow::Cow::Owned(plan)
     }
 
+    /// Center and size of the building's body in the upright plot, without cloning `Site`.
+    pub(crate) fn upright_body_rect(&self) -> (DVec2, DVec2) {
+        let mut center = self.center;
+        let mut size = self.size;
+        if let Some(door) = self.door
+            && let Some(c) = self.construction
+        {
+            for wing in c.wings.iter() {
+                let strip = f64::from(wing.depth());
+                let out = wing.side().normal(door);
+                center -= out * (strip * 0.5);
+                size -= out.abs() * strip;
+            }
+        }
+        (center, size)
+    }
+
     fn turned(&self, local: Bounds) -> Rect {
         Rect {
             frame: self.frame(),
@@ -38,7 +55,7 @@ impl Site {
     }
 
     pub(crate) fn padded(&self, margin: f64) -> Rect {
-        self.turned(self.upright().upright_padded(margin))
+        self.turned(self.upright_padded(margin))
     }
 
     fn upright_padded(&self, margin: f64) -> Bounds {
@@ -49,9 +66,10 @@ impl Site {
         // Measure clearance for paths, roads and neighbouring sites from
         // the projecting structure rather than the wall behind it.
         let projection = if self.loading_bay() {
-            Some((self.jamb().0, Self::LOADING_REACH))
+            Some((self.upright_jamb().0, Self::LOADING_REACH))
         } else {
-            self.rotor().map(|(rotor, end)| (end, rotor.reach()))
+            self.upright_rotor()
+                .map(|(rotor, end)| (end, rotor.reach()))
         };
         if let Some((end, distance)) = projection {
             let reach = end.xz().as_dvec2() * distance;
@@ -109,7 +127,7 @@ impl Site {
     // The door stands in the middle of the body's front wall, which a
     // side wing moves along the parcel's front.
     pub(super) fn door_on(&self, Rect { frame, local: b }: Rect) -> Option<DVec2> {
-        let mid = self.upright().body().center;
+        let mid = self.upright_body_rect().0;
         Some(frame.world(match self.door? {
             Side::North => DVec2::new(mid.x, b.min.y),
             Side::East => DVec2::new(b.max.x, mid.y),

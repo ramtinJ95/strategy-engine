@@ -15,14 +15,22 @@ fn survey_fixture(name: &str, scene: &str) -> (Driver, crate::Recipe, std::path:
 }
 
 fn live_river(name: &str, hz: u32) -> (Driver, crate::Recipe, std::path::PathBuf) {
-    let crate::Command::Generate { recipe } =
-        serde_json::from_str(include_str!("../../../scenes/river.jsonl")).unwrap()
-    else {
-        unreachable!()
-    };
+    static TEMPLATE: std::sync::OnceLock<(crate::Recipe, std::path::PathBuf)> =
+        std::sync::OnceLock::new();
+    let (recipe, template) = TEMPLATE.get_or_init(|| {
+        let crate::Command::Generate { recipe } =
+            serde_json::from_str(include_str!("../../../scenes/river.jsonl")).unwrap()
+        else {
+            unreachable!()
+        };
+        let path =
+            std::env::temp_dir().join(format!("delivery-template-{}.sqlite", std::process::id()));
+        crate::regions::bake_with_navigation(recipe, &path).unwrap();
+        (recipe, path)
+    });
     let path = std::env::temp_dir().join(format!("delivery-{}-{name}.sqlite", std::process::id()));
-    crate::regions::bake_with_navigation(recipe, &path).unwrap();
-    (Driver::at_rate(Some(&path), hz).unwrap(), recipe, path)
+    std::fs::copy(template, &path).unwrap();
+    (Driver::at_rate(Some(&path), hz).unwrap(), *recipe, path)
 }
 
 /// Everything there was of this good arrived. What is still on order then waits
@@ -270,7 +278,6 @@ fn live_places_reach_the_whole_valley_a_named_bridge_and_home() {
         if f.view.regions.unwrap().ready && span == whole.0.span {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(1));
     }
     assert_eq!(*spans.last().unwrap(), whole.0.span);
     spans.dedup();
