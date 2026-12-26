@@ -4,6 +4,10 @@ pub(super) const MARGIN: f32 = 16.;
 pub(super) const ACCENT: Color32 = Color32::from_rgb(89, 190, 166);
 pub(super) const BODY: f32 = 14.;
 pub(super) const SMALL: f32 = 12.;
+pub(super) const PARCHMENT: Color32 = Color32::from_rgb(225, 215, 194);
+pub(super) const QUIET: Color32 = Color32::from_rgb(178, 181, 169);
+pub(super) const RULE: Color32 = Color32::from_rgb(72, 81, 77);
+pub(super) const PIN_INK: Color32 = Color32::from_rgb(34, 41, 40);
 
 #[derive(Clone, Copy)]
 pub(super) struct Binding {
@@ -111,10 +115,32 @@ pub(super) fn style(ui: &mut Ui) {
     s.visuals.widgets.active.bg_stroke.width = 2.;
     s.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1., ACCENT);
     s.visuals.selection.stroke = egui::Stroke::new(2., ACCENT);
-    s.visuals.override_text_color = Some(Color32::from_rgb(235, 239, 233));
+    s.visuals.override_text_color = Some(PARCHMENT);
     s.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(42, 56, 59);
     s.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(60, 83, 85);
     s.visuals.selection.bg_fill = Color32::from_rgb(32, 99, 90);
     s.spacing.button_padding = egui::vec2(9., 5.);
     s.spacing.item_spacing = egui::vec2(6., 6.);
+}
+
+/// Edge strips share the same quiet action treatment; hover, selection and
+/// keyboard focus retain the ordinary egui widget states and hit geometry.
+pub(super) fn strip_style(ui: &mut Ui) {
+    let s = ui.style_mut();
+    s.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    s.visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
+    s.visuals.widgets.inactive.fg_stroke.color = QUIET;
+    s.visuals.widgets.hovered.weak_bg_fill = PIN_INK;
+    s.visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1., QUIET);
+    s.visuals.widgets.active.weak_bg_fill = Color32::from_rgb(49, 73, 65);
+    s.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5, ACCENT);
+    for w in [
+        &mut s.visuals.widgets.inactive,
+        &mut s.visuals.widgets.hovered,
+        &mut s.visuals.widgets.active,
+    ] {
+        w.corner_radius = egui::CornerRadius::same(2);
+    }
+    s.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1., RULE);
+    s.visuals.selection.bg_fill = Color32::from_rgb(49, 73, 65);
 }

@@ -407,6 +407,7 @@ fn strip(panel: egui::Panel, ui: &mut Ui, height: f32, draw: impl FnOnce(&mut Ui
         .show_separator_line(false)
         .frame(egui::Frame::NONE.fill(INK))
         .show(ui, |ui| {
+            hud::strip_style(ui);
             let rect = ui.max_rect().shrink2(egui::vec2(MARGIN, 0.));
             ui.scope_builder(
                 egui::UiBuilder::new()
@@ -611,6 +612,17 @@ impl Survey {
                         .request_discard("fit the complete stock block in the status strip");
                 }
                 let center = Rect::from_center_size(r.center(), egui::vec2(392., r.height()));
+                // Fine rules separate status, transport and navigation without
+                // turning each action into another dark tile.
+                for x in [center.left() - 7., r.right() - 174.] {
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(x, r.top() + 20.),
+                            egui::pos2(x, r.bottom() - 20.),
+                        ],
+                        egui::Stroke::new(1., hud::RULE),
+                    );
+                }
                 ui.scope_builder(egui::UiBuilder::new().max_rect(center), |ui| {
                     let now = self.environment();
                     let mut label = egui::text::LayoutJob::default();
@@ -660,6 +672,13 @@ impl Survey {
         strip(egui::Panel::bottom("build dock"), ui, dock_height, |ui| {
             let r = ui.max_rect();
             let tools = Rect::from_min_max(r.right_top() - egui::vec2(270., 0.), r.right_bottom());
+            ui.painter().line_segment(
+                [
+                    egui::pos2(tools.left() - 4., r.top() + MARGIN),
+                    egui::pos2(tools.left() - 4., r.bottom() - MARGIN),
+                ],
+                egui::Stroke::new(1., hud::RULE),
+            );
             // A fixed tools column leaves wrapping build controls a disjoint region.
             // Start with one button-high row, independent of the previous panel height,
             // so resizing back to a wide window also restores the original framing.
