@@ -133,6 +133,17 @@ impl Survey {
                 to,
             },
             Control::AimGroup { people, order } => Action::PreviewGroup { people, order },
+            Control::Mark {
+                mark,
+                set,
+                people,
+                sites,
+            } => Action::Mark {
+                mark,
+                set,
+                people,
+                sites,
+            },
             control => return self.order(control),
         };
         self.live.execute(action)

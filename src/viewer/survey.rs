@@ -10,6 +10,7 @@ pub(super) use needs::Unmet;
 mod land;
 mod listening;
 mod map;
+mod marks;
 pub(super) mod needs;
 mod pins;
 mod placement;
@@ -343,6 +344,7 @@ struct DerivedCache {
     unhoused: Option<(StateKey, std::sync::Arc<UnhousedSet>)>,
     pressing: Option<(PressingKey, std::sync::Arc<Vec<groups::Pressing>>)>,
     waits: Option<(WaitsKey, Option<std::sync::Arc<hud::Waits>>)>,
+    flags: Option<(u64, std::sync::Arc<marks::Flags>)>,
 }
 
 pub(super) struct Survey {

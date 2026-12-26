@@ -1,0 +1,102 @@
+//! Marks on the cards and over people: a toggle for each mark, and a small
+//! flag in its colour beside the head of whoever carries it.
+use super::{INK, MUTED, Survey, Ui, controls::Control, egui};
+use crate::{
+    PersonId,
+    marks::{Carrier, declared},
+};
+use egui::{Color32, Painter, Pos2, Stroke};
+use std::{collections::BTreeMap, sync::Arc};
+
+/// The colours of the marks on each person who carries any.
+pub(super) type Flags = BTreeMap<PersonId, Vec<Color32>>;
+
+fn color([r, g, b]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+impl Survey {
+    /// Who carries which colours, as of the last change to any mark.
+    pub(super) fn cached_flags(&self) -> Arc<Flags> {
+        let marks = &self.live.cache.marks;
+        let key = marks.revision();
+        if let Some((cached, flags)) = &self.derived.borrow().flags
+            && *cached == key
+        {
+            return Arc::clone(flags);
+        }
+        let mut flags = Flags::new();
+        for mark in declared() {
+            for id in marks.people_with(&mark.name) {
+                let on = flags.entry(id.clone()).or_default();
+                on.push(color(mark.look.color));
+            }
+        }
+        let flags = Arc::new(flags);
+        self.derived.borrow_mut().flags = Some((key, Arc::clone(&flags)));
+        flags
+    }
+
+    /// A toggle for each mark that they can carry, lit when all of them do,
+    /// and what a click on one orders.
+    pub(super) fn mark_toggles(
+        &self,
+        ui: &mut Ui,
+        people: &[PersonId],
+        sites: &[String],
+    ) -> Option<Control> {
+        let marks = &self.live.cache.marks;
+        let carrier = match people.is_empty() {
+            true => Carrier::Site,
+            false => Carrier::Person,
+        };
+        let mut clicked = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(MUTED, "Marks");
+            for mark in declared().iter().filter(|m| m.carries(carrier)) {
+                let name = mark.name.as_str();
+                let on = people
+                    .iter()
+                    .all(|id| marks.of_person(id).any(|m| m == name))
+                    && sites.iter().all(|id| marks.of_site(id).any(|m| m == name));
+                let text = egui::RichText::new(name).color(match on {
+                    true => color(mark.look.color),
+                    false => Color32::WHITE,
+                });
+                let hint = match on {
+                    true => "Take this mark off · The rule in force reads it",
+                    false => "Put this mark on · The rule in force reads it",
+                };
+                if ui
+                    .add(egui::Button::new(text).selected(on))
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    clicked = Some(Control::Mark {
+                        mark: name.into(),
+                        set: !on,
+                        people: people.to_vec(),
+                        sites: sites.to_vec(),
+                    });
+                }
+            }
+        });
+        clicked
+    }
+}
+
+/// A pennant for each mark, side by side above the right of the head.
+pub(super) fn paint(p: &Painter, head: Pos2, flags: &[Color32]) {
+    for (n, color) in flags.iter().enumerate() {
+        let foot = head + egui::vec2(14. + 11. * n as f32, -4.);
+        let top = foot - egui::vec2(0., 26.);
+        p.line_segment([foot, top], Stroke::new(3.5, INK));
+        p.line_segment([foot, top], Stroke::new(1.5, Color32::WHITE));
+        let cloth = [top, top + egui::vec2(14., 5.5), top + egui::vec2(0., 11.)];
+        p.add(egui::Shape::convex_polygon(
+            cloth.to_vec(),
+            *color,
+            Stroke::new(1.5, INK),
+        ));
+    }
+}

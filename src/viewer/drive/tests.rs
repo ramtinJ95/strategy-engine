@@ -318,6 +318,7 @@ fn view_without_a_slot_omits_saved() {
         unmet: None,
         recipe: None,
         valley: None,
+        marks: None,
         copied_text: None,
         labels: &[],
         stats: DrawStats::default(),
