@@ -66,6 +66,7 @@ impl From<crate::script::ScriptOrder> for Action {
                 people,
                 sites,
             },
+            ScriptOrder::ShowLosses { since } => Self::ShowLosses { since: Some(since) },
         }
     }
 }
@@ -694,6 +695,15 @@ pub enum Action {
         person: Option<PersonId>,
         at: Option<[f64; 2]>,
     },
+    /// Open the answer to what was lost since then for the player, or with no
+    /// `since` close it: who fell, what broke and whether its repair is
+    /// ordered, and which work stands still now. `since` is in minutes of the
+    /// valley's time, as a script reads it from `event.time`. It goes on
+    /// across deliveries, so a night that saw a new one is still a whole one.
+    /// Requires --navigation.
+    ShowLosses {
+        since: Option<f64>,
+    },
     /// Everyone who lives or works here, and the totals of the trial if there
     /// is one. Whoever has no part in it is not walked, and listed at home.
     Census {},
@@ -845,6 +855,7 @@ impl Action {
             | Self::CustodyTrace { .. }
             | Self::Convoy { .. }
             | Self::Sightings { .. }
+            | Self::ShowLosses { .. }
             | Self::Census {}
             | Self::Resident { .. }
             | Self::LaneDistance {}
@@ -1025,6 +1036,7 @@ pub enum Reply<'a> {
         job: Option<traffic::Resident<'a>>,
     },
     Sightings(crate::sightings::Told),
+    Losses(super::Losses),
     LaneDistance(traffic::LaneDistance),
     Applied,
     /// `dry` says why a wheel stands without the race its kit cuts.

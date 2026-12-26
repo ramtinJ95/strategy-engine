@@ -186,7 +186,7 @@ impl Cache {
         let people = self.people.clone();
         let book = self.sightings.book.clone();
         let tellers = self.tellers();
-        let harm = self.harm.left();
+        let (harm, lost) = (self.harm.left(), self.harm.lost.clone());
         let asked = self.asked()?;
         let slot = self.slot.lend()?;
         let marks = self.marks.clone();
@@ -199,6 +199,7 @@ impl Cache {
             book,
             tellers,
             harm,
+            lost,
             asked,
             marks,
         }))
@@ -243,6 +244,10 @@ impl Cache {
                             && people.is_empty()
                             && sites.is_empty()
                         {
+                            continue;
+                        }
+                        if let Action::ShowLosses { since } = order {
+                            self.harm.lost.show(since)?;
                             continue;
                         }
                         self.giver = Some(by);

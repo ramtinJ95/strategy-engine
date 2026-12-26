@@ -3417,6 +3417,109 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
     }
 }
 
+/// Who fell and what broke is the valley's to know: it outlives a delivery and
+/// a load, and a script reads what the player does, but for a fall between two
+/// others. What an undo took back is not listed, and an answer that reaches
+/// past the bound, or into a save from before any of it was kept, says so.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn what_was_lost_outlives_a_delivery_and_a_script_reads_what_the_player_does() {
+    use crate::{regions::Stands, traffic::still::Why};
+    let pkg = river_valley();
+    let slots = crate::regions::storage::Temporary::new().unwrap();
+    let mut s = pkg.stream();
+    s.cache.saves = Some(slots.0.join("saves"));
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    let lost = |s: &mut Stream, since| {
+        let since = Some(since);
+        match s.execute(Action::ShowLosses { since }).unwrap() {
+            Reply::Losses(lost) => lost,
+            _ => panic!("another reply"),
+        }
+    };
+    let start = json!({"op":"start_work"});
+    run(&mut s, start.clone());
+    let t = s.cache.traffic().unwrap();
+    let seat = (0..crews(t)).find(|&seat| t.works_on(seat).is_some());
+    let baker = who(&mut s, seat.unwrap());
+    let [foe, rival] = [[100., 20.], [102., 18.]].map(|at| striker(&mut s, at));
+    run(&mut s, json!({"op":"duty","resident":&baker,"on":false}));
+    let out = json!({"ground":[104,22]});
+    run(&mut s, json!({"op":"send","resident":&baker,"to":out}));
+    step_until(&mut s, |t| stands(t, t.seat(&baker).unwrap()));
+    for (by, who) in [(&foe, &baker), (&rival, &foe)] {
+        strike(&mut s, by, crate::harm::Target::Person(who.clone())).unwrap();
+        step_until(&mut s, |t| t.agents[t.seat(who).unwrap()].fallen.is_some());
+    }
+    let stakes = json!({"op":"break","id":"watch2-b3","part":"stakes"});
+    run(&mut s, stakes.clone());
+    assert_eq!(lost(&mut s, 0.).broken.len(), 1);
+    run(&mut s, json!({"op":"undo_layout"}));
+    assert!(lost(&mut s, 0.).broken.is_empty());
+    run(&mut s, stakes);
+
+    let night = lost(&mut s, 0.);
+    let ([fell, other], [broke]) = (&night.fallen[..], &night.broken[..]) else {
+        panic!("{night:?}");
+    };
+    assert!(fell.person == baker && fell.work.is_some() && fell.home.is_some());
+    assert!(other.person == foe && other.kind.name() == "stranger" && other.home.is_none());
+    assert!(broke.now == Stands::Down && broke.order.is_none());
+    let stops = |s: &&crate::traffic::still::Still| s.why == Why::Fell;
+    let who = &night.still.iter().find(stops).unwrap().who;
+    assert_eq!(who[..], *std::slice::from_ref(&baker));
+    let later = other.at.minutes() + 1.;
+    assert!(lost(&mut s, later).fallen.is_empty());
+
+    run(&mut s, json!({"op":"save_slot","slot":"night"}));
+    let dawn = |s: &mut Stream| {
+        run(s, start.clone());
+        let work = json!({"kind":"repair","id":"watch2-b3","part":"stakes"});
+        run(s, json!({"op":"order_work","work":work}));
+        run(s, json!({"op":"step","ticks":600}));
+        lost(s, 0.)
+    };
+    let read = dawn(&mut s);
+    assert_eq!(read.fallen, night.fallen);
+    assert!(read.broken[0].at == broke.at && read.broken[0].order.is_some());
+    run(&mut s, json!({"op":"load_slot","slot":"night"}));
+    assert_eq!(dawn(&mut s), read);
+
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(&format!(
+        "return {{ version = 2, every = 60, tick = function(event, ask, order)
+            local lost = ask.losses(0)
+            local fell, broke = lost.fallen[1], lost.broken[1]
+            if fell.who ~= '{baker}' or #lost.fallen > 1 or not broke.order or #ask.losses(event.time).fallen > 0
+            then lost.wrong() end
+            order.show_losses(event.time)
+        end }}"
+    )));
+    run(&mut s, json!({"op":"step","ticks":60}));
+    let slot = &s.cache.slot;
+    assert!(slot.failed().is_none() && slot.refused().is_none());
+    let shown = s.cache.losses_shown().unwrap();
+    assert!(shown.since > fell.at.minutes() && shown.fallen.is_empty());
+
+    assert!(lost(&mut s, 0.).forgotten.is_none());
+    let now = s.cache.now();
+    for _ in 0..300 {
+        s.cache.harm.lost.fell(now, &foe);
+    }
+    let late = lost(&mut s, 0.);
+    assert!(late.forgotten.is_some() && late.fallen.len() < 300);
+
+    let dir = slots.0.join("saves");
+    let (_, head, state) = crate::slot_store::fetch(&dir, "night").unwrap();
+    let mut old: Value = serde_json::from_slice(&state).unwrap();
+    let harm = old["harm"].as_object_mut().unwrap();
+    assert!(harm.remove("lost").is_some());
+    crate::slot_store::store(&dir, "old", &head, &serde_json::to_vec(&old).unwrap()).unwrap();
+    run(&mut s, json!({"op":"load_slot","slot":"old"}));
+    let old = lost(&mut s, 0.);
+    assert!(old.forgotten == Some(old.now) && old.fallen.is_empty() && old.broken.is_empty());
+    assert!(lost(&mut s, later + 1e4).forgotten.is_none());
+}
+
 /// An aim that the player drops while a rule is being heard stays dropped. An
 /// order given meanwhile waits, and has no answer yet.
 #[cfg(all(feature = "luau-dispatch", feature = "viewer"))]

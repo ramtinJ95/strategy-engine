@@ -9,6 +9,7 @@ pub(super) use hud::waiting;
 pub(super) use needs::Unmet;
 mod land;
 mod listening;
+mod losses;
 mod map;
 mod marks;
 pub(super) mod needs;
@@ -346,6 +347,7 @@ struct DerivedCache {
     pressing: Option<(PressingKey, std::sync::Arc<Vec<groups::Pressing>>)>,
     waits: Option<(WaitsKey, Option<std::sync::Arc<hud::Waits>>)>,
     flags: Option<(u64, std::sync::Arc<marks::Flags>)>,
+    losses: Option<(PlacesKey, Option<std::sync::Arc<losses::Page>>)>,
 }
 
 pub(super) struct Survey {
@@ -1225,6 +1227,7 @@ impl Survey {
         self.look_at_breaches();
         self.outcome_toast(ui, rect);
         self.group_notice(ui, rect);
+        self.losses_panel(ui, rect);
         self.pins(ui, rect, subject);
         if let Some((at, text, color)) = hint {
             preview::caption(&p, rect, card, at, text, color);

@@ -4,6 +4,7 @@ mod bake;
 mod decode;
 mod harm;
 mod large;
+mod losses;
 mod navigation;
 mod physical;
 mod protocol;
@@ -32,6 +33,7 @@ thread_local! {
 use crate::state::state;
 pub(crate) use bake::Land;
 pub use bake::{bake, bake_scene, bake_with_navigation};
+pub use losses::{Broke, Fell, Losses, Stands};
 pub use navigation::Navigation;
 #[cfg(feature = "luau-dispatch")]
 pub(crate) use physical::Valley;

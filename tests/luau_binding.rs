@@ -1504,6 +1504,57 @@ fn a_new_game_opens_on_what_its_start_brings() {
     }
 }
 
+/// The siege is played untouched to the next dawn. Then the player reads who
+/// fell, what broke and which work stands still, from the drawer and by the
+/// command. It is the same in a game that was saved and loaded that night, and
+/// a script opens it by the same command.
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "live play in the viewer requires a wgpu adapter"]
+fn the_player_reads_at_dawn_what_the_night_cost() {
+    let trace = include_str!("traces/live-dawn.jsonl");
+    let frames = play(trace);
+    for (line, f) in trace.lines().zip(&frames) {
+        let wrong = [&f["editor_error"], &f["script"]["failed"]];
+        assert!(wrong.iter().all(|w| w.is_null()), "{line}: {wrong:?}");
+    }
+    let read = |f: &Value| f["people"].is_array().then(|| f["losses"].clone());
+    let read: Vec<_> = frames.iter().filter_map(read).collect();
+    let [night, dawn, loaded, again, opened] = &read[..] else {
+        panic!("{} answers", read.len());
+    };
+    let list = |of: &Value, what: &str| of[what].as_array().unwrap().clone();
+    let [fell] = &list(night, "fallen")[..] else {
+        panic!("{night}");
+    };
+    assert_eq!(
+        [&fell["person"], &fell["work"], &fell["home"]],
+        ["plot4.3", "plot3", "plot4"]
+    );
+    let called = |s: &Value| s["makes"] == "bread" && s["why"] == "called";
+    assert!(list(night, "still").iter().any(called), "{night}");
+    let broke = |of: &Value| match &list(of, "broken")[..] {
+        [one] => (
+            one["site"].clone(),
+            one["now"].clone(),
+            one["order"].clone(),
+        ),
+        all => panic!("{all:?}"),
+    };
+    let (site, now, order) = broke(night);
+    assert!(site == "watch2-b3" && now == "down" && order.is_null());
+    assert!(broke(dawn).2.is_string() && dawn["fallen"] == night["fallen"]);
+    assert!(list(dawn, "still").iter().any(|s| s["why"] == "lacks"));
+    assert_eq!((loaded, again), (night, dawn));
+    for part in ["fallen", "broken"] {
+        assert_eq!(opened[part], dawn[part], "{part} as the script opened it");
+    }
+    let line = |what: &str| trace.lines().position(|line| line.contains(what)).unwrap();
+    let clicked = &frames[line("\"12 h\"")]["losses"];
+    assert!(clicked["since"].as_f64().unwrap() > 720., "{clicked}");
+    assert_eq!(clicked["fallen"], dawn["fallen"]);
+}
+
 /// A new game starts on the rule of its revision. One that has changed since
 /// it was published leaves the valley as it is, a save brings back its own,
 /// and one without a script starts on the built-in rule.
