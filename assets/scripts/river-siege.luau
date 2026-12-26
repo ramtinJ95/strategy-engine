@@ -9,6 +9,9 @@
 -- are struck: at dawn and at every look after, whoever has an order to strike
 -- goes back to the hollow. Whoever held for the rule goes back to their work
 -- at dawn.
+-- Nobody repairs at night: what is not done by dusk is called off, and what is
+-- broken is ordered at dawn. A repair that the player orders after dusk goes on
+-- until a villager falls.
 -- A script remembers nothing from one call to the next: it goes by the hour,
 -- by where people are and by who told them last.
 
@@ -156,6 +159,16 @@ local function watch(ask: Ask, order: Order, minute: number, time: number)
 	end
 end
 
+-- The work of a builder who falls goes to the next one, who would walk to the
+-- same raiders. So it is called off, at dusk and whenever a villager falls.
+local function leave(ask: Ask, order: Order)
+	for _, work in ask.works() do
+		if work.kind == "repair" and not work.over then
+			order.call_off(work.id)
+		end
+	end
+end
+
 -- What the raiders do is up to a voice of their own. It knows nobody but them:
 -- no defenders, no news and no place where a villager is.
 
@@ -255,6 +268,9 @@ return {
 	strike = function(event, ask, order)
 		if not by_day(event.minute) then
 			stand_to(ask, order)
+			if event.outcome == "falls" and not ours(ask, event.person) then
+				leave(ask, order)
+			end
 		end
 	end,
 	tick = function(event, ask, order)
@@ -262,6 +278,8 @@ return {
 			for _, house in EATS do
 				feed(order, house, if event.minute == DAWN then house.units else 0)
 			end
+		elseif event.minute == DUSK then
+			leave(ask, order)
 		elseif event.minute == DAWN + 2 then
 			for _, one in ask.broken() do
 				if one.order == nil then

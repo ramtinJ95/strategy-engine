@@ -3417,6 +3417,41 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
     }
 }
 
+/// Nobody walks to work where raiders strike. The siege calls off the repair
+/// that is open at dusk. One that the player orders at night is worked on, and
+/// called off once its builder has fallen, so that nobody else is sent there.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn a_siege_calls_a_repair_off_at_dusk_and_once_its_builder_has_fallen() {
+    let pkg = river_valley();
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    run(&mut s, json!({"op":"start_work"}));
+    run(&mut s, json!({"op":"set_day_length","minutes":24}));
+    run(&mut s, json!({"op":"set_time","minute":1075}));
+    s.cache
+        .apply_rule(crate::dispatch::Draft::shipped("river_siege"));
+    let stakes = json!({"op":"break","id":"watch2-b3","part":"stakes"});
+    run(&mut s, stakes);
+    let repair = json!({"op":"order_work","work":{"kind":"repair","id":"watch2-b3","part":"stakes"},
+        "takes":{"goods":[],"ticks":100_000}});
+    run(&mut s, repair.clone());
+    step_until(&mut s, |t| !t.builds()[0].open());
+
+    run(&mut s, repair);
+    step_until(&mut s, |t| t.builds()[1].phase.name() == "runs");
+    let builder = s.cache.traffic().unwrap().builds()[1].worker.clone();
+    let foe = striker(&mut s, [112., 0.]);
+    strike(&mut s, &foe, crate::harm::Target::Person(builder.unwrap())).unwrap();
+    step_until(&mut s, |t| !t.builds()[1].open());
+    run(&mut s, json!({"op":"step","ticks":3600}));
+    let agents = s.cache.traffic().unwrap().agents.iter();
+    assert_eq!(agents.filter(|a| a.fallen.is_some()).count(), 1);
+    let off = |o: &crate::regions::Ordered| matches!(o.order, Action::CancelWork { .. });
+    assert_eq!(s.cache.orders().filter(off).count(), 2);
+    assert!(s.cache.slot.refused().is_none() && s.cache.slot.failed().is_none());
+}
+
 /// Who fell and what broke is the valley's to know: it outlives a delivery and
 /// a load, and a script reads what the player does, but for a fall between two
 /// others. What an undo took back is not listed, and an answer that reaches
