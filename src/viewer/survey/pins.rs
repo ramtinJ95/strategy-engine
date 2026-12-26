@@ -6,13 +6,13 @@ use super::{
     preview::BLOCKED,
 };
 use crate::harm::Target;
-use crate::viewer::hud::{ACCENT, BODY, MARGIN, PARCHMENT, PIN_INK, QUIET, RULE};
+use crate::viewer::hud::{ACCENT, BODY, MARGIN, PARCHMENT, PIN_INK, QUIET, RULE, SMALL};
 use egui::{Color32, Pos2, Stroke, Vec2};
 use glam::Vec3Swizzles;
 
 const NEAR: f32 = 40.;
 const STEMS: [f32; 3] = [12., 30., 48.];
-const PADDING: Vec2 = Vec2::new(7., 3.);
+const PADDING: Vec2 = Vec2::new(4., 1.);
 const GLYPH: f32 = 16.;
 const DOT: f32 = 3.;
 
@@ -84,6 +84,56 @@ fn edge(safe: Rect, to: Pos2, panels: &[Rect]) -> Pos2 {
         .clone()
         .find(|r| !panels.iter().any(|p| p.intersects(*r)));
     clear.unwrap_or(spot(1.)).center()
+}
+
+/// Keep targets disjoint, including their unpainted margins. Roofs influence
+/// placement, but panels and people are hard exclusions, never alert fallbacks.
+fn place_pin(at: Pos2, size: Vec2, safe: Rect, avoid: &[Rect], roofs: &[Rect]) -> Option<Rect> {
+    let centers = Rect::from_min_max(safe.min + 0.5 * size, safe.max - 0.5 * size);
+    if !centers.is_positive() {
+        return None;
+    }
+    let make = |center| Rect::from_center_size(centers.clamp(center), size);
+    let clear = |r: &Rect| !avoid.iter().any(|a| a.intersects(r.expand(1.)));
+    let cover = |r: Rect| {
+        roofs
+            .iter()
+            .map(|roof| r.intersect(*roof))
+            .filter(Rect::is_positive)
+            .map(|r| r.area())
+            .sum::<f32>()
+    };
+    let score = |r: Rect| {
+        cover(r) * 200. + r.center().distance_sq(at) + (r.bottom() - at.y).max(0.) * 1000.
+    };
+    let mut best: Option<Rect> = None;
+    let mut offer = |r: Rect| {
+        if clear(&r) && best.is_none_or(|b| score(r) < score(b)) {
+            best = Some(r);
+        }
+    };
+    for lift in [12., 30., 48., 72., 100., 132., 168.] {
+        for across in [0., -0.5, 0.5, -1., 1.] {
+            offer(make(at + Vec2::new(across * size.x, -lift - 0.5 * size.y)));
+        }
+    }
+    // A notification can occupy every nearby slot. Search the remaining safe
+    // world instead of silently turning an urgent, named need into no marker.
+    if best.is_none_or(|r| cover(r) > 0.) {
+        let mut y = centers.top();
+        while y <= centers.bottom() {
+            let mut x = centers.left();
+            while x <= centers.right() {
+                let r = make(egui::pos2(x, y));
+                if clear(&r) && best.is_none_or(|b| score(r) < score(b)) {
+                    best = Some(r);
+                }
+                x += 16.;
+            }
+            y += 12.;
+        }
+    }
+    best
 }
 
 impl Survey {
@@ -206,22 +256,51 @@ impl Survey {
             let picked = *selected && matches!(place.thing, Thing::Carrier(_));
             (camera.span > NEAR || picked || place.breached()) && rect.contains(*at)
         });
+        let roofs: Vec<_> = spots
+            .iter()
+            .filter_map(|(_, _, place)| {
+                let Thing::Site(id) = &place.thing else {
+                    return None;
+                };
+                let bounds = self.live.cache.visible_model(id)?.bounds;
+                let top = bounds[1].y as f32;
+                let eaves = top - 0.35 * (top - bounds[0].y as f32);
+                let mut r = Rect::NOTHING;
+                for x in [bounds[0].x as f32, bounds[1].x as f32] {
+                    for z in [bounds[0].z as f32, bounds[1].z as f32] {
+                        for y in [eaves, top] {
+                            r.extend_with(projector.at(glam::vec3(x, y, z)));
+                        }
+                    }
+                }
+                Some(r)
+            })
+            .collect();
         let room = apart(&spots.iter().map(|s| s.0).collect::<Vec<_>>(), 9.);
         let names: Vec<_> = (spots.iter())
             .map(|(at, _, place)| {
-                let font = egui::FontId::proportional(BODY);
+                let urgent = matches!(
+                    place.sign,
+                    Some(Sign::Breached | Sign::Short(_) | Sign::Waits(_) | Sign::Blocked(_))
+                );
+                let font = egui::FontId::proportional(if urgent { BODY } else { SMALL });
                 let text = p.layout_no_wrap(place.label(), font, PARCHMENT);
+                let target =
+                    p.layout_no_wrap(place.label(), egui::FontId::proportional(BODY), PARCHMENT);
                 let lead = if place.sign.is_some() { GLYPH } else { 0. };
                 let roof = match &place.thing {
                     Thing::Site(id) => self.roof(id, &indoors),
                     _ => None,
                 };
                 let mut size = text.size() + 2. * PADDING + Vec2::new(lead, 0.);
+                let mut hit = target.size() + Vec2::new(14. + lead, 6.);
                 if let Some(roof) = roof {
                     size.x = size.x.max(roof.size().x + 2. * PADDING.x);
-                    size.y += roof.size().y + 2.;
+                    size.y += roof.size().y + 2. * PADDING.y;
+                    hit.x = hit.x.max(roof.target_size().x + 14.);
+                    hit.y += roof.target_size().y + 2.;
                 }
-                (*at, text, lead, size, roof)
+                (*at, text, lead, hit, roof, size)
             })
             .collect();
         let half = |size: Vec2| Rect::from_min_max(safe.min + 0.5 * size, safe.max - 0.5 * size);
@@ -230,41 +309,26 @@ impl Survey {
             Rect::from_center_size(half(size).clamp(at + off), size)
         };
         let free = |taken: &[Rect], r: &Rect| !taken.iter().any(|t| t.intersects(r.expand(1.)));
-        let plates: Vec<_> = (spots.iter().zip(&names))
-            .map(|((at, selected, place), name)| {
-                let mut few = *selected || place.sign.is_some() || !place.minor();
-                few |= matches!(&place.thing, Thing::Site(id) if self.roof(id, &indoors).is_some());
-                let lengths = &STEMS[..if few { STEMS.len() } else { 1 }];
-                let off = |way| lengths.iter().map(move |&stem| (way, stem));
-                let sides = [Vec2::Y, Vec2::X, -Vec2::X].into_iter();
-                let sides = sides
-                    .filter(|_| place.sign.is_some() || name.4.is_some())
-                    .flat_map(off);
-                let ways = off(-Vec2::Y).chain(sides);
-                let mut open = ways
-                    .map(|(way, stem)| plate(*at, way, stem, name.3))
-                    .filter(|r| free(&taken, r));
-                let now = place.sign.is_some() && !matches!(place.sign, Some(Sign::Seen { .. }));
-                let first = open.clone().next().filter(|_| now);
-                let spot = open.find(|r| free(&people, r)).or(first);
+        taken.extend(people);
+        let plates: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let spot = place_pin(name.0, name.3, safe, &taken, &roofs);
                 taken.extend(spot);
                 spot
             })
             .collect();
-        taken.extend(people);
         // At very distant zoom a name may collapse to a dot. Keep its roof
         // information visible, just as when the two markers were independent.
-        for (i, (at, _, _, _, roof)) in names.iter().enumerate() {
+        for (i, (at, _, _, _, roof, _)) in names.iter().enumerate() {
             if plates[i].is_none()
                 && let Some(roof) = roof
+                && let Some(plate) =
+                    place_pin(*at, roof.size() + 2. * PADDING, safe, &taken, &roofs)
             {
-                let at = *at - Vec2::new(0., 0.5 * roof.size().y + PADDING.y + 2. * DOT);
-                let plate = Rect::from_center_size(at, roof.size() + 2. * PADDING);
-                if !self.hud.panels.iter().any(|r| r.intersects(plate)) {
-                    p.rect_filled(plate, 2., PIN_INK);
-                    roof.paint(&p, plate.shrink2(PADDING));
-                    taken.push(plate);
-                }
+                p.rect_filled(plate, 2., PIN_INK);
+                roof.paint(&p, plate.shrink2(PADDING));
+                taken.push(plate);
             }
         }
         let named = plates.iter().flatten().any(|r| over(*r));
@@ -298,9 +362,15 @@ impl Survey {
         let paint = |i: usize, plate: Rect, lit: bool| {
             let (_, selected, place) = &spots[i];
             let lit = lit || matches!(&place.thing, Thing::Site(id) if self.hovered() == Some(id));
-            let (_, text, lead, _, roof) = &names[i];
+            let (_, text, lead, _, roof, size) = &names[i];
+            let visible = Rect::from_center_size(plate.center(), *size);
+            let title_size = text.size() + 2. * PADDING + Vec2::new(*lead, 0.);
+            let title = Rect::from_center_size(
+                egui::pos2(visible.center().x, visible.top() + 0.5 * title_size.y),
+                title_size,
+            );
             let fill = if lit || *selected { INK } else { PIN_INK };
-            p.rect_filled(plate, 2., fill);
+            p.rect_filled(title, 2., fill);
             if *selected {
                 let line = Stroke::new(2., ACCENT);
                 p.rect_stroke(plate, 2., line, egui::StrokeKind::Inside);
@@ -315,24 +385,26 @@ impl Survey {
                 _ => None,
             };
             if let Some(color) = alert {
-                let edge = Rect::from_min_size(plate.min, Vec2::new(2., plate.height()));
+                let edge = Rect::from_min_size(title.min, Vec2::new(2., title.height()));
                 p.rect_filled(edge, 0., color);
             }
             if let Some(sign) = &place.sign {
                 glyph(
                     &p,
-                    plate.min + PADDING + Vec2::new(5., 0.5 * text.size().y),
+                    title.min + PADDING + Vec2::new(5., 0.5 * text.size().y),
                     sign,
                 );
             }
-            let at = plate.min + PADDING + Vec2::new(*lead, 0.);
+            let at = title.min + PADDING + Vec2::new(*lead, 0.);
             p.galley(at, text.clone(), PARCHMENT);
             if let Some(roof) = roof {
                 let at = egui::pos2(
-                    plate.center().x,
-                    plate.bottom() - PADDING.y - 0.5 * roof.size().y,
+                    visible.center().x,
+                    visible.bottom() - PADDING.y - 0.5 * roof.size().y,
                 );
-                roof.paint(&p, Rect::from_center_size(at, roof.size()));
+                let status = Rect::from_center_size(at, roof.size());
+                p.rect_filled(status.expand2(PADDING), 2., fill);
+                roof.paint(&p, status);
             }
         };
         for (i, plate) in plates.iter().enumerate() {
@@ -345,7 +417,7 @@ impl Survey {
             }
         }
         if let Some(i) = asked {
-            let (at, _, _, size, _) = names[i];
+            let (at, _, _, size, _, _) = names[i];
             let ways = [-Vec2::Y, Vec2::Y, Vec2::X, -Vec2::X];
             let mut around = STEMS.iter().flat_map(|&stem| ways.map(|way| (way, stem)));
             let spot = around

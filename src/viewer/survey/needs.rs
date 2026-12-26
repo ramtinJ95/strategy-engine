@@ -17,7 +17,7 @@ const FIRST: Schedule = Schedule {
     ticks: 1800,
 };
 const PIPS: u32 = 5;
-const PIP: f32 = 3.;
+const PIP: f32 = 2.5;
 const HELD: Color32 = Color32::from_rgb(232, 206, 158);
 
 pub(super) fn time(ticks: u64) -> String {
@@ -43,8 +43,18 @@ pub(super) struct Larder {
 
 impl Roof {
     pub fn size(self) -> Vec2 {
-        let people = if self.people > 0 { 28. } else { 0. };
+        let people = if self.people > 0 { 22. } else { 0. };
         let larder = self.larder.map_or(0., |l| l.size().x);
+        let gap = if people > 0. && larder > 0. { 6. } else { 0. };
+        Vec2::new(people + gap + larder, 14.)
+    }
+
+    // Keep the combined target from the first UI pass while trimming its ink.
+    pub fn target_size(self) -> Vec2 {
+        let people = if self.people > 0 { 28. } else { 0. };
+        let larder = self
+            .larder
+            .map_or(0., |l| l.units.clamp(1, PIPS) as f32 * 7.5 + 7.);
         let gap = if people > 0. && larder > 0. { 8. } else { 0. };
         Vec2::new(people + gap + larder, 14.)
     }
@@ -55,7 +65,7 @@ impl Roof {
             let at = Rect::from_min_size(plate.right_top() - Vec2::new(size.x, 0.), size);
             larder.content(p, at);
             if self.people > 0 {
-                let x = at.left() - 4.;
+                let x = at.left() - 3.;
                 p.line_segment(
                     [
                         egui::pos2(x, plate.top() + 3.),
@@ -71,7 +81,7 @@ impl Roof {
             p.rect_filled(body, 1.5, QUIET);
             p.circle_filled(at - Vec2::new(0., 3.), 2., QUIET);
             p.text(
-                at + Vec2::new(8., 0.),
+                at + Vec2::new(7., 0.),
                 egui::Align2::LEFT_CENTER,
                 self.people.to_string(),
                 egui::FontId::monospace(SMALL),

@@ -2,6 +2,72 @@ use super::*;
 use crate::environment::hour;
 
 #[test]
+#[ignore = "busy minimum-window alerts; requires a wgpu adapter"]
+fn live_shortages_keep_named_clickable_pins_beside_notifications() {
+    use crate::viewer::controls::Stage;
+    let mut driver = Driver::with_size(Source::Valley, 10, false, [790, 590]).unwrap();
+    for action in [
+        serde_json::json!({"op":"settle"}),
+        serde_json::json!({"op":"control","control":"speed","rate":4}),
+        serde_json::json!({"op":"wait_for","until":{"state":"shortage"},"max_frames":1800}),
+        serde_json::json!({"op":"control","control":"speed","rate":0}),
+        serde_json::json!({"op":"control","control":"set_time","minute":720}),
+        serde_json::json!({"op":"pointer","at":[20,300],"action":"hover"}),
+        serde_json::json!({"op":"advance","frames":8}),
+    ] {
+        driver
+            .frame(serde_json::from_value(action).unwrap())
+            .unwrap();
+    }
+    let frame = driver.frame(Action::Capture {}).unwrap();
+    let supply = serde_json::to_value(frame.traffic.unwrap().supply.as_ref().unwrap()).unwrap();
+    let hungry: Vec<String> = supply["needs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|need| need["lacked"] == true)
+        .map(|need| need["site"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(!hungry.is_empty());
+    let Mode::Survey(survey) = &driver.viewer.mode else {
+        unreachable!()
+    };
+    let hungry: Vec<_> = hungry
+        .into_iter()
+        .map(|id| {
+            let name = survey.site_name(&id);
+            (id, name)
+        })
+        .collect();
+    for (_, name) in &hungry {
+        let label = format!("{name} pin");
+        assert!(
+            driver
+                .controls
+                .iter()
+                .any(|w| w.shown() && w.names.contains(&label)),
+            "missing {name}"
+        );
+        assert!(
+            driver
+                .labels
+                .iter()
+                .any(|(s, _)| s.starts_with(&format!("{name} · needs"))),
+            "hidden need for {name}"
+        );
+    }
+    for (id, name) in hungry {
+        let frame = driver
+            .frame(Action::Click {
+                label: format!("{name} pin"),
+            })
+            .unwrap();
+        assert_eq!(frame.view.selected, Some(id.as_str()));
+        driver.frame(tap("Escape")).unwrap();
+    }
+}
+
+#[test]
 #[ignore = "integrated live roof pins; requires a wgpu adapter"]
 fn live_roof_marker_selects_by_name_and_status_row() {
     let mut driver = Driver::with_size(Source::Valley, 4, false, [1160, 740]).unwrap();
