@@ -5,7 +5,7 @@ use crate::{
         identity::valley::{self, Lease, Place},
         view::Live,
     },
-    scenario::{Scenario, Start},
+    scenario::Start,
     viewer::Renderer,
 };
 use schemars::JsonSchema;
@@ -15,7 +15,7 @@ use serde::Serialize;
 #[derive(Clone, JsonSchema, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(in crate::viewer) enum Origin {
-    /// A new game on this revision.
+    /// A new game on this revision, or on this start that comes with the game.
     Revision(String),
     /// A save, as the player knows it. It does not say which revision its
     /// game was started on.
@@ -58,6 +58,7 @@ impl Game {
         })?;
         let sky = &mut live.cache.environment;
         sky.set_weather(Some(crate::Weather::following("afternoon shower")?));
+        start.opening.run(|order| live.take(order))?;
         // Dispatch before the first focus so actor pins participate in it.
         live.take(Action::Step { ticks: 1 })?;
         // Like a script that is applied, one that fails at once is refused.
@@ -93,16 +94,10 @@ impl Survey {
         let place = (self.lease.as_ref().map(Lease::place))
             .ok_or("a new game requires the live valley")?
             .clone();
-        let name = revision.clone().unwrap_or_else(|| Start::BUNDLED.into());
-        self.replace_with(name, move || {
-            let start = match &revision {
-                Some(revision) => Scenario::new(&place.revisions)
-                    .map_err(|e| e.to_string())?
-                    .start(revision),
-                None => Start::bundled(),
-            };
+        let name = revision.unwrap_or_else(|| Start::first().into());
+        self.replace_with(name.clone(), move || {
+            let start = Start::read(&name, &place.revisions);
             let game = start.and_then(|start| Game::new(&place, start));
-            let name = revision.as_deref().unwrap_or(Start::BUNDLED);
             game.map(|game| super::saves::Next::Game(Box::new(game)))
                 .map_err(|e| format!("{name} cannot start: {e}"))
         })
@@ -173,15 +168,12 @@ impl Survey {
         };
         let revisions = place.revisions.clone();
         ui.collapsing("New game", |ui| {
-            let offered =
-                std::iter::once(None).chain(Scenario::valleys(&revisions).into_iter().map(Some));
-            for revision in offered {
-                let name = revision.as_deref().unwrap_or(Start::BUNDLED).to_owned();
-                if (ui.selectable_value(&mut self.chosen, revision, name)).changed() {
+            for name in Start::names(&revisions) {
+                if (ui.selectable_value(&mut self.chosen, name.clone(), name)).changed() {
                     self.hud.asking = None;
                 }
             }
-            let name = self.chosen.as_deref().unwrap_or(Start::BUNDLED);
+            let name = &self.chosen;
             let why = "Leaves the valley you are playing · What you did not save is lost";
             if (self.hud).ask(
                 ui,
@@ -190,7 +182,7 @@ impl Survey {
                 why,
                 &format!("Start {name}"),
             ) {
-                let revision = self.chosen.clone();
+                let revision = Some(self.chosen.clone());
                 self.control(Control::NewGame { revision });
             }
             ui.colored_label(MUTED, format!("Published valleys: {}", revisions.display()));

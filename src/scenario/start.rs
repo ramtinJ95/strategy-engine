@@ -1,32 +1,101 @@
 //! What a new game in the live valley starts on: a published revision, or
-//! the valley that comes with the game. Both are read by the same rules.
-use super::{Manifest, RULES, Rules, Scenario, VALLEY, VERSION, refused, rules, valley};
-use crate::{Command, Recipe, Script, regions::identity, traffic::Dispatcher};
+//! one of the starts that come with the game. All are read by the same rules.
+use super::{
+    Action, Manifest, Opening, RULES, Rules, Scenario, VALLEY, VERSION, refused, rules, valley,
+    written,
+};
+use crate::{Command, Recipe, Script, regions::identity, traffic::Dispatcher, validate_id};
+use serde::Deserialize;
+use std::{collections::BTreeSet, path::Path, sync::LazyLock};
 
 /// It exists only once its plan and its script have passed every check.
 pub(crate) struct Start {
     pub name: String,
     pub recipe: Recipe,
     pub rule: Dispatcher,
+    pub opening: Opening,
+}
+
+/// A start of `assets/starts.json`, on the valley that comes with the game.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Bundled {
+    /// As the player reads it. A name that a revision could have is refused.
+    name: String,
+    /// The rule it starts on, as in `apply_script`.
+    script: Script,
+    #[serde(default)]
+    opening: Opening,
+}
+
+static BUNDLED: LazyLock<Vec<Bundled>> = LazyLock::new(|| {
+    bundled(include_str!("../../assets/starts.json"))
+        .unwrap_or_else(|e| panic!("assets/starts.json: {e}"))
+});
+
+fn bundled(json: &str) -> Result<Vec<Bundled>, String> {
+    let starts: Vec<Bundled> = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    if starts.is_empty() {
+        return Err("a new game needs a start".into());
+    }
+    let mut names = BTreeSet::new();
+    for Bundled { name, .. } in &starts {
+        if validate_id(name).is_ok() {
+            return Err(format!("{name:?} could be the id of a revision"));
+        }
+        if !names.insert(name) {
+            return Err(format!("two starts are named {name:?}"));
+        }
+    }
+    Ok(starts)
 }
 
 impl Start {
-    /// The valley that comes with the game, by the name the player reads.
-    pub const BUNDLED: &str = "Riverside Valley";
+    /// The one that the game opens on.
+    pub fn first() -> &'static str {
+        &BUNDLED[0].name
+    }
 
-    fn checked(name: &str, plan: &Command, script: Option<String>) -> Result<Self, String> {
+    /// Those that come with the game, then the revisions here.
+    pub fn names(revisions: &Path) -> Vec<String> {
+        let bundled = BUNDLED.iter().map(|start| start.name.clone());
+        bundled.chain(Scenario::valleys(revisions)).collect()
+    }
+
+    /// Takes as long as the script's checker does.
+    pub fn read(name: &str, revisions: &Path) -> Result<Self, String> {
+        let Some(start) = BUNDLED.iter().find(|start| start.name == name) else {
+            let scenario = Scenario::new(revisions).map_err(|e| e.to_string())?;
+            return scenario.start(name);
+        };
+        let plan = serde_json::from_str(include_str!("../../scenes/river.jsonl"))
+            .map_err(|e| format!("bundled river: {e}"))?;
+        let rule = start.script.clone().admit(None::<()>)?;
+        Self::checked(name, &plan, start.opening.clone(), rule)
+    }
+
+    fn checked(
+        name: &str,
+        plan: &Command,
+        opening: Opening,
+        rule: Dispatcher,
+    ) -> Result<Self, String> {
         Ok(Self {
             name: name.into(),
             recipe: valley(plan).ok_or("a new game requires the recipe of a valley")?,
-            rule: Script::from(script).admit(None::<()>).map_err(refused)?,
+            rule,
+            opening,
         })
     }
+}
 
-    /// The valley that comes with the game. It starts on the built-in rule.
-    pub fn bundled() -> Result<Self, String> {
-        let plan = serde_json::from_str(include_str!("../../scenes/river.jsonl"))
-            .map_err(|e| format!("bundled river: {e}"))?;
-        Self::checked(Self::BUNDLED, &plan, None)
+impl Opening {
+    /// Give each order in turn, up to the first that is refused.
+    pub fn run(self, mut give: impl FnMut(Action) -> Result<(), String>) -> Result<(), String> {
+        self.0.into_iter().try_for_each(|order| {
+            let what = written(&order);
+            give(order).map_err(|e| format!("its opening stops at {what}: {e}"))
+        })
     }
 }
 
@@ -45,7 +114,7 @@ impl Scenario {
         if manifest.revision != revision {
             return Err("scenario revision mismatch".into());
         }
-        let (plan, _) = super::load(&dir, Some(&manifest.source))?;
+        let (plan, opening, _) = super::load(&dir, Some(&manifest.source))?;
         let script = rules(&dir)?;
         match (&script, &manifest.script) {
             (None, None) => {}
@@ -59,7 +128,8 @@ impl Scenario {
                 crate::script::same_api(published.api).map_err(refused)?;
             }
         }
-        let start = Start::checked(revision, &plan, script)?;
+        let rule = Script::from(script).admit(None::<()>).map_err(refused)?;
+        let start = Start::checked(revision, &plan, opening, rule)?;
         if identity::recipe_id(start.recipe)? != manifest.layout {
             return Err("plan layout mismatch".into());
         }
