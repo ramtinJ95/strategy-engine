@@ -1343,7 +1343,11 @@ fn carrier_order(
         Action::Strike { resident, target } => {
             let seat = seat(t, resident)?;
             let order = map.strike(t, seat, target.clone())?;
-            t.leave_group(seat);
+            // To strike whom they see is how they hold where a group was
+            // sent; one target is an order of its own.
+            if !matches!(target, Some(crate::harm::Target::Kinds(_))) {
+                t.leave_group(seat);
+            }
             t.agents[seat].free = false;
             Given::Strike(resident.clone(), order)
         }
