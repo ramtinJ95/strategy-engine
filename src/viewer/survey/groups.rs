@@ -314,13 +314,17 @@ impl Survey {
     }
 
     fn parted(&self) -> Vec<Parted> {
-        let groups = self.live.cache.groups().into_iter();
-        groups.flat_map(|g| g.parted).collect()
+        let groups = self.cached_groups();
+        groups
+            .iter()
+            .flat_map(|g| g.parted.iter().cloned())
+            .collect()
     }
 
     pub fn parted_unread(&self) -> bool {
-        let parted = self.parted();
-        !parted.is_empty() && parted != self.group.read
+        let groups = self.cached_groups();
+        let parted = groups.iter().flat_map(|g| g.parted.iter());
+        parted.clone().next().is_some() && !parted.eq(self.group.read.iter())
     }
 
     pub(super) fn read_parted(&mut self) {
@@ -396,8 +400,12 @@ impl Survey {
                 return Some((seat, *at - DVec3::Y * (BODY.y * 0.5), true));
             }
             let site = cache.loaded_site(t.inside(seat).ok()?)?;
-            let (at, y) = cache.ground_line(&[site.center], 0.).pop()?;
-            Some((seat, DVec3::new(at.x, y?, at.y), false))
+            let y = cache.rest(site.center)?;
+            Some((
+                seat,
+                DVec3::new(site.center.x, f64::from(y), site.center.y),
+                false,
+            ))
         };
         (0..t.agents.len()).filter_map(at).collect()
     }
@@ -598,8 +606,8 @@ impl Survey {
             Place::Ground(at) => DVec2::from(*at),
             Place::Site(id) => self.live.cache.loaded_site(id)?.center,
         };
-        let (at, y) = self.live.cache.ground_line(&[there], 0.).pop()?;
-        let center = pixel(DVec3::new(at.x, y?, at.y));
+        let y = self.live.cache.rest(there)?;
+        let center = pixel(DVec3::new(there.x, f64::from(y), there.y));
         if !aim.look.refused.is_empty() {
             super::preview::cross(p, center);
         }
@@ -697,10 +705,10 @@ impl Survey {
             Some(group) => format!("{} · {count}", title(*group)),
             None => format!("{count} chosen"),
         };
-        let all = self.live.cache.groups();
-        let parted: Vec<_> = (all.into_iter())
+        let all = self.cached_groups();
+        let parted: Vec<_> = (all.iter())
             .filter(|g| groups.contains(&g.group))
-            .flat_map(|g| g.parted)
+            .flat_map(|g| g.parted.iter().cloned())
             .collect();
         let any_off = rows.iter().any(|r| t.stands_down(r.3));
         let all: Vec<_> = (rows.iter().map(|r| (r.0.kind, Follows::of(t, r.3)))).collect();
@@ -817,8 +825,11 @@ impl Survey {
         if self.hud.drawer.is_some() {
             return;
         }
-        let groups = self.live.cache.groups();
-        let news = self.parted_unread();
+        let groups = self.cached_groups();
+        let news = {
+            let parted = groups.iter().flat_map(|g| g.parted.iter());
+            parted.clone().next().is_some() && !parted.eq(self.group.read.iter())
+        };
         let chosen = self.chosen();
         // The card of the chosen says it all of them, and nobody orders a
         // group of whom all have fallen.

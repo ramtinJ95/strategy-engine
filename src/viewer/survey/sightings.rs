@@ -22,11 +22,22 @@ const UNTOLD: Color32 = Color32::from_black_alpha(140);
 const STALE: u8 = 70;
 const EDGE: Color32 = Color32::from_rgb(168, 206, 232);
 
+type ReportedKey = (Camera, [u32; 4], super::ToldKey, u64, u64);
+type MapReportsKey = ([u32; 4], [u32; 3], super::ToldKey);
+
+struct Shaded {
+    mesh: egui::Mesh,
+    edges: Vec<[Pos2; 2]>,
+}
+
 #[derive(Default)]
 pub(super) struct Reports {
     pub shown: bool,
     heard: BTreeMap<PersonId, Moment>,
     said: Option<(String, Vec<Sighting>)>,
+    news_key: Option<super::ToldKey>,
+    reported_mesh: std::cell::RefCell<Option<(ReportedKey, Shaded)>>,
+    map_mesh: std::cell::RefCell<Option<(MapReportsKey, Option<Shaded>)>>,
 }
 
 fn long(minutes: u64) -> String {
@@ -73,10 +84,12 @@ impl Survey {
     }
 
     fn groups(&self) -> Vec<Vec<Sighting>> {
-        let told = self.live.cache.told(None, None);
+        let Ok(told) = self.cached_told() else {
+            return Vec::new();
+        };
         let mut groups: Vec<Vec<Sighting>> = Vec::new();
-        for s in told.into_iter().flat_map(|told| told.sightings) {
-            let s = self.titled(s);
+        for s in &told.sightings {
+            let s = self.titled(s.clone());
             let at = DVec2::from(s.at);
             let alike = |g: &&mut Vec<Sighting>| {
                 at.distance(g[0].at.into()) <= TOGETHER
@@ -127,15 +140,26 @@ impl Survey {
     }
 
     pub(super) fn tell_news(&mut self) {
+        let key = self.told_key();
+        let lost = self.live.cache.lost_news();
+        if self.reports.news_key == Some(key) && lost.is_empty() {
+            return;
+        }
         let heard = std::mem::take(&mut self.reports.heard);
-        self.catch_up();
-        let fresh =
-            |s: &Sighting| (heard.get(&s.who)).is_none_or(|then| s.seen.since(then.lived) >= NEWS);
-        let Ok(told) = self.live.cache.told(None, None) else {
+        let Ok(told_rc) = self.cached_told() else {
+            self.reports.news_key = None;
             return;
         };
+        self.reports.news_key = Some(key);
+        self.reports.heard = told_rc
+            .sightings
+            .iter()
+            .map(|s| (s.who.clone(), s.seen))
+            .collect();
+        let fresh =
+            |s: &&Sighting| (heard.get(&s.who)).is_none_or(|then| s.seen.since(then.lived) >= NEWS);
         let mut news: BTreeMap<_, Vec<_>> = BTreeMap::new();
-        let told: Vec<_> = told.sightings.into_iter().filter(fresh).collect();
+        let told: Vec<_> = told_rc.sightings.iter().filter(fresh).cloned().collect();
         for s in told.iter().cloned() {
             news.entry(s.by_name.clone().unwrap_or("Someone".into()))
                 .or_default()
@@ -146,7 +170,6 @@ impl Survey {
             format!("{by} tells: {who} {were} seen {}", span(seen))
         });
         let mut lines: Vec<_> = lines.collect();
-        let lost = self.live.cache.lost_news();
         if !lost.is_empty() {
             // They may well be home: a delivery ended before they told it.
             let who: Vec<_> = lost.iter().map(|id| self.person_name(id)).collect();
@@ -175,9 +198,12 @@ impl Survey {
     }
 
     pub(super) fn catch_up(&mut self) {
-        let told = self.live.cache.told(None, None);
-        self.reports.heard = (told.into_iter().flat_map(|told| told.sightings))
-            .map(|s| (s.who, s.seen))
+        self.reports.news_key = None;
+        let told = self.cached_told();
+        self.reports.heard = told
+            .iter()
+            .flat_map(|told| told.sightings.iter())
+            .map(|s| (s.who.clone(), s.seen))
             .collect();
     }
 
@@ -190,10 +216,15 @@ impl Survey {
 
     pub(super) fn sightings_list(&self, ui: &mut Ui) {
         let small = |text: String| egui::RichText::new(text).size(crate::viewer::hud::SMALL);
-        let told = self.live.cache.told(None, None);
-        let told = told.map_or_else(|_| Vec::new(), |told| told.sightings);
-        let more = told.len().saturating_sub(LINES);
-        for s in told.into_iter().take(LINES).map(|s| self.titled(s)) {
+        let told = self.cached_told();
+        let total = told.as_ref().map_or(0, |told| told.sightings.len());
+        let more = total.saturating_sub(LINES);
+        for s in told
+            .iter()
+            .flat_map(|told| told.sightings.iter())
+            .take(LINES)
+            .map(|s| self.titled(s.clone()))
+        {
             let by = s.by_name.map_or(String::new(), |by| format!(" by {by}"));
             ui.label(small(format!(
                 "{} · Seen {}{by} · Told {} · {}{}",
@@ -215,9 +246,22 @@ impl Survey {
     }
 
     pub(super) fn paint_reports(&self, p: &egui::Painter, map: Rect) {
-        let land = self.live.cache.territory();
-        if land.any() {
-            shade(p, map, &land, |at| self.on_map(map, at.as_vec2()), 1.);
+        let (middle, side) = self.window();
+        let key = (
+            rect_bits(map),
+            [middle.x.to_bits(), middle.y.to_bits(), side.to_bits()],
+            self.told_key(),
+        );
+        let mut cache = self.reports.map_mesh.borrow_mut();
+        if cache.as_ref().is_none_or(|(k, _)| *k != key) {
+            let land = self.live.cache.territory();
+            let built = land
+                .any()
+                .then(|| build_shaded(map, &land, |at| self.on_map(map, at.as_vec2())));
+            *cache = Some((key, built));
+        }
+        if let Some((_, Some(shaded))) = cache.as_ref() {
+            draw_shaded(p, shaded, 1.);
         }
     }
 
@@ -225,11 +269,35 @@ impl Survey {
         if !self.reports.shown {
             return;
         }
-        let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
-        let on =
-            |at: DVec2| projector.ground(at, self.live.cache.rest(at).unwrap_or(camera.target_y));
-        shade(p, rect, &self.live.cache.territory(), on, 2.);
+        let key = (
+            camera,
+            rect_bits(rect),
+            self.told_key(),
+            self.live.cache.published(),
+            self.live.cache.evicted(),
+        );
+        let mut cache = self.reports.reported_mesh.borrow_mut();
+        if cache.as_ref().is_none_or(|(k, _)| *k != key) {
+            let projector = crate::viewer::geometry::ViewportProjector::new(camera, rect);
+            let on = |at: DVec2| {
+                projector.ground(at, self.live.cache.rest(at).unwrap_or(camera.target_y))
+            };
+            let built = build_shaded(rect, &self.live.cache.territory(), on);
+            *cache = Some((key, built));
+        }
+        if let Some((_, shaded)) = cache.as_ref() {
+            draw_shaded(p, shaded, 2.);
+        }
     }
+}
+
+fn rect_bits(rect: Rect) -> [u32; 4] {
+    [
+        rect.min.x.to_bits(),
+        rect.min.y.to_bits(),
+        rect.max.x.to_bits(),
+        rect.max.y.to_bits(),
+    ]
 }
 
 fn who(group: &[Sighting]) -> String {
@@ -245,7 +313,7 @@ fn were(group: &[Sighting]) -> &'static str {
     if group.len() > 1 { "were" } else { "was" }
 }
 
-fn shade(p: &egui::Painter, rect: Rect, land: &Territory, on: impl Fn(DVec2) -> Pos2, line: f32) {
+fn build_shaded(rect: Rect, land: &Territory, on: impl Fn(DVec2) -> Pos2) -> Shaded {
     let row = land.across + 1;
     let spots: Vec<Pos2> = (0..row * row)
         .map(|i| on(land.corner([i % row, i / row])))
@@ -271,7 +339,7 @@ fn shade(p: &egui::Painter, rect: Rect, land: &Territory, on: impl Fn(DVec2) -> 
         mesh.add_triangle(first, first + 1, first + 3);
         mesh.add_triangle(first, first + 3, first + 2);
     }
-    p.add(mesh);
+    let mut edges = Vec::new();
     for i in 0..land.ages.len() {
         let a = i / land.across * row + i % land.across;
         let differs = |j: usize| land.ages[i].is_some() != land.ages[j].is_some();
@@ -280,9 +348,18 @@ fn shade(p: &egui::Painter, rect: Rect, land: &Territory, on: impl Fn(DVec2) -> 
         for (edge, b) in [(west, a + row), (north, a + 1)] {
             let ends = [spots[a], spots[b]];
             if edge && rect.intersects(Rect::from_two_pos(ends[0], ends[1])) {
-                p.line_segment(ends, Stroke::new(line, EDGE));
+                edges.push(ends);
             }
         }
+    }
+    Shaded { mesh, edges }
+}
+
+fn draw_shaded(p: &egui::Painter, shaded: &Shaded, line: f32) {
+    p.add(shaded.mesh.clone());
+    let stroke = Stroke::new(line, EDGE);
+    for &ends in &shaded.edges {
+        p.line_segment(ends, stroke);
     }
 }
 

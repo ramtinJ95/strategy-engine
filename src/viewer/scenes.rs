@@ -1,4 +1,4 @@
-use super::{Control, Drawer, Mode, Survey, Viewer, egui, hud};
+use super::{Control, Drawer, Editor, Mode, Survey, Viewer, Workbench, egui, hud};
 use crate::{
     regions::Land,
     showcase::{Exhibit, Registry},
@@ -67,10 +67,10 @@ pub(super) struct Scenes {
 }
 
 impl Scenes {
-    pub fn new(terrace: Mode) -> Self {
+    pub fn new() -> Self {
         Self {
             shown: BuiltinScene::Valley,
-            parked: vec![(BuiltinScene::Terrace, terrace)],
+            parked: Vec::new(),
             opening: None,
         }
     }
@@ -103,25 +103,38 @@ pub(super) enum Host {
 
 pub(super) const FRAME_WAIT: std::time::Duration = std::time::Duration::from_millis(2);
 
+#[cfg(test)]
+fn test_valley_cache_root() -> &'static PathBuf {
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        std::env::temp_dir().join(format!(
+            "strategy-engine-test-valley-{}",
+            std::process::id()
+        ))
+    })
+}
+
 impl Host {
     pub fn patience(&self) -> Option<std::time::Duration> {
         matches!(self, Self::Native).then_some(FRAME_WAIT)
     }
 
     pub fn cache_root(&self) -> Result<Option<PathBuf>, String> {
-        if cfg!(test) {
+        if matches!(self, Self::Driver) {
+            if let Some(path) = std::env::var_os("STRATEGY_DRIVE_CACHE") {
+                let root = PathBuf::from(path);
+                if !root.is_absolute() {
+                    return Err("STRATEGY_DRIVE_CACHE requires an absolute directory".into());
+                }
+                return Ok(Some(root.join("strategy-engine")));
+            }
+            #[cfg(test)]
+            return Ok(Some(test_valley_cache_root().clone()));
+            #[cfg(not(test))]
             return Ok(None);
         }
-        if matches!(self, Self::Driver) {
-            return std::env::var_os("STRATEGY_DRIVE_CACHE")
-                .map(|path| {
-                    let root = PathBuf::from(path);
-                    if !root.is_absolute() {
-                        return Err("STRATEGY_DRIVE_CACHE requires an absolute directory".into());
-                    }
-                    Ok(root.join("strategy-engine"))
-                })
-                .transpose();
+        if cfg!(test) {
+            return Ok(None);
         }
         user_dir("XDG_CACHE_HOME", ["Library/Caches", ".cache"])
             .map(Some)
@@ -131,6 +144,16 @@ impl Host {
     /// Where the valley's saves are kept. A cache may be cleared at any
     /// time; saves may not. The driver keeps its own beside its cache.
     pub fn save_root(&self) -> Result<Option<PathBuf>, String> {
+        #[cfg(test)]
+        if matches!(self, Self::Driver) && std::env::var_os("STRATEGY_DRIVE_CACHE").is_none() {
+            static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let run = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Ok(Some(
+                test_valley_cache_root()
+                    .join(format!("run-{run}"))
+                    .join("saves"),
+            ));
+        }
         if cfg!(test) || matches!(self, Self::Driver) {
             return Ok(None);
         }
@@ -257,6 +280,11 @@ impl Viewer {
         scenes.opening = None;
         if let Some(i) = scenes.parked.iter().position(|p| p.0 == scene) {
             let (_, mode) = scenes.parked.swap_remove(i);
+            self.show_scene(scene, mode);
+            return Ok(());
+        }
+        if scene == BuiltinScene::Terrace {
+            let mode = Mode::Edit(Box::new(Workbench::new(Editor::terrace())));
             self.show_scene(scene, mode);
             return Ok(());
         }

@@ -257,11 +257,14 @@ impl Survey {
 
     pub(super) fn place_at(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<Place> {
         let cache = &self.live.cache;
-        let site = cache.pick_site(camera, pixel, self.cutaway.as_deref());
+        let hit = cache.pixel_ray(camera, pixel);
+        let site = cache.pick_site_from(hit, self.cutaway.as_deref());
         if let Some(id) = site.filter(|id| self.entrances.contains(id)) {
             return Some(Place::Site(id));
         }
-        self.ground_at(camera, pixel).map(Place::Ground)
+        let ground = cache.ground_from(hit)?;
+        let near = |x: f64| (x * 4.).round() / 4.;
+        Some(Place::Ground([near(ground.x), near(ground.z)]))
     }
 
     pub(super) fn ground_at(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<[f64; 2]> {
@@ -305,6 +308,7 @@ impl Survey {
 
     pub(super) fn pick_carrier(&mut self, id: PersonId) -> Result<usize, String> {
         self.live.cache.seat_all()?;
+        self.live.bump_state();
         let t = self.live.cache.delivery().ok_or("no delivery is running")?;
         let seat = (t.seat(&id)).ok_or_else(|| format!("{id} has no work in this delivery"))?;
         if self.picked_id() != Some(&id) {
@@ -427,15 +431,16 @@ impl Survey {
     pub(super) fn target_at(&self, camera: super::Camera, pixel: glam::DVec2) -> Option<Target> {
         let cache = &self.live.cache;
         let cutaway = self.cutaway.as_deref();
+        let hit = cache.pixel_ray(camera, pixel);
         let person = |seat| self.person(seat).cloned().map(Target::Person);
-        let site = match cache.pick(camera, pixel, cutaway) {
+        let site = match cache.pick_from(camera, pixel, hit, cutaway) {
             Some(Drawn::Carrier(seat)) => return person(seat),
             Some(Drawn::Site(id)) => id,
             None => {
                 let near = cache.carrier_near(camera, pixel, cutaway);
                 return match near {
                     Some(seat) => person(seat),
-                    None => self.part_of(self.gate_at(camera, pixel)?),
+                    None => self.part_of(self.gate_at_ground(cache.ground_from(hit))?),
                 };
             }
         };

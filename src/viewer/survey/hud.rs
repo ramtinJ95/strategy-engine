@@ -269,42 +269,75 @@ impl Survey {
                 missing.push((why, self.carrier_name(seat), who));
             }
         }
-        let held_up = t.holds_up().is_some();
-        let text = match t.status {
-            _ if let Some(id) = t.holds_up() => {
-                format!("{} is held up · Send them elsewhere", self.carrier_name(id))
-            }
-            _ if let Some(waits) = waits => waits,
-            _ if self.live.cache.hauling().is_none() => return None,
-            TrafficStatus::Running | TrafficStatus::Complete | TrafficStatus::Shortage
-                if let Some(short) = self.shortfall() =>
-            {
+        let held_up = t.holds_up();
+        let mut shortfall_cache: Option<Option<String>> = None;
+        let mut unserved_cache: Option<Option<String>> = None;
+        let text = if let Some(id) = held_up {
+            format!("{} is held up · Send them elsewhere", self.carrier_name(id))
+        } else if let Some(waits) = waits {
+            waits
+        } else if self.live.cache.hauling().is_none() {
+            return None;
+        } else {
+            let short = matches!(
+                t.status,
+                TrafficStatus::Running | TrafficStatus::Complete | TrafficStatus::Shortage
+            )
+            .then(|| {
+                shortfall_cache
+                    .get_or_insert_with(|| self.shortfall())
+                    .clone()
+            })
+            .flatten();
+            if let Some(short) = short {
                 short
+            } else if !missing.is_empty() {
+                String::new()
+            } else {
+                match t.status {
+                    TrafficStatus::Running => return None,
+                    TrafficStatus::Shortage => (self.live.works())
+                        .find(|b| b.phase == crate::traffic::build::Phase::Gathers)
+                        .map(|b| {
+                            format!("{} · {}", self.job_name(&b.work), self.work_sign(b).says())
+                        })
+                        .or_else(|| {
+                            let row = t.stopped(t.supply.as_deref()?.waits(t)?);
+                            let why =
+                                crate::viewer::format::cause(&row, true, |id| self.site_name(id));
+                            let site = self.site_name(row.site?);
+                            Some(format!("{site} waits for {} · {why}", row.good))
+                        })
+                        .unwrap_or_else(|| "Delivery short of supplies".into()),
+                    TrafficStatus::Stalled => "Delivery blocked".into(),
+                    TrafficStatus::Complete => {
+                        let unserved = unserved_cache
+                            .get_or_insert_with(|| self.unserved())
+                            .clone();
+                        if let Some(unserved) = unserved {
+                            unserved
+                        } else if self.result_seen {
+                            return None;
+                        } else {
+                            "Delivery complete".into()
+                        }
+                    }
+                }
             }
-            _ if !missing.is_empty() => String::new(),
-            TrafficStatus::Running => return None,
-            TrafficStatus::Shortage => (self.live.works())
-                .find(|b| b.phase == crate::traffic::build::Phase::Gathers)
-                .map(|b| format!("{} · {}", self.job_name(&b.work), self.work_sign(b).says()))
-                .or_else(|| {
-                    let row = t.stopped(t.supply.as_deref()?.waits(t)?);
-                    let why = crate::viewer::format::cause(&row, true, |id| self.site_name(id));
-                    let site = self.site_name(row.site?);
-                    Some(format!("{site} waits for {} · {why}", row.good))
-                })
-                .unwrap_or_else(|| "Delivery short of supplies".into()),
-            TrafficStatus::Stalled => "Delivery blocked".into(),
-            TrafficStatus::Complete if let Some(unserved) = self.unserved() => unserved,
-            TrafficStatus::Complete if self.result_seen => return None,
-            TrafficStatus::Complete => "Delivery complete".into(),
         };
-        let well = self.shortfall().is_none() && self.unserved().is_none();
-        let color = if t.status == TrafficStatus::Complete && well {
+        let color = if t.status == TrafficStatus::Complete
+            && shortfall_cache
+                .get_or_insert_with(|| self.shortfall())
+                .is_none()
+            && unserved_cache
+                .get_or_insert_with(|| self.unserved())
+                .is_none()
+        {
             ACCENT
         } else {
             GOLD
         };
-        if held_up {
+        if held_up.is_some() {
             missing.clear();
         }
         Some(Waits {
