@@ -1634,6 +1634,12 @@ speed and drop, less with distance and duller from afar. The listener hangs over
 the middle of the picture, higher the more land it shows. A pause leaves the
 river running, in the picture and in the sound.
 
+Original sampled water replaces synthetic noise. Rain follows its actual
+intensity; the standing roof, canopy, crown or deck over the camera's ground
+target muffles it, even with a lifted roof. Wind follows weather strength.
+Sparse countryside calls give way to soft insects at dusk, retreating in rain
+and strong wind. A hidden interface never mutes the world.
+
 `listen` runs display frames as `advance` does and returns what was heard as a
 WAV file. It opens no sound device, so `sound.output` says `No sound output`
 under `--drive`.
@@ -1650,7 +1656,8 @@ tail -1 target/bridge.jsonl | jq -r .wav_base64 | base64 -d > target/bridge.wav
 ```
 
 `sound.levels_db` is each source's level in dB below full output, before the
-volume, and null where it is silent. The mix turns very loud water down as a
+volume, and null where its target is silent (a sparse call can be between
+calls). Measure the decoded WAV for actual RMS and peaks. The mix turns very loud water down as a
 whole, so the falls stay clear of the output's ceiling. `sound.faults` counts samples that
 were no number and were left out; it should be 0. As controls:
 
@@ -1662,7 +1669,21 @@ were no number and were left out; it should be 0. As controls:
 
 F6 has the same switches. Without a sound device the viewer runs on and the
 panel says `No sound output`; turn **Sound** off and on to look for one again.
-[sounds.json](../assets/sounds.json) holds the recipe the samples are made from.
+[sounds.json](../assets/sounds.json) holds reusable sample bindings, gains,
+loop overlaps and cue cooldowns; [audio provenance](../assets/audio/README.md).
+Nearby movement of the valley's people, running construction/repair and
+observed damage contacts use the same mixer. No enemy footsteps or remote
+unseen contacts reveal current enemy positions. `sound.triggers` counts played
+step, work, impact and break cues; pause leaves those counts still. Loading,
+seeking, a recovered sound device or unmuting does not replay old cues.
+
+[Environmental listening](../tests/traces/live-listening.jsonl) records normal
+movement, 24 seconds of river, hidden HUD, outdoor/covered rain, lifted roof,
+wind, dusk/night, mute, volume and distant/overview listening in the default
+valley. [Contact listening](../tests/traces/live-listening-actions.jsonl) records
+a visible gate contact, a paused tail, an offscreen contact, and actual repair
+work at settlement and close zoom. Run either with `STRATEGY_DRIVE_HZ=10`,
+decode each `wav_base64`, and compare `sound.triggers`, `sound.faults` and RMS.
 
 ### Set a resident weather preset
 
@@ -1678,8 +1699,8 @@ thousandths. `set_weather` replaces all three fields without advancing time.
 ```
 
 `rain_sample` with `at:[x,y,z]` says whether the rain falling now, slanted by the
-wind, reaches a point, and what stands over it. Rain and
-wind make no sound yet.
+wind, reaches a point, and what stands over it. The live valley hears rain
+and wind from this same environment state.
 
 One wind moves everything that moves in it: tree crowns, the grass, swells on
 the river, hanging signs and awnings, clothes, chimney smoke and the slant of the

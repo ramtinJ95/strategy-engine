@@ -26,6 +26,7 @@ pub(super) struct Report {
     output: String,
     faults: u32,
     levels_db: BTreeMap<&'static str, Option<f32>>,
+    triggers: BTreeMap<&'static str, u64>,
 }
 
 impl Sound {
@@ -65,13 +66,19 @@ impl Sound {
         (self.speaker.as_ref()).map_or(super::speaker::NO_OUTPUT, Speaker::says)
     }
 
-    pub fn report(&self, levels: &Levels, faults: u32) -> Report {
+    pub fn report(
+        &self,
+        levels: &Levels,
+        faults: u32,
+        triggers: BTreeMap<&'static str, u64>,
+    ) -> Report {
         Report {
             on: self.on,
             volume: self.volume,
             output: self.output().to_owned(),
             faults,
             levels_db: levels.report(),
+            triggers,
         }
     }
 

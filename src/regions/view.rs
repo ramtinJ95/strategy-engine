@@ -1806,6 +1806,48 @@ fn depth(ray: crate::geometry::Cast, p: DVec3) -> f64 {
 }
 
 impl Cache {
+    /// Only a contact the camera can actually see, never a hidden actor's
+    /// current whereabouts. Uses the same land/solid occlusion as picking.
+    pub(crate) fn sound_contact_seen(&self, camera: Camera, at: DVec3, site: &str) -> bool {
+        let pixel = camera.project(at.as_vec3()).as_dvec2();
+        if pixel.min_element() < 0.
+            || pixel.x > f64::from(camera.size[0])
+            || pixel.y > f64::from(camera.size[1])
+        {
+            return false;
+        }
+        let mut ray = self.land_ray(camera, pixel);
+        let until = depth(ray, at);
+        if until > ray.limit {
+            return false;
+        }
+        ray.limit = until;
+        self.site_before(ray, None).is_none_or(|id| id == site)
+    }
+
+    /// Same upstream rain cast against standing geometry as a rain sample.
+    /// Camera cutaways never take physical shelter away.
+    pub(crate) fn sound_shelter(&self, at: DVec3) -> bool {
+        let wind = self.environment.sample().wind.velocity / crate::environment::RAIN_FALL;
+        let cast = crate::geometry::Cast::rain(at, DVec3::new(wind.x.into(), 0., wind.y.into()));
+        let mut covered = false;
+        cast.sweep_sites(
+            self.window.drawn().flat_map(super::Resident::sites),
+            |_, _| covered = true,
+        );
+        covered
+            || self.worker.navigation().is_ok_and(|n| {
+                n.laid.ground.as_ref().is_some_and(|ground| {
+                    ground.grid.hit(cast).is_some()
+                        || n.laid.decks.iter().any(|d| {
+                            d.solids(ground, &n.laid.legs)
+                                .into_iter()
+                                .any(|s| cast.contact(s).is_some())
+                        })
+                })
+            })
+    }
+
     pub(crate) fn barriers(&self) -> impl Iterator<Item = (&String, &crate::PlacedSite)> {
         self.window
             .drawn()

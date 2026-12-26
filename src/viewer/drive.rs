@@ -1240,7 +1240,11 @@ impl Driver {
                 brush: host.brush(),
                 minute: v.mode.shown().environment().minute(),
                 environment: v.mode.shown().environment().report(),
-                sound: v.sound.report(&v.mode.shown().levels(), self.mix.faults()),
+                sound: v.sound.report(
+                    &v.mode.shown().levels(),
+                    self.mix.faults(),
+                    self.mix.triggers(),
+                ),
                 playing: host.playback().playing(),
                 speed: host.playback().rate(),
                 carrier: survey.and_then(Survey::picked),

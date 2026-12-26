@@ -8,6 +8,7 @@ mod jobs;
 pub(super) use hud::waiting;
 pub(super) use needs::Unmet;
 mod land;
+mod listening;
 mod map;
 pub(super) mod needs;
 mod pins;
@@ -103,25 +104,7 @@ impl Stage for Survey {
         self.live.locked.is_none()
     }
     fn levels(&self) -> crate::sound::Levels {
-        let camera = self.navigation.camera();
-        let up = camera.target_y + camera.span * crate::sound::EAR;
-        let ear = glam::Vec3::new(camera.target[0], up, camera.target[1]);
-        let share = self.environment().river();
-        let key = (
-            [ear.x.to_bits(), ear.y.to_bits(), ear.z.to_bits()],
-            self.live.cache.cache_id(),
-            share.to_bits(),
-        );
-        let mut derived = self.derived.borrow_mut();
-        if let Some((cached_key, levels)) = &derived.levels
-            && *cached_key == key
-        {
-            return levels.clone();
-        }
-        let water = &self.live.cache.overview().water;
-        let levels = crate::sound::Levels::at(ear.as_dvec3(), water, share);
-        derived.levels = Some((key, levels.clone()));
-        levels
+        self.listening()
     }
     fn site_name(&self, id: &str) -> String {
         if let Some(kit) = self.exhibit(id) {
@@ -306,7 +289,7 @@ type SpotsKey = (
     Option<String>,
     Option<PersonId>,
 );
-type LevelsKey = ([u32; 3], u64, u32);
+type LevelsKey = ([u32; 3], u64, i64, u64, u32);
 
 #[derive(PartialEq)]
 struct HoverKey {
@@ -337,6 +320,7 @@ enum HoverOutcome {
 #[derive(Default)]
 struct DerivedCache {
     levels: Option<(LevelsKey, crate::sound::Levels)>,
+    listening: listening::Activity,
     extent: Option<((u64, u64, usize), [glam::Vec2; 2])>,
     places: Option<(PlacesKey, std::sync::Arc<Vec<map::Place>>)>,
     spots: Option<(SpotsKey, std::sync::Arc<Vec<map::Place>>)>,
