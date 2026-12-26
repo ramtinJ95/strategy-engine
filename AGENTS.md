@@ -16,7 +16,16 @@
 - **Show the default valley change in every feature PR.** Attach before and after stills of the default valley from the same fixed camera. If the picture does not change, name the game capability the PR adds and show it used in the default valley (a `--drive` trace and its result). A PR that can do neither is not a Milestone A slice; question it before starting it.
 - **Inspect what you render.** When a change is visual or interactive, exercise real controls in the offscreen viewer (`--drive`), assert the main outcome, and visually inspect captures from the changed build before opening a PR.
 - **One review round, on real defects.** Block only on a bug or broken visual that a player can reach in the default valley, or a break of a Priorities rule. Fix those in the PR before merging. Everything else found in review becomes a GitHub Issue, not a second round. Never dump mutation-test survivor lists, 1-ULP float checks, or error-wording nitpicks into PR reviews or `docs/roadmap.md`.
-- **Fast local verification:** Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` (plus targeted ignored capture tests when changing rendering/viewer code). Also run `cargo check --locked --no-default-features` so the headless build keeps compiling. Do not run release sweeps, `--no-default-features` tests, or multi-km stress suites unless you changed those specific subsystems.
+- **Fast local verification:** Run `cargo fmt --check`, `cargo clippy --locked --lib --bins --tests -- -D warnings`, and `cargo test --locked` (use `cargo test --locked --lib <filter>` while iterating to avoid relinking integration binaries, plus targeted ignored capture tests when changing rendering/viewer code). Also run `cargo check --locked --no-default-features` so the headless build keeps compiling. Do not run release sweeps, `--no-default-features` tests, or multi-km stress suites unless you changed those specific subsystems.
+
+## Performance & build-speed discipline
+
+Keep frames, bakes, builds and gates fast by default — do not rely on later cleanup passes:
+
+- **Cache per-frame work by state keys.** Never rebuild UI layouts, egui meshes/galleys, road corridors, GPU light/sky/shadow passes, or scene spatial lookups on unchanged frames. Any new render-pass cache must also be cleared in standalone `capture_scene` so captures stay stateless.
+- **Cull and early-out on the GPU.** Gate zero-weight shader effects, skip shadow/occlusion fetches for back-facing or out-of-range fragments, enable `Face::Back` culling on closed geometry (`Blocks`, `Trees`), and avoid per-frame buffer clones or dynamic allocations.
+- **Keep hot sim and baking paths O(1)/bounded and allocation-free.** Prefer indexed lookups, AABB/bound pre-checks, lazy allocations, and reusable scratch buffers over linear scans or per-tick heap churn; reuse compiled Luau bytecode and live VMs across ticks.
+- **Protect compile and link speed.** Never split crate feature sets between `[dependencies]` and `[dev-dependencies]` (doubles compile/link size), keep `build.rs` `rerun-if-changed` lists strictly to real inputs (do not widen `VALLEY_BUILD` to unrelated sources), and keep integration tests consolidated in existing `tests/*.rs` binaries.
 
 ## Testing discipline (keep the suite fast and high-signal)
 
@@ -25,7 +34,8 @@ The repository previously accumulated a 2.4x test-to-production ratio that slowe
 - **Test what you build in the same PR.** Never open a standalone `test/*` follow-up PR to add extra assertions, boundary pins, or coverage for previously merged code.
 - **Keep tests lean: 1–3 high-signal tests per feature** covering the main behavior, core invariant, and primary failure path. Prefer adding tests to an existing test binary rather than creating a new top-level `tests/*.rs` file (each adds link time).
 - **Assert budgets and ranges, not exact counts.** For draws, bytes, triangles, ticks and positions, check a limit or a range (at most N draws, delivered by tick T), so changing the default valley does not mean re-pinning traces. Pin an exact value only to guard a proven bug.
-- **Wait for the engine, not the clock.** A test waits for a tick or an event and steps as fast as the machine allows ([the rule](docs/testing.md#what-we-verify-now)).
+- **Wait for the engine, not the clock; never sleep.** A test waits for a tick or an event and steps as fast as the machine allows ([the rule](docs/testing.md#what-we-verify-now)). Never add `std::thread::sleep` in `src/` or `tests/`.
+- **Reuse shared fixtures and skip wasted test work.** Reuse `GpuShared` (only allocate a private atlas/shadow target when testing those), cached valley/SQLite bakes (`river_valley()`, `Package::with`), and cached dispatch checks; compare raw `readback()` pixels instead of PNG-encoding; run tick-waiting `--drive` traces at `speed=4` with low `hz` (`4`–`5`) instead of burning extra rendered frames; use `rayon` for independent multi-case sweeps.
 - **Do NOT add any of the following test categories** (removed in the test-reduction sweep):
   - **Adversarial / fuzzing tests on internal CLI, JSONL, or save-slot parsers** (oversized lines, 200-level JSON nesting, CRLF byte counting, surrogate escapes, symlink/FIFO/TOCTOU races, foreign empty SQLite files, flag-vs-filename parsing order).
   - **Mutation-test survivor pins or 1-ULP float boundary pins** (e.g. `f32::next_down`, exact ULP rounding, tie-breaker order pins that do not reflect a user-visible bug).

@@ -253,16 +253,16 @@ Standard verification for a PR:
 
 ```sh
 cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked --lib --bins --tests -- -D warnings
 cargo test --locked
 cargo check --locked --no-default-features
 ```
 
-The last line only confirms that the headless build still compiles; nothing else exercises it routinely.
+The last line only confirms that the headless build still compiles; nothing else exercises it routinely. While iterating, run `cargo test --locked --lib <filter>` so Cargo does not relink integration test binaries on every edit.
 
 `cargo test` builds the engine at `opt-level = 1` with debug assertions and overflow checks on (`[profile.test]` in `Cargo.toml`). A defect that shows only in unoptimised code would be missed; to run unoptimised once, use `CARGO_PROFILE_TEST_OPT_LEVEL=0 cargo test --locked`.
 
-When a PR changes rendering, lighting, or viewer controls, also run the relevant targeted ignored capture test (e.g. `cargo test --locked --test agents -- --ignored --test-threads=1 <filter>`) and inspect the capture. Run `--no-default-features` tests, release geometry sweeps, or full region/readiness stress passes only when changing those specific subsystems.
+When a PR changes rendering, lighting, or viewer controls, also run the relevant targeted ignored capture test (e.g. `cargo test --locked --test agents -- --ignored --test-threads=4 <filter>`) and inspect the capture. In-process GPU tests share `GpuShared` and run in parallel; only use `--test-threads=1` when debugging a single test. Keep new GPU and trace tests fast: reuse cached valley bakes (`river_valley()`, `Package::with`), compare raw `readback()` pixels rather than PNG-encoding, run tick-waiting `--drive` traces at `speed=4` with low `hz` (`4`–`5`), and never use `std::thread::sleep`. Run `--no-default-features` tests, release geometry sweeps, or full region/readiness stress passes only when changing those specific subsystems.
 
 A test waits for a tick or an event of the engine, never for real time, and steps the simulation as fast as the machine allows. Real time is right only where it is the subject of the test, with a bound that holds on fast and slow machines.
 
