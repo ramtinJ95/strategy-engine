@@ -144,14 +144,6 @@ fn live_names_stay_in_their_roof_neighbourhood() {
                 .unwrap_or_else(|| panic!("missing {name} at {size:?}"));
             let from = roof.clamp(target.rect.center());
             let gap = from.distance(target.rect.clamp(from));
-            eprintln!(
-                "pin_geometry {}",
-                serde_json::json!({
-                    "size":size, "name":name,
-                    "roof":[[roof.left(),roof.top()],[roof.right(),roof.bottom()]],
-                    "hit":[[target.rect.left(),target.rect.top()],[target.rect.right(),target.rect.bottom()]]
-                })
-            );
             assert!(gap < 85., "{name} displaced {gap:.1}px at {size:?}");
         }
         let before = driver.labels.clone();
