@@ -129,7 +129,7 @@ impl Follows {
             }
             Self::Holds => ["holds", "hold"],
             Self::Comes => ["on the way"; 2],
-            Self::Stopped => ["stopped"; 2],
+            Self::Stopped => ["finds no way there", "find no way there"],
             Self::Nothing => ["without an order"; 2],
             Self::Fallen => ["fallen"; 2],
         }
