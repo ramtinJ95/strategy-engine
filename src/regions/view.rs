@@ -284,6 +284,11 @@ impl super::saves::Retake for Live {
         self.settle();
         self.error.take().map_or(Ok(()), Err)
     }
+    fn keep_undos(&mut self, kept: usize) -> Result<(), String> {
+        self.cache.worker.keep_undos(kept)?;
+        self.roads.undo_depth = self.cache.worker.undos;
+        Ok(())
+    }
 }
 
 impl AsMut<Cache> for Live {

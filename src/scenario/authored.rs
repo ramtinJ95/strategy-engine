@@ -70,7 +70,7 @@ impl Scenario {
         expected_source: Option<&str>,
     ) -> Result<AuthoredSource, String> {
         let dir = self.directory(revision)?;
-        let (command, source) = load(&dir, expected_source)?;
+        let (command, _, source) = load(&dir, expected_source)?;
         let Command::Map { plan } = command else {
             return Err("authored source requires one map".into());
         };
