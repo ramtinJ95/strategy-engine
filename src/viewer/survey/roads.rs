@@ -596,7 +596,14 @@ impl Survey {
                         .filter(|bin| &bin.site == id)
                         .map(|bin| format!("  ·  {} {}", bin.units, bin.good))
                         .collect();
-                    let text = format!("{name}{stock}\n{doing}{status}");
+                    let inside = self.indoors().get(id).copied().unwrap_or(0);
+                    let choose = match inside {
+                        1.. if send.is_none() => {
+                            format!("\nShift-click to choose the {inside} inside")
+                        }
+                        _ => String::new(),
+                    };
+                    let text = format!("{name}{stock}\n{doing}{status}{choose}");
                     hint = Some((bounds, text, egui::Color32::WHITE));
                 }
             }

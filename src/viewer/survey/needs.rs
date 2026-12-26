@@ -140,7 +140,7 @@ impl Survey {
             return std::sync::Arc::clone(inside);
         }
         let mut inside = BTreeMap::new();
-        for at in self.live.cache.whereabouts() {
+        for (_, at) in self.live.cache.whereabouts() {
             if let crate::people::At::Site(site) = at {
                 *inside.entry(site).or_default() += 1;
             }
@@ -153,10 +153,13 @@ impl Survey {
     pub(super) fn roof(&self, id: &str, indoors: &BTreeMap<String, u32>) -> Option<Roof> {
         let people = indoors.get(id).copied().unwrap_or(0);
         let larder = self.larder(id);
-        let building = self
-            .site(id)
-            .is_some_and(|s| s.door.is_some() && s.barrier.is_none());
+        let building = self.holds_people(id);
         (building || people > 0 || larder.is_some()).then_some(Roof { people, larder })
+    }
+
+    /// Whether somebody can be inside it: a building with a door, not a wall.
+    pub(super) fn holds_people(&self, id: &str) -> bool {
+        (self.site(id)).is_some_and(|s| s.door.is_some() && s.barrier.is_none())
     }
 
     fn larder(&self, id: &str) -> Option<Larder> {

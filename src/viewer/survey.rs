@@ -171,9 +171,11 @@ impl Stage for Survey {
         if other && self.live.roads.tool.is_none() && self.live.editing_site() {
             self.live.clear_feedback();
         }
+        let chosen = self.chosen_so_far();
         self.selection = id.map_or(Selection::Nothing, |id| Selection::Site {
             id,
             refitting: false,
+            chosen,
         });
     }
     fn set_cutaway(&mut self, id: Option<String>) {
@@ -263,7 +265,13 @@ impl PlaybackTarget for (&mut Live, &mut Option<Toast>) {
 
 enum Selection {
     Nothing,
-    Site { id: String, refitting: bool },
+    /// A building's card. Whoever was chosen when it opened stays chosen,
+    /// so a Shift-click on a name there adds to them.
+    Site {
+        id: String,
+        refitting: bool,
+        chosen: Vec<PersonId>,
+    },
     Carrier(PersonId),
     Group(Vec<PersonId>),
 }
@@ -619,6 +627,26 @@ impl Survey {
     pub fn chosen(&self) -> &[PersonId] {
         match &self.selection {
             Selection::Group(people) => people,
+            _ => &[],
+        }
+    }
+
+    /// Close the card. A building's card opened over a choice goes back to it.
+    fn dismiss(&self) -> controls::Control {
+        match &self.selection {
+            Selection::Site { chosen, .. } if !chosen.is_empty() => {
+                controls::Control::ChoosePeople {
+                    people: chosen.clone(),
+                }
+            }
+            _ => controls::Control::Select { id: None },
+        }
+    }
+
+    /// The chosen, also while a building's card is open over them.
+    fn kept(&self) -> &[PersonId] {
+        match &self.selection {
+            Selection::Group(people) | Selection::Site { chosen: people, .. } => people,
             _ => &[],
         }
     }

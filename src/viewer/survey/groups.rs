@@ -356,9 +356,10 @@ impl Survey {
         let fewer = chosen.iter().all(|id| self.chosen().contains(id));
         let refused = std::mem::take(&mut self.group.refused);
         self.set_selected(None);
-        if !chosen.is_empty() {
-            self.selection = super::Selection::Group(chosen);
-        }
+        self.selection = match chosen.is_empty() {
+            true => super::Selection::Nothing,
+            false => super::Selection::Group(chosen),
+        };
         if fewer {
             self.group.refused = refused;
         }
@@ -366,11 +367,43 @@ impl Survey {
     }
 
     pub(super) fn chosen_so_far(&self) -> Vec<PersonId> {
-        if self.chosen().is_empty() {
+        if self.kept().is_empty() {
             let picked = self.carrier().and_then(|seat| self.person(seat));
             return picked.cloned().into_iter().collect();
         }
-        self.chosen().to_vec()
+        self.kept().to_vec()
+    }
+
+    /// Take everyone inside a building into those chosen so far, or take
+    /// them out if all of them are in already. Inside is where the census
+    /// and the building's pin say, also for a maker drawn by the door.
+    /// Nobody inside is refused.
+    pub(super) fn choose_inside(&mut self, site: &str) -> Result<(), String> {
+        if self.live.cache.loaded_site(site).is_none() {
+            return Err(format!("no building {site} is loaded"));
+        }
+        let here = crate::people::At::Site(site.to_owned());
+        let inside: Vec<PersonId> = (self.live.cache.whereabouts())
+            .filter_map(|(id, at)| (at == here).then(|| id.clone()))
+            .collect();
+        if inside.is_empty() {
+            return Err(format!("Nobody is inside {}", self.site_name(site)));
+        }
+        let mut people = self.chosen_so_far();
+        if inside.iter().all(|id| people.contains(id)) {
+            people.retain(|id| !inside.contains(id));
+        } else {
+            for id in inside {
+                if !people.contains(&id) {
+                    people.push(id);
+                }
+            }
+        }
+        match choice(people) {
+            Control::SelectCarrier { id } => self.pick_carrier(id).map(drop),
+            Control::ChoosePeople { people } => self.choose(people),
+            _ => unreachable!("a choice is one person or several"),
+        }
     }
 
     pub(super) fn pick_or_add(&self, ctx: &egui::Context, id: PersonId) -> Control {
@@ -388,11 +421,15 @@ impl Survey {
     pub(super) fn check_group(&mut self) {
         let t = self.live.cache.delivery();
         let here = |id: &PersonId| t.is_some_and(|t| t.seat(id).is_some());
-        if let super::Selection::Group(people) = &mut self.selection {
-            people.retain(here);
-            if people.is_empty() {
-                self.selection = super::Selection::Nothing;
+        match &mut self.selection {
+            super::Selection::Group(people) => {
+                people.retain(here);
+                if people.is_empty() {
+                    self.selection = super::Selection::Nothing;
+                }
             }
+            super::Selection::Site { chosen, .. } => chosen.retain(here),
+            _ => {}
         }
         if self.chosen().is_empty() && self.sending_group() {
             self.stop_sending();
@@ -444,29 +481,42 @@ impl Survey {
         }
         let area = Rect::from_two_pos(drag.from, drag.to);
         let projector = crate::viewer::geometry::ViewportProjector::new(camera, response.rect);
-        let mut people = if drag.adds {
+        let mut chosen = if drag.adds {
             self.chosen_so_far()
         } else {
             Vec::new()
         };
         let t = self.live.cache.delivery();
-        // Whoever is indoors for no crew is picked by name: a box over the
-        // roofs means those who are about.
-        let up = |seat: usize, out: bool| {
-            let a = t.map(|t| &t.agents[seat]);
-            a.is_some_and(|a| a.fallen.is_none() && (out || a.lane.is_some()))
-        };
+        // A box over the roofs means those who are about: whoever is indoors
+        // for no crew is taken by a Shift-click on their house.
+        let (mut found, mut inside) = (false, 0);
         for (seat, at, out) in self.whereabouts() {
-            let at = projector.at_d(at + DVec3::Y * (BODY.y * 0.5));
-            if area.contains(at)
-                && up(seat, out)
-                && let Some(id) = self.person(seat)
-                && !people.contains(id)
-            {
-                people.push(id.clone());
+            let a = t.map(|t| &t.agents[seat]).filter(|a| a.fallen.is_none());
+            let (Some(a), Some(id)) = (a, self.person(seat)) else {
+                continue;
+            };
+            if !area.contains(projector.at_d(at + DVec3::Y * (BODY.y * 0.5))) {
+                continue;
+            }
+            if !out && a.lane.is_none() {
+                inside += 1;
+                continue;
+            }
+            found = true;
+            if !chosen.contains(id) {
+                chosen.push(id.clone());
             }
         }
-        self.control(choice(people));
+        // A box that takes nobody leaves the choice as it was, and says so
+        // until the next control.
+        match inside {
+            _ if found => self.control(choice(chosen)),
+            0 => self.set_error(Some("Nobody in the box".into())),
+            n => self.set_error(Some(format!(
+                "Nobody out in the box · Shift-click a house for the {} inside",
+                people(n)
+            ))),
+        }
         true
     }
 
@@ -569,7 +619,7 @@ impl Survey {
         for (seat, at, out) in self.whereabouts() {
             let agent = &t.agents[seat];
             let Some(id) = &agent.person else { continue };
-            let chosen = self.chosen().contains(id);
+            let chosen = self.kept().contains(id);
             let mark = Mark::of(t, seat, &unhoused);
             let flags = flags.get(id).filter(|_| agent.fallen.is_none());
             if !chosen && mark.is_none() && flags.is_none() {
@@ -705,14 +755,19 @@ impl Survey {
         let Some(t) = self.live.cache.delivery() else {
             return;
         };
-        let rows: Vec<(Mustered, Option<u16>, bool, usize)> = self
+        type Row = (Mustered, Option<u16>, bool, usize, Option<String>);
+        let rows: Vec<Row> = self
             .chosen()
             .iter()
             .filter_map(|id| {
                 let seat = t.seat(id)?;
                 let a = &t.agents[seat];
                 let group = a.called.as_ref().map(|c| c.group);
-                Some((t.mustered(seat)?, group, a.off, seat))
+                let inside = match t.whereabouts(seat) {
+                    Ok(crate::people::At::Site(site)) => Some(site),
+                    _ => None,
+                };
+                Some((t.mustered(seat)?, group, a.off, seat, inside))
             })
             .collect();
         let groups: BTreeSet<_> = rows.iter().filter_map(|r| r.1).collect();
@@ -746,7 +801,7 @@ impl Survey {
         }
         ui.separator();
         let mut pick = None;
-        for ((who, group, off, seat), (_, follows)) in rows.iter().zip(all) {
+        for ((who, group, off, seat, inside), (_, follows)) in rows.iter().zip(all) {
             let ordered = group.is_some() || strikes(follows);
             ui.horizontal_wrapped(|ui| {
                 let name = self.carrier_called(&who.resident);
@@ -754,7 +809,10 @@ impl Survey {
                     pick = Some(self.pick_or_add(ui.ctx(), who.resident.clone()));
                 }
                 let now = self.strike_now(*seat).map(|(_, now)| now);
-                let now = now.unwrap_or_else(|| state(who, ordered, *off).into());
+                let mut now = now.unwrap_or_else(|| state(who, ordered, *off).into());
+                if let Some(site) = inside {
+                    now = format!("{now} · in {}", self.site_name(site));
+                }
                 ui.colored_label(Color32::WHITE, now);
             });
             let mut refused = self.group.refused.iter();

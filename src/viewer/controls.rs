@@ -216,6 +216,10 @@ pub enum Control {
     /// Choose these people, instead of whoever is chosen, for one order to
     /// all of them. An empty list chooses nobody.
     ChoosePeople { people: Vec<PersonId> },
+    /// Add everyone inside this building to whoever is chosen so far, or
+    /// take them out if all of them are in already, as a Shift-click on the
+    /// building does. Nobody inside chooses nobody and says so.
+    ChooseInside { site: String },
     /// Give several people one order: to a place, to hold, or to stand down.
     /// All of them follow it, or nobody does.
     Group {
