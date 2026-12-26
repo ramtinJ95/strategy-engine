@@ -1844,8 +1844,10 @@ out once, in their order, before the first tick. A name that could be the id of
 a revision is refused.
 
 An opening takes the orders of a player, such as `put_person`, `restock`,
-`set_need`, `duty`, `send` and `gate_closure`, and `set_time` and
-`set_day_length`. It takes no `hold`, no script and no change of the layout.
+`set_need`, `duty`, `send` and `gate_closure`, the layout edits of a player,
+such as `wall` and `place_site`, and `set_time` and `set_day_length`. It takes no
+`hold` and no script. **A siege on the river** closes the settlement so, with
+three lines of stone wall. The land that the viewer opens on has none of them.
 Somebody whom it sends somewhere counts as told by the player. A gate that it
 shuts is shut from the start, and undo does not open it. If one of its
 commands is refused, the game does not start, and the message names it. A load
@@ -1884,9 +1886,10 @@ reaches into a save from before they were kept.
 `show_losses` opens it in the viewer. `since` is in minutes of the valley's
 time: the siege starts at 05:59, so 720 is its first 17:59. `inspect` has the
 open answer as `losses`. `tests/traces/live-dawn.jsonl` sends the bread maker to
-the gate alone and breaks a panel of the palisade at dusk, reads the answer
-that night and the next morning, reads both again after a load from that
-night, and has a script open it:
+the gate and shuts it at dusk, so that the raiders break a panel of the
+palisade. It reads the answer that night and the next morning, reads both again
+after a load from that night, has a script open it, and looks once more when
+the panel stands again:
 
 ```sh
 STRATEGY_DRIVE_HZ=4 "$bin" --drive < tests/traces/live-dawn.jsonl > target/live-dawn.jsonl

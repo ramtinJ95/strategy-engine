@@ -3565,6 +3565,45 @@ fn raiders_break_out_of_a_ring_only_while_its_gate_is_shut() {
     }
 }
 
+/// The siege's own start closes the settlement: the raiders have a way to the
+/// street by its open gate, and none once that is shut. Then the panel that one
+/// strikes comes down, wherever the carriers stand whom the gate shuts out.
+#[test]
+fn a_siege_starts_closed_and_its_wall_falls_past_whoever_is_shut_out() {
+    use glam::Vec3Swizzles;
+    let starts = include_str!("../../../../../assets/starts.json");
+    let starts: Vec<Value> = serde_json::from_str(starts).unwrap();
+    let siege = starts.iter().find(|s| s["name"] == "A siege on the river");
+    let opening = siege.unwrap()["opening"].as_array().unwrap();
+    let foe: crate::PersonId = "stranger#1".parse().unwrap();
+    // On the road up to the gate, and close before it.
+    for z in [-38., -31.] {
+        let pkg = river_valley();
+        let mut s = pkg.stream();
+        s.execute(action(json!({"op":"start_work"}))).unwrap();
+        for order in opening {
+            s.execute(action(order.clone())).unwrap();
+        }
+        let seat = s.cache.traffic().unwrap().seat(&foe).unwrap();
+        let street = [138., -13.];
+        assert!(on_foot(&mut s, seat, street).is_some());
+        let near = glam::DVec2::new(136., z);
+        step_until(&mut s, |t| {
+            let close = |at: glam::DVec3| at.xz().distance(near) <= 1.5;
+            (0..crews(t)).any(|i| t.agents[i].at().is_some_and(close))
+        });
+        let shut = json!({"op":"gate_closure","id":"watch-gate1","action":"close"});
+        s.execute(action(shut)).unwrap();
+        assert_eq!(on_foot(&mut s, seat, street), None);
+        let panel = json!({"part":{"site":"watch2-b3","part":"stakes"}});
+        strike(&mut s, &foe, serde_json::from_value(panel).unwrap()).unwrap();
+        for _ in 0..100 {
+            s.execute(Action::Step { ticks: 60 }).unwrap();
+        }
+        assert!(on_foot(&mut s, seat, street).is_some(), "shut out at {z}");
+    }
+}
+
 /// Once all of a house have fallen the siege still ends the day's meals in every
 /// other house, and begins them there at dawn.
 #[cfg(feature = "luau-dispatch")]
