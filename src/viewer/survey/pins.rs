@@ -88,7 +88,14 @@ fn edge(safe: Rect, to: Pos2, panels: &[Rect]) -> Pos2 {
 
 /// Keep targets disjoint, including their unpainted margins. Roofs influence
 /// placement, but panels and people are hard exclusions, never alert fallbacks.
-fn place_pin(at: Pos2, size: Vec2, safe: Rect, avoid: &[Rect], roofs: &[Rect]) -> Option<Rect> {
+fn place_pin(
+    at: Pos2,
+    size: Vec2,
+    ink: Vec2,
+    safe: Rect,
+    avoid: &[Rect],
+    roofs: &[Rect],
+) -> Option<Rect> {
     let centers = Rect::from_min_max(safe.min + 0.5 * size, safe.max - 0.5 * size);
     if !centers.is_positive() {
         return None;
@@ -96,6 +103,7 @@ fn place_pin(at: Pos2, size: Vec2, safe: Rect, avoid: &[Rect], roofs: &[Rect]) -
     let make = |center| Rect::from_center_size(centers.clamp(center), size);
     let clear = |r: &Rect| !avoid.iter().any(|a| a.intersects(r.expand(1.)));
     let cover = |r: Rect| {
+        let r = Rect::from_center_size(r.center(), ink);
         roofs
             .iter()
             .map(|roof| r.intersect(*roof))
@@ -104,7 +112,11 @@ fn place_pin(at: Pos2, size: Vec2, safe: Rect, avoid: &[Rect], roofs: &[Rect]) -
             .sum::<f32>()
     };
     let score = |r: Rect| {
-        cover(r) * 200. + r.center().distance_sq(at) + (r.bottom() - at.y).max(0.) * 1000.
+        let delta = r.center() - at;
+        cover(r) * 12.
+            + 4. * delta.x * delta.x
+            + delta.y * delta.y
+            + (r.bottom() - at.y).max(0.) * 1000.
     };
     let mut best: Option<Rect> = None;
     let mut offer = |r: Rect| {
@@ -117,9 +129,9 @@ fn place_pin(at: Pos2, size: Vec2, safe: Rect, avoid: &[Rect], roofs: &[Rect]) -
             offer(make(at + Vec2::new(across * size.x, -lift - 0.5 * size.y)));
         }
     }
-    // A notification can occupy every nearby slot. Search the remaining safe
-    // world instead of silently turning an urgent, named need into no marker.
-    if best.is_none_or(|r| cover(r) > 0.) {
+    // Keep an available local target local. Only a genuinely blocked set of
+    // nearby slots justifies displacing a named marker across the settlement.
+    if best.is_none() {
         let mut y = centers.top();
         while y <= centers.bottom() {
             let mut x = centers.left();
@@ -256,24 +268,46 @@ impl Survey {
             let picked = *selected && matches!(place.thing, Thing::Carrier(_));
             (camera.span > NEAR || picked || place.breached()) && rect.contains(*at)
         });
+        let projected = |bounds: [glam::DVec3; 2], low: f32, high: f32| {
+            let bottom = bounds[0].y as f32;
+            let height = bounds[1].y as f32 - bottom;
+            let mut r = Rect::NOTHING;
+            for x in [bounds[0].x as f32, bounds[1].x as f32] {
+                for z in [bounds[0].z as f32, bounds[1].z as f32] {
+                    for fraction in [low, high] {
+                        r.extend_with(projector.at(glam::vec3(x, bottom + fraction * height, z)));
+                    }
+                }
+            }
+            r
+        };
+        // Pins must not steal ordinary scene clicks, including through their
+        // unpainted hit margins. Protect buildings' body cores and every drawn
+        // defence, not just the buildings and gates that have name markers.
+        taken.extend(
+            self.live
+                .cache
+                .barriers()
+                .map(|(_, site)| projected(site.model.bounds, 0., 1.)),
+        );
+        taken.extend(spots.iter().filter_map(|(_, _, place)| {
+            let Thing::Site(id) = &place.thing else {
+                return None;
+            };
+            let body = projected(self.live.cache.visible_model(id)?.bounds, 0., 0.55);
+            Some(body.shrink2(body.size() * 0.25))
+        }));
         let roofs: Vec<_> = spots
             .iter()
             .filter_map(|(_, _, place)| {
                 let Thing::Site(id) = &place.thing else {
                     return None;
                 };
-                let bounds = self.live.cache.visible_model(id)?.bounds;
-                let top = bounds[1].y as f32;
-                let eaves = top - 0.35 * (top - bounds[0].y as f32);
-                let mut r = Rect::NOTHING;
-                for x in [bounds[0].x as f32, bounds[1].x as f32] {
-                    for z in [bounds[0].z as f32, bounds[1].z as f32] {
-                        for y in [eaves, top] {
-                            r.extend_with(projector.at(glam::vec3(x, y, z)));
-                        }
-                    }
-                }
-                Some(r)
+                Some(projected(
+                    self.live.cache.visible_model(id)?.bounds,
+                    0.65,
+                    1.,
+                ))
             })
             .collect();
         let room = apart(&spots.iter().map(|s| s.0).collect::<Vec<_>>(), 9.);
@@ -313,7 +347,7 @@ impl Survey {
         let plates: Vec<_> = names
             .iter()
             .map(|name| {
-                let spot = place_pin(name.0, name.3, safe, &taken, &roofs);
+                let spot = place_pin(name.0, name.3, name.5, safe, &taken, &roofs);
                 taken.extend(spot);
                 spot
             })
@@ -323,8 +357,14 @@ impl Survey {
         for (i, (at, _, _, _, roof, _)) in names.iter().enumerate() {
             if plates[i].is_none()
                 && let Some(roof) = roof
-                && let Some(plate) =
-                    place_pin(*at, roof.size() + 2. * PADDING, safe, &taken, &roofs)
+                && let Some(plate) = place_pin(
+                    *at,
+                    roof.size() + 2. * PADDING,
+                    roof.size() + 2. * PADDING,
+                    safe,
+                    &taken,
+                    &roofs,
+                )
             {
                 p.rect_filled(plate, 2., PIN_INK);
                 roof.paint(&p, plate.shrink2(PADDING));
