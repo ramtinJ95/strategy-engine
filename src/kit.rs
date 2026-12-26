@@ -557,6 +557,9 @@ pub(crate) struct Building {
     /// Optional canvas over the loading bay's existing timber bed.
     #[serde(default)]
     pub canopy_cover: Option<Carried>,
+    /// Attached equipment and trade signs, not separate scenery or stock.
+    #[serde(default)]
+    pub wall_fittings: Vec<WallFitting>,
     /// The parts every building of this kind carries, in the order they are
     /// built.
     #[serde(default)]
@@ -578,6 +581,32 @@ fn plot() -> [f64; 2] {
 
 impl Building {
     fn check(&self, kit: &BuildingKit) -> Result<(), String> {
+        for mount in &self.wall_fittings {
+            mount.fitting.check()?;
+            if mount.walls.is_empty() || mount.walls.iter().any(|w| !WALLS.contains(&w.as_str())) {
+                return Err("a wall fitting needs named building walls".into());
+            }
+            let [x, below, z] = mount.fitting.at;
+            let library = parts::parts();
+            let [lo, hi] = library.bounds(
+                library.id(&mount.fitting.part),
+                glam::Vec3::from(mount.fitting.size) * 0.5,
+            );
+            if !(-1.5..=1.5).contains(&x)
+                || f32::from(self.wall_cm[0]) * 0.01 + below + lo.y < 0.
+                || below + hi.y > 0.
+                || z + lo.z < -0.15
+                || z + hi.z > 0.75
+                || hi.x - lo.x > 2.4
+            {
+                return Err(
+                    "a wall fitting must fit below the eave and within its wall bay".into(),
+                );
+            }
+            for paint in &mount.paints {
+                paint.paint(crate::finish_code)?;
+            }
+        }
         if let Some(c) = &self.roof_craft
             && parts::parts().find(&c.member).is_none()
         {
@@ -760,6 +789,20 @@ pub(crate) struct WingSize {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Carried {
     pub part: String,
+    pub paints: [crate::basis::Pigment; 2],
+}
+
+/// A physical fitting fixed to named walls, optionally repeated on clear
+/// bays. Its frame is right, up, out from the wall; `at` is in metres
+/// from the wall's centre at its eave (negative Y hangs below it).
+/// It belongs to that wall for picking, support, damage and cutaway.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WallFitting {
+    pub walls: Vec<String>,
+    #[serde(default)]
+    pub repeat: bool,
+    pub fitting: parts::Fitting,
     pub paints: [crate::basis::Pigment; 2],
 }
 

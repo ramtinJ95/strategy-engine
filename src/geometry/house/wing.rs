@@ -452,7 +452,10 @@ fn wing_room(site: &Site, kit: &BuildingKit) -> bool {
     let site = site.upright();
     let body = site.body();
     let mut m = Model::default();
-    m.house(&body, TIMBER, TIMBER, kit);
+    // Wall fittings are omitted wherever a wing joins. They cannot veto a
+    // join while checking the otherwise unjoined body (and thereby change
+    // the generated plan just because its trade sign or hood changed).
+    m.house_with_fittings(&body, TIMBER, TIMBER, kit, &[]);
     let taken: Vec<_> = (m.outside(body.parcel(LAP), &[Part::Roof, Part::Door]))
         .map(|[lo, hi]| Bounds {
             min: lo.xz(),
