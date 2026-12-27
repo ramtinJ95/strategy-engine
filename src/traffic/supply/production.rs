@@ -73,10 +73,6 @@ pub struct Station {
     /// The batches it is asked for beside the one under way.
     #[serde(skip)]
     pub(crate) asked: u32,
-    /// A part of its building that is down: it makes nothing until that
-    /// stands again. Read from the layout, never kept.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub down: Option<String>,
     #[serde(flatten, serialize_with = "clock")]
     pub batch: Option<Batch>,
     /// The lane of the people it takes.
@@ -100,14 +96,12 @@ pub(crate) enum Does {
     WaitsForHands,
     /// The bin that its next batch waits for.
     Lacks(usize),
-    /// A part of its building is down.
-    Broken,
 }
 
 crate::state::state!(plain Process, Batch);
 crate::state::state!(Station {
     kept: process, finished, batch, crew, inputs, output;
-    made: asked = 0, down = None;
+    made: asked = 0;
 });
 
 // Whether a batch waits and how many people it takes are suffixes of their
@@ -118,7 +112,6 @@ impl crate::fingerprint::Canonical for Station {
             process,
             finished,
             asked: _, // Follows from the ledger.
-            down: _,  // Follows from the layout.
             batch: _, // As its due tick.
             crew: _,  // The staffed processes in order, after the carriers.
             inputs,
@@ -168,7 +161,6 @@ impl Station {
             process,
             finished: 0,
             asked: 0,
-            down: None,
             batch: None,
             crew: None,
             inputs,
@@ -182,9 +174,6 @@ impl Station {
     pub(crate) fn does(&self, stock: &[Stock], people: &[Agent]) -> Does {
         if self.batch.is_none() && self.asked == 0 {
             return Does::Rests;
-        }
-        if self.down.is_some() {
-            return Does::Broken;
         }
         let crew = || (people.iter()).filter(|a| a.lane.is_some() && a.lane == self.crew);
         let lacks = (self.batch.is_none())
@@ -224,9 +213,7 @@ impl Candidate {
     /// `hands` is how many of each lane's people are there and at work.
     pub(super) fn produce(&mut self, tick: u64, board: &Supply, hands: &[u16]) {
         let stations = &board.production;
-        let staffed = |s: &Station| {
-            s.down.is_none() && (s.crew).is_none_or(|crew| hands[crew] == s.process.workers)
-        };
+        let staffed = |s: &Station| (s.crew).is_none_or(|crew| hands[crew] == s.process.workers);
         // Nothing is finished by nobody, not even on its last tick.
         for (station, (_, batch)) in stations.iter().zip(&mut self.batches) {
             *batch = batch.map(|batch| match (batch, staffed(station)) {

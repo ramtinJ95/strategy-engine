@@ -218,12 +218,7 @@ impl Survey {
         };
         let who = s.who.iter().map(|id| self.person_name(id)).collect();
         let who = shortened(who, 2);
-        let down = s.part.as_ref().map(|part| {
-            let site = self.live.cache.loaded_site(&s.site);
-            site.map_or_else(|| part.clone(), |site| site.part_called(part))
-        });
         let why = match s.why {
-            Why::Broken => format!(" · {} down", down.unwrap_or_default()),
             Why::Fell => format!(" · {who} fell"),
             Why::Called => format!(" · {who} called away"),
             Why::Away => format!(" · {who} off the job"),

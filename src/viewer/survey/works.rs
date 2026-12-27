@@ -51,7 +51,6 @@ fn lack_sign(mut lacks: Vec<Lack>) -> Option<Sign> {
             Cause::OnTheWay => format!("{goods} on the way"),
             Cause::Making => format!("{goods} being made"),
             Cause::NoWorker => format!("waits for someone to make {goods}"),
-            Cause::Broken => format!("no {goods} from a broken building"),
         });
     }
     let says = says.join(" · ");
@@ -171,11 +170,7 @@ impl Survey {
             let line = format!("{come} of {} {good} there · {why}", a.units);
             let stuck = match row.cause {
                 _ if b.crowded => true,
-                Cause::NothingComing
-                | Cause::NoWay
-                | Cause::NoHome
-                | Cause::NoWorker
-                | Cause::Broken => true,
+                Cause::NothingComing | Cause::NoWay | Cause::NoHome | Cause::NoWorker => true,
                 Cause::NoCarrier => t.nobody_takes(r),
                 Cause::OnTheWay | Cause::Making => false,
             };

@@ -55,10 +55,6 @@ pub(super) fn activity(
         Does::Lacks(bin) => format!("waits for {}", board.stock[bin].good),
         Does::Starts => "ready".into(),
         Does::Rests => "nothing asked".into(),
-        Does::Broken => format!(
-            "broken · {} down",
-            job.down.as_deref().map_or(String::new(), title)
-        ),
     }
 }
 
@@ -107,7 +103,6 @@ pub(super) fn cause(miss: &MissRow<'_>, now: bool, name: impl Fn(&str) -> String
         },
         Cause::NoHome => format!("nobody brings {good} to whoever has no house"),
         Cause::NoWorker => format!("{site} {waits} for someone to make {good}"),
-        Cause::Broken => format!("{site} {is} broken and makes no {good}"),
     }
 }
 

@@ -19,9 +19,6 @@ pub struct Still {
     /// Whom it waits for.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub who: Vec<PersonId>,
-    /// The part of its building that is down.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub part: Option<String>,
 }
 
 /// The first of these that holds. Only for somebody else can a place be given
@@ -29,8 +26,6 @@ pub struct Still {
 #[derive(Clone, Copy, Debug, Eq, JsonSchema, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {
-    /// A part of the building is down.
-    Broken,
     /// Whoever has the work fell.
     Fell,
     /// Nobody has it.
@@ -55,7 +50,6 @@ impl Traffic {
                     let (why, who) = self.missing(&self.waits_for(job));
                     (why, None, who)
                 }
-                Does::Broken => (Why::Broken, None, Vec::new()),
                 Does::Rests | Does::Starts | Does::Works => return None,
             };
             Some(Still {
@@ -64,7 +58,6 @@ impl Traffic {
                 why,
                 good,
                 who,
-                part: job.down.clone(),
             })
         });
         let mut all: Vec<_> = makers.collect();
@@ -76,7 +69,6 @@ impl Traffic {
                 why,
                 good: Some(order.good.clone()),
                 who,
-                part: None,
             };
             // Two orders for one good wait for the same hands.
             if !all.contains(&row) {

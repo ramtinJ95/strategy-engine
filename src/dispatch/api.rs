@@ -401,8 +401,6 @@ struct StillNow {
     why: Why,
     good: Option<String>,
     who: Vec<PersonId>,
-    /// The part of its building that is down.
-    part: Option<String>,
 }
 
 /// These two are named as the player's commands have them.
@@ -1500,9 +1498,8 @@ fact! {
             Stands::Up => "up",
             Stands::Gone => "gone",
         });
-    Why: "\"broken\" | \"fell\" | \"nobody\" | \"called\" | \"away\" | \"lacks\"",
+    Why: "\"fell\" | \"nobody\" | \"called\" | \"away\" | \"lacks\"",
         |why| Value::Text(match why {
-            Why::Broken => "broken",
             Why::Fell => "fell",
             Why::Nobody => "nobody",
             Why::Called => "called",
@@ -1525,7 +1522,6 @@ fact! {
         why: s.why,
         good: s.good.clone(),
         who: s.who.clone(),
-        part: s.part.clone(),
     }.facts()).collect());
 }
 
@@ -1704,7 +1700,6 @@ facts!(StillNow {
     why: Why,
     good: Option<String>,
     who: Vec<PersonId>,
-    part: Option<String>,
 });
 facts!(Shut {
     id: String,
