@@ -3042,6 +3042,36 @@ fn a_script_hears_of_a_sighting_when_it_is_told_and_sees_what_a_player_sees() {
     assert!(refused.reason.contains("told"), "{}", refused.reason);
 }
 
+/// What stands round somebody in the street is what they see within so many
+/// metres, the houses beside them first, and nothing further off.
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn a_script_sees_what_stands_round_somebody_the_nearest_first() {
+    let pkg = river_valley();
+    let mut s = pkg.stream();
+    s.execute(bread(0)).unwrap();
+    let (kind, at) = ("villager".parse().unwrap(), [138., -13.]);
+    s.execute(Action::PutPerson { kind, at }).unwrap();
+    s.cache.apply_rule(crate::dispatch::Draft::fixture(
+        "return { version = 2, every = 60, tick = function(event, ask, order)
+            local seen = ask.seen('villager#1', 15)
+            local beside = { plot4 = true, plot6 = true }
+            if not (beside[seen[1]] and beside[seen[2]]) then seen.wrong() end
+            for _, one in seen do
+                if one == 'plot1' or one == 'plot12' then seen.far() end
+            end
+            if #ask.seen('villager#1', 0) > 0 then seen.none() end
+            order.reorder(0, #seen)
+        end }",
+    ));
+    s.execute(Action::Step { ticks: 60 }).unwrap();
+    let failed = s.cache.slot.failed();
+    assert!(failed.is_none(), "{failed:?}");
+    let given = s.cache.orders().find(|o| o.by.is_some()).expect("an order");
+    let units = serde_json::to_value(given).unwrap()["order"]["units"].clone();
+    assert!(units.as_u64().is_some_and(|n| n >= 2), "{units}");
+}
+
 /// Somebody nobody told of is nobody, whatever a script asks or orders: a
 /// valley where they stand answers it as one where nobody ever came.
 #[cfg(feature = "luau-dispatch")]

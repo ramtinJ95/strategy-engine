@@ -210,6 +210,7 @@ pub(crate) trait Ask {
     fn sightings(&self) -> Result<Vec<Sighting>, String>;
     fn around(&self, at: DVec2, metres: f64) -> Result<Around, String>;
     fn sight(&self, viewer: &str, at: DVec2) -> Result<Option<crate::sight::Sighting>, String>;
+    fn seen(&self, viewer: &str, metres: f64) -> Result<Vec<String>, String>;
     fn part(&self, site: &str, part: &str) -> Result<Option<Condition>, String>;
     fn parts(&self, site: &str) -> Result<Vec<Standing>, String>;
     fn building(&self, site: &str) -> bool;

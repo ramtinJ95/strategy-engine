@@ -414,7 +414,8 @@ fn answer(question: Question, stands: &mut Stands, source: &mut Source) -> Reply
     let read = began.elapsed();
     let air = &question.asked.air;
     let point = question.point(stands, &eye);
-    let view = question.at.is_none().then(|| stands.view(&eye, air));
+    let all = crate::sight::tune::REACH;
+    let view = question.at.is_none().then(|| stands.view(&eye, air, all));
     let people = question.people(stands, &eye);
     let took = [read, began.elapsed() - read];
     Ok(Some(Answer {

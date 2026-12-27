@@ -38,6 +38,8 @@ pub(super) const VERSION: u32 = 2;
 mod price {
     pub const LOOK: u64 = 64;
     pub const SIGHT: u64 = 1_024;
+    /// Of each square metre of ground that a view looks over.
+    pub const CELL: u64 = 4;
     pub const WAY: u64 = 6_144;
     /// Of each one more in a group, beside the first: twenty fit in a tick.
     pub const NEXT: u64 = 1_024;
@@ -647,6 +649,25 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 metres,
             }
             .facts())
+        },
+    },
+    // What stands in a person's view within so many metres, as `sight` names
+    // what is behind: what hides the most of that ground first.
+    Host {
+        name: "seen",
+        signature: "(viewer: string, metres: number) -> {string}",
+        steps: |args| match args {
+            [_, Value::Number(metres)] => {
+                let side = (2. * metres.clamp(0., crate::sight::tune::REACH)).ceil() as u64;
+                price::SIGHT + price::CELL * side * side
+            }
+            _ => price::SIGHT,
+        },
+        run: |valley, args| {
+            let [Value::Text(viewer), Value::Number(metres)] = *args else {
+                return Err("seen takes a person and metres".into());
+            };
+            Ok(texts(valley.seen(viewer, metres)?))
         },
     },
     // Nil once it is down, or its site is gone. One that can take no more has

@@ -135,6 +135,16 @@ impl<'v, 'a> Asker<'v, 'a> {
         self.valley.sight(viewer, at)
     }
 
+    /// What stands in the view of one of its own within so many metres, those
+    /// that hide the most ground first.
+    pub fn seen(&self, viewer: &str, metres: f64) -> Result<Vec<String>, String> {
+        let id: PersonId = viewer.parse()?;
+        if let Known::Told(..) = self.known(&id)? {
+            return Err(format!("{id} does not tell what they see"));
+        }
+        self.valley.seen(Viewer::Person(id), metres)
+    }
+
     /// How far it is to a place, or why nobody can go there now: from where
     /// somebody is or was last seen, or from the door of a building. Nobody
     /// but its own people stands in the way: it cannot tell that they do.
@@ -377,6 +387,10 @@ impl Ask for Asker<'_, '_> {
 
     fn sight(&self, viewer: &str, at: DVec2) -> Result<Option<crate::sight::Sighting>, String> {
         Asker::sight(self, viewer, at)
+    }
+
+    fn seen(&self, viewer: &str, metres: f64) -> Result<Vec<String>, String> {
+        Asker::seen(self, viewer, metres)
     }
 
     fn part(&self, site: &str, part: &str) -> Result<Option<Condition>, String> {

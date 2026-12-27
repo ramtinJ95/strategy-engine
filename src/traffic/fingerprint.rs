@@ -139,6 +139,7 @@ impl Canonical for &Strike {
             lost,
             waits: _, // Words for `lost` and `look`.
             post,
+            then,
         } = self;
         target.feed(out);
         // Only of those who strike at sight.
@@ -158,6 +159,11 @@ impl Canonical for &Strike {
                 super::walk::Place::Site(id) => (0u8.feed(out), id.feed(out)),
                 super::walk::Place::Ground(at) => (1u8.feed(out), at.feed(out)),
             };
+        }
+        // Only of those sent at a part who struck at something before.
+        if let Some(then) = then {
+            "then".feed(out);
+            then.feed(out);
         }
     }
 }

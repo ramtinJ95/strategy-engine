@@ -73,6 +73,10 @@ pub struct Strike {
     /// back there once whom they went for is down or out of sight.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) post: Option<Place>,
+    /// What they struck at before they were sent at a part: once the part is
+    /// down they strike at it again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) then: Option<Target>,
 }
 
 /// Why somebody who strikes has no place in reach of their target.
@@ -105,7 +109,7 @@ pub(super) struct Strikes {
 state!(plain Wait);
 state!(Hit { kept: at, takes; });
 state!(Prey { kept: who, chase, last = None; });
-state!(Strike { kept: target, prey = Prey::default(), hit, look, lost, waits, post = None; });
+state!(Strike { kept: target, prey = Prey::default(), hit, look, lost, waits, post = None, then = None; });
 state!(Strikes { kept: sought; passing: swings, seeks; });
 
 pub(super) fn never(ready: &u64) -> bool {
@@ -257,6 +261,14 @@ impl Traffic {
         let post = (matches!(target, Target::Kinds(_)))
             .then(|| a.walk.as_ref()?.to.clone())
             .flatten();
+        // A part is an errand within the order they had, which they keep.
+        let then = match (&target, a.strike.as_deref()) {
+            (Target::Part { .. }, Some(was)) => match &was.target {
+                Target::Part { .. } => was.then.clone(),
+                other => Some(other.clone()),
+            },
+            _ => None,
+        };
         self.agents[id].strike = Some(Box::new(Strike {
             target,
             prey: Prey::default(),
@@ -265,6 +277,7 @@ impl Traffic {
             lost: 0,
             waits: None,
             post,
+            then,
         }));
         self.status = TrafficStatus::Running;
     }
@@ -275,9 +288,18 @@ impl Traffic {
 
     /// Nobody strikes such a target any more. That a person fell whom they go
     /// for at sight they know only once they see it.
+    /// Whoever was sent at a part that is gone goes back to what they struck
+    /// at before, if anything.
     pub(crate) fn hold_all(&mut self, gone: impl Fn(&Target) -> bool) {
-        for a in &mut self.agents {
-            a.strike.take_if(|s| gone(&s.target));
+        for id in 0..self.agents.len() {
+            let strike = &mut self.agents[id].strike;
+            if let Some(s) = strike.as_mut() {
+                s.then.take_if(|then| gone(then));
+            }
+            let ended = strike.take_if(|s| gone(&s.target));
+            if let Some(then) = ended.and_then(|s| s.then) {
+                self.strike(id, then, None);
+            }
         }
     }
 
