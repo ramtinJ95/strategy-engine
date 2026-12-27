@@ -50,7 +50,7 @@
 {"op":"settle"}
 {"op":"capture"}
 {"op":"control","control":"show_losses","since":null}
-{"op":"control","control":"apply_script","script":{"source":"--!strict\n-- Opens what the night cost once a day has begun.\nlocal NIGHT = 750\n\nreturn {\n\tversion = 2,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\tlocal lost = ask.losses(event.time - NIGHT)\n\t\tlocal broke = lost.broken[1]\n\t\tif #lost.fallen > 0 and broke and broke.order and lost.still[1] then\n\t\t\torder.show_losses(event.time - NIGHT)\n\t\tend\n\tend,\n}\n"}}
+{"op":"control","control":"apply_script","script":{"source":"--!strict\n-- Opens what the night cost once a day has begun.\nlocal NIGHT = 750\n\nreturn {\n\tversion = 2,\n\tevery = 60,\n\ttick = function(event, ask, order)\n\t\tlocal lost = ask.losses(event.time - NIGHT)\n\t\tlocal broke = lost.broken[1]\n\t\tif #lost.fallen > 0 and broke and (broke.order or broke.now == \"up\") and lost.still[1] then\n\t\t\torder.show_losses(event.time - NIGHT)\n\t\tend\n\tend,\n}\n"}}
 {"op":"settle"}
 {"op":"control","control":"speed","rate":1}
 {"op":"advance","frames":8}

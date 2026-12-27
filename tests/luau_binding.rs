@@ -768,8 +768,9 @@ fn whom_the_player_sends_strikes_the_raiders_and_keeps_their_place() {
 /// hollow again with no order to strike: nobody else falls that day, their
 /// voice orders nothing over the quiet hours, that night they go in by the way
 /// round the palisade and strike whom they see, and those still in the
-/// settlement before dawn are all back an hour after it. What was lost reads
-/// both sides' fallen, and nothing broken.
+/// settlement before dawn are all back an hour after it. Meeting nobody inside,
+/// they break the houses there and no wall of the palisade. What was lost reads
+/// both sides' fallen and those houses.
 #[cfg(feature = "viewer")]
 #[test]
 #[ignore = "live play in the viewer requires a wgpu adapter"]
@@ -814,33 +815,34 @@ fn raiders_who_struck_back_by_day_go_back_and_raid_that_night() {
     let orders = quiet["script"]["orders"].as_array().unwrap().iter();
     let voiced = |o: &&Value| o["by"]["voice"].is_array() && o["tick"].as_u64().unwrap() > since;
     assert!(orders.filter(&voiced).count() == 0 && (1080..1320).contains(&minute(quiet)));
-    // That night they go in to strike whom they see, and strike no part.
+    // That night they go in to strike whom they see before they strike a part.
     let orders = night["script"]["orders"].as_array().unwrap().iter();
     let raid: Vec<_> = orders.filter(&voiced).collect();
     assert!(minute(night) >= 1320 && !raid.is_empty());
-    assert!(raid.iter().all(|o| o["order"]["target"]["part"].is_null()));
-    assert!(
-        raid.iter()
-            .any(|o| o["order"]["target"]["kinds"].is_array())
-    );
-    assert!(!home(dawn) && minute(dawn) < 360);
+    let first = raid.iter().find(|o| o["order"]["op"] == "strike").unwrap();
+    assert!(first["order"]["target"]["kinds"].is_array(), "{first}");
+    // Meeting nobody, they break what they see and go home once nothing is left.
+    assert!(home(dawn) && minute(dawn) < 360);
     assert!(home(morning) && (360..=420).contains(&minute(morning)));
     // What was lost since the start names the fallen of both sides, and
-    // nothing broken.
+    // houses broken but no wall.
     let lost = |key: &str, field: &str, of: &str| {
         let all = morning["losses"][key].as_array().unwrap().iter();
         all.filter(|l| l[field] == of).count() == 1
     };
     assert!(lost("fallen", "person", "plot6.1") && lost("fallen", "person", "stranger#1"));
-    assert_eq!(morning["losses"]["broken"], json!([]));
+    let broken = morning["losses"]["broken"].as_array().unwrap();
+    let house = |b: &Value| b["site"].as_str().unwrap().starts_with("plot");
+    assert!(!broken.is_empty() && broken.iter().all(house));
 }
 
 /// The siege starts with a settlement that is closed but for its gate. As it
-/// starts the raiders walk in by that and break nothing. Once the player shuts
+/// starts the raiders walk in by that and break no wall. Once the player shuts
 /// it at dusk they have no way in, break a panel of the palisade and go through.
 /// Whoever is in the settlement before dawn is back in the hollow an hour after
-/// it. Once two of the three lie fallen by day, after the band struck back, the
-/// last stays in the hollow all night. Of two called to the gate one carries the
+/// it, and so is whoever ran out of houses to break before it. Once two of the
+/// three lie fallen by day, after the band struck back, the last stays in the
+/// hollow all night. Of two called to the gate one carries the
 /// mark to stay whatever comes, and stays. The other is sent into the street once
 /// the panel broke, and stands by what the player orders then.
 #[cfg(feature = "viewer")]
@@ -916,13 +918,14 @@ fn raiders_come_in_where_they_see_a_way_and_stop_at_dawn_or_beaten() {
         panic!("with the gate shut");
     };
     assert_eq!(night["roads"]["gates"]["watch-gate1"], true);
-    // What broke is what they were told to strike, and nothing else.
-    assert!((300..360).contains(&minute(late)) && inside(late));
+    // What broke first is the wall they were told to strike, and after it only
+    // houses inside.
+    assert!((300..360).contains(&minute(late)));
     let broken = late["losses"]["broken"].as_array().unwrap().iter();
     let broken: Vec<_> = broken.map(|b| b["site"].as_str().unwrap()).collect();
-    assert!(!broken.is_empty());
-    let struck = walls(night);
-    assert!(broken.iter().all(|b| struck.iter().any(|s| s == b)));
+    assert!(walls(night).iter().any(|s| s == broken[0]), "{broken:?}");
+    let house = |b: &&str| b.starts_with("plot");
+    assert!(broken[1..].iter().all(house), "{broken:?}");
 
     let [fought, night] = seen(beaten, called)[..] else {
         panic!("beaten");
@@ -1834,7 +1837,8 @@ fn six_at_home_in_three_houses_are_chosen_with_the_mouse_and_hold_by_the_gate() 
 /// alone it goes short later and less, and one fewer stands there. Once they
 /// stand there the player shuts the gate, and the raiders break a panel. With
 /// that all who were called are sent into the street, once, and meet them: with
-/// the miller fewer of the village fall. Whoever is on their feet at dawn goes
+/// the miller fewer of the village fall, and the raiders break fewer houses
+/// before they are met. Whoever is on their feet at dawn goes
 /// back, also one who chased the raiders, and nobody falls after it. A load
 /// plays the same night.
 #[cfg(feature = "viewer")]
@@ -1946,12 +1950,11 @@ fn who_is_called_at_dusk_costs_a_house_its_bread_or_the_gate_a_defender() {
     };
     assert!(fell(&with, "villager") < fell(&without, "villager"));
     assert!(fell(&with, "stranger") > 0 && fell(&without, "stranger") > 0);
-    let panel = |looks: &[Value]| match &looks[5]["losses"]["broken"].as_array().unwrap()[..] {
-        [one] => (one["site"].clone(), one["now"].clone()),
-        all => panic!("{all:?}"),
-    };
-    assert_eq!(panel(&with).1, "up");
-    assert_eq!(panel(&with).0, panel(&without).0);
+    // The same panel first, up by then, and with the miller fewer houses after it.
+    let broken = |looks: &[Value]| looks[5]["losses"]["broken"].as_array().unwrap().clone();
+    let (more, fewer) = (broken(&without), broken(&with));
+    assert!(fewer[0]["now"] == "up" && fewer[0]["site"] == more[0]["site"]);
+    assert!(fewer.len() < more.len(), "{fewer:?} {more:?}");
     let again = with.last().unwrap();
     for part in ["traffic", "people", "minute"] {
         assert!(again[part] == with[2][part], "{part} after the load");
@@ -1959,11 +1962,12 @@ fn who_is_called_at_dusk_costs_a_house_its_bread_or_the_gate_a_defender() {
 }
 
 /// The player sends the bread maker to the gate and shuts it at dusk. The raiders
-/// break a panel of the palisade and fell a carrier who was still out. At dawn
-/// the player reads who fell, what broke and whether its repair is ordered, and
-/// which work stands still, from the drawer and by the command. It is the same
-/// in a game that was saved and loaded that night, and a script opens it by the
-/// same command. That morning the panel stands again.
+/// break a panel of the palisade, fell a carrier who was still out and, meeting
+/// nobody else, break the houses they see. At dawn the player reads who fell,
+/// what broke and that the repair of each is ordered or done, and which work
+/// stands still, from the drawer and by the command. It is the same in a game
+/// that was saved and loaded that night, and a script opens it by the same
+/// command. That morning the panel stands again.
 #[cfg(feature = "viewer")]
 #[test]
 #[ignore = "live play in the viewer requires a wgpu adapter"]
@@ -1984,23 +1988,16 @@ fn the_player_reads_at_dawn_what_the_night_cost() {
     let carrier = fallen.iter().find(|one| one["person"] == "plot4.4");
     let carrier = carrier.unwrap();
     assert_eq!([&carrier["work"], &carrier["home"]], ["plot3", "plot4"]);
-    let stops = |s: &Value| {
-        let who = s["who"].as_array();
-        s["why"] == "fell" && who.is_some_and(|who| who.contains(&carrier["person"]))
-    };
+    let stops = |s: &Value| s["site"] == carrier["work"];
     assert!(list(dawn, "still").iter().any(stops), "{dawn}");
-    let broke = |of: &Value| match &list(of, "broken")[..] {
-        [one] => (
-            one["site"].clone(),
-            one["now"].clone(),
-            one["order"].clone(),
-        ),
-        all => panic!("{all:?}"),
-    };
-    let (site, now, order) = broke(night);
+    // The panel first, then the houses.
+    let broke = |of: &Value| ["site", "now", "order"].map(|k| list(of, "broken")[0][k].clone());
+    let [site, now, order] = broke(night);
     assert!(site == "watch2-b3" && now == "down" && order.is_null());
-    assert!(broke(dawn).2.is_string());
-    assert_eq!(broke(mended).1, "up");
+    assert!(list(night, "broken").len() > 1);
+    let ordered = |b: &Value| b["order"].is_string() || b["now"] == "up";
+    assert!(list(dawn, "broken").iter().all(ordered), "{dawn}");
+    assert_eq!(broke(mended)[1], "up");
     let later = list(dawn, "fallen");
     assert!(fallen.iter().all(|one| later.contains(one)));
     assert!(list(dawn, "still").iter().any(|s| s["why"] == "lacks"));

@@ -54,6 +54,9 @@ local MUSTER, CROWD, STAY = 6, 12, "stay"
 -- metres of it they are there.
 local HOLLOW = { x = 108, z = 2, within = 13 }
 local AIM = { x = 138, z = -13, within = 20 }
+-- Who sees nothing to break looks again from where they make for: whoever of
+-- them stands nearest it, within so many metres, as others crowd round it.
+local MIDDLE = { x = AIM.x, z = AIM.z, within = 3 }
 -- Whom they strike if they see any on the way or there.
 local PREY = { "villager" }
 -- Once this share of them lies fallen, those who stand go back and raid no more.
@@ -332,7 +335,7 @@ local function held(now: Whereabouts): boolean
 end
 
 -- Who waits for what to do at night. Whoever looks out at the aim is there.
-local function waits(now: Whereabouts): boolean
+local function free(now: Whereabouts): boolean
 	return now.doing ~= "walking" and now.striking == nil and not (now.strikes and near(now, AIM))
 end
 
@@ -405,7 +408,7 @@ local function open(ask: Ask, id: string): boolean
 	return near(ask.person(id), AIM) or ask.way(id, AIM.x, AIM.z).metres ~= nil
 end
 
--- Who is in the street and sees nobody to strike.
+-- Who strikes at sight by the aim, stands and sees nobody to strike.
 local function there(now: Whereabouts): boolean
 	return now.strikes == true and now.striking == nil and now.doing ~= "walking" and near(now, AIM)
 end
@@ -428,75 +431,87 @@ local function keystone(ask: Ask, site: string): string?
 	return best
 end
 
--- What one of them sees nearest: the building that most of eight looks round,
--- ROUND metres out, meet, and its part to break. Nil with none in sight. Not
--- `but`, where none of them finds room.
+-- What one of them sees within ROUND metres to break, and its part: of the
+-- buildings none in `skip`, the one that hides the most of that ground.
 local ROUND = 15
-local AROUND = { { 1, 0 }, { 0.7, 0.7 }, { 0, 1 }, { -0.7, 0.7 }, { -1, 0 }, { -0.7, -0.7 }, { 0, -1 }, { 0.7, -0.7 } }
-local function nearest(ask: Ask, id: string, but: string?): (string?, string?)
-	local now = ask.person(id)
-	local met: { [string]: number } = {}
-	local stones: { [string]: string | false } = {}
-	local site, part, most = nil, nil, 0
-	for _, way in AROUND do
-		local one = ask.sight(id, now.x + ROUND * way[1], now.z + ROUND * way[2]).behind
-		if one and one ~= but then
-			if stones[one] == nil then
-				stones[one] = (if ask.building(one) then keystone(ask, one) else nil) or false
-			end
-			local stone = stones[one]
-			if stone then
-				met[one] = (met[one] or 0) + 1
-				if met[one] > most then
-					site, part, most = one, stone, met[one]
-				end
+local function nearest(ask: Ask, id: string, skip: { [string]: boolean }): (string?, string?)
+	for _, one in ask.seen(id, ROUND) do
+		if not skip[one] and ask.building(one) then
+			local part = keystone(ask, one)
+			if part then
+				return one, part
 			end
 		end
 	end
-	return site, part
+	return nil, nil
 end
 
--- In the street, whoever sees nobody joins whoever breaks a building and finds
--- room at it, and so does whoever waits at another. With none who finds room, the
--- first looks round and breaks what they see nearest, not where they wait, and
--- the others join at the next look. With nothing in sight they go home.
+-- Inside, whoever sees nobody to strike breaks, all of them at once, one part
+-- of the building that the one of them nearest the aim sees nearest, stands
+-- whole and none of them breaks. Once it is down they go back to looking out,
+-- at the aim if they came by it. Who finds no room at theirs does the same. Who
+-- sees nothing goes to the aim to look from there. There they wait while others
+-- of them break, and with nothing in sight once none does, home for the night.
 -- The first who waits, or else who strikes a wall, looks for a way to the aim:
 -- with one they go, those at a wall too. With none, whoever waits joins whoever
 -- strikes a wall, or the first who sees one strikes it.
-local function night(ask: Ask, order: Order)
+local function night(ask: Ask, order: Order, tonight: number)
 	local function wrecks(now: Whereabouts): boolean
 		local aim = now.striking
-		return aim ~= nil and aim.site ~= nil and aim.part ~= nil and ask.building(aim.site)
+		return aim ~= nil and aim.part ~= nil and aim.site ~= nil and ask.building(aim.site)
 	end
-	local idle, busy = band(ask, there, STRIKERS), band(ask, wrecks, STRIKERS)
-	local site, part, full = nil, nil, nil
-	local waiting: { [string]: string } = {}
-	for _, id in busy do
-		local aim = ask.person(id).striking
-		if aim and aim.waits and aim.site then
-			full, waiting[id] = full or aim.site, aim.site
-		elseif aim and not site then
-			site, part = aim.site, aim.part
-		end
+	local idle, busy = band(ask, there, STRIKERS), band(ask, wrecks)
+	local skip: { [string]: boolean } = {}
+	local full: { [string]: boolean } = {}
+	local aims: { Striking } = {}
+	for n, id in busy do
+		local aim = ask.person(id).striking :: Striking
+		local site = aim.site :: string
+		aims[n], skip[site], full[site] = aim, true, full[site] ~= false and aim.waits
 	end
-	for _, id in busy do
-		if waiting[id] and waiting[id] ~= site and #idle < STRIKERS then
+	local breaking = false
+	for n, id in busy do
+		if not full[aims[n].site :: string] then
+			breaking = true
+		elseif #idle < STRIKERS then
 			idle[#idle + 1] = id
 		end
 	end
-	if idle[1] and site and part then
-		for _, id in idle do
-			order.strike(id, site, part)
+	local eye: string?, far = nil, 0
+	for _, id in idle do
+		local now = ask.person(id)
+		local x, z = now.x - MIDDLE.x, now.z - MIDDLE.z
+		if eye == nil or x * x + z * z < far then
+			eye, far = id, x * x + z * z
 		end
+	end
+	local middle = far <= MIDDLE.within * MIDDLE.within
+	if eye and middle and breaking then
 		return
-	elseif idle[1] then
-		local seen, stone = nearest(ask, idle[1], full)
-		if seen and stone then
-			order.strike(idle[1], seen, stone)
-		else
+	elseif eye then
+		for _, one in ask.broken() do
+			skip[one.site] = true
+		end
+		local site, part = nearest(ask, eye, skip)
+		if site and part then
+			for _, id in idle do
+				order.strike(id, site, part)
+			end
+		elseif middle then
 			go(order, idle, HOLLOW)
+		else
+			go(order, idle, AIM)
+			for _, id in idle do
+				order.strike(id, PREY)
+			end
 		end
 		return
+	end
+	-- Who went home tonight stays there. Who was sent on to the aim and stands
+	-- there still for want of a way still strikes, and waits.
+	local function waits(now: Whereabouts): boolean
+		local home = now.group ~= nil and not now.strikes and near(now, HOLLOW)
+		return free(now) and not (home and (now.told_at or 0) >= tonight)
 	end
 	local function breaks_in(now: Whereabouts): boolean
 		return breaks(now) and not wrecks(now)
@@ -575,7 +590,7 @@ local raid: Voice = {
 				home(ask, order)
 			end
 		else
-			night(ask, order)
+			night(ask, order, event.time - (event.minute - NIGHT) % 1440)
 		end
 	end,
 }
