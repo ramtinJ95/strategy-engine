@@ -930,6 +930,18 @@ impl Site {
         Ok(all)
     }
 
+    /// What a part of a site is called, also while the ground with its plan
+    /// is being read again: then as a part of a building.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn called(site: Option<&Self>, part: &str) -> String {
+        if let Some(site) = site {
+            return site.part_called(part);
+        }
+        let kit = crate::kit::kit().ok();
+        let named = kit.and_then(|kit| kit.parts.called(part));
+        named.map_or(part, |(name, _)| name).into()
+    }
+
     #[cfg(feature = "viewer")]
     pub(crate) fn part_called(&self, part: &str) -> String {
         use crate::support::End;

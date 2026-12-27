@@ -181,7 +181,7 @@ impl Survey {
 
     fn broke(&self, b: &Broke, at: &str) -> Row {
         let site = self.live.cache.loaded_site(&b.site);
-        let called = |part: &String| site.map_or_else(|| part.clone(), |s| s.part_called(part));
+        let called = |part: &String| crate::Site::called(site, part);
         let parts = std::iter::once(&b.part).chain(&b.with).map(called);
         let parts = title(&shortened(parts.collect(), 2));
         let stalled =
