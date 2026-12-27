@@ -8491,3 +8491,28 @@ fn a_mark_is_one_command_for_the_player_and_a_rule_and_a_save_keeps_it() {
     run(&mut s, json!({"op":"load_slot","slot":"marks"})).unwrap();
     assert_eq!(marked(&s), moved);
 }
+
+/// Raiders break the front walls of six houses, and what fell of them lies
+/// astride the seams of the ground's pages. A way across the village for three
+/// still reads each page it passes about once, not again at every step.
+#[test]
+fn a_way_past_broken_houses_reads_its_pages_about_once() {
+    let pkg = river_valley();
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: Value| s.execute(action(line)).map(drop).unwrap();
+    run(&mut s, json!({"op":"start_work"}));
+    run(&mut s, json!({"op":"set_time","minute":1300}));
+    let band = [[108., 2.], [110., 0.], [106., 4.]].map(|at| striker(&mut s, at));
+    for plot in ["plot4", "plot6", "plot7", "plot8", "plot10", "plot11"] {
+        run(&mut s, json!({"op":"break","id":plot,"part":"wall_front"}));
+    }
+    let loads = |s: &mut Stream| {
+        probe(s, json!({"kind":"sample","at":[138., -13.]}));
+        s.cache.worker.stats.loads
+    };
+    let before = loads(&mut s);
+    let go = json!({"op":"group","people":band,"order":{"go":{"ground":[138, -13]}}});
+    run(&mut s, go);
+    let read = loads(&mut s) - before;
+    assert!(read <= 30, "{read} pages read");
+}

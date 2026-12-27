@@ -211,6 +211,17 @@ impl Map<'_> {
             .ok_or_else(|| "Too many people stand here".into())
     }
 
+    /// Laying a way reads the pages along it again and again, and those of
+    /// whatever stands astride a seam beside it: as many are held meanwhile as
+    /// while an edit finds ways, and let go after.
+    fn holding<T>(&mut self, lay: impl FnOnce(&mut Self) -> T) -> T {
+        let room = self.sim.room;
+        self.sim.hold(room.max(crate::regions::physical::WAY));
+        let laid = lay(self);
+        self.sim.hold(room);
+        laid
+    }
+
     fn way_with(
         &mut self,
         kind: Kind,
@@ -219,13 +230,15 @@ impl Map<'_> {
         others: &Claims,
         zones: Zones<'_>,
     ) -> Result<Way, String> {
-        let [(out, start), (into, goal)] = [self.nav.sets_out(from)?, self.nav.sets_out(to)?];
-        let way = (self.seek_with(start, goal, kind.gait(), &others.spots, &[], zones.works)?)
-            .map_err(|lost| match lost {
+        self.holding(|map| {
+            let [(out, start), (into, goal)] = [map.nav.sets_out(from)?, map.nav.sets_out(to)?];
+            let way = (map.seek_with(start, goal, kind.gait(), &others.spots, &[], zones.works)?)
+                .map_err(|lost| match lost {
                 Lost::NoWay => "There is no open way there",
                 Lost::TooFar => "The way there is too long to find",
             })?;
-        self.along(kind, [from, to], [&out, &into], &way, &others.spots, zones)
+            map.along(kind, [from, to], [&out, &into], &way, &others.spots, zones)
+        })
     }
 
     fn still_with(
@@ -237,8 +250,10 @@ impl Map<'_> {
         zones: Zones<'_>,
     ) -> bool {
         let turns = old.part(part);
-        self.open(kind, &turns, zones.works)
-            && self.lay_again(kind, [from, to], &turns, &[], zones).is_ok()
+        self.holding(|map| {
+            map.open(kind, &turns, zones.works)
+                && map.lay_again(kind, [from, to], &turns, &[], zones).is_ok()
+        })
     }
 
     fn again_with(
@@ -249,10 +264,12 @@ impl Map<'_> {
         zones: Zones<'_>,
     ) -> Option<Way> {
         let turns: Vec<_> = old.turns().collect();
-        (self.open(kind, &turns, zones.works)).then(|| {
-            self.lay_again(kind, [from, to], &turns, old.past(), zones)
-                .ok()
-        })?
+        self.holding(|map| {
+            (map.open(kind, &turns, zones.works)).then(|| {
+                map.lay_again(kind, [from, to], &turns, old.past(), zones)
+                    .ok()
+            })?
+        })
     }
 
     fn stop_with(
