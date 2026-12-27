@@ -2143,7 +2143,8 @@ return {
   and `duty` back to work), so five searches fit in a tick. `repair` costs two of
   them, so two parts are ordered on a tick. A third is left out and the player
   is told; the first two are taken, and a script that goes by `broken` orders
-  the rest at its next looks. `sight` costs 1,024. Taking someone off the job is
+  the rest at its next looks. `sight` costs 1,024, and `seen` as much and 4 more
+  for each square metre that it looks over. Taking someone off the job is
   only a look: a muster of six takes all six off and sends five on one event,
   the sixth on the next, while `group` takes 1,024 for each one beside the
   first, so twenty go at once, and `"hold"` costs 64 for any number. `strike`
@@ -2151,7 +2152,7 @@ return {
   only the handler's own steps: twenty that land in one tick took a script that
   looks at each of them 240. An order that is not the script's to give costs 64,
   whatever it is. Each value in an answer costs one more. A 1 MiB heap
-  and 16 KiB of text.
+  and 32 KiB of text.
 - **Events:** `arrival` is a load that came in, and `serves` says what for: a
   building's own `need`, a `batch` of a workplace, a piece of `work`, or
   `stock`, which is any other order. `unmet_need` is a good that somebody
@@ -2200,7 +2201,8 @@ return {
   have, so every question finds things as all of them left it. A blow whose
   target an earlier one took does not land, and a refused order is no event.
 - **Questions:** `stock`; `part`, what is `left` of a part of a site and how
-  much it `takes` when whole, or nil if it is down or its site is gone; `people`, everyone by id with kind, home, work and
+  much it `takes` when whole, or nil if it is down or its site is gone; `building`,
+  whether a building with a door stands at a site; `people`, everyone by id with kind, home, work and
   what they make there, also those only out on the ground; `person`,
   where someone is, what they are doing, whether they have an order to strike
   (`strikes`), and `told_by`, who last told them what
@@ -2250,15 +2252,19 @@ return {
   `{"op":"sight"}` answers it. The light and the land are those of the event's
   tick, so it is the same at any speed. Whom they see there comes with their
   next report, as a `sighting`. A tower reports nobody: there is no one on it to
-  bring the news. Whoever has fallen sees nothing.
+  bring the news. Whoever has fallen sees nothing. `seen` is what stands in a
+  person's view within so many metres, by the ids that `sight` gives what is
+  behind: what hides the most of that ground first.
 - **Orders** are the player's commands and go into the same log. The orders
   given on one event are taken together or not at all, and hold from the next
   tick. What is heard later on the same tick finds them given already. `duty`
   takes someone off the job or puts them back, and `send` sends whoever is off
   it. `strike` has somebody strike a person or a part of a site, or stop. With a
   list of kinds, `order.strike(id, { "villager" })`, they strike whoever of these
-  they see. That is for a voice that knows nobody else: it is given no id, place
-  or number of them, and only hears what came of its own people's blows.
+  they see. A part is an errand within the order they had: once it is down they
+  strike at what they did before without another order. A list of kinds is for
+  a voice that knows nobody else: it is given no id, place or number of them,
+  and only hears what came of its own people's blows.
   `employ` gives somebody a place at a job, that of the person named last if
   they are off it. No event tells that they came: `person` says where they are.
   `repair` puts a broken part up again as work, `building`, `wall` and

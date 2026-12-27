@@ -430,8 +430,7 @@ impl Survey {
                 format!("any {} they see", names.join(" or "))
             }
             Target::Part { site, part } => {
-                let part = (self.live.cache.loaded_site(site))
-                    .map_or_else(|| part.clone(), |plan| plan.part_called(part));
+                let part = crate::Site::called(self.live.cache.loaded_site(site), part);
                 format!("the {part} of {}", self.struck_name(site))
             }
         }

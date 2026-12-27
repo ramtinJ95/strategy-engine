@@ -185,6 +185,29 @@ impl<'a> Valley<'a> {
     /// it depends on when it is asked or what was loaded. Nobody sees anything
     /// while a script is tried, nor once they have fallen.
     fn sight(&self, viewer: Viewer, at: DVec2) -> Result<Option<crate::sight::Sighting>, String> {
+        let eye = self.eye(viewer, Some(at))?;
+        Ok(eye.and_then(|(question, stands, eye)| question.point(&stands, &eye)))
+    }
+
+    /// What stands in someone's view within so many metres, those that hide
+    /// the most ground first, as `sight` sees it.
+    fn seen(&self, viewer: Viewer, metres: f64) -> Result<Vec<String>, String> {
+        if !(metres >= 0. && metres.is_finite()) {
+            return Err(format!("{metres} is no distance"));
+        }
+        let (Some((_, stands, eye)), Some(asked)) = (self.eye(viewer, None)?, &self.asked) else {
+            return Ok(Vec::new());
+        };
+        let view = stands.view(&eye, &asked.air, metres);
+        let ids = view.blockers.into_iter().map(|b| b.id.to_string());
+        Ok(ids.collect())
+    }
+
+    fn eye(
+        &self,
+        viewer: Viewer,
+        at: Option<DVec2>,
+    ) -> Result<Option<(Question, Stands, Eye)>, String> {
         if let Viewer::Person(id) = &viewer
             && self.people.get(id).is_some_and(|p| p.fallen())
         {
@@ -195,13 +218,13 @@ impl<'a> Valley<'a> {
             return Ok(None);
         };
         let census = Cache::census(&self.people, Some(&self.traffic))?;
-        let at = Some((at, None));
+        let at = at.map(|at| (at, None));
         let question = Question::new(viewer, census, at, self.side, asked.clone())?;
         let question = question.ok_or_else(|| missing.clone())?;
         let mut stands = Stands::new(self.side);
         let eye: Eye = sight::eye(&question, &mut stands, &mut Here(&mut land.borrow_mut()))?
             .ok_or(missing)?;
-        Ok(question.point(&stands, &eye))
+        Ok(Some((question, stands, eye)))
     }
 
     fn whereabouts(&self, id: &PersonId) -> Result<Found, String> {
@@ -226,12 +249,13 @@ impl<'a> Valley<'a> {
             told: self.tellers.people.get(id).cloned().unwrap_or_default(),
             group: agent.and_then(|a| Some(a.called.as_ref()?.group)),
             strikes: agent.is_some_and(|a| a.strikes()),
-            striking: (agent.and_then(|a| a.strike.as_ref()?.now())).map(|aim| match aim {
-                Target::Part { site, part } => Aim::Part {
+            striking: (agent.and_then(|a| a.strike.as_ref())).and_then(|s| match s.now()? {
+                Target::Part { site, part } => Some(Aim::Part {
                     site: site.clone(),
                     part: part.clone(),
-                },
-                Target::Person(_) | Target::Kinds(_) => Aim::Person,
+                    waits: s.waits.is_some(),
+                }),
+                Target::Person(_) | Target::Kinds(_) => Some(Aim::Person),
             }),
             to: match sent {
                 Some(Place::Site(site)) => Some(site.clone()),

@@ -745,11 +745,11 @@ impl Stands {
         look
     }
 
-    /// All the ground an eye may see, cell by cell.
-    pub fn view(&self, eye: &Eye, air: &Seeing) -> View {
+    /// All the ground an eye may see within `reach`, cell by cell.
+    pub fn view(&self, eye: &Eye, air: &Seeing, reach: f64) -> View {
         use rayon::prelude::*;
         let c = eye.at.xz();
-        let reach = tune::REACH + eye.step.max_element();
+        let reach = reach.min(tune::REACH) + eye.step.max_element();
         let lamps = if air.light < tune::DAYLIGHT {
             self.lamps(c, reach, air)
         } else {

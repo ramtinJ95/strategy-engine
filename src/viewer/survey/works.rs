@@ -140,8 +140,7 @@ impl Survey {
     pub(super) fn job_name(&self, work: &Job) -> String {
         match work {
             Job::Repair { id, part } => {
-                let site = self.live.cache.loaded_site(id);
-                let part = site.map_or(part.clone(), |s| s.part_called(part));
+                let part = crate::Site::called(self.live.cache.loaded_site(id), part);
                 format!("Repair of {} · {part}", self.site_name(id))
             }
             Job::Wall { kit, .. } => format!("New {kit} wall"),

@@ -38,6 +38,8 @@ pub(super) const VERSION: u32 = 2;
 mod price {
     pub const LOOK: u64 = 64;
     pub const SIGHT: u64 = 1_024;
+    /// Of each square metre of ground that a view looks over.
+    pub const CELL: u64 = 4;
     pub const WAY: u64 = 6_144;
     /// Of each one more in a group, beside the first: twenty fit in a tick.
     pub const NEXT: u64 = 1_024;
@@ -252,6 +254,8 @@ struct Whereabouts {
 struct Striking {
     site: Option<String>,
     part: Option<String>,
+    /// They find no place in reach of it now, for others or for want of a way.
+    waits: bool,
 }
 
 /// How far it is to a place, or why nobody can go there now.
@@ -504,10 +508,12 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                         Aim::Person => Striking {
                             site: None,
                             part: None,
+                            waits: false,
                         },
-                        Aim::Part { site, part } => Striking {
+                        Aim::Part { site, part, waits } => Striking {
                             site: Some(site),
                             part: Some(part),
+                            waits,
                         },
                     }),
                     site: match found.at {
@@ -645,6 +651,25 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
             .facts())
         },
     },
+    // What stands in a person's view within so many metres, as `sight` names
+    // what is behind: what hides the most of that ground first.
+    Host {
+        name: "seen",
+        signature: "(viewer: string, metres: number) -> {string}",
+        steps: |args| match args {
+            [_, Value::Number(metres)] => {
+                let side = (2. * metres.clamp(0., crate::sight::tune::REACH)).ceil() as u64;
+                price::SIGHT + price::CELL * side * side
+            }
+            _ => price::SIGHT,
+        },
+        run: |valley, args| {
+            let [Value::Text(viewer), Value::Number(metres)] = *args else {
+                return Err("seen takes a person and metres".into());
+            };
+            Ok(texts(valley.seen(viewer, metres)?))
+        },
+    },
     // Nil once it is down, or its site is gone. One that can take no more has
     // nothing left, and comes down when nobody is under it.
     Host {
@@ -682,6 +707,19 @@ pub(super) const QUESTIONS: &[Host<Question>] = &[
                 takes: p.now.of,
             });
             Ok(Answer::List(parts.map(|p| p.facts()).collect()))
+        },
+    },
+    // Whether a building with a door stands at a site: not a piece of wall, a
+    // prop or the ground.
+    Host {
+        name: "building",
+        signature: "(site: string) -> boolean",
+        steps: |_| price::LOOK,
+        run: |valley, args| {
+            let [Value::Text(site)] = *args else {
+                return Err("building takes a site".into());
+            };
+            Ok(Answer::Flag(valley.building(site)))
         },
     },
     // By site and part, so a script that takes the first always takes the
@@ -1597,6 +1635,7 @@ facts!(Whereabouts {
 facts!(Striking {
     site: Option<String>,
     part: Option<String>,
+    waits: bool,
 });
 facts!(Way {
     metres: Option<f64>,
