@@ -3470,9 +3470,10 @@ fn a_script_hears_a_breach_goes_through_it_and_learns_who_cannot() {
     }
 }
 
-/// Nobody walks to work where raiders strike. The siege calls off the repair
-/// that is open at dusk. One that the player orders at night is worked on, and
-/// called off once its builder has fallen, so that nobody else is sent there.
+/// Nobody walks to work where raiders strike. The siege calls off the repairs
+/// that are open at dusk, more than one tick has steps for, over a few looks.
+/// One that the player orders at night is worked on, and called off once its
+/// builder has fallen, so that nobody else is sent there.
 #[cfg(feature = "luau-dispatch")]
 #[test]
 fn a_siege_calls_a_repair_off_at_dusk_and_once_its_builder_has_fallen() {
@@ -3484,24 +3485,33 @@ fn a_siege_calls_a_repair_off_at_dusk_and_once_its_builder_has_fallen() {
     run(&mut s, json!({"op":"set_time","minute":1075}));
     s.cache
         .apply_rule(crate::dispatch::Draft::shipped("river_siege"));
-    let stakes = json!({"op":"break","id":"watch2-b3","part":"stakes"});
-    run(&mut s, stakes);
-    let repair = json!({"op":"order_work","work":{"kind":"repair","id":"watch2-b3","part":"stakes"},
-        "takes":{"goods":[],"ticks":100_000}});
-    run(&mut s, repair.clone());
-    step_until(&mut s, |t| !t.builds()[0].open());
+    let repair = |id: &str, part: &str| {
+        json!({"op":"order_work","work":{"kind":"repair","id":id,"part":part},
+            "takes":{"goods":[],"ticks":100_000}})
+    };
+    let houses =
+        ["plot4", "plot6", "plot7", "plot8", "plot10", "plot11"].map(|id| (id, "wall_front"));
+    let open = [("watch2-b3", "stakes")].into_iter().chain(houses);
+    for (id, part) in open.clone() {
+        run(&mut s, json!({"op":"break","id":id,"part":part}));
+        run(&mut s, repair(id, part));
+    }
+    step_until(&mut s, |t| t.builds().iter().all(|b| !b.open()));
 
-    run(&mut s, repair);
-    step_until(&mut s, |t| t.builds()[1].phase.name() == "runs");
-    let builder = s.cache.traffic().unwrap().builds()[1].worker.clone();
+    run(&mut s, repair("watch2-b3", "stakes"));
+    fn night(t: &crate::traffic::Traffic) -> &crate::traffic::build::Build {
+        t.builds().last().unwrap()
+    }
+    step_until(&mut s, |t| night(t).phase.name() == "runs");
+    let builder = night(s.cache.traffic().unwrap()).worker.clone();
     let foe = striker(&mut s, [112., 0.]);
     strike(&mut s, &foe, crate::harm::Target::Person(builder.unwrap())).unwrap();
-    step_until(&mut s, |t| !t.builds()[1].open());
+    step_until(&mut s, |t| !night(t).open());
     run(&mut s, json!({"op":"step","ticks":3600}));
     let agents = s.cache.traffic().unwrap().agents.iter();
     assert_eq!(agents.filter(|a| a.fallen.is_some()).count(), 1);
     let off = |o: &crate::regions::Ordered| matches!(o.order, Action::CancelWork { .. });
-    assert_eq!(s.cache.orders().filter(off).count(), 2);
+    assert_eq!(s.cache.orders().filter(off).count(), open.count() + 1);
     assert!(s.cache.slot.refused().is_none() && s.cache.slot.failed().is_none());
 }
 
@@ -3550,7 +3560,8 @@ fn a_siege_sends_every_raider_in_the_settlement_home_by_day() {
 
 /// Raiders in a closed ring of palisade have no way to the street while its
 /// gate is shut: at night they break what hides the street from them and go
-/// through. With the gate open they walk out by it and break nothing.
+/// through, three waves of them as well as one. With the gate open they walk
+/// out by it and break nothing.
 #[cfg(feature = "luau-dispatch")]
 #[test]
 fn raiders_break_out_of_a_ring_only_while_its_gate_is_shut() {
@@ -3579,7 +3590,12 @@ fn raiders_break_out_of_a_ring_only_while_its_gate_is_shut() {
                 json!({"op":"gate_closure","id":"ring-gate1","action":"close"}),
             );
         }
-        let band = [[86., 2.], [88., 4.], [90., 6.]].map(|at| striker(&mut s, at));
+        let mut spots = vec![[86., 2.], [88., 4.], [90., 6.]];
+        if shut {
+            spots.extend([[83., -1.], [83., 3.], [83., 7.], [83., 10.], [86., 8.]]);
+            spots.extend([[88., 10.], [92., 0.], [92., 9.], [94., 2.]]);
+        }
+        let band: Vec<_> = spots.into_iter().map(|at| striker(&mut s, at)).collect();
         s.cache
             .apply_rule(crate::dispatch::Draft::shipped("river_siege"));
         step_until(&mut s, |t| {

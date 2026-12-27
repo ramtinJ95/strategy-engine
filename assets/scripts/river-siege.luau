@@ -14,7 +14,7 @@
 -- them is struck they all strike back. By day they fight only while they are
 -- struck, and nobody follows them home.
 -- Nobody repairs at night: what is not done by dusk is called off, and what is
--- broken is ordered from dawn on, two at a look. A repair that the player
+-- broken is ordered from dawn on, one at a look. A repair that the player
 -- orders after dusk goes on until a villager falls.
 
 -- Civil minutes.
@@ -268,29 +268,45 @@ local function watch(ask: Ask, order: Order, now: Now): boolean
 	return true
 end
 
--- The work of a builder who falls goes to the next one, who would walk to the
--- same raiders. So it is called off.
-local function leave(ask: Ask, order: Order)
+-- Nobody works where raiders strike: from dusk on, what was ordered before it is
+-- called off, and once one of the village falls, what was ordered before that,
+-- or the next builder would walk to the same raiders. Each takes a search, so a
+-- few at a look, and the rest at the next.
+local OFF = 3
+local function leave(ask: Ask, order: Order, tick: number, now: Now)
+	local since = (now.minute - DUSK) % 1440
+	local before = tick - since * 60
+	for _, one in ask.losses(now.time - since).fallen do
+		local fell = tick - (now.time - one.time) * 60
+		if one.kind ~= RAIDERS and fell > before then
+			before = fell
+		end
+	end
+	local left = OFF
 	for _, work in ask.works() do
-		if work.kind == "repair" and not work.over then
+		if left > 0 and work.kind == "repair" and not work.over and work.ordered <= before then
 			order.call_off(work.id)
+			left -= 1
 		end
 	end
 end
 
--- What is broken is ordered from dawn on, two at a look, for two orders for
--- work fit in a tick: walls first, then buildings. One part of a site at a
--- time, for the goods of one take the room beside it, and each part once a day,
--- so what the player calls off stays off. After dawn only on a look right after
--- one was ordered or finished: one that was refused is tried again once
--- something changed.
-local function mend(ask: Ask, order: Order, dawn: boolean, tick: number, minute: number)
+-- What is broken is ordered by day, one at a look, walls first, then buildings.
+-- One part of a site at a time, for the goods of one take the room beside it,
+-- and each part once a day, so what the player calls off stays off. Each look
+-- since something last changed (the minute after dawn, when the meals are set,
+-- or a repair ordered or over) tries the next that is due: one that is refused
+-- holds up no other, and is tried again once something changed.
+local function mend(ask: Ask, order: Order, tick: number, minute: number)
 	local today = tick - (minute - DAWN) % 1440 * 60
+	local changed = today + 60
 	local done: { [string]: boolean } = {}
 	for _, work in ask.works() do
 		if work.kind == "repair" then
+			for _, at in { work.ordered, work.over or 0 } do
+				changed = if at > changed and at <= tick then at else changed
+			end
 			local key = work.site .. "/" .. (work.part or "")
-			dawn = dawn or tick - work.ordered <= AGAIN or tick - (work.over or -AGAIN) <= AGAIN
 			done[key] = done[key] or work.ordered >= today
 		end
 	end
@@ -299,25 +315,53 @@ local function mend(ask: Ask, order: Order, dawn: boolean, tick: number, minute:
 	for _, one in broken do
 		open[one.site] = open[one.site] or one.order ~= nil
 	end
-	local left = if dawn then 2 else 0
+	local due: { Broken } = {}
 	for _, walls in { true, false } do
 		for _, one in broken do
-			local due = left > 0 and not open[one.site] and not done[one.site .. "/" .. one.part]
-			if due and ask.building(one.site) ~= walls then
-				order.repair(one.site, one.part)
-				open[one.site], left = true, left - 1
+			if not open[one.site] and not done[one.site .. "/" .. one.part] and ask.building(one.site) ~= walls then
+				due[#due + 1] = one
+				open[one.site] = true
 			end
 		end
+	end
+	local one = due[(tick - changed + AGAIN - 1) // AGAIN]
+	if one then
+		order.repair(one.site, one.part)
 	end
 end
 
 -- The raiders have a voice of their own, which knows nobody but them and no news.
 -- Whom the player told anything is left alone.
 
-local function band(ask: Ask, keep: Keep, most: number?): { string }
-	return standing(ask, RAIDERS, function(now, id)
-		return now.told_by ~= "player" and keep(now, id)
-	end, most)
+type One = { id: string, now: Whereabouts }
+
+-- Each of them who stands and whom the player told nothing, as they are now. A
+-- look reads them once: what grows with their number is one look at each, and
+-- never a search or an order.
+local function roster(ask: Ask): { One }
+	local all: { One } = {}
+	for _, one in ask.people() do
+		if one.kind == RAIDERS and not one.fallen then
+			local now = ask.person(one.id)
+			if now.told_by ~= "player" then
+				all[#all + 1] = { id = one.id, now = now }
+			end
+		end
+	end
+	return all
+end
+
+local function band(all: { One }, keep: (Whereabouts) -> boolean, most: number?): { string }
+	local names = {}
+	for _, one in all do
+		if most and #names >= most then
+			break
+		end
+		if keep(one.now) then
+			names[#names + 1] = one.id
+		end
+	end
+	return names
 end
 
 local function out(now: Whereabouts): boolean
@@ -374,10 +418,10 @@ end
 
 -- To the aim, whoever is not there yet, and at whomever they see for as long
 -- as they stand.
-local function through(ask: Ask, order: Order, names: { string })
+local function through(order: Order, of: { [string]: Whereabouts }, names: { string })
 	local away = {}
 	for _, id in names do
-		if not near(ask.person(id), AIM) then
+		if not near(of[id], AIM) then
 			away[#away + 1] = id
 		end
 	end
@@ -404,8 +448,8 @@ local function wall(ask: Ask, names: { string }): (string?, string?, string?)
 	return nil, nil, nil
 end
 
-local function open(ask: Ask, id: string): boolean
-	return near(ask.person(id), AIM) or ask.way(id, AIM.x, AIM.z).metres ~= nil
+local function open(ask: Ask, id: string, now: Whereabouts): boolean
+	return near(now, AIM) or ask.way(id, AIM.x, AIM.z).metres ~= nil
 end
 
 -- Who strikes at sight by the aim, stands and sees nobody to strike.
@@ -455,17 +499,26 @@ end
 -- The first who waits, or else who strikes a wall, looks for a way to the aim:
 -- with one they go, those at a wall too. With none, whoever waits joins whoever
 -- strikes a wall, or the first who sees one strikes it.
-local function night(ask: Ask, order: Order, tonight: number)
+local function night(ask: Ask, order: Order, tonight: number, all: { One })
+	local of: { [string]: Whereabouts } = {}
+	for _, one in all do
+		of[one.id] = one.now
+	end
+	local houses: { [string]: boolean } = {}
 	local function wrecks(now: Whereabouts): boolean
 		local aim = now.striking
-		return aim ~= nil and aim.part ~= nil and aim.site ~= nil and ask.building(aim.site)
+		local site = if aim and aim.part then aim.site else nil
+		if site and houses[site] == nil then
+			houses[site] = ask.building(site)
+		end
+		return site ~= nil and houses[site] == true
 	end
-	local idle, busy = band(ask, there, STRIKERS), band(ask, wrecks)
+	local idle, busy = band(all, there, STRIKERS), band(all, wrecks)
 	local skip: { [string]: boolean } = {}
 	local full: { [string]: boolean } = {}
 	local aims: { Striking } = {}
 	for n, id in busy do
-		local aim = ask.person(id).striking :: Striking
+		local aim = of[id].striking :: Striking
 		local site = aim.site :: string
 		aims[n], skip[site], full[site] = aim, true, full[site] ~= false and aim.waits
 	end
@@ -479,7 +532,7 @@ local function night(ask: Ask, order: Order, tonight: number)
 	end
 	local eye: string?, far = nil, 0
 	for _, id in idle do
-		local now = ask.person(id)
+		local now = of[id]
 		local x, z = now.x - MIDDLE.x, now.z - MIDDLE.z
 		if eye == nil or x * x + z * z < far then
 			eye, far = id, x * x + z * z
@@ -516,32 +569,32 @@ local function night(ask: Ask, order: Order, tonight: number)
 	local function breaks_in(now: Whereabouts): boolean
 		return breaks(now) and not wrecks(now)
 	end
-	local waiting = band(ask, waits, WAVE)
-	local eye = band(ask, breaks_in, 1)[1]
+	local waiting = band(all, waits, WAVE)
+	local eye = band(all, breaks_in, 1)[1]
 	local first = waiting[1] or eye
 	if first == nil then
 		return
-	elseif open(ask, first) then
+	elseif open(ask, first, of[first]) then
 		if #waiting < WAVE then
-			for _, id in band(ask, breaks_in, WAVE - #waiting) do
+			for _, id in band(all, breaks_in, WAVE - #waiting) do
 				waiting[#waiting + 1] = id
 			end
 		end
-		through(ask, order, waiting)
+		through(order, of, waiting)
 		return
-	elseif #band(ask, going, 1) > 0 then
+	elseif #band(all, going, 1) > 0 then
 		-- Some are in or on the way: room is short there, not a way. Whoever waits
 		-- strikes whom they see where they stand, once.
 		for _, id in waiting do
-			if not ask.person(id).strikes then
+			if not of[id].strikes then
 				order.strike(id, PREY)
 			end
 		end
 		return
 	end
-	local aim = if eye then ask.person(eye).striking else nil
+	local aim = if eye then of[eye].striking else nil
 	if aim and aim.site and aim.part then
-		for _, id in band(ask, waits, STRIKERS) do
+		for _, id in band(all, waits, STRIKERS) do
 			order.strike(id, aim.site, aim.part)
 		end
 	else
@@ -556,12 +609,13 @@ end
 -- When all who are sent can go, one of those who hold goes too, once they have a
 -- way: nobody is told in vain.
 local function home(ask: Ask, order: Order)
-	local stuck = go(order, band(ask, astray, WAVE), HOLLOW)
+	local all = roster(ask)
+	local stuck = go(order, band(all, astray, WAVE), HOLLOW)
 	if #stuck > 0 then
 		order.group(stuck, "hold")
 		return
 	end
-	local one = band(ask, held, 1)[1]
+	local one = band(all, held, 1)[1]
 	if one and ask.way(one, HOLLOW.x, HOLLOW.z).metres ~= nil then
 		go(order, { one }, HOLLOW)
 	end
@@ -571,7 +625,7 @@ local raid: Voice = {
 	kinds = { RAIDERS },
 	strike = function(event, ask, order)
 		if ours(ask, event.person) then
-			local calm = band(ask, function(now)
+			local calm = band(roster(ask), function(now)
 				return not inside(now)
 			end)
 			for _, id in calm do
@@ -590,7 +644,16 @@ local raid: Voice = {
 				home(ask, order)
 			end
 		else
-			night(ask, order, event.time - (event.minute - NIGHT) % 1440)
+			-- Only a blow tells them anything between two looks, which are two
+			-- minutes apart or more: whoever was told within the last one was
+			-- struck and strikes back, and is left to it at this look.
+			local all: { One } = {}
+			for _, one in roster(ask) do
+				if (one.now.told_at or 0) <= event.time - 1 then
+					all[#all + 1] = one
+				end
+			end
+			night(ask, order, event.time - (event.minute - NIGHT) % 1440, all)
 		end
 	end,
 }
@@ -613,28 +676,27 @@ return {
 	strike = function(event, ask, order)
 		if not by_day(event.minute) then
 			stand_to(ask, order, event)
-			if event.outcome == "falls" and not ours(ask, event.person) then
-				leave(ask, order)
-			end
 		end
 	end,
 	tick = function(event, ask, order)
+		local look = event.tick % AGAIN
 		if event.minute == DAWN or event.minute == DUSK - LAST then
 			for _, house in eating(ask) do
 				feed(order, house, if event.minute == DAWN then house.units else 0)
 			end
-		elseif event.minute == DUSK then
-			leave(ask, order)
-		elseif event.minute == DAWN + 2 or by_day(event.minute) and event.tick % AGAIN == 180 then
-			mend(ask, order, event.minute == DAWN + 2, event.tick, event.minute)
-		elseif event.tick % AGAIN == 120 then
+		elseif look == 180 and by_day(event.minute) then
+			mend(ask, order, event.tick, event.minute)
+		elseif look == 240 and not by_day(event.minute) then
+			-- Between the raiders' looks, which take the steps of theirs.
+			leave(ask, order, event.tick, event)
+		elseif look == 120 then
 			-- Right after the raiders' look, or their notice would hide this one. A
 			-- look that turns the gate has no steps left for it.
 			if not watch(ask, order, event) and not by_day(event.minute) then
 				meet(ask, order, event)
 			end
 		end
-		if event.tick % AGAIN == 0 then
+		if look == 0 then
 			if not by_day(event.minute) then
 				stand_to(ask, order, event)
 			else
